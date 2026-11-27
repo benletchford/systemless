@@ -7294,11 +7294,7 @@ pub(super) fn ppc_resolve_volume_ref_num(vref: i16) -> i16 {
 }
 
 pub(super) fn ppc_normalize_vfs_path(name: &str) -> String {
-    name.replace(':', "/")
-        .split('/')
-        .filter(|part| !part.is_empty() && *part != ".")
-        .collect::<Vec<_>>()
-        .join("/")
+    crate::systems::macintosh::file_manager::normalize_vfs_path(name)
 }
 
 pub(super) fn ppc_join_vfs_path(parent_path: &str, child_name: &str) -> String {

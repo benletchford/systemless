@@ -2620,6 +2620,8 @@
         );
     }
 
+    use crate::systems::macintosh::file_manager::VFS_HFS_LITERAL_SLASH;
+
     #[test]
     fn hfs_path_encoding_preserves_literal_slashes_and_percent_sequences() {
         let encoded = TrapDispatcher::normalize_hfs_path("Folder:100%/Done");

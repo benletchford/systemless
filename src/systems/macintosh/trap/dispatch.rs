@@ -61,9 +61,9 @@ pub use crate::event_queue::{
     EventProbeResult, EventQueueProbeSnapshot, EventRecordSnapshot, QueuedEvent,
 };
 
-pub(crate) const BOOT_VOLUME_NAME: &str = "MacintoshHD";
+pub(crate) use crate::systems::macintosh::file_manager::BOOT_VOLUME_NAME;
 pub(crate) const BOOT_VOLUME_REF_NUM: i16 = -1;
-const VFS_HFS_LITERAL_SLASH: char = '\u{F02F}';
+
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct SelectorOperationRoute {
@@ -5017,87 +5017,28 @@ impl TrapDispatcher {
         }
     }
 
-    fn normalize_vfs_path_components(path: &str) -> String {
-        path.split('/')
-            .filter(|part| !part.is_empty() && *part != ".")
-            .collect::<Vec<_>>()
-            .join("/")
-    }
-
     pub(crate) fn is_unix_tmp_path(name: &str) -> bool {
-        let path = name.strip_prefix("Unix:").unwrap_or(name);
-        path == "/tmp" || path.starts_with("/tmp/")
+        crate::systems::macintosh::file_manager::is_unix_tmp_path(name)
     }
 
     pub(crate) fn normalize_vfs_path(name: &str) -> String {
-        let path = name.strip_prefix("Unix:").unwrap_or(name);
-        if Self::is_unix_tmp_path(path) {
-            let tail = path.strip_prefix("/tmp").unwrap_or("");
-            let tail = Self::normalize_vfs_path_components(&tail.replace(':', "/"));
-            return if tail.is_empty() {
-                "Temporary Items".to_string()
-            } else {
-                format!("Temporary Items/{tail}")
-            };
-        }
-
-        let path = path.replace(':', "/");
-        Self::normalize_vfs_path_components(&path)
+        crate::systems::macintosh::file_manager::normalize_vfs_path(name)
     }
 
     pub(crate) fn encode_hfs_component_for_vfs(component: &str) -> String {
-        component
-            .chars()
-            .map(|character| {
-                if character == '/' {
-                    VFS_HFS_LITERAL_SLASH
-                } else {
-                    character
-                }
-            })
-            .collect()
+        crate::systems::macintosh::file_manager::encode_hfs_component_for_vfs(component)
     }
 
     pub(crate) fn normalize_hfs_path(name: &str) -> String {
-        // MPW fixtures address the synthetic host mount as "Unix:", while
-        // the VFS stores that volume's contents directly at its root.
-        let path = name.strip_prefix("Unix:").unwrap_or(name);
-        if Self::is_unix_tmp_path(path) {
-            return Self::normalize_vfs_path(path);
-        }
-        path.split(':')
-            .filter(|component| !component.is_empty() && *component != ".")
-            .map(Self::encode_hfs_component_for_vfs)
-            .collect::<Vec<_>>()
-            .join("/")
+        crate::systems::macintosh::file_manager::normalize_hfs_path(name)
     }
 
     pub(crate) fn normalize_hfs_lookup_path(name: &str) -> String {
-        let normalized = Self::normalize_hfs_path(name);
-        if name.starts_with(':') || !name.contains(':') {
-            return normalized;
-        }
-        let Some((volume_name, remainder)) = normalized.split_once('/') else {
-            return normalized;
-        };
-        if volume_name.eq_ignore_ascii_case(Self::boot_volume_name()) {
-            remainder.to_string()
-        } else {
-            normalized
-        }
+        crate::systems::macintosh::file_manager::normalize_hfs_lookup_path(name)
     }
 
     pub(crate) fn hfs_name_from_vfs_component(component: &str) -> String {
-        component
-            .chars()
-            .map(|character| {
-                if character == VFS_HFS_LITERAL_SLASH {
-                    '/'
-                } else {
-                    character
-                }
-            })
-            .collect()
+        crate::systems::macintosh::file_manager::hfs_name_from_vfs_component(component)
     }
 
     pub(crate) fn boot_volume_name() -> &'static str {
@@ -5277,26 +5218,7 @@ impl TrapDispatcher {
     where
         I: IntoIterator<Item = &'a String>,
     {
-        let normalized_target = Self::normalize_vfs_path(target);
-        if !normalized_target.contains('/') {
-            return None;
-        }
-        // A leading colon denotes a partial HFS pathname whose directory
-        // components remain significant. Match the whole normalized suffix
-        // on a component boundary before any basename-only compatibility
-        // fallback can discard those components.
-        // Inside Macintosh: Files (1992), pp. 2-27 to 2-30.
-        let suffix = format!("/{normalized_target}").to_ascii_lowercase();
-        let mut sorted: Vec<&String> = keys.into_iter().collect();
-        sorted.sort_unstable();
-        sorted
-            .into_iter()
-            .find(|key| {
-                Self::normalize_vfs_path(key)
-                    .to_ascii_lowercase()
-                    .ends_with(&suffix)
-            })
-            .cloned()
+        crate::systems::macintosh::file_manager::find_case_insensitive_relative_key(keys, target)
     }
 
     pub(crate) fn ensure_vfs_directory(&mut self, path: &str) -> u32 {

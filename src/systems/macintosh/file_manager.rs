@@ -297,3 +297,130 @@ pub(crate) fn vol_parms_reply(req_count: u32) -> Vec<u8> {
     let len = usize::try_from(req_count).map_or(info.len(), |count| count.min(info.len()));
     info[..len].to_vec()
 }
+
+// ---------------------------------------------------------------------------
+// Pathnames: how guest names map to VFS keys. One implementation for both
+// CPU sides.
+// ---------------------------------------------------------------------------
+
+/// The boot volume's name. The VFS keeps that volume's contents at its root.
+pub(crate) const BOOT_VOLUME_NAME: &str = "MacintoshHD";
+
+/// Stands in for a literal slash inside an HFS name in VFS keys, where `/`
+/// separates components. Slash is a legal HFS filename character
+/// ("F/A-18 Data"); only colon separates HFS pathname components
+/// (Inside Macintosh: Files (1992), pp. 2-27--2-29).
+pub(crate) const VFS_HFS_LITERAL_SLASH: char = '\u{F02F}';
+
+/// Whether `name` is under the host's `/tmp`, which MPW fixtures address
+/// through the synthetic "Unix:" mount.
+pub(crate) fn is_unix_tmp_path(name: &str) -> bool {
+    let path = name.strip_prefix("Unix:").unwrap_or(name);
+    path == "/tmp" || path.starts_with("/tmp/")
+}
+
+fn normalize_vfs_path_components(path: &str) -> String {
+    path.split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// A VFS key from a path whose components are separated by colons or
+/// slashes, with empty and "." components dropped. The host's `/tmp` maps to
+/// "Temporary Items".
+pub(crate) fn normalize_vfs_path(name: &str) -> String {
+    let path = name.strip_prefix("Unix:").unwrap_or(name);
+    if is_unix_tmp_path(path) {
+        let tail = path.strip_prefix("/tmp").unwrap_or("");
+        let tail = normalize_vfs_path_components(&tail.replace(':', "/"));
+        return if tail.is_empty() {
+            "Temporary Items".to_string()
+        } else {
+            format!("Temporary Items/{tail}")
+        };
+    }
+    normalize_vfs_path_components(&path.replace(':', "/"))
+}
+
+/// One HFS name as a VFS key component: a literal slash becomes
+/// [`VFS_HFS_LITERAL_SLASH`].
+pub(crate) fn encode_hfs_component_for_vfs(component: &str) -> String {
+    component
+        .chars()
+        .map(|character| {
+            if character == '/' {
+                VFS_HFS_LITERAL_SLASH
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
+/// The HFS name a VFS key component stands for.
+pub(crate) fn hfs_name_from_vfs_component(component: &str) -> String {
+    component
+        .chars()
+        .map(|character| {
+            if character == VFS_HFS_LITERAL_SLASH {
+                '/'
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
+/// A VFS key from an HFS pathname, where only colons separate components.
+pub(crate) fn normalize_hfs_path(name: &str) -> String {
+    // MPW fixtures address the synthetic host mount as "Unix:", while
+    // the VFS stores that volume's contents directly at its root.
+    let path = name.strip_prefix("Unix:").unwrap_or(name);
+    if is_unix_tmp_path(path) {
+        return normalize_vfs_path(path);
+    }
+    path.split(':')
+        .filter(|component| !component.is_empty() && *component != ".")
+        .map(encode_hfs_component_for_vfs)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// [`normalize_hfs_path`], with a full pathname on the boot volume made
+/// relative to the VFS root, where that volume's contents live.
+pub(crate) fn normalize_hfs_lookup_path(name: &str) -> String {
+    let normalized = normalize_hfs_path(name);
+    if name.starts_with(':') || !name.contains(':') {
+        return normalized;
+    }
+    let Some((volume_name, remainder)) = normalized.split_once('/') else {
+        return normalized;
+    };
+    if volume_name.eq_ignore_ascii_case(BOOT_VOLUME_NAME) {
+        remainder.to_string()
+    } else {
+        normalized
+    }
+}
+
+/// The first key, in sorted order, ending with `target`'s whole normalized
+/// path on a component boundary. Only multi-component targets match: a
+/// partial pathname's directory components stay significant (Files,
+/// pp. 2-27--2-30).
+pub(crate) fn find_case_insensitive_relative_key<'a, I>(keys: I, target: &str) -> Option<String>
+where
+    I: IntoIterator<Item = &'a String>,
+{
+    let normalized_target = normalize_vfs_path(target);
+    if !normalized_target.contains('/') {
+        return None;
+    }
+    let suffix = format!("/{normalized_target}").to_ascii_lowercase();
+    let mut sorted: Vec<&String> = keys.into_iter().collect();
+    sorted.sort_unstable();
+    sorted
+        .into_iter()
+        .find(|key| normalize_vfs_path(key).to_ascii_lowercase().ends_with(&suffix))
+        .cloned()
+}
