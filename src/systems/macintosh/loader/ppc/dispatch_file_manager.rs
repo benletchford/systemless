@@ -601,7 +601,8 @@ fn ppc_catalog_path_by_name(
         working_directories,
     )?;
     let name_bytes = ppc_read_pstring_bytes(memory, name_ptr).ok_or(PPC_PARAM_ERR)?;
-    let name = ppc_normalize_vfs_path(&decode_mac_roman(&name_bytes));
+    let name =
+        crate::systems::macintosh::file_manager::normalize_hfs_path(&decode_mac_roman(&name_bytes));
     if name.is_empty() {
         return Err(PPC_BD_NAM_ERR);
     }
@@ -1025,7 +1026,9 @@ fn ppc_pbh_copy_file(
             .to_string();
         if new_name_ptr != 0 {
             let bytes = ppc_read_pstring_bytes(memory, new_name_ptr).ok_or(PPC_PARAM_ERR)?;
-            let partial = ppc_normalize_vfs_path(&decode_mac_roman(&bytes));
+            let partial = crate::systems::macintosh::file_manager::normalize_hfs_path(
+                &decode_mac_roman(&bytes),
+            );
             if !partial.is_empty() {
                 dest_dir = ppc_join_vfs_path(&dest_dir, &partial);
             }

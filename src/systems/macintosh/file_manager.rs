@@ -421,6 +421,10 @@ where
     sorted.sort_unstable();
     sorted
         .into_iter()
-        .find(|key| normalize_vfs_path(key).to_ascii_lowercase().ends_with(&suffix))
+        .find(|key| {
+            normalize_vfs_path(key)
+                .to_ascii_lowercase()
+                .ends_with(&suffix)
+        })
         .cloned()
 }

@@ -14128,3 +14128,45 @@ fn locked_volume_paths_open_for_writing_read_and_refuse_every_mutation() {
         }
     }
 }
+
+#[test]
+fn hfs_names_keep_a_literal_slash_as_one_component() {
+    // Only colons separate HFS pathname components; a slash is a legal
+    // filename character (Inside Macintosh: Files (1992), pp. 2-27--2-29).
+    // Both CPU sides keep it as one component, with the shared VFS stand-in,
+    // so a file 68K code created as "F/A-18 Data" opens on PowerPC too.
+    let pef = synthetic_pef_with_import(b"FSOpen");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let key = format!(
+        "Disc/F{}A-18 Data",
+        crate::systems::macintosh::file_manager::VFS_HFS_LITERAL_SLASH
+    );
+    loaded.push_test_vfs_file(PpcVfsFileRecord {
+        path: key.clone(),
+        data: b"jet".to_vec().into(),
+        creator: u32::from_be_bytes(*b"TEST"),
+        file_type: u32::from_be_bytes(*b"DATA"),
+        finder_flags: 0,
+        dirty: false,
+    });
+    let scratch = PPC_DATA_BASE + 0x1000;
+    let name_ptr = scratch + 16;
+    loaded.memory.add_region(scratch, vec![0; 128]);
+    // A partial pathname from the root: full pathnames already kept the
+    // slash; relative names are where the two sides differed.
+    assert!(ppc_write_pstring_bytes(
+        &mut loaded.memory,
+        name_ptr,
+        b":Disc:F/A-18 Data"
+    ));
+    loaded.cpu.gpr[3] = name_ptr;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = scratch;
+
+    let probe = loaded.run_with_hle_imports(64);
+
+    assert_eq!(probe.unsupported_import_index, None);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    assert_eq!(loaded.files.len(), 1);
+    assert_eq!(loaded.files[0].path, key);
+}

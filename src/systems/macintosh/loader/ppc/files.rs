@@ -864,7 +864,8 @@ pub(super) fn ppc_pb_finfo_path_for_lookup(
     if name_bytes.is_empty() {
         return None;
     }
-    let normalized_name = ppc_normalize_vfs_path(&decode_mac_roman(name_bytes));
+    let normalized_name =
+        crate::systems::macintosh::file_manager::normalize_hfs_path(&decode_mac_roman(name_bytes));
     if normalized_name.is_empty() {
         return None;
     }
@@ -2111,7 +2112,8 @@ pub(super) fn ppc_h_finfo_path(
         return Err(PPC_NSV_ERR);
     }
     let name_bytes = ppc_read_pstring_bytes(memory, file_name_ptr).ok_or(PPC_PARAM_ERR)?;
-    let name = ppc_normalize_vfs_path(&decode_mac_roman(&name_bytes));
+    let name =
+        crate::systems::macintosh::file_manager::normalize_hfs_path(&decode_mac_roman(&name_bytes));
     if name.is_empty() || name.contains('/') {
         return Err(PPC_BD_NAM_ERR);
     }
@@ -3882,7 +3884,8 @@ pub(super) fn ppc_open_data_fork_by_name(
     let Some(name_bytes) = ppc_read_pstring_bytes(memory, name_ptr) else {
         return PPC_PARAM_ERR;
     };
-    let name = ppc_normalize_vfs_path(&decode_mac_roman(&name_bytes));
+    let name =
+        crate::systems::macintosh::file_manager::normalize_hfs_path(&decode_mac_roman(&name_bytes));
     if name.is_empty() {
         return PPC_PARAM_ERR;
     }
@@ -3993,7 +3996,8 @@ pub(super) fn ppc_pbh_open_df(
     } else {
         raw_permission
     };
-    let name = ppc_normalize_vfs_path(&decode_mac_roman(&name_bytes));
+    let name =
+        crate::systems::macintosh::file_manager::normalize_hfs_path(&decode_mac_roman(&name_bytes));
     if name.is_empty() {
         return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
     }
@@ -4567,7 +4571,8 @@ pub(super) fn ppc_h_create_res_file(
         *last_resource_error = PPC_PARAM_ERR;
         return;
     };
-    let name = ppc_normalize_vfs_path(&decode_mac_roman(&name_bytes));
+    let name =
+        crate::systems::macintosh::file_manager::normalize_hfs_path(&decode_mac_roman(&name_bytes));
     if name.is_empty() {
         *last_resource_error = PPC_BD_NAM_ERR;
         return;
@@ -4854,7 +4859,8 @@ pub(super) fn ppc_open_rf_perm(
         *last_resource_error = PPC_PARAM_ERR;
         return -1;
     };
-    let name = ppc_normalize_vfs_path(&decode_mac_roman(&name_bytes));
+    let name =
+        crate::systems::macintosh::file_manager::normalize_hfs_path(&decode_mac_roman(&name_bytes));
     if name.is_empty() {
         *last_resource_error = PPC_PARAM_ERR;
         return -1;
@@ -4958,7 +4964,8 @@ pub(super) fn ppc_h_open_res_file(
         *last_resource_error = PPC_PARAM_ERR;
         return -1;
     };
-    let name = ppc_normalize_vfs_path(&decode_mac_roman(&name_bytes));
+    let name =
+        crate::systems::macintosh::file_manager::normalize_hfs_path(&decode_mac_roman(&name_bytes));
     if name.is_empty() {
         *last_resource_error = PPC_PARAM_ERR;
         return -1;
@@ -5956,7 +5963,8 @@ pub(super) fn ppc_create_data_fork_by_name(
     let Some(name_bytes) = ppc_read_pstring_bytes(memory, name_ptr) else {
         return PPC_PARAM_ERR;
     };
-    let name = ppc_normalize_vfs_path(&decode_mac_roman(&name_bytes));
+    let name =
+        crate::systems::macintosh::file_manager::normalize_hfs_path(&decode_mac_roman(&name_bytes));
     if name.is_empty() {
         return PPC_PARAM_ERR;
     }
@@ -6064,7 +6072,9 @@ pub(super) fn ppc_delete_by_name(
     let result = if !matches!(vref, 0 | PPC_BOOT_VOLUME_REF_NUM) {
         PPC_NSV_ERR
     } else if let Some(name_bytes) = ppc_read_pstring_bytes(memory, name_ptr) {
-        let name = ppc_normalize_vfs_path(&decode_mac_roman(&name_bytes));
+        let name = crate::systems::macintosh::file_manager::normalize_hfs_path(&decode_mac_roman(
+            &name_bytes,
+        ));
         if name.is_empty() {
             PPC_PARAM_ERR
         } else {
@@ -6266,7 +6276,9 @@ pub(super) fn ppc_fsp_dir_create(
     }
     let parent_dir_id =
         ppc_resolve_volume_directory_id(vfs_volumes, None, vref, requested_dir_id, default_dir_id);
-    let normalized_name = ppc_normalize_vfs_path(&decode_mac_roman(&directory_name));
+    let normalized_name = crate::systems::macintosh::file_manager::normalize_hfs_path(
+        &decode_mac_roman(&directory_name),
+    );
     if normalized_name.is_empty() {
         return PPC_PARAM_ERR;
     }
@@ -7264,7 +7276,8 @@ pub(super) fn ppc_fsspec_target_is_folder(
     let Some(parent_path) = ppc_directory_path_for_id(vfs_directories, dir_id) else {
         return false;
     };
-    let normalized_name = ppc_normalize_vfs_path(&decode_mac_roman(name_bytes));
+    let normalized_name =
+        crate::systems::macintosh::file_manager::normalize_hfs_path(&decode_mac_roman(name_bytes));
     if normalized_name.is_empty() {
         return false;
     }
