@@ -55,6 +55,8 @@ compatibility:
       are inspected. Full mine/level
       completion, combat accuracy, other levels/weapons, saves, multiplayer,
       independent visual parity and audio fidelity remain unverified.
+runtime:
+  screen_size: [640, 480]
 artifacts:
 - id: archive
   role: archive
