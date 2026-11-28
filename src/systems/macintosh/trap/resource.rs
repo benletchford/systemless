@@ -1852,6 +1852,9 @@ impl super::TrapDispatcher {
         if self.vfs_volume_for_path(&path).is_some_and(|v| v.attributes & 0x8080 != 0) {
             return Err(-44);
         }
+        if self.locked_files.contains(&path) {
+            return Err(-45); // fLckdErr
+        }
         if file.map_attrs & Self::RES_MAP_READ_ONLY_ATTR != 0 {
             return Err(-61);
         }
