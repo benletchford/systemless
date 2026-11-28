@@ -7727,25 +7727,12 @@ impl super::TrapDispatcher {
                     eprintln!("[TRAP] OpenRFPerm(\"{}\")", name);
                 }
 
-                if vref != 0 && self.working_directory_info(vref).is_none() {
-                    bus.write_word(sp + 8, (-1i16) as u16);
-                    cpu.write_reg(Register::D0, (-1i32) as u32);
-                    bus.write_word(0x0A60, (-35i16) as u16); // nsvErr
-                    cpu.write_reg(Register::A7, sp + 8);
-                    return Some(Ok(()));
-                }
-                let mounted_dir_id = self.working_directory_info(vref).and_then(|working| {
-                    self.vfs_volume_for_ref_num(working.volume_ref_num)
-                        .map(|_| working.dir_id)
-                });
-                let vfs_key = if let Some(dir_id) = mounted_dir_id {
-                    self.find_vfs_rsrc_file_in_directory(dir_id, &name)
-                } else {
-                    self.find_vfs_rsrc_file(&name)
-                };
-
-                // Try to find and load the resource fork from the selected volume.
-                if let Some(vfs_key) = vfs_key {
+                // The volume or working directory vRefNum names, through the
+                // resolver both CPU sides share: nsvErr for an unknown
+                // vRefNum, fnfErr when the file isn't there.
+                let vfs_key = self.resolve_resource_fork_by_name(vref, 0, &name);
+                if let Ok(vfs_key) = &vfs_key {
+                    let vfs_key = vfs_key.clone();
                     let refnum = self.open_resource_file_with_permission(bus, &vfs_key, perm);
                     bus.write_word(sp + 8, refnum);
                     cpu.write_reg(Register::D0, refnum as i16 as i32 as u32);
@@ -7753,7 +7740,8 @@ impl super::TrapDispatcher {
                     eprintln!("[TRAP] OpenRFPerm: \"{}\" not found in vfs_rsrc", name);
                     bus.write_word(sp + 8, (-1i16) as u16);
                     cpu.write_reg(Register::D0, (-1i32) as u32);
-                    bus.write_word(0x0A60, (-43i16) as u16); // ResErr = fnfErr
+                    let error = vfs_key.err().unwrap_or(-43);
+                    bus.write_word(0x0A60, error as u16); // ResErr
                 }
                 cpu.write_reg(Register::A7, sp + 8);
                 Ok(())
@@ -10928,31 +10916,18 @@ impl super::TrapDispatcher {
                 if super::dispatch::trace_resfile_enabled() {
                     eprintln!("[TRAP] HOpenResFile(\"{}\")", name);
                 }
-                if v_ref != 0 && self.working_directory_info(v_ref).is_none() {
-                    bus.write_word(sp + 12, (-1i16) as u16);
-                    bus.write_word(0x0A60, (-35i16) as u16); // nsvErr
-                    cpu.write_reg(Register::A7, sp + 12);
-                    return Some(Ok(()));
-                }
-                let scoped_lookup = dir_id > 1
-                    || self.working_directory_info(v_ref).is_some_and(|working| {
-                        self.vfs_volume_for_ref_num(working.volume_ref_num)
-                            .is_some()
-                    });
-                let vfs_key = if dir_id > 1 {
-                    let directory = self.resolve_directory_id(v_ref, dir_id);
-                    self.find_vfs_rsrc_file_in_directory(directory, &name)
-                } else if scoped_lookup {
-                    self.find_vfs_rsrc_file_for_hfs_lookup(v_ref, dir_id, &name)
-                } else {
-                    self.find_vfs_rsrc_file(&name)
-                };
-                if let Some(vfs_key) = vfs_key {
-                    let refnum = self.open_resource_file_with_permission(bus, &vfs_key, perm);
-                    bus.write_word(sp + 12, refnum);
-                } else {
-                    bus.write_word(sp + 12, (-1i16) as u16);
-                    bus.write_word(0x0A60, (-43i16) as u16); // fnfErr
+                // The resolver both CPU sides share: nsvErr for an unknown
+                // vRefNum, dirNFErr for a missing directory, fnfErr when the
+                // file isn't there.
+                match self.resolve_resource_fork_by_name(v_ref, dir_id, &name) {
+                    Ok(vfs_key) => {
+                        let refnum = self.open_resource_file_with_permission(bus, &vfs_key, perm);
+                        bus.write_word(sp + 12, refnum);
+                    }
+                    Err(error) => {
+                        bus.write_word(sp + 12, (-1i16) as u16);
+                        bus.write_word(0x0A60, error as u16);
+                    }
                 }
                 cpu.write_reg(Register::A7, sp + 12);
                 Ok(())
@@ -11069,8 +11044,9 @@ impl super::TrapDispatcher {
                         eprintln!("[TRAP] OpenResFile(\"{}\")", name);
                     }
 
-                    // Try to load resource fork
-                    if let Some(vfs_key) = self.find_vfs_rsrc_file(&name) {
+                    // The default volume and directory, through the resolver
+                    // both CPU sides share.
+                    if let Ok(vfs_key) = self.resolve_resource_fork_by_name(0, 0, &name) {
                         let refnum = self.open_resource_file_with_permission(bus, &vfs_key, 0);
                         bus.write_word(sp + 4, refnum);
                         cpu.write_reg(Register::D0, refnum as i16 as i32 as u32);

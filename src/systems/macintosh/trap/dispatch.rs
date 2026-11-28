@@ -5728,23 +5728,70 @@ impl TrapDispatcher {
     }
 
     /// The data-fork VFS key a by-name open reaches, through the resolver
-    /// both CPU sides share (`file_manager::resolve_data_fork`).
+    /// both CPU sides share (`file_manager::resolve`).
     pub(crate) fn resolve_data_fork_by_name(
         &mut self,
         vref: i16,
         dir_id: u32,
         name: &str,
     ) -> std::result::Result<String, i16> {
-        use crate::systems::macintosh::file_manager::{resolve_data_fork, Catalog, NameRequest};
+        self.resolve_by_name(vref, dir_id, name, crate::systems::macintosh::file_manager::Lookup::DataFork)
+    }
+
+    /// The resource-fork VFS key a by-name open reaches. A quilt archive can
+    /// supply a resource file that isn't in the VFS yet; it is synthesized at
+    /// the location the name resolves to.
+    pub(crate) fn resolve_resource_fork_by_name(
+        &mut self,
+        vref: i16,
+        dir_id: u32,
+        name: &str,
+    ) -> std::result::Result<String, i16> {
+        use crate::systems::macintosh::file_manager::{FNF_ERR, Lookup};
+        match self.resolve_by_name(vref, dir_id, name, Lookup::ResourceFork) {
+            Err(FNF_ERR) => {
+                let location = self.resolve_location_by_name(vref, dir_id, name)?;
+                self.materialize_named_quilt_resource_file(&location)
+                    .ok_or(FNF_ERR)
+            }
+            result => result,
+        }
+    }
+
+    pub(crate) fn resolve_by_name(
+        &mut self,
+        vref: i16,
+        dir_id: u32,
+        name: &str,
+        lookup: crate::systems::macintosh::file_manager::Lookup,
+    ) -> std::result::Result<String, i16> {
+        use crate::systems::macintosh::file_manager::{resolve, NameRequest};
         self.ensure_vfs_catalog();
-        let catalog = Catalog {
+        let catalog = self.file_manager_catalog();
+        resolve(&catalog, &NameRequest { vref, dir_id, name }, lookup)
+    }
+
+    pub(crate) fn resolve_location_by_name(
+        &mut self,
+        vref: i16,
+        dir_id: u32,
+        name: &str,
+    ) -> std::result::Result<String, i16> {
+        use crate::systems::macintosh::file_manager::{resolve_location, NameRequest};
+        self.ensure_vfs_catalog();
+        let catalog = self.file_manager_catalog();
+        resolve_location(&catalog, &NameRequest { vref, dir_id, name })
+    }
+
+    fn file_manager_catalog(&self) -> crate::systems::macintosh::file_manager::Catalog<'_> {
+        crate::systems::macintosh::file_manager::Catalog {
             files: self.vfs.keys().map(String::as_str).collect(),
+            resource_files: self.vfs_rsrc.keys().map(String::as_str).collect(),
             directories: &self.vfs_directories,
             volumes: &self.vfs_volumes,
             working_directories: &self.working_directories,
             default_dir_id: *self.default_dir_id,
-        };
-        resolve_data_fork(&catalog, &NameRequest { vref, dir_id, name })
+        }
     }
 
     pub(crate) fn hfs_lookup_directory_ids(&self, vref: i16, dir_id: u32) -> Vec<u32> {

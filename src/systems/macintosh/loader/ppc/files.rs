@@ -3883,6 +3883,7 @@ pub(super) fn ppc_open_data_fork_by_name(
     // including a working-directory reference.
     let catalog = Catalog {
         files: vfs_files.iter().map(|file| file.path.as_str()).collect(),
+        resource_files: Vec::new(),
         directories: vfs_directories,
         volumes: vfs_volumes,
         working_directories,
@@ -3980,6 +3981,7 @@ pub(super) fn ppc_pbh_open_df(
     // ioNamePtr, ioVRefNum and ioDirID name the file).
     let catalog = Catalog {
         files: vfs_files.iter().map(|file| file.path.as_str()).collect(),
+        resource_files: Vec::new(),
         directories: vfs_directories,
         volumes: vfs_volumes,
         working_directories,

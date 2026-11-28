@@ -458,6 +458,8 @@ pub(crate) const DIR_NF_ERR: i16 = -120;
 pub(crate) struct Catalog<'a> {
     /// Every file's data-fork VFS key.
     pub(crate) files: Vec<&'a str>,
+    /// Every file's resource-fork VFS key.
+    pub(crate) resource_files: Vec<&'a str>,
     pub(crate) directories: &'a [ProcessVfsDirectory],
     pub(crate) volumes: &'a [ProcessVfsVolumeRecord],
     pub(crate) working_directories: &'a HashMap<i16, ProcessWorkingDirectory>,
@@ -477,11 +479,20 @@ pub(crate) struct NameRequest<'n> {
 
 impl<'a> Catalog<'a> {
     fn file(&self, path: &str) -> Option<&'a str> {
-        let mut matches: Vec<&'a str> = self
-            .files
+        Self::find(&self.files, path)
+    }
+
+    fn resource_file(&self, path: &str) -> Option<&'a str> {
+        Self::find(&self.resource_files, path)
+    }
+
+    /// Case-insensitive, as HFS names are; the sorted first match keeps the
+    /// result stable if two keys differ only in case.
+    fn find(keys: &[&'a str], path: &str) -> Option<&'a str> {
+        let mut matches: Vec<&'a str> = keys
             .iter()
             .copied()
-            .filter(|file| file.eq_ignore_ascii_case(path))
+            .filter(|key| key.eq_ignore_ascii_case(path))
             .collect();
         matches.sort_unstable();
         matches.first().copied()
@@ -594,6 +605,52 @@ pub(crate) fn resolve_data_fork(
     catalog: &Catalog<'_>,
     request: &NameRequest<'_>,
 ) -> Result<String, i16> {
+    resolve(catalog, request, Lookup::DataFork)
+}
+
+/// What a by-name request must find at the location it names.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Lookup {
+    /// A file's data fork. A folder there is not a file (fnfErr).
+    DataFork,
+    /// A file's resource fork. A folder there is not a file (fnfErr).
+    ResourceFork,
+    /// A file or a folder, as the catalog routines accept.
+    Item,
+}
+
+/// The VFS key of the item a by-name request finds, or the File Manager
+/// error for it. See [`resolve_location`] for how the name is placed.
+pub(crate) fn resolve(
+    catalog: &Catalog<'_>,
+    request: &NameRequest<'_>,
+    lookup: Lookup,
+) -> Result<String, i16> {
+    let path = resolve_location(catalog, request)?;
+    if catalog.is_directory(&path) {
+        return match lookup {
+            Lookup::Item => Ok(path),
+            Lookup::DataFork | Lookup::ResourceFork => Err(FNF_ERR),
+        };
+    }
+    let found = match lookup {
+        Lookup::DataFork => catalog.file(&path),
+        Lookup::ResourceFork => catalog.resource_file(&path),
+        Lookup::Item => catalog
+            .file(&path)
+            .or_else(|| catalog.resource_file(&path)),
+    };
+    found.map(str::to_string).ok_or(FNF_ERR)
+}
+
+/// The VFS key a by-name request names, whether or not anything is there.
+/// The order follows Inside Macintosh: Files (1992), pp. 2-27--2-30: a full
+/// pathname names its volume and nothing else; otherwise the name is
+/// relative to the requested volume and directory.
+pub(crate) fn resolve_location(
+    catalog: &Catalog<'_>,
+    request: &NameRequest<'_>,
+) -> Result<String, i16> {
     let name = request.name;
     if name.is_empty() {
         return Err(BD_NAM_ERR);
@@ -601,8 +658,7 @@ pub(crate) fn resolve_data_fork(
     // MPW fixtures address the host's /tmp through the synthetic "Unix:"
     // mount, kept on the VFS root.
     if is_unix_tmp_path(name.strip_prefix("Unix:").unwrap_or(name)) {
-        let path = normalize_vfs_path(name);
-        return catalog.file(&path).map(str::to_string).ok_or(FNF_ERR);
+        return Ok(normalize_vfs_path(name));
     }
 
     // A full pathname: its first component names the volume.
@@ -621,11 +677,7 @@ pub(crate) fn resolve_data_fork(
             catalog.volume_root_path(volume).ok_or(DIR_NF_ERR)?
         };
         let components = hfs_components(&format!(":{rest}"))?;
-        let path = join(root, &components);
-        if catalog.is_directory(&path) {
-            return Err(FNF_ERR);
-        }
-        return catalog.file(&path).map(str::to_string).ok_or(FNF_ERR);
+        return Ok(join(root, &components));
     }
 
     let components = hfs_components(name)?;
@@ -643,14 +695,7 @@ pub(crate) fn resolve_data_fork(
             catalog.directory_path(dir_id).ok_or(DIR_NF_ERR)?
         }
     };
-    let path = join(directory, &components);
-    if catalog.is_directory(&path) {
-        return Err(FNF_ERR);
-    }
-    if let Some(file) = catalog.file(&path) {
-        return Ok(file.to_string());
-    }
-    Err(FNF_ERR)
+    Ok(join(directory, &components))
 }
 
 #[cfg(test)]
@@ -694,6 +739,7 @@ mod resolver_tests {
         fn resolve(&self, vref: i16, dir_id: u32, name: &str) -> Result<String, i16> {
             let catalog = Catalog {
                 files: self.files.iter().map(String::as_str).collect(),
+                resource_files: Vec::new(),
                 directories: &self.directories,
                 volumes: &self.volumes,
                 working_directories: &self.working,

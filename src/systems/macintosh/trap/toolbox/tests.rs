@@ -5615,7 +5615,7 @@ fn open_res_file_publishes_a_valid_fcb_and_preserves_other_access_paths() {
     let metadata = disp.vfs_file_metadata("Profiles/Player").unwrap();
     // Keep the Pascal filename outside allocations made by the Resource Manager.
     let name_ptr = bus.alloc(256);
-    bus.write_pstring(name_ptr, b"Profiles:Player");
+    bus.write_pstring(name_ptr, b":Profiles:Player");
     bus.write_long(TEST_SP, name_ptr);
 
     disp.dispatch_toolbox(true, 0x197, &mut cpu, &mut bus)
@@ -5731,8 +5731,13 @@ fn open_res_file_canonical_read_reopen_creates_a_new_current_map() {
     let sp = TEST_SP;
     let name_ptr = 0x200265u32;
 
+    // Both files sit in the default directory, as an application's data
+    // files sit in its own folder.
     disp.vfs_rsrc.insert("Folder/Shapes".to_string(), TrapDispatcher::empty_resource_fork_bytes());
-    disp.vfs_rsrc.insert("Sounds".to_string(), TrapDispatcher::empty_resource_fork_bytes());
+    disp.vfs_rsrc.insert("Folder/Sounds".to_string(), TrapDispatcher::empty_resource_fork_bytes());
+    disp.ensure_vfs_catalog();
+    let folder = disp.directory_id_for_vfs_path("Folder").unwrap();
+    disp.default_dir_id.with_mut(|dir_id| *dir_id = folder);
 
     bus.write_long(sp, name_ptr);
     bus.write_word(sp + 4, 0xBEEF);
@@ -5912,8 +5917,13 @@ fn hopenresfile_canonical_read_reopen_creates_a_new_current_map() {
     let sp = TEST_SP;
     let name_ptr = 0x200410u32;
 
+    // Both files sit in the default directory, as an application's data
+    // files sit in its own folder.
     disp.vfs_rsrc.insert("Folder/Shapes".to_string(), TrapDispatcher::empty_resource_fork_bytes());
-    disp.vfs_rsrc.insert("Sounds".to_string(), TrapDispatcher::empty_resource_fork_bytes());
+    disp.vfs_rsrc.insert("Folder/Sounds".to_string(), TrapDispatcher::empty_resource_fork_bytes());
+    disp.ensure_vfs_catalog();
+    let folder = disp.directory_id_for_vfs_path("Folder").unwrap();
+    disp.default_dir_id.with_mut(|dir_id| *dir_id = folder);
 
     bus.write_word(sp, 1);
     bus.write_long(sp + 2, name_ptr);

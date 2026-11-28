@@ -9516,7 +9516,7 @@ impl super::TrapDispatcher {
         Some(path)
     }
 
-    fn directory_id_for_vfs_path(&mut self, path: &str) -> Option<u32> {
+    pub(crate) fn directory_id_for_vfs_path(&mut self, path: &str) -> Option<u32> {
         self.ensure_vfs_catalog();
         let normalized = super::TrapDispatcher::normalize_vfs_path(path);
         if normalized.is_empty() {
