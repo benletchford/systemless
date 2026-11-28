@@ -30,6 +30,8 @@ compatibility:
       Sustained play and period Macintosh comparison remain open.
     status: boots
     evidence: https://github.com/benletchford/systemless/issues/4021
+runtime:
+  screen_size: [640, 480]
 artifacts:
 - id: archive
   role: archive
