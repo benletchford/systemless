@@ -234,6 +234,21 @@ fn flight_unlimited_starts_with_256_colors() {
 }
 
 #[test]
+fn souls_in_the_system_starts_with_its_recommended_display() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let souls = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "souls-in-the-system")
+        .unwrap();
+
+    assert_eq!(souls.runtime.screen_size, Some((640, 480)));
+    assert_eq!(souls.runtime.screen_depth, Some(8));
+}
+
+#[test]
 fn meteor_storm_starts_at_its_recommended_resolution() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = load(&root, Mode::Preview).unwrap();
