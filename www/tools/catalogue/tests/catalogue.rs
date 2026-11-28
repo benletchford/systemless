@@ -234,6 +234,17 @@ fn flight_unlimited_starts_with_256_colors() {
 }
 
 #[test]
+fn oids_starts_at_native_playfield_size_in_sixteen_colors() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let oids = games.entries.iter().find(|entry| entry.id == "oids").unwrap();
+
+    assert_eq!(oids.runtime.screen_size, Some((640, 480)));
+    assert_eq!(oids.runtime.screen_depth, Some(4));
+}
+
+#[test]
 fn souls_in_the_system_starts_with_its_recommended_display() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = load(&root, Mode::Preview).unwrap();

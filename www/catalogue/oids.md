@@ -42,6 +42,7 @@ runtime:
   runtime_pacing:
     cpu_mhz: 8
   screen_depth: 4
+  screen_size: [640, 480]
 artifacts:
 - id: archive
   role: archive
