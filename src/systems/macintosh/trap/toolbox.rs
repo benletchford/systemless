@@ -5514,6 +5514,7 @@ impl super::TrapDispatcher {
                 movie.current_time = (i128::from(value.max(0)) * i128::from(movie.time_scale)
                     / i128::from(scale))
                 .min(i128::from(movie.duration)) as i32;
+                movie.subunit_time = 0;
                 movie.audio_time = f64::from(movie.current_time) / f64::from(movie.time_scale);
                 movie.rendered_sample = None;
                 0
@@ -5727,21 +5728,28 @@ impl super::TrapDispatcher {
             let last = state.last_service_tick.unwrap_or(now);
             let elapsed_ticks = now.saturating_sub(last);
             state.last_service_tick = Some(now);
-            // Guest ticks run at 60 Hz; the movie time scale is units per
-            // second. rate is a Fixed (16.16) multiplier on real time.
-            let units_per_tick = (state.time_scale as i64 * state.rate as i64) / (60 * 65536);
-            let advance = units_per_tick.saturating_mul(elapsed_ticks as i64);
-            let mut new_time = state.current_time as i64 + advance;
+            // Carry fractions of a movie time unit across service calls. At
+            // normal speed a movie with scale 30 advances one unit every two ticks.
+            const TIME_DENOMINATOR: i128 = 60 * 65536;
+            let elapsed = i128::from(state.time_scale)
+                * i128::from(state.rate)
+                * i128::from(elapsed_ticks)
+                + state.subunit_time;
+            state.subunit_time = elapsed % TIME_DENOMINATOR;
+            let mut new_time = i128::from(state.current_time) + elapsed / TIME_DENOMINATOR;
             let mut finished = false;
-            if new_time >= state.duration as i64 {
+            if new_time >= i128::from(state.duration) {
                 if state.time_base_flags & 1 != 0 {
-                    new_time %= state.duration.max(1) as i64;
+                    new_time %= i128::from(state.duration.max(1));
                 } else {
-                    new_time = state.duration as i64;
+                    new_time = i128::from(state.duration);
                     finished = true;
                 }
             }
-            state.current_time = new_time.clamp(0, state.duration as i64) as i32;
+            if finished || new_time < 0 || (new_time == 0 && state.subunit_time < 0) {
+                state.subunit_time = 0;
+            }
+            state.current_time = new_time.clamp(0, i128::from(state.duration)) as i32;
             let has_video = state.media.as_ref().is_some_and(|m| {
                 matches!(&m.codec, b"cvid" | b"rle " | b"smc ") && !m.samples.is_empty()
             });
@@ -15946,6 +15954,7 @@ impl super::TrapDispatcher {
                         let movie = bus.read_long(sp + 8);
                         let err = if let Some(state) = self.movie_states.get_mut(&movie) {
                             state.preferred_rate = rate;
+                            state.subunit_time = 0;
                             state.current_time = time.clamp(0, state.duration);
                             state.audio_time = state.current_time as f64 / state.time_scale as f64;
                             0
@@ -16051,6 +16060,7 @@ impl super::TrapDispatcher {
                         let sp = cpu.read_reg(Register::A7);
                         let movie = bus.read_long(sp);
                         let err = if let Some(state) = self.movie_states.get_mut(&movie) {
+                            state.subunit_time = 0;
                             state.current_time = 0;
                             state.audio_time = 0.0;
                             0
@@ -16070,6 +16080,7 @@ impl super::TrapDispatcher {
                         let sp = cpu.read_reg(Register::A7);
                         let movie = bus.read_long(sp);
                         let err = if let Some(state) = self.movie_states.get_mut(&movie) {
+                            state.subunit_time = 0;
                             state.current_time = state.duration;
                             state.audio_time = state.duration as f64;
                             0

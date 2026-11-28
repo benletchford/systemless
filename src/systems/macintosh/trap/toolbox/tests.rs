@@ -21141,6 +21141,40 @@ fn movietoolboxdispatch_movie_playback_selectors_pop_and_report_done() {
 }
 
 #[test]
+fn movies_task_keeps_fractional_time_across_guest_ticks() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let sp = TEST_SP;
+    let movie = create_test_movie_from_file(&mut disp, &mut cpu, &mut bus, sp);
+    let state = disp.movie_states.get_mut(&movie).unwrap();
+    state.time_scale = 30;
+    state.duration = 3;
+
+    disp.set_tick_count_for_test(&mut bus, 0);
+    cpu.write_reg(Register::A7, sp);
+    cpu.write_reg(Register::D0, 0x000B); // StartMovie
+    bus.write_long(sp, movie);
+    disp.dispatch_toolbox(true, 0x2AA, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+
+    for tick in 1..=6 {
+        disp.set_tick_count_for_test(&mut bus, tick);
+        // Calling MoviesTask twice at the same tick must not advance it twice.
+        for _ in 0..2 {
+            cpu.write_reg(Register::A7, sp);
+            cpu.write_reg(Register::D0, 0x0005); // MoviesTask
+            bus.write_long(sp, 0);
+            bus.write_long(sp + 4, movie);
+            disp.dispatch_toolbox(true, 0x2AA, &mut cpu, &mut bus)
+                .unwrap()
+                .unwrap();
+            assert_eq!(disp.movie_states[&movie].current_time, (tick / 2) as i32);
+        }
+    }
+    assert_eq!(disp.movie_states[&movie].rate, 0);
+}
+
+#[test]
 fn movietoolboxdispatch_movie_preload_duration_and_volume_selectors_pop() {
     let (mut disp, mut cpu, mut bus) = setup();
     let sp = TEST_SP;

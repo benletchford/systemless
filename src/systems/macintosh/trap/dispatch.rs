@@ -2507,6 +2507,7 @@ pub(crate) struct MovieState {
     /// Guest tick at which playback was last serviced, used to advance the
     /// movie clock by real elapsed time rather than jumping to the end.
     pub last_service_tick: Option<u32>,
+    pub subunit_time: i128,
 }
 
 impl MovieState {
@@ -2539,6 +2540,7 @@ impl MovieState {
             smc_decoder: None,
             rendered_sample: None,
             last_service_tick: None,
+            subunit_time: 0,
         }
     }
 }
