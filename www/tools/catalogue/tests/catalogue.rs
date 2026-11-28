@@ -248,6 +248,20 @@ fn meteor_storm_starts_at_its_recommended_resolution() {
 }
 
 #[test]
+fn bubble_trouble_starts_at_full_maze_resolution() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let bubble_trouble = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "bubble-trouble")
+        .unwrap();
+
+    assert_eq!(bubble_trouble.runtime.screen_size, Some((640, 480)));
+}
+
+#[test]
 fn ferazels_wand_starts_at_its_recommended_resolution() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = load(&root, Mode::Preview).unwrap();

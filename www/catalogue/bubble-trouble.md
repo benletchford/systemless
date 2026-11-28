@@ -59,6 +59,8 @@ compatibility:
       warnings
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/4353
+runtime:
+  screen_size: [640, 480]
 artifacts:
 - id: archive
   role: archive
