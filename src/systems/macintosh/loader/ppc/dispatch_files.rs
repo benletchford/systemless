@@ -392,6 +392,8 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 files,
                 writable_refnums,
                 next_file_ref_num,
+                default_dir_id,
+                working_directories,
                 matches!(binding.dispatcher_target, PpcImportDispatcherTarget::PBHOpenDeny),
             ))))
         }

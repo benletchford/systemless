@@ -3776,12 +3776,9 @@ pub(super) fn ppc_h_open(
     default_dir_id: u32,
     working_directories: &HashMap<i16, ProcessWorkingDirectory>,
 ) -> i16 {
-    // Inside Macintosh: Files (1992), 2-181: HOpen takes vRefNum, dirID,
-    // fileName, permission, and a returned file reference number. A working
-    // directory reference can stand in for the volume reference; when dirID
-    // is zero it also supplies the directory to search.
-    let (volume_ref_num, effective_dir_id) =
-        ppc_working_directory_location(working_directories, cpu.gpr[3] as u16 as i16, cpu.gpr[4]);
+    // Inside Macintosh: Files (1992), p. 2-171: HOpen takes vRefNum, dirID,
+    // fileName, permission, and a returned file reference number. The shared
+    // resolver handles a working-directory vRefNum.
     ppc_open_data_fork_by_name(
         memory,
         vfs_directories,
@@ -3791,8 +3788,9 @@ pub(super) fn ppc_h_open(
         writable_refnums,
         next_file_ref_num,
         default_dir_id,
-        volume_ref_num,
-        effective_dir_id,
+        working_directories,
+        cpu.gpr[3] as u16 as i16,
+        cpu.gpr[4],
         cpu.gpr[5],
         cpu.gpr[6] as u8,
         cpu.gpr[7],
@@ -3837,14 +3835,8 @@ pub(super) fn ppc_fs_open(
     default_dir_id: u32,
     working_directories: &HashMap<i16, ProcessWorkingDirectory>,
 ) -> i16 {
-    // FSOpen(fileName, vRefNum, VAR refNum) has no permission parameter: its
-    // access path's permission is "whatever the file's open permission
-    // allows", on the volume vRefNum specifies (Inside Macintosh Volume II
-    // (1985), p. II-91). That is fsCurPerm, read/write when available
-    // (Inside Macintosh: Files (1992), pp. 2-7--2-8), so FSOpen is HOpen
-    // with dirID 0 (p. 2-171), including a working-directory vRefNum.
-    let (volume_ref_num, effective_dir_id) =
-        ppc_working_directory_location(working_directories, cpu.gpr[4] as u16 as i16, 0);
+    // FSOpen(fileName, vRefNum, VAR refNum) opens on the volume vRefNum
+    // specifies (Inside Macintosh Volume II (1985), p. II-91).
     ppc_open_data_fork_by_name(
         memory,
         vfs_directories,
@@ -3854,8 +3846,9 @@ pub(super) fn ppc_fs_open(
         writable_refnums,
         next_file_ref_num,
         default_dir_id,
-        volume_ref_num,
-        effective_dir_id,
+        working_directories,
+        cpu.gpr[4] as u16 as i16,
+        0,
         cpu.gpr[3],
         crate::systems::macintosh::file_manager::FS_CUR_PERM,
         cpu.gpr[5],
@@ -3872,54 +3865,40 @@ pub(super) fn ppc_open_data_fork_by_name(
     writable_refnums: &mut HashSet<u16>,
     next_file_ref_num: &mut i16,
     default_dir_id: u32,
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
     vref: i16,
     dir_id: u32,
     name_ptr: u32,
     permission: u8,
     ref_num_out_ptr: u32,
 ) -> i16 {
+    use crate::systems::macintosh::file_manager::{resolve_data_fork, Catalog, NameRequest};
     if ref_num_out_ptr == 0 || !ppc_memory_can_write_bytes(memory, ref_num_out_ptr, 2) {
         return PPC_PARAM_ERR;
     }
     let Some(name_bytes) = ppc_read_pstring_bytes(memory, name_ptr) else {
         return PPC_PARAM_ERR;
     };
-    let name =
-        crate::systems::macintosh::file_manager::normalize_hfs_path(&decode_mac_roman(&name_bytes));
-    if name.is_empty() {
-        return PPC_PARAM_ERR;
-    }
-    let absolute = match ppc_full_pathname_vfs_path(
-        vfs_directories,
-        vfs_volumes,
-        &decode_mac_roman(&name_bytes),
+    // The resolver both CPU sides share; vref and dir_id are the caller's,
+    // including a working-directory reference.
+    let catalog = Catalog {
+        files: vfs_files.iter().map(|file| file.path.as_str()).collect(),
+        directories: vfs_directories,
+        volumes: vfs_volumes,
+        working_directories,
+        default_dir_id,
+    };
+    let name = decode_mac_roman(&name_bytes);
+    let path = match resolve_data_fork(
+        &catalog,
+        &NameRequest {
+            vref,
+            dir_id,
+            name: &name,
+        },
     ) {
-        Ok(value) => value,
+        Ok(path) => path,
         Err(error) => return error,
-    };
-    let path = if let Some((path, _)) = absolute {
-        ppc_vfs_file_index(vfs_files, &path).map(|index| vfs_files[index].path.clone())
-    } else {
-        if !matches!(vref, 0 | PPC_BOOT_VOLUME_REF_NUM)
-            && vfs_volumes.iter().all(|volume| volume.ref_num != vref)
-        {
-            return PPC_PARAM_ERR;
-        }
-        let effective_dir_id =
-            ppc_resolve_volume_directory_id(vfs_volumes, None, vref, dir_id, default_dir_id);
-        let Some(parent_path) = ppc_directory_path_for_id(vfs_directories, effective_dir_id) else {
-            return PPC_DIR_NF_ERR;
-        };
-        let requested_path = ppc_join_vfs_path(parent_path, &name);
-        if let Err(error) = ppc_refuse_directory_data_open(vfs_directories, &requested_path) {
-            return error;
-        }
-        ppc_vfs_file_index(vfs_files, &requested_path)
-            .map(|index| vfs_files[index].path.clone())
-            .or_else(|| ppc_vfs_file_path_by_suffix_or_unique_basename(vfs_files, &name))
-    };
-    let Some(path) = path else {
-        return PPC_FNF_ERR;
     };
     // A path can be opened for writing on a locked volume; the error waits
     // for PBWrite, PBSetEOF or PBAllocate (Inside Macintosh Volume II (1985),
@@ -3960,8 +3939,11 @@ pub(super) fn ppc_pbh_open_df(
     files: &mut Vec<PpcFileRecord>,
     writable_refnums: &mut HashSet<u16>,
     next_file_ref_num: &mut i16,
+    default_dir_id: u32,
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
     deny_modes: bool,
 ) -> i16 {
+    use crate::systems::macintosh::file_manager::{resolve_data_fork, Catalog, NameRequest};
     let pb = cpu.gpr[3];
     if pb == 0 || !ppc_memory_can_write_bytes(memory, pb, 52) {
         return PPC_PARAM_ERR;
@@ -3978,8 +3960,6 @@ pub(super) fn ppc_pbh_open_df(
     let Some(vref) = memory.read_u16_be(pb + 22).map(|value| value as i16) else {
         return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
     };
-    // A mounted volume's root (dirID 2) is its own directory, not the boot root.
-    let dir_id = process_volume_dir_id(vfs_volumes, vref, dir_id);
     let Some(raw_permission) = memory.read_u8(pb + 27) else {
         return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
     };
@@ -3996,27 +3976,26 @@ pub(super) fn ppc_pbh_open_df(
     } else {
         raw_permission
     };
-    let name =
-        crate::systems::macintosh::file_manager::normalize_hfs_path(&decode_mac_roman(&name_bytes));
-    if name.is_empty() {
-        return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
-    }
-    let exact_path = ppc_directory_path_for_id(vfs_directories, dir_id)
-        .map(|parent| ppc_join_vfs_path(parent, &name));
-    if let Some(Err(error)) = exact_path
-        .as_deref()
-        .map(|path| ppc_refuse_directory_data_open(vfs_directories, path))
-    {
-        return ppc_complete_pb(memory, pb, error);
-    }
-    let path = exact_path
-        .as_deref()
-        .and_then(|path| {
-            ppc_vfs_file_index(vfs_files, path).map(|index| vfs_files[index].path.clone())
-        })
-        .or_else(|| ppc_vfs_file_path_by_suffix_or_unique_basename(vfs_files, &name));
-    let Some(path) = path else {
-        return ppc_complete_pb(memory, pb, PPC_FNF_ERR);
+    // The resolver both CPU sides share (Files (1992), pp. 2-183--2-184:
+    // ioNamePtr, ioVRefNum and ioDirID name the file).
+    let catalog = Catalog {
+        files: vfs_files.iter().map(|file| file.path.as_str()).collect(),
+        directories: vfs_directories,
+        volumes: vfs_volumes,
+        working_directories,
+        default_dir_id,
+    };
+    let name = decode_mac_roman(&name_bytes);
+    let path = match resolve_data_fork(
+        &catalog,
+        &NameRequest {
+            vref,
+            dir_id,
+            name: &name,
+        },
+    ) {
+        Ok(path) => path,
+        Err(error) => return ppc_complete_pb(memory, pb, error),
     };
     // A path can be opened for writing on a locked volume; the error waits
     // for PBWrite, PBSetEOF or PBAllocate (Inside Macintosh Volume II (1985),
@@ -4075,15 +4054,8 @@ pub(super) fn ppc_pb_open(
     let Some(permission) = memory.read_u8(pb + 27) else {
         return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
     };
-    let Some(working_directory) = dispatch_files::ppc_working_directory_info(
-        requested_vref,
-        application_working_directory_ref_num,
-        default_dir_id,
-        working_directories,
-        vfs_volumes,
-    ) else {
-        return ppc_complete_pb(memory, pb, PPC_NSV_ERR);
-    };
+    let _ = application_working_directory_ref_num;
+    // PBOpen names a file relative to ioVRefNum (Files, pp. 2-185--2-186).
     let result = ppc_open_data_fork_by_name(
         memory,
         vfs_directories,
@@ -4093,8 +4065,9 @@ pub(super) fn ppc_pb_open(
         writable_refnums,
         next_file_ref_num,
         default_dir_id,
-        working_directory.volume_ref_num,
-        working_directory.dir_id,
+        working_directories,
+        requested_vref,
+        0,
         name_ptr,
         permission,
         pb + 24,

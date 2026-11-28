@@ -4094,14 +4094,25 @@ impl super::TrapDispatcher {
                 // HOpen supplies ioDirID and uses HFS names, where slash is
                 // a legal filename character; only colon separates path
                 // components. Files 1992, pp. 2-27 to 2-29, 2-185 to 2-186.
-                let vfs_file = if self.current_trap_word & 0x0200 != 0 {
-                    let vref = bus.read_word(pb + 22) as i16;
-                    let dir_id = bus.read_long(pb + 48);
-                    self.find_vfs_file_for_hfs_lookup(vref, dir_id, &filename)
+                // PBOpen names a file relative to ioVRefNum; PBHOpen adds
+                // ioDirID (Files 1992, pp. 2-185 to 2-186).
+                let vref = bus.read_word(pb + 22) as i16;
+                let dir_id = if self.current_trap_word & 0x0200 != 0 {
+                    bus.read_long(pb + 48)
                 } else {
-                    self.find_vfs_file(&filename)
+                    0
                 };
-                if let Some(vfs_name) = vfs_file {
+                let resolved = match self.resolve_data_fork_by_name(vref, dir_id, &filename) {
+                    Ok(path) => Some(path),
+                    // Not a file: PBOpen may still name a driver.
+                    Err(crate::systems::macintosh::file_manager::FNF_ERR) => None,
+                    Err(error) => {
+                        bus.write_word(pb + 16, error as u16);
+                        cpu.write_reg(Register::D0, error as i32 as u32);
+                        return Some(Ok(()));
+                    }
+                };
+                if let Some(vfs_name) = resolved {
                     // A path can be opened for writing on a locked volume;
                     // the error waits for PBWrite, PBSetEOF or PBAllocate
                     // (Inside Macintosh Volume II (1985), p. II-108).
@@ -8329,25 +8340,22 @@ impl super::TrapDispatcher {
                     } else {
                         "PBOpenDF"
                     };
-                    if vref != 0 && self.working_directory_info(vref).is_none() {
-                        bus.write_word(pb + 16, (-35i16) as u16); // nsvErr
-                        cpu.write_reg(Register::D0, (-35i32) as u32);
-                        return Some(Ok(()));
-                    }
                     // Clear ioRefNum upfront. Files 1992 leaves the output
                     // undefined on failure, but MPW's FSOpen glue writes
                     // `*refNum = pb.ioRefNum` regardless of the result
                     // code — clearing makes the failure path deterministic.
                     bus.write_word(pb + 24, 0);
-                    if filename.is_empty() {
-                        eprintln!("[TRAP] FSDispatch {routine_name}(\"\") -> bdNamErr");
-                        bus.write_word(pb + 16, (-37i16) as u16);
-                        cpu.write_reg(Register::D0, (-37i32) as u32);
-                        return Some(Ok(()));
+                    // The resolver both CPU sides share: nsvErr, bdNamErr,
+                    // dirNFErr and fnfErr come from it.
+                    let resolved = self.resolve_data_fork_by_name(vref, dir_id, &filename);
+                    if let Err(error) = resolved {
+                        if error != crate::systems::macintosh::file_manager::FNF_ERR {
+                            bus.write_word(pb + 16, error as u16);
+                            cpu.write_reg(Register::D0, error as i32 as u32);
+                            return Some(Ok(()));
+                        }
                     }
-                    if let Some(vfs_name) =
-                        self.find_vfs_file_for_hfs_lookup(vref, dir_id, &filename)
-                    {
+                    if let Ok(vfs_name) = resolved {
                         let permission = bus.read_byte(pb + 27);
                         // Files 1992, pp. 2-183 to 2-184: PBHOpenDF uses the same
                         // ioPermssn values as PBOpen. Record the granted

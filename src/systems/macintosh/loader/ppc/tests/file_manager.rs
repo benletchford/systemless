@@ -13730,7 +13730,9 @@ fn h_open_df_of_a_folder_is_not_a_file() {
 
     run_test_import(&mut loaded, PpcImportDispatcherTarget::HOpen);
 
-    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NOT_A_FILE_ERR));
+    // A folder is not a file the open routines can find: their result codes
+    // have no notAFileErr (Inside Macintosh: Files (1992), p. 2-171).
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_FNF_ERR));
     assert!(loaded.files.is_empty());
 }
 
@@ -13751,11 +13753,10 @@ fn pbh_open_df_of_a_folder_is_not_a_file() {
 
     run_test_import(&mut loaded, PpcImportDispatcherTarget::PBHOpenDF);
 
-    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NOT_A_FILE_ERR));
-    assert_eq!(
-        loaded.memory.read_u16_be(pb + 16),
-        Some(PPC_NOT_A_FILE_ERR as u16)
-    );
+    // As for HOpen: the open routines report a folder as fnfErr
+    // (Inside Macintosh: Files (1992), pp. 2-184 and 2-186).
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_FNF_ERR));
+    assert_eq!(loaded.memory.read_u16_be(pb + 16), Some(PPC_FNF_ERR as u16));
     assert!(loaded.files.is_empty());
 }
 
@@ -13782,7 +13783,7 @@ fn fsp_open_df_of_a_root_folder_is_not_a_file() {
 }
 
 #[test]
-fn h_open_df_still_finds_a_unique_file_by_name() {
+fn h_open_df_finds_a_moved_file_only_when_no_directory_is_named() {
     let mut loaded = load_folder_named_like_a_file(b"HOpenDF");
     let name = PPC_DATA_BASE + 0x1000;
     let ref_num_out = name + 64;
@@ -13801,6 +13802,19 @@ fn h_open_df_still_finds_a_unique_file_by_name() {
     loaded.cpu.gpr[6] = 1; // fsRdPerm
     loaded.cpu.gpr[7] = ref_num_out;
 
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::HOpen);
+
+    // The root directory is named explicitly, and the file isn't in it.
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_FNF_ERR));
+    assert!(loaded.files.is_empty());
+
+    // With no directory named, the only file of that name is found where
+    // the archive put it.
+    loaded.cpu.gpr[3] = 0;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = name;
+    loaded.cpu.gpr[6] = 1;
+    loaded.cpu.gpr[7] = ref_num_out;
     run_test_import(&mut loaded, PpcImportDispatcherTarget::HOpen);
 
     assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));

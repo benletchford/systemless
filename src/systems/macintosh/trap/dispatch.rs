@@ -5727,6 +5727,26 @@ impl TrapDispatcher {
         )
     }
 
+    /// The data-fork VFS key a by-name open reaches, through the resolver
+    /// both CPU sides share (`file_manager::resolve_data_fork`).
+    pub(crate) fn resolve_data_fork_by_name(
+        &mut self,
+        vref: i16,
+        dir_id: u32,
+        name: &str,
+    ) -> std::result::Result<String, i16> {
+        use crate::systems::macintosh::file_manager::{resolve_data_fork, Catalog, NameRequest};
+        self.ensure_vfs_catalog();
+        let catalog = Catalog {
+            files: self.vfs.keys().map(String::as_str).collect(),
+            directories: &self.vfs_directories,
+            volumes: &self.vfs_volumes,
+            working_directories: &self.working_directories,
+            default_dir_id: *self.default_dir_id,
+        };
+        resolve_data_fork(&catalog, &NameRequest { vref, dir_id, name })
+    }
+
     pub(crate) fn hfs_lookup_directory_ids(&self, vref: i16, dir_id: u32) -> Vec<u32> {
         let primary_dir_id = self.resolve_directory_id(vref, dir_id);
         let mut dir_ids = vec![primary_dir_id];

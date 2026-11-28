@@ -10270,7 +10270,8 @@ fn extracted_volume_paths_open_for_writing_read_and_refuse_every_mutation() {
             disp.vfs_rsrc.insert(file_name.to_string(), b"rsrc".to_vec());
 
             let pb = 0x300000u32;
-            setup_param_block(&mut bus, &mut cpu, pb, b"Legend CD/Legend");
+            // An HFS name relative to the volume ioVRefNum names.
+            setup_param_block(&mut bus, &mut cpu, pb, b"Legend");
             bus.write_word(pb + 22, volume_ref as u16);
             bus.write_byte(pb + 27, 3); // fsRdWrPerm
             call_trap_word(&mut disp, open_trap, &mut cpu, &mut bus).unwrap();
