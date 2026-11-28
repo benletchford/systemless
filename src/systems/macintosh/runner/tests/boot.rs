@@ -186,6 +186,26 @@ fn init_app_seeds_current_application_fcb_low_memory_state() {
 }
 
 #[test]
+fn launch_volume_owns_the_application_resource_fcb() {
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let disk = runner.dispatcher_mut().mount_vfs_volume(
+        "Install Disk", 0, 2, 100, 512, 512, 90, 0, 0, 0, 100, 0, 0,
+    );
+    let path = "Install Disk/Installer";
+    runner.dispatcher_mut().set_vfs_entry_metadata(path, *b"APPL", *b"TEST", 0);
+    runner.dispatcher_mut().set_launched_app_path(path);
+    runner.seed_current_application_file_manager_state();
+    let fcb = runner.bus.read_long(addr::FCB_S_PTR) + u32::from(runner.bus.read_word(addr::CUR_APREF_NUM));
+    assert_eq!(runner.bus.read_long(fcb + 58), 2);
+    let app_vcb = runner.bus.read_long(fcb + 20);
+    let boot_vcb = runner.bus.read_long(addr::DEF_VCB_PTR);
+    assert_ne!(app_vcb, boot_vcb);
+    assert_eq!(runner.bus.read_word(app_vcb + 78) as i16, disk);
+    assert_eq!(runner.bus.read_long(boot_vcb), app_vcb);
+    assert_eq!(runner.bus.read_long(addr::VCB_Q_HDR + 6), app_vcb);
+}
+
+#[test]
 fn init_app_seeds_68k_quickdraw_low_memory_defaults() {
     let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
     let app = LoadedApp {
