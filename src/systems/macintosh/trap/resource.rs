@@ -9566,42 +9566,26 @@ impl super::TrapDispatcher {
         ))
     }
 
+    /// The VFS key an FSSpec (or vRefNum, dirID and name) names, whether or
+    /// not anything is there yet, provided its parent directory exists.
+    /// FSSpec routines take the same volume, directory and name as the HFS
+    /// routines, so this is the resolver both CPU sides share.
     pub(crate) fn vfs_key_for_fsspec(
         &mut self,
         vref: i16,
         dir_id: u32,
         filename: &str,
     ) -> Option<String> {
-        let normalized = super::TrapDispatcher::normalize_hfs_lookup_path(filename);
-        if normalized.is_empty() {
-            return None;
-        }
         if super::TrapDispatcher::is_unix_tmp_path(filename) {
             self.ensure_vfs_directory("Temporary Items");
         }
-
-        // IM:Files 1992 pp. 2-28 and 2-34: File Manager pathname input can
-        // be full or partial, but an FSSpec itself stores only vRefNum,
-        // parent dirID, and the final name. If a multi-component pathname's
-        // parent already exists from the volume root, prefer that canonical
-        // VFS parent; otherwise resolve the pathname relative to vRefNum/dirID.
-        if normalized.contains('/') {
-            let absolute_parent = super::TrapDispatcher::vfs_parent_path(&normalized);
-            if self.directory_id_for_vfs_path(absolute_parent).is_some() {
-                return Some(normalized);
-            }
+        let location = self.resolve_location_by_name(vref, dir_id, filename).ok()?;
+        if location.is_empty() {
+            return None;
         }
-
-        let resolved_dir_id = self.resolve_directory_id(vref, dir_id);
-        let dir_path = self.directory_path_for_id(resolved_dir_id)?;
-        let candidate = if dir_path.is_empty() {
-            normalized
-        } else {
-            format!("{dir_path}/{normalized}")
-        };
-        let candidate_parent = super::TrapDispatcher::vfs_parent_path(&candidate);
-        self.directory_id_for_vfs_path(candidate_parent)?;
-        Some(candidate)
+        let parent = super::TrapDispatcher::vfs_parent_path(&location);
+        self.directory_id_for_vfs_path(parent)?;
+        Some(location)
     }
 
     /// Find a file in VFS by name, preserving explicit path components.

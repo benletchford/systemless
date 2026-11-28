@@ -450,6 +450,9 @@ pub(crate) const NSV_ERR: i16 = -35;
 pub(crate) const BD_NAM_ERR: i16 = -37;
 /// fnfErr: file not found.
 pub(crate) const FNF_ERR: i16 = -43;
+
+/// fsRtParID: the parent ID of every volume's root directory (Files.h).
+pub(crate) const RT_PAR_ID: u32 = 1;
 /// dirNFErr: directory not found or incomplete pathname.
 pub(crate) const DIR_NF_ERR: i16 = -120;
 
@@ -528,6 +531,14 @@ impl<'a> Catalog<'a> {
     /// caller gives dirID 0; vRefNum 0 is the default volume and directory;
     /// on a mounted volume, dirID 0 or fsRtDirID is that volume's root.
     fn requested_directory(&self, vref: i16, dir_id: u32) -> Result<u32, i16> {
+        // "If ioVRefNum is negative, it's a volume reference number; if
+        // positive, it's a drive number" (Inside Macintosh Volume II (1985),
+        // p. II-99). Each volume's drive is |vRefNum|, as PBHGetVInfo reports
+        // in ioVDrvInfo. Systemless numbers working directories from 32
+        // upward, so a positive working-directory reference comes first.
+        if vref > 0 && !self.working_directories.contains_key(&vref) {
+            return self.requested_directory(-vref, dir_id);
+        }
         if vref == 0 {
             return Ok(if dir_id == 0 {
                 self.default_dir_id
@@ -659,6 +670,23 @@ pub(crate) fn resolve_location(
     // mount, kept on the VFS root.
     if is_unix_tmp_path(name.strip_prefix("Unix:").unwrap_or(name)) {
         return Ok(normalize_vfs_path(name));
+    }
+
+    // fsRtParID, the parent of every volume's root directory (Files.h): the
+    // name is a volume's, and names that volume's root.
+    if request.dir_id == RT_PAR_ID && !name.contains(':') {
+        if name.eq_ignore_ascii_case(BOOT_VOLUME_NAME) {
+            return Ok(String::new());
+        }
+        let volume = catalog
+            .volumes
+            .iter()
+            .find(|volume| volume.name.eq_ignore_ascii_case(name))
+            .ok_or(NSV_ERR)?;
+        return catalog
+            .volume_root_path(volume)
+            .map(str::to_string)
+            .ok_or(DIR_NF_ERR);
     }
 
     // A full pathname: its first component names the volume.
@@ -836,6 +864,62 @@ mod resolver_tests {
         assert_eq!(
             fixture.resolve(0, 0, "MacintoshHD:A::B:BOOT"),
             Ok("B/BOOT".to_string())
+        );
+    }
+
+    #[test]
+    fn drive_numbers_and_the_parent_of_volume_roots() {
+        let mut fixture = Fixture::new(&["CD/Movie", "Readme"], &[(30, "CD")]);
+        fixture.volumes.push(ProcessVfsVolumeRecord {
+            ref_num: -2,
+            name: "Game CD".to_string(),
+            root_dir_id: 30,
+            attributes: 0,
+            file_count: 0,
+            allocation_block_count: 0,
+            allocation_block_size: 0,
+            clump_size: 0,
+            free_blocks: 0,
+            bitmap_start: 0,
+            allocation_pointer: 0,
+            allocation_start: 0,
+            next_catalog_id: 0,
+            created_date: 0,
+            modified_date: 0,
+        });
+        // A positive vRefNum is a drive number: drive 2 holds volume -2,
+        // drive 1 the boot volume.
+        assert_eq!(fixture.resolve(2, 0, "Movie"), Ok("CD/Movie".to_string()));
+        assert_eq!(fixture.resolve(1, 0, "Readme"), Ok("Readme".to_string()));
+        // Under fsRtParID the name is a volume's, naming its root.
+        let request = |name| NameRequest {
+            vref: 0,
+            dir_id: RT_PAR_ID,
+            name,
+        };
+        let catalog = Catalog {
+            files: fixture.files.iter().map(String::as_str).collect(),
+            resource_files: Vec::new(),
+            directories: &fixture.directories,
+            volumes: &fixture.volumes,
+            working_directories: &fixture.working,
+            default_dir_id: fixture.default_dir_id,
+        };
+        assert_eq!(
+            resolve(&catalog, &request("Game CD"), Lookup::Item),
+            Ok("CD".to_string())
+        );
+        assert_eq!(
+            resolve(&catalog, &request(BOOT_VOLUME_NAME), Lookup::Item),
+            Ok(String::new())
+        );
+        assert_eq!(
+            resolve(&catalog, &request("No Such Disk"), Lookup::Item),
+            Err(NSV_ERR)
+        );
+        assert_eq!(
+            resolve(&catalog, &request("Game CD"), Lookup::DataFork),
+            Err(FNF_ERR)
         );
     }
 

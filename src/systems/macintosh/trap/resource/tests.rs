@@ -5340,8 +5340,13 @@ fn fsmakefsspec_decomposes_partial_pathname_to_parent_dir_and_basename() {
     let sp = TEST_SP;
     bus.write_long(sp, spec_ptr);
     bus.write_long(sp + 4, name_ptr);
+    // A partial pathname is relative to the volume and directory given;
+    // vRefNum 0 would mean the default directory, the application's folder.
     bus.write_long(sp + 8, 0);
-    bus.write_word(sp + 12, 0);
+    bus.write_word(
+        sp + 12,
+        super::super::dispatch::BOOT_VOLUME_REF_NUM as u16,
+    );
     cpu.write_reg(Register::D0, 1);
 
     call(&mut disp, true, 0x252, &mut cpu, &mut bus).unwrap();
@@ -5384,8 +5389,13 @@ fn fsmakefsspec_pathname_missing_target_does_not_match_same_basename_elsewhere()
     let sp = TEST_SP;
     bus.write_long(sp, spec_ptr);
     bus.write_long(sp + 4, name_ptr);
+    // A partial pathname is relative to the volume and directory given;
+    // vRefNum 0 would mean the default directory, the application's folder.
     bus.write_long(sp + 8, 0);
-    bus.write_word(sp + 12, 0);
+    bus.write_word(
+        sp + 12,
+        super::super::dispatch::BOOT_VOLUME_REF_NUM as u16,
+    );
     cpu.write_reg(Register::D0, 1);
 
     call(&mut disp, true, 0x252, &mut cpu, &mut bus).unwrap();
