@@ -2364,7 +2364,9 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     }
 
     #[test]
-    fn hle_import_runner_make_fsspec_canonicalizes_unique_archive_suffix_path() {
+    fn hle_import_runner_make_fsspec_does_not_search_the_volume_for_a_partial_path() {
+        // :audio:song_pangea names a folder under the root that doesn't exist,
+        // so FSMakeFSSpec reports it rather than finding Data:Audio:Song_Pangea.
         let pef = synthetic_pef_with_import(b"FSMakeFSSpec");
         let mut loaded = load_pef_application(&pef).unwrap();
         let data_dir_id = PPC_FIRST_DYNAMIC_DIR_ID;
@@ -2410,15 +2412,9 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
 
         assert_eq!(probe.handled_import_count, 1);
         assert_eq!(probe.unsupported_import_index, None);
-        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
-        assert_eq!(loaded.memory.read_u32_be(spec_ptr + 2), Some(audio_dir_id));
-        assert_eq!(loaded.memory.read_u8(spec_ptr + 6), Some(11));
-        for (offset, byte) in b"Song_Pangea".iter().enumerate() {
-            assert_eq!(
-                loaded.memory.read_u8(spec_ptr + 7 + offset as u32),
-                Some(*byte)
-            );
-        }
+        // dirNFErr: "directory not found or incomplete pathname".
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_DIR_NF_ERR));
+        assert_ne!(loaded.memory.read_u32_be(spec_ptr + 2), Some(audio_dir_id));
     }
 
     #[test]
@@ -2659,7 +2655,8 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
             (&b"SkullCracker:Data:imain.Mov"[..], PPC_NSV_ERR),
             (&b"MacintoshHD:Skullcracker Demo:Local:imain.Mov"[..], PPC_FNF_ERR),
             (&b"MacintoshHD:Skullcracker Demo:Movies:imain.Mov"[..], PPC_NO_ERR),
-            (&b"imain.Mov"[..], PPC_NO_ERR),
+            // A bare name is looked up in the default directory only.
+            (&b"imain.Mov"[..], PPC_FNF_ERR),
         ] {
             write_ppc_pstring(&mut loaded.memory, name_ptr, name);
             loaded.cpu.pc = loaded.entry_pc;
@@ -5488,7 +5485,9 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     }
 
     #[test]
-    fn hle_import_runner_fsp_open_df_resolves_unique_archive_suffix_path() {
+    fn hle_import_runner_fsp_open_df_does_not_search_the_volume_for_a_partial_path() {
+        // :audio:song_pangea names a folder under the root that doesn't exist;
+        // the file under Data is not found by searching the volume.
         let pef = synthetic_pef_with_import(b"FSpOpenDF");
         let mut loaded = load_pef_application(&pef).unwrap();
         let data_dir_id = PPC_FIRST_DYNAMIC_DIR_ID;
@@ -5539,13 +5538,14 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
 
         assert_eq!(probe.handled_import_count, 1);
         assert_eq!(probe.unsupported_import_index, None);
-        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
-        assert_eq!(loaded.files.len(), 1);
-        assert_eq!(loaded.files[0].path, "Data/Audio/Song_Pangea");
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_FNF_ERR));
+        assert!(loaded.files.is_empty());
     }
 
     #[test]
-    fn hle_import_runner_fsp_open_df_prefers_unique_non_empty_file_over_empty_placeholder() {
+    fn hle_import_runner_fsp_open_df_opens_the_named_file_not_a_namesake_elsewhere() {
+        // The FSSpec names a file in the application folder; that file opens,
+        // even when it is empty and a namesake elsewhere has data.
         let pef = synthetic_pef_with_import(b"FSpOpenDF");
         let mut loaded = load_pef_application(&pef).unwrap();
         let app_dir_id = PPC_FIRST_DYNAMIC_DIR_ID;
@@ -5606,10 +5606,7 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         assert_eq!(probe.unsupported_import_index, None);
         assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
         assert_eq!(loaded.files.len(), 1);
-        assert_eq!(
-            loaded.files[0].path,
-            "Gridz Demo/Gridz Data/Gridz Demo Bits"
-        );
+        assert_eq!(loaded.files[0].path, "Gridz Demo/Gridz Demo Bits");
     }
 
     #[test]
@@ -13762,6 +13759,8 @@ fn pbh_open_df_of_a_folder_is_not_a_file() {
 
 #[test]
 fn fsp_open_df_of_a_root_folder_is_not_a_file() {
+    // The open routines list no notAFileErr (Inside Macintosh: Files (1992),
+    // pp. 2-155, 2-169--2-172); a folder where a file was named is fnfErr.
     let mut loaded = load_folder_named_like_a_file(b"FSpOpenDF");
     let spec = PPC_DATA_BASE + 0x1000;
     let ref_num_out = spec + 80;
@@ -13778,7 +13777,7 @@ fn fsp_open_df_of_a_root_folder_is_not_a_file() {
 
     run_test_import(&mut loaded, PpcImportDispatcherTarget::FSpOpenDF);
 
-    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NOT_A_FILE_ERR));
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_FNF_ERR));
     assert!(loaded.files.is_empty());
 }
 
