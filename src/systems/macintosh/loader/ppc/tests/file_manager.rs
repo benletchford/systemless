@@ -13783,7 +13783,7 @@ fn fsp_open_df_of_a_root_folder_is_not_a_file() {
 }
 
 #[test]
-fn h_open_df_finds_a_moved_file_only_when_no_directory_is_named() {
+fn h_open_df_never_searches_the_volume_for_a_file_elsewhere() {
     let mut loaded = load_folder_named_like_a_file(b"HOpenDF");
     let name = PPC_DATA_BASE + 0x1000;
     let ref_num_out = name + 64;
@@ -13808,8 +13808,8 @@ fn h_open_df_finds_a_moved_file_only_when_no_directory_is_named() {
     assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_FNF_ERR));
     assert!(loaded.files.is_empty());
 
-    // With no directory named, the only file of that name is found where
-    // the archive put it.
+    // With no directory named, the default directory is searched, and the
+    // only file of that name elsewhere on the volume is not.
     loaded.cpu.gpr[3] = 0;
     loaded.cpu.gpr[4] = 0;
     loaded.cpu.gpr[5] = name;
@@ -13817,9 +13817,8 @@ fn h_open_df_finds_a_moved_file_only_when_no_directory_is_named() {
     loaded.cpu.gpr[7] = ref_num_out;
     run_test_import(&mut loaded, PpcImportDispatcherTarget::HOpen);
 
-    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
-    assert_eq!(loaded.files.len(), 1);
-    assert_eq!(loaded.files[0].path, "Disc/Data File");
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_FNF_ERR));
+    assert!(loaded.files.is_empty());
 }
 
 #[test]

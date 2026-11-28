@@ -589,12 +589,7 @@ fn join(parent: &str, components: &[String]) -> String {
 /// The data-fork VFS key a by-name open reaches, or the File Manager error
 /// for it. The order follows Inside Macintosh: Files (1992), pp. 2-27--2-30:
 /// a full pathname names its volume and nothing else; otherwise the name is
-/// relative to the requested volume and directory. Two compatibility steps
-/// remain for archives whose layout differs from the disk an application
-/// shipped on, and neither can hand a probe for a missing file some other
-/// file of the same name: a flattened partial pathname finds its leaf in the
-/// requested directory, and a request that names no directory finds a
-/// unique file by name.
+/// relative to the requested volume and directory.
 pub(crate) fn resolve_data_fork(
     catalog: &Catalog<'_>,
     request: &NameRequest<'_>,
@@ -654,26 +649,6 @@ pub(crate) fn resolve_data_fork(
     }
     if let Some(file) = catalog.file(&path) {
         return Ok(file.to_string());
-    }
-    // An archive that flattened a companion folder: ":Resources:Settings"
-    // finds "Settings" in the requested directory itself.
-    if components.len() > 1 {
-        if let Some(file) = catalog.file(&join(directory, &components[components.len() - 1..])) {
-            return Ok(file.to_string());
-        }
-    }
-    // A request that names no directory may find a file the archive moved:
-    // the only file whose path ends with the requested components.
-    if request.dir_id == 0 {
-        let suffix = format!("/{}", components.join("/")).to_ascii_lowercase();
-        let mut found = catalog
-            .files
-            .iter()
-            .copied()
-            .filter(|file| format!("/{file}").to_ascii_lowercase().ends_with(&suffix));
-        if let (Some(file), None) = (found.next(), found.next()) {
-            return Ok(file.to_string());
-        }
     }
     Err(FNF_ERR)
 }
@@ -762,20 +737,21 @@ mod resolver_tests {
     }
 
     #[test]
-    fn a_unique_file_the_archive_moved_is_found_only_without_a_directory() {
-        let fixture = Fixture::new(
+    fn files_are_found_only_where_they_are() {
+        let mut fixture = Fixture::new(
             &["App Folder/Data/Levels"],
             &[(20, "App Folder"), (21, "App Folder/Data")],
         );
+        // Nothing searches the volume for a file elsewhere of the same name.
+        assert_eq!(fixture.resolve(0, 0, ":Data:Levels"), Err(FNF_ERR));
+        assert_eq!(fixture.resolve(0, 0, "Levels"), Err(FNF_ERR));
+        assert_eq!(fixture.resolve(0, 2, "Levels"), Err(FNF_ERR));
+        // From the application's folder, the default directory, it is found.
+        fixture.default_dir_id = 20;
         assert_eq!(
             fixture.resolve(0, 0, ":Data:Levels"),
             Ok("App Folder/Data/Levels".to_string())
         );
-        assert_eq!(
-            fixture.resolve(0, 0, "Levels"),
-            Ok("App Folder/Data/Levels".to_string())
-        );
-        assert_eq!(fixture.resolve(0, 2, "Levels"), Err(FNF_ERR));
     }
 
     #[test]
@@ -848,7 +824,7 @@ mod resolver_tests {
     }
 
     #[test]
-    fn folders_flattened_paths_and_literal_slashes() {
+    fn folders_missing_folders_and_literal_slashes() {
         let fixture = Fixture::new(
             &[
                 "Game/PR Settings",
@@ -859,10 +835,11 @@ mod resolver_tests {
         );
         // Opening a folder by name finds no file (Files, p. 2-171).
         assert_eq!(fixture.resolve(0, 20, "Saved Game"), Err(FNF_ERR));
-        // Color Playroom: a flattened companion folder.
+        // A partial pathname through a folder that doesn't exist finds no
+        // file, even when the leaf sits in the requested directory.
         assert_eq!(
             fixture.resolve(0, 20, ":PR Resources:PR Settings"),
-            Ok("Game/PR Settings".to_string())
+            Err(FNF_ERR)
         );
         assert_eq!(
             fixture.resolve(0, 20, "F/A-18 Data"),
