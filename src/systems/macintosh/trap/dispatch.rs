@@ -6960,7 +6960,8 @@ impl TrapDispatcher {
         };
         bus.write_word(addr::FS_FCB_LEN, FCB_SIZE);
 
-        let vcb = self.volume_control_block_for_path(bus, path)?;
+        let volume_ref = self.volume_ref_num_for_vfs_path(path);
+        let vcb = self.volume_control_block(bus, volume_ref)?;
         let metadata = self.vfs_file_metadata(path);
         let len = if resource_fork {
             self.vfs_rsrc.get(path).map_or(0, |data| data.len() as u32)
@@ -6986,18 +6987,14 @@ impl TrapDispatcher {
         Ok(refnum)
     }
 
-    pub(crate) fn volume_control_block_for_path(
+    pub(crate) fn volume_control_block(
         &self,
         bus: &mut MacMemoryBus,
-        path: &str,
+        volume_ref: i16,
     ) -> std::result::Result<u32, i16> {
         use crate::memory::globals::addr;
         // Files 1992, pp. 2-79–2-83: fcbVPtr identifies the volume's VCB;
         // vcbVRefNum is the signed word at byte 78 of that record.
-        let volume_ref = self
-            .vfs_volume_for_path(path)
-            .map(|volume| volume.ref_num)
-            .unwrap_or(BOOT_VOLUME_REF_NUM);
         let mut vcb = bus.read_long(addr::VCB_Q_HDR + 2);
         while vcb != 0 && bus.read_word(vcb + 78) != volume_ref as u16 {
             vcb = bus.read_long(vcb);
