@@ -16039,6 +16039,29 @@ impl super::TrapDispatcher {
                         bus.write_word(sp + 10, if was_set { 1 } else { 0 });
                         cpu.write_reg(Register::A7, sp + 10);
                     }
+                    // TEGetHiliteRgn ($A83D, selector $000F)
+                    // FUNCTION TEGetHiliteRgn(region: RgnHandle; hTE: TEHandle): OSErr;
+                    // Stack: sel(2), hTE(4), region(4), result(2); pop 10.
+                    // Sets region to the area TextEdit highlights for the
+                    // current selection: empty for an insertion point, else
+                    // the first line from the selection start to the right
+                    // edge, whole lines between, and the last line up to the
+                    // selection end. Inside Macintosh: Text (1993), 2-87.
+                    0x000F => {
+                        let te_handle = bus.read_long(sp + 2);
+                        let region = bus.read_long(sp + 6);
+                        let te_ptr = Self::te_record_ptr(bus, te_handle);
+                        let result: i16 = if te_ptr == 0 || region == 0 {
+                            -50 // paramErr
+                        } else {
+                            let bands = self.te_selection_bands(bus, te_handle, te_ptr);
+                            let (bbox, data) = Self::region_from_bands(&bands);
+                            self.write_region(bus, region, bbox, &data);
+                            0
+                        };
+                        bus.write_word(sp + 10, result as u16);
+                        cpu.write_reg(Register::A7, sp + 10);
+                    }
                     _ => return None,
                 }
                 Ok(())
@@ -18299,3 +18322,105 @@ impl super::TrapDispatcher {
 
 #[cfg(test)]
 mod tests;
+
+impl super::TrapDispatcher {
+    /// The highlighted bands of a TextEdit selection, top to bottom, as
+    /// (top, bottom, left, right): the first line from the selection start to
+    /// the destRect's right edge, full lines between, and the last line from
+    /// the left edge to the selection end. Empty for an insertion point.
+    fn te_selection_bands(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        te_handle: u32,
+        te_ptr: u32,
+    ) -> Vec<(i16, i16, i16, i16)> {
+        let text_len = Self::te_text_length(bus, te_handle);
+        let clamp = |offset: u16| usize::from(offset).min(text_len as usize);
+        let start = clamp(bus.read_word(te_ptr + Self::TE_SEL_START_OFFSET));
+        let end = clamp(bus.read_word(te_ptr + Self::TE_SEL_END_OFFSET));
+        if start >= end {
+            return Vec::new();
+        }
+        let (dest_top, dest_left, _, dest_right) =
+            Self::te_read_rect(bus, te_ptr + Self::TE_DEST_RECT_OFFSET);
+        let line_top = |bus: &MacMemoryBus, line: usize| {
+            (0..line).fold(dest_top, |y, line| {
+                y.saturating_add(Self::te_height_for_line(bus, te_handle, line))
+            })
+        };
+        let first = Self::te_char_to_line_index(bus, te_handle, start);
+        let last = Self::te_char_to_line_index(bus, te_handle, end);
+        let (_, start_x) = self.te_char_to_point(bus, te_handle, start);
+        let (_, end_x) = self.te_char_to_point(bus, te_handle, end);
+        let first_top = line_top(bus, first);
+        let first_bottom =
+            first_top.saturating_add(Self::te_height_for_line(bus, te_handle, first));
+        if first == last {
+            return vec![(first_top, first_bottom, start_x, end_x)];
+        }
+        let last_top = line_top(bus, last);
+        let last_bottom = last_top.saturating_add(Self::te_height_for_line(bus, te_handle, last));
+        let mut bands = vec![(first_top, first_bottom, start_x, dest_right)];
+        if last_top > first_bottom {
+            bands.push((first_bottom, last_top, dest_left, dest_right));
+        }
+        if end_x > dest_left {
+            bands.push((last_top, last_bottom, dest_left, end_x));
+        }
+        bands
+    }
+
+    /// Region bounding box and inversion-point data for vertically stacked
+    /// bands, each one horizontal span (Imaging With QuickDraw, 3-5..3-8).
+    fn region_from_bands(
+        bands: &[(i16, i16, i16, i16)],
+    ) -> (Option<(i16, i16, i16, i16)>, Vec<i16>) {
+        let bands: Vec<_> = bands
+            .iter()
+            .copied()
+            .filter(|&(top, bottom, left, right)| top < bottom && left < right)
+            .collect();
+        let Some(&(top, _, _, _)) = bands.first() else {
+            return (None, Vec::new());
+        };
+        let bottom = bands.iter().map(|band| band.1).max().unwrap_or(top);
+        let left = bands.iter().map(|band| band.2).min().unwrap_or(0);
+        let right = bands.iter().map(|band| band.3).max().unwrap_or(0);
+        let bbox = Some((top, left, bottom, right));
+        if bands.len() == 1 {
+            return (bbox, Vec::new());
+        }
+        // Scanlines where the covered span changes, with its edges after.
+        let mut breaks: Vec<i16> = bands.iter().flat_map(|band| [band.0, band.1]).collect();
+        breaks.sort_unstable();
+        breaks.dedup();
+        let span_at = |y: i16| {
+            bands
+                .iter()
+                .find(|band| band.0 <= y && y < band.1)
+                .map(|band| vec![band.2, band.3])
+                .unwrap_or_default()
+        };
+        let mut data = Vec::new();
+        let mut previous: Vec<i16> = Vec::new();
+        for y in breaks {
+            let current = span_at(y);
+            let mut inversions: Vec<i16> = previous
+                .iter()
+                .chain(current.iter())
+                .copied()
+                .filter(|edge| previous.contains(edge) != current.contains(edge))
+                .collect();
+            inversions.sort_unstable();
+            inversions.dedup();
+            if !inversions.is_empty() {
+                data.push(y);
+                data.extend(inversions);
+                data.push(0x7FFF);
+            }
+            previous = current;
+        }
+        data.push(0x7FFF);
+        (bbox, data)
+    }
+}
