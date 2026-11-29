@@ -2507,6 +2507,7 @@ pub(crate) struct MovieState {
     /// Guest tick at which playback was last serviced, used to advance the
     /// movie clock by real elapsed time rather than jumping to the end.
     pub last_service_tick: Option<u32>,
+    pub subunit_time: i128,
 }
 
 impl MovieState {
@@ -2539,6 +2540,7 @@ impl MovieState {
             smc_decoder: None,
             rendered_sample: None,
             last_service_tick: None,
+            subunit_time: 0,
         }
     }
 }
@@ -7250,6 +7252,40 @@ impl TrapDispatcher {
                 resources.search_order.insert(app_index, refnum);
             }
         });
+    }
+
+    /// Return the refnum of the `index`th (1-based) open access path, in
+    /// ascending refnum order, optionally restricted to one volume. Backs
+    /// indexed `PBGetFCBInfo` (Files 1992, 2-241..2-243).
+    pub(crate) fn indexed_open_fcb_ref_num(&self, index: usize, volume: i16) -> Option<u16> {
+        let mut paths: Vec<(u16, String)> = self
+            .open_files
+            .iter()
+            .filter_map(|record| Some((u16::try_from(record.ref_num).ok()?, record.path.clone())))
+            .collect();
+        if let Some(resources) = self.resources.as_ref() {
+            for (&ref_num, name) in &resources.names {
+                if ref_num != 0 && !paths.iter().any(|(existing, _)| *existing == ref_num) {
+                    paths.push((ref_num, name.clone()));
+                }
+            }
+        }
+        paths.sort_by_key(|(ref_num, _)| *ref_num);
+        paths
+            .into_iter()
+            .filter(|(_, path)| {
+                if volume == 0 {
+                    return true;
+                }
+                let backing = Self::resource_fork_backing_path(path).unwrap_or(path);
+                let file_volume = self
+                    .vfs_volume_for_path(backing)
+                    .map(|volume| volume.ref_num)
+                    .unwrap_or(Self::boot_volume_ref_num());
+                file_volume == volume
+            })
+            .nth(index.checked_sub(1)?)
+            .map(|(ref_num, _)| ref_num)
     }
 
     pub(crate) fn resource_file_name(&self, refnum: u16) -> Option<&str> {

@@ -234,6 +234,88 @@ fn flight_unlimited_starts_with_256_colors() {
 }
 
 #[test]
+fn oids_starts_at_native_playfield_size_in_sixteen_colors() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let oids = games.entries.iter().find(|entry| entry.id == "oids").unwrap();
+
+    assert_eq!(oids.runtime.screen_size, Some((640, 480)));
+    assert_eq!(oids.runtime.screen_depth, Some(4));
+}
+
+#[test]
+fn souls_in_the_system_starts_with_its_recommended_display() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let souls = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "souls-in-the-system")
+        .unwrap();
+
+    assert_eq!(souls.runtime.screen_size, Some((640, 480)));
+    assert_eq!(souls.runtime.screen_depth, Some(8));
+}
+
+#[test]
+fn meteor_storm_starts_at_its_recommended_resolution() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let meteor_storm = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "meteor-storm")
+        .unwrap();
+
+    assert_eq!(meteor_storm.runtime.screen_size, Some((640, 480)));
+}
+
+#[test]
+fn bubble_trouble_starts_at_full_maze_resolution() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let bubble_trouble = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "bubble-trouble")
+        .unwrap();
+
+    assert_eq!(bubble_trouble.runtime.screen_size, Some((640, 480)));
+}
+
+#[test]
+fn descent_starts_at_full_game_resolution() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let descent = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "descent")
+        .unwrap();
+
+    assert_eq!(descent.runtime.screen_size, Some((640, 480)));
+}
+
+#[test]
+fn ferazels_wand_starts_at_its_recommended_resolution() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let ferazels_wand = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "ferazels-wand-demo")
+        .unwrap();
+
+    assert_eq!(ferazels_wand.runtime.screen_size, Some((640, 480)));
+}
+
+#[test]
 fn gridz_starts_with_256_colors() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = load(&root, Mode::Preview).unwrap();

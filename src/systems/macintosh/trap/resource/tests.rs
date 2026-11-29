@@ -10306,6 +10306,37 @@ fn fs_dispatch_pbgetfcbinfo_refnum_zero_ignores_stale_name_output() {
 }
 
 #[test]
+fn fs_dispatch_pbgetfcbinfo_indexed_enumerates_open_forks_then_fnopnerr() {
+    let (mut disp, mut cpu, mut bus) = setup();
+
+    for name in ["Game/A", "Game/B"] {
+        disp.vfs.insert(name.to_string(), vec![0; 4]);
+        disp.set_vfs_entry_metadata(name, *b"DATA", *b"TST!", 0);
+    }
+    disp.open_files.insert(130, "Game/B".to_string());
+    disp.open_files.insert(120, "Game/A".to_string());
+
+    let pb = 0x300000u32;
+    let mut seen = Vec::new();
+    for index in 1..=3u16 {
+        let name_ptr = setup_param_block(&mut bus, &mut cpu, pb, b"stale");
+        bus.write_word(pb + 22, 0); // all volumes
+        bus.write_word(pb + 24, 0x7777); // ignored when indexing
+        bus.write_word(pb + 28, index);
+        cpu.write_reg(Register::D0, 8);
+        call(&mut disp, false, 0x60, &mut cpu, &mut bus).unwrap();
+        if index == 3 {
+            assert_eq!(cpu.read_reg(Register::D0), (-38i32) as u32);
+            assert_eq!(bus.read_word(pb + 16), (-38i16) as u16);
+        } else {
+            assert_eq!(cpu.read_reg(Register::D0), 0);
+            seen.push((bus.read_word(pb + 24), bus.read_pstring(name_ptr)));
+        }
+    }
+    assert_eq!(seen, vec![(120, b"A".to_vec()), (130, b"B".to_vec())]);
+}
+
+#[test]
 fn fs_dispatch_pbgetfcbinfo_data_fork_reports_size_position_and_flags() {
     let (mut disp, mut cpu, mut bus) = setup();
 

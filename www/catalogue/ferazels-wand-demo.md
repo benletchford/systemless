@@ -39,6 +39,8 @@ compatibility:
     evidence: https://github.com/benletchford/systemless/issues/4054
 controls:
   arrows_as_numpad: true
+runtime:
+  screen_size: [640, 480]
 artifacts:
 - id: archive
   role: archive
