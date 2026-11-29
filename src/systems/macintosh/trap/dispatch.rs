@@ -1440,6 +1440,9 @@ pub struct TrapDispatcher {
     /// selector still returns `gestaltUndefSelectorErr`. Operating
     /// System Utilities 1994, 1-34/1-35.
     pub(crate) gestalt_registry: FastHashMap<u32, u32>,
+    /// Values added through NewGestaltValue/ReplaceGestaltValue/SetGestaltValue
+    /// ($ABF1); they answer Gestalt in place of the built-in response.
+    pub(crate) gestalt_values: FastHashMap<u32, u32>,
     /// State stashed across an AE handler invocation. When a Pack8
     /// `AEProcessAppleEvent` (routine 27) call dispatches an installed
     /// handler, the trap pushes a trampoline return address onto the
@@ -4015,6 +4018,7 @@ impl TrapDispatcher {
             ae_special_handlers: HashMap::default(),
             ae_coercion_handlers: HashMap::default(),
             gestalt_registry: HashMap::default(),
+            gestalt_values: HashMap::default(),
             ae_call_state: None,
             ae_call_state_stack: Vec::new(),
             ae_trampoline_addr: None,

@@ -1266,7 +1266,7 @@
     DefaultTrapRoute::new(0xABEE, TrapAdapterId::Nonterminal.mask()),
     DefaultTrapRoute::new(0xABEF, TrapAdapterId::Nonterminal.mask()),
     DefaultTrapRoute::new(0xABF0, TrapAdapterId::Nonterminal.mask()),
-    DefaultTrapRoute::new(0xABF1, TrapAdapterId::Nonterminal.mask()),
+    DefaultTrapRoute::new(0xABF1, TrapAdapterId::Resource.mask() | TrapAdapterId::Nonterminal.mask()),
     DefaultTrapRoute::new(0xABF2, TrapAdapterId::Toolbox.mask() | TrapAdapterId::Nonterminal.mask()),
     DefaultTrapRoute::new(0xABF3, TrapAdapterId::Nonterminal.mask()),
     DefaultTrapRoute::new(0xABF4, TrapAdapterId::Nonterminal.mask()),

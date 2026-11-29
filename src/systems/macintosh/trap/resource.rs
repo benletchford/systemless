@@ -3890,6 +3890,50 @@ impl super::TrapDispatcher {
             // Returns the response registered for an environment selector.
             // FUNCTION Gestalt (selector: OSType; VAR response: LongInt): OSErr;
             // Inside Macintosh: Operating System Utilities (1994), pp. 1-25--1-31.
+            // GestaltValueDispatch ($ABF1). The routine word in D0 is
+            // (argument words << 8) | routine; each takes a Pascal frame and
+            // returns an OSErr (Gestalt.h, Mac OS 8):
+            //   $0401 NewGestaltValue(selector, newValue)
+            //   $0402 ReplaceGestaltValue(selector, replacementValue)
+            //   $0404 SetGestaltValue(selector, newValue)
+            //   $0203 DeleteGestaltValue(selector)
+            (true, 0x3F1) => {
+                let sp = cpu.read_reg(Register::A7);
+                let routine = cpu.read_reg(Register::D0) as u16;
+                let eval_context =
+                    GestaltEvaluationContext::for_m68k(bus.ram_size(), self.mmu_mode != 0);
+                let (argument_bytes, error): (u32, i16) = match routine {
+                    0x0401 | 0x0402 | 0x0404 => {
+                        let value = bus.read_long(sp);
+                        let selector = bus.read_long(sp + 4);
+                        let exists = is_builtin_gestalt_selector(selector, &eval_context)
+                            || self.gestalt_values.contains_key(&selector)
+                            || self.gestalt_registry.contains_key(&selector);
+                        let error = match routine {
+                            0x0401 if exists => GESTALT_DUP_SELECTOR_ERR as i16,
+                            0x0402 if !exists => GESTALT_UNDEF_SELECTOR_ERR as i16,
+                            _ => {
+                                self.gestalt_values.insert(selector, value);
+                                0
+                            }
+                        };
+                        (8, error)
+                    }
+                    0x0203 => {
+                        let selector = bus.read_long(sp);
+                        let removed = self.gestalt_values.remove(&selector).is_some()
+                            || self.gestalt_registry.remove(&selector).is_some();
+                        (4, if removed { 0 } else { GESTALT_UNDEF_SELECTOR_ERR as i16 })
+                    }
+                    // Pop the argument words the routine word encodes.
+                    _ => (u32::from(routine >> 8) * 2, -50),
+                };
+                bus.write_word(sp + argument_bytes, error as u16);
+                cpu.write_reg(Register::D0, error as i32 as u32);
+                cpu.write_reg(Register::A7, sp + argument_bytes);
+                Ok(())
+            }
+
             (false, 0xAD) => {
                 let selector = cpu.read_reg(Register::D0);
                 let sel = selector.to_be_bytes();
@@ -4002,7 +4046,14 @@ impl super::TrapDispatcher {
                     _ => {}
                 }
 
-                let evaluation = evaluate_gestalt_query(selector, &eval_context, None);
+                let dynamic_value = self.gestalt_values.get(&selector).copied();
+                let mut evaluation = evaluate_gestalt_query(selector, &eval_context, dynamic_value);
+                if let Some(value) = dynamic_value {
+                    // A value added through $ABF1 answers in place of the
+                    // built-in response.
+                    evaluation.response = value;
+                    evaluation.error_code = 0;
+                }
                 if evaluation.error_code == 0 {
                     cpu.write_reg(Register::A0, evaluation.response);
                     cpu.write_reg(Register::D0, 0);
