@@ -7960,7 +7960,7 @@ impl super::TrapDispatcher {
                     let refnum = self.allocate_process_file_refnum();
                     let rsrc_key = format!("__rsrc__{}", vfs_key);
                     self.vfs.insert_if_absent(rsrc_key.clone(), rsrc_data);
-                    self.open_files.insert(refnum, rsrc_key);
+                    self.open_files.insert(refnum, rsrc_key.clone());
                     // Files 1992, 2-8 and 2-117: fsCurPerm grants read/write
                     // when the volume permits it, just as it does for the
                     // data-fork PBOpen path. Classic installers commonly
@@ -7968,9 +7968,17 @@ impl super::TrapDispatcher {
                     // fsCurPerm, then populate it through FSWrite. A path
                     // can be opened for writing on a locked volume; the
                     // error waits for the write (Volume II, p. II-108).
+                    // The path just opened is in open_files already.
+                    let other_path_open = self
+                        .open_files
+                        .iter()
+                        .filter(|open| open.path.eq_ignore_ascii_case(&rsrc_key))
+                        .count()
+                        > 1;
                     if file_manager::open_grants_write(
                         permission,
                         self.vfs_path_is_read_only(&vfs_key),
+                        other_path_open,
                     ) {
                         self.write_refnums.insert(refnum);
                     }

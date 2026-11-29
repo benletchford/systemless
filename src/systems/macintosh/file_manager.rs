@@ -156,10 +156,12 @@ pub(crate) fn volume_lock_error(attributes: u16) -> Option<i16> {
 /// Whether an access path opened with `permission` can write. A path can be
 /// opened for writing on a locked volume; the error waits for the first
 /// PBWrite, PBSetEOF or PBAllocate (Volume II, p. II-108). fsCurPerm asks
-/// only for what is allowed, so on a locked volume it opens read-only.
-pub(crate) fn open_grants_write(permission: i16, volume_locked: bool) -> bool {
+/// only for what is allowed: read/write when no other access path to the
+/// file is open, read-only otherwise (Inside Macintosh: Files (1992),
+/// pp. 1-10--1-11), and read-only on a locked volume.
+pub(crate) fn open_grants_write(permission: i16, volume_locked: bool, other_path_open: bool) -> bool {
     permission_requests_write(permission)
-        || (permission == i16::from(FS_CUR_PERM) && !volume_locked)
+        || (permission == i16::from(FS_CUR_PERM) && !volume_locked && !other_path_open)
 }
 
 #[cfg(test)]
@@ -170,12 +172,14 @@ mod permission_tests {
     fn locked_volumes_open_for_writing_and_fail_the_mutation() {
         // Explicit write permissions open writable whatever the lock.
         for permission in 2..=4 {
-            assert!(open_grants_write(permission, true));
-            assert!(open_grants_write(permission, false));
+            assert!(open_grants_write(permission, true, false));
+            assert!(open_grants_write(permission, false, true));
         }
-        assert!(!open_grants_write(i16::from(FS_CUR_PERM), true));
-        assert!(open_grants_write(i16::from(FS_CUR_PERM), false));
-        assert!(!open_grants_write(1, false));
+        assert!(!open_grants_write(i16::from(FS_CUR_PERM), true, false));
+        assert!(open_grants_write(i16::from(FS_CUR_PERM), false, false));
+        // fsCurPerm settles for read-only when another path is open.
+        assert!(!open_grants_write(i16::from(FS_CUR_PERM), false, true));
+        assert!(!open_grants_write(1, false, false));
         assert_eq!(volume_lock_error(0x0080), Some(W_PR_ERR));
         assert_eq!(volume_lock_error(0x8000), Some(V_LCKD_ERR));
         assert_eq!(volume_lock_error(0x8080), Some(W_PR_ERR));

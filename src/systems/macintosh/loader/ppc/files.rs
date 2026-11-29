@@ -3588,6 +3588,7 @@ pub(super) fn ppc_fsp_open_df(
     let writable = crate::systems::macintosh::file_manager::open_grants_write(
         i16::from(permission),
         ppc_vfs_path_is_on_locked_volume(vfs_directories, vfs_volumes, &path),
+        files.iter().any(|file| file.path.eq_ignore_ascii_case(&path)),
     );
     let ref_num = *next_file_ref_num;
     let Some(next_ref_num) = next_file_ref_num.checked_add(1) else {
@@ -3707,8 +3708,12 @@ pub(super) fn ppc_open_resource_fork_access(
     writable_refnums: &mut HashSet<u16>,
     next_file_ref_num: &mut i16,
 ) -> Result<i16, i16> {
-    let writable =
-        crate::systems::macintosh::file_manager::open_grants_write(i16::from(permission), volume_locked);
+    let open_path = format!("{PPC_OPEN_RESOURCE_FORK_PREFIX}{path}");
+    let writable = crate::systems::macintosh::file_manager::open_grants_write(
+        i16::from(permission),
+        volume_locked,
+        files.iter().any(|file| file.path.eq_ignore_ascii_case(&open_path)),
+    );
     let ref_num = *next_file_ref_num;
     let next_ref_num = next_file_ref_num.checked_add(1).ok_or(PPC_PARAM_ERR)?;
     let Some(resource_index) = ppc_vfs_resource_file_index(vfs_resource_files, path) else {
@@ -3911,6 +3916,7 @@ pub(super) fn ppc_open_data_fork_by_name(
     let writable = crate::systems::macintosh::file_manager::open_grants_write(
         i16::from(permission),
         ppc_vfs_path_is_on_locked_volume(vfs_directories, vfs_volumes, &path),
+        files.iter().any(|file| file.path.eq_ignore_ascii_case(&path)),
     );
     let ref_num = *next_file_ref_num;
     let Some(next_ref_num) = next_file_ref_num.checked_add(1) else {
@@ -4006,6 +4012,7 @@ pub(super) fn ppc_pbh_open_df(
     let writable = crate::systems::macintosh::file_manager::open_grants_write(
         i16::from(permission),
         ppc_vfs_path_is_on_locked_volume(vfs_directories, vfs_volumes, &path),
+        files.iter().any(|file| file.path.eq_ignore_ascii_case(&path)),
     );
     let ref_num = *next_file_ref_num;
     let Some(next_ref_num) = next_file_ref_num.checked_add(1) else {

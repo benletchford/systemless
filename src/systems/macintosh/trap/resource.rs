@@ -4051,9 +4051,14 @@ impl super::TrapDispatcher {
                     // A path can be opened for writing on a locked volume;
                     // the error waits for PBWrite, PBSetEOF or PBAllocate
                     // (Inside Macintosh Volume II (1985), p. II-108).
+                    let other_path_open = self
+                        .open_files
+                        .iter()
+                        .any(|open| open.path.eq_ignore_ascii_case(&vfs_name));
                     let writable = file_manager::open_grants_write(
                         i16::from(permission),
                         self.vfs_path_is_read_only(&vfs_name),
+                        other_path_open,
                     );
                     let refnum = match self.allocate_data_file_fcb(bus, &vfs_name, writable) {
                         Ok(refnum) => refnum,
@@ -5786,8 +5791,8 @@ impl super::TrapDispatcher {
                                     .any(|dir| dir.path.to_ascii_lowercase().starts_with(&prefix));
                             if has_entries {
                                 -47 // fBsyErr
-                            } else if self.vfs_path_is_read_only(&path) {
-                                -44 // wPrErr
+                            } else if let Some(lock_error) = self.vfs_path_lock_error(&path) {
+                                lock_error
                             } else {
                                 self.remove_vfs_path(&path);
                                 if let Some(ref dir) = self.output_dir {
@@ -6755,25 +6760,23 @@ impl super::TrapDispatcher {
                             // Inside Macintosh: Files (1992), pp. 1-10–1-11:
                             // fsCurPerm grants read/write access when no other
                             // access path is open, or read-only access otherwise.
-                            let read_only = self.vfs_path_is_read_only(&vfs_name);
-                            let current_write = permission == 0
-                                && !read_only
-                                && !self
-                                    .open_files
-                                    .iter()
-                                    .any(|open| open.path.eq_ignore_ascii_case(&vfs_name));
-                            let wants_write = current_write
-                                || file_manager::permission_requests_write(permission);
-                            if wants_write && read_only {
-                                bus.write_word(sp + 10, (-44i16) as u16); // wPrErr
-                                cpu.write_reg(Register::A7, sp + 10);
-                                return Some(Ok(()));
-                            }
+                            // A path can be opened for writing on a locked
+                            // volume; the error waits for the write (Volume II,
+                            // p. II-108).
+                            let other_path_open = self
+                                .open_files
+                                .iter()
+                                .any(|open| open.path.eq_ignore_ascii_case(&vfs_name));
+                            let wants_write = file_manager::open_grants_write(
+                                permission,
+                                self.vfs_path_is_read_only(&vfs_name),
+                                other_path_open,
+                            );
 
                             let refnum = match self.allocate_data_file_fcb(
                                 bus,
                                 &vfs_name,
-                                wants_write && !read_only,
+                                wants_write,
                             ) {
                                 Ok(refnum) => refnum,
                                 Err(error) => {
@@ -6783,7 +6786,7 @@ impl super::TrapDispatcher {
                                 }
                             };
                             self.open_files.insert(refnum, vfs_name.clone());
-                            if wants_write && !read_only {
+                            if wants_write {
                                 self.write_refnums.insert(refnum);
                             }
                             self.file_positions.insert(refnum, 0);
@@ -6838,21 +6841,17 @@ impl super::TrapDispatcher {
 
                         // Inside Macintosh: Files (1992), pp. 1-10–1-11.
                         let rsrc_key = format!("__rsrc__{vfs_key}");
-                        let read_only = self.vfs_path_is_read_only(&vfs_key);
-                        let current_write = permission == 0
-                            && !read_only
-                            && !self
-                                .open_files
-                                .iter()
-                                .any(|open| open.path.eq_ignore_ascii_case(&rsrc_key));
-                        let wants_write =
-                            current_write || file_manager::permission_requests_write(permission);
-
-                        if wants_write && read_only {
-                            bus.write_word(sp + 10, (-44i16) as u16); // wPrErr
-                            cpu.write_reg(Register::A7, sp + 10);
-                            return Some(Ok(()));
-                        }
+                        // A path can be opened for writing on a locked volume;
+                        // the error waits for the write (Volume II, p. II-108).
+                        let other_path_open = self
+                            .open_files
+                            .iter()
+                            .any(|open| open.path.eq_ignore_ascii_case(&rsrc_key));
+                        let wants_write = file_manager::open_grants_write(
+                            permission,
+                            self.vfs_path_is_read_only(&vfs_key),
+                            other_path_open,
+                        );
 
                         let rsrc_data = self.vfs_rsrc.get(&vfs_key).map(<[u8]>::to_vec).unwrap_or_default();
                         self.vfs.insert_if_absent(rsrc_key.clone(), rsrc_data);
@@ -7044,12 +7043,12 @@ impl super::TrapDispatcher {
                         let filename = read_fsspec_name(bus, spec_ptr);
                         let vref = bus.read_word(spec_ptr) as i16;
                         let dir_id = bus.read_long(spec_ptr + 2);
-                        let mut read_only = false;
+                        let mut lock_error = None;
                         let found_in_vfs = if let Some(vfs_name) =
                             self.find_vfs_file_for_hfs_lookup(vref, dir_id, &filename)
                         {
-                            read_only = self.vfs_path_is_read_only(&vfs_name);
-                            if read_only {
+                            lock_error = self.vfs_path_lock_error(&vfs_name);
+                            if lock_error.is_some() {
                                 false
                             } else {
                                 self.vfs.remove(&vfs_name);
@@ -7061,8 +7060,8 @@ impl super::TrapDispatcher {
                                 true
                             }
                         } else if let Some(vfs_name) = self.find_vfs_file(&filename) {
-                            read_only = self.vfs_path_is_read_only(&vfs_name);
-                            if read_only {
+                            lock_error = self.vfs_path_lock_error(&vfs_name);
+                            if lock_error.is_some() {
                                 false
                             } else {
                                 self.vfs.remove(&vfs_name);
@@ -7078,7 +7077,7 @@ impl super::TrapDispatcher {
                         };
 
                         let host_vfs_key = self.vfs_key_for_fsspec(vref, dir_id, &filename);
-                        let found_on_host = if !read_only {
+                        let found_on_host = if lock_error.is_none() {
                             if let Some(ref dir) = self.output_dir {
                                 let host_path = host_vfs_key
                                     .map(|key| dir.join(key))
@@ -7093,8 +7092,8 @@ impl super::TrapDispatcher {
 
                         // fnfErr (-43) when file not found anywhere.
                         // IM:Files 8603: result code fnfErr.
-                        let err: i16 = if read_only {
-                            -44 // wPrErr
+                        let err: i16 = if let Some(lock_error) = lock_error {
+                            lock_error
                         } else if found_in_vfs || found_on_host {
                             0
                         } else {
@@ -8209,13 +8208,23 @@ impl super::TrapDispatcher {
                         self.find_vfs_file_for_hfs_lookup(vref, dir_id, &filename)
                     {
                         let permission = bus.read_byte(pb + 27);
-                        let refnum = self.allocate_process_file_refnum();
-                        self.open_files.insert(refnum, vfs_name.clone());
                         // Files 1992, pp. 2-183 to 2-184: PBHOpenDF uses the same
                         // ioPermssn values as PBOpen. Record the granted
                         // write access so later PBWrite/PBSetEOF calls honor
-                        // the open mode.
-                        if file_manager::permission_grants_write(i16::from(permission), true) {
+                        // the open mode; fsCurPerm stays read-only on a locked
+                        // volume or beside another access path.
+                        let other_path_open = self
+                            .open_files
+                            .iter()
+                            .any(|open| open.path.eq_ignore_ascii_case(&vfs_name));
+                        let writable = file_manager::open_grants_write(
+                            i16::from(permission),
+                            self.vfs_path_is_read_only(&vfs_name),
+                            other_path_open,
+                        );
+                        let refnum = self.allocate_process_file_refnum();
+                        self.open_files.insert(refnum, vfs_name.clone());
+                        if writable {
                             self.write_refnums.insert(refnum);
                         }
                         self.file_positions.insert(refnum, 0);
