@@ -512,11 +512,17 @@ impl TrapDispatcher {
         if selector == 0x70FE && !self.collection_callback_stack.is_empty() {
             return Some(self.collection_resume_callback(cpu, bus));
         }
-        if !(0x7000..=0x7026).contains(&selector) {
-            cpu.write_reg(Register::D0, (-50i32) as u32);
-            return Some(Ok(()));
-        }
-        let routine = selector - 0x7000;
+        // The interface glue is THREEWORDINLINE(0x70nn, 0xABF6): 0x70nn is
+        // MOVEQ #nn,D0, so D0 carries the plain routine number. Accept the
+        // 0x70nn spelling as well for callers that load the opcode word.
+        let routine = match selector {
+            0x0000..=0x0026 => selector,
+            0x7000..=0x7026 => selector - 0x7000,
+            _ => {
+                cpu.write_reg(Register::D0, (-50i32) as u32);
+                return Some(Ok(()));
+            }
+        };
         let sp = cpu.read_reg(Register::A7);
         let result = match routine {
             0x00 => {
@@ -1002,6 +1008,25 @@ mod tests {
             .dispatch_collection(true, 0x3f6, cpu, bus)
             .expect("Collection Manager owns _CollectionMgr")
             .expect("Collection Manager selector succeeds");
+    }
+
+    #[test]
+    fn moveq_selector_from_interface_glue_dispatches_and_pops_arguments() {
+        // CountCollectionItems is THREEWORDINLINE(0x7007, 0xABF6): MOVEQ #7,D0
+        // leaves 7 in D0. The call pops its 4-byte collection argument and
+        // leaves the result. Mac OS 8.1.
+        let (mut dispatcher, mut cpu, mut bus) = setup();
+        call_collection(&mut dispatcher, &mut cpu, &mut bus, 0x0000); // NewCollection
+        let collection = bus.read_long(TEST_SP);
+        assert_ne!(collection, 0);
+
+        let sp = TEST_SP + 0x40;
+        cpu.write_reg(Register::A7, sp);
+        bus.write_long(sp, collection);
+        bus.write_long(sp + 4, 0xDEAD_BEEF);
+        call_collection(&mut dispatcher, &mut cpu, &mut bus, 0x0007);
+        assert_eq!(cpu.read_reg(Register::A7), sp + 4);
+        assert_eq!(bus.read_long(sp + 4), 0);
     }
 
     #[test]
