@@ -7205,6 +7205,14 @@ impl TrapDispatcher {
         vfs_key: &str,
         permission: i16,
     ) -> u16 {
+        // A zero-length resource fork holds no resource map: the Resource
+        // Manager's open calls fail with eofErr and return -1 (Mac OS 8.1;
+        // More Macintosh Toolbox 1993, pp. 1-112 to 1-115). CreateResFile is
+        // how a caller gives such a file a map.
+        if self.vfs_rsrc.get(vfs_key).is_some_and(|fork| fork.is_empty()) {
+            bus.write_word(0x0A60, (-39i16) as u16); // eofErr
+            return u16::MAX;
+        }
         let existing = self.resources.as_ref().and_then(|resources| {
             resources
                 .names

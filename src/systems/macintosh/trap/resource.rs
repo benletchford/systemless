@@ -7444,7 +7444,13 @@ impl super::TrapDispatcher {
                                 return Some(Ok(()));
                             }
                             self.vfs.ensure_empty(vfs_key.clone());
-                            self.vfs_rsrc.ensure_empty(vfs_key.clone());
+                            // Give the fork an empty resource map, as
+                            // CreateResFile and HCreateResFile do, so a
+                            // following FSpOpenResFile can read it.
+                            if self.vfs_rsrc.get(&vfs_key).is_none_or(|fork| fork.is_empty()) {
+                                self.vfs_rsrc
+                                    .insert(vfs_key.clone(), Self::empty_resource_fork_bytes());
+                            }
                             self.set_vfs_entry_finfo(&vfs_key, file_type, creator, 0);
                             self.touch_vfs_entry(&vfs_key);
                             if let Some(ref dir) = self.output_dir {

@@ -5254,7 +5254,7 @@ fn open_rf_perm_rejects_write_access_to_mounted_image_resources() {
         0,
     );
     disp.vfs_rsrc
-        .insert("Resource Disk/Assets".to_string(), vec![]);
+        .insert("Resource Disk/Assets".to_string(), TrapDispatcher::empty_resource_fork_bytes());
     disp.vfs_rsrc.insert("Assets".to_string(), vec![0x42]);
     bus.write_byte(sp, 3); // fsRdWrPerm
     bus.write_word(sp + 2, volume_ref as u16);
@@ -5292,7 +5292,7 @@ fn open_rf_perm_present_file_returns_refnum_and_sets_current_file() {
     let sp = TEST_SP;
     let name_ptr = 0x200100u32;
 
-    disp.vfs_rsrc.insert("Shapes".to_string(), vec![]);
+    disp.vfs_rsrc.insert("Shapes".to_string(), TrapDispatcher::empty_resource_fork_bytes());
 
     bus.write_word(sp, 1); // fsRdPerm
     bus.write_word(sp + 2, 0); // vRefNum
@@ -5320,8 +5320,8 @@ fn open_rf_perm_reopen_creates_a_new_current_map() {
     let sp = TEST_SP;
     let name_ptr = 0x200200u32;
 
-    disp.vfs_rsrc.insert("Shapes".to_string(), vec![]);
-    disp.vfs_rsrc.insert("Sounds".to_string(), vec![]);
+    disp.vfs_rsrc.insert("Shapes".to_string(), TrapDispatcher::empty_resource_fork_bytes());
+    disp.vfs_rsrc.insert("Sounds".to_string(), TrapDispatcher::empty_resource_fork_bytes());
 
     // First open: Shapes.
     bus.write_word(sp, 0x0100);
@@ -5376,7 +5376,7 @@ fn open_rf_perm_read_after_write_creates_distinct_read_only_maps() {
     let sp = TEST_SP;
     let name_ptr = 0x200240u32;
 
-    disp.vfs_rsrc.insert("Shapes".to_string(), vec![]);
+    disp.vfs_rsrc.insert("Shapes".to_string(), TrapDispatcher::empty_resource_fork_bytes());
 
     bus.write_word(sp, 0);
     bus.write_byte(sp, 3); // fsRdWrPerm
@@ -5437,8 +5437,8 @@ fn open_rf_perm_mirrors_refnum_in_d0_on_success_and_reopen() {
     let sp = TEST_SP;
     let name_ptr = 0x200480u32;
 
-    disp.vfs_rsrc.insert("Shapes".to_string(), vec![]);
-    disp.vfs_rsrc.insert("Sounds".to_string(), vec![]);
+    disp.vfs_rsrc.insert("Shapes".to_string(), TrapDispatcher::empty_resource_fork_bytes());
+    disp.vfs_rsrc.insert("Sounds".to_string(), TrapDispatcher::empty_resource_fork_bytes());
 
     bus.write_word(sp, 0x0100);
     bus.write_word(sp + 2, 0);
@@ -5492,8 +5492,8 @@ fn open_rf_perm_reopen_selects_new_map_after_a_different_file_was_current() {
     let sp = TEST_SP;
     let name_ptr = 0x200280u32;
 
-    disp.vfs_rsrc.insert("Shapes".to_string(), vec![]);
-    disp.vfs_rsrc.insert("Sounds".to_string(), vec![]);
+    disp.vfs_rsrc.insert("Shapes".to_string(), TrapDispatcher::empty_resource_fork_bytes());
+    disp.vfs_rsrc.insert("Sounds".to_string(), TrapDispatcher::empty_resource_fork_bytes());
 
     // Open Shapes.
     bus.write_word(sp, 0x0100); // fsRdPerm
@@ -5555,7 +5555,7 @@ fn open_res_file_present_returns_refnum_and_sets_current_file() {
     let sp = TEST_SP;
     let name_ptr = 0x200250u32;
 
-    disp.vfs_rsrc.insert("Shapes".to_string(), vec![]);
+    disp.vfs_rsrc.insert("Shapes".to_string(), TrapDispatcher::empty_resource_fork_bytes());
 
     bus.write_long(sp, name_ptr);
     bus.write_word(sp + 4, 0xBEEF);
@@ -5575,6 +5575,30 @@ fn open_res_file_present_returns_refnum_and_sets_current_file() {
 }
 
 #[test]
+fn open_res_file_with_zero_length_fork_returns_minus_one_and_eoferr() {
+    // A file with an empty resource fork has no map: Mac OS 8.1 returns -1
+    // with ResErr = eofErr and leaves the current resource file alone.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let sp = TEST_SP;
+    let name_ptr = 0x200250u32;
+    disp.vfs.insert("Data Only".to_string(), vec![1, 2, 3]);
+    disp.vfs_rsrc.insert("Data Only".to_string(), Vec::new());
+    let current = disp.current_resource_refnum();
+
+    bus.write_long(sp, name_ptr);
+    bus.write_word(sp + 4, 0xBEEF);
+    bus.write_pstring(name_ptr, b"Data Only");
+    disp.dispatch_toolbox(true, 0x197, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(bus.read_word(sp + 4) as i16, -1);
+    assert_eq!(bus.read_word(0x0A60) as i16, -39);
+    assert_eq!(disp.current_resource_refnum(), current);
+    assert_eq!(cpu.read_reg(Register::A7), sp + 4);
+}
+
+#[test]
 fn open_res_file_publishes_a_valid_fcb_and_preserves_other_access_paths() {
     use crate::memory::globals::addr;
     let (mut disp, mut cpu, mut bus) = setup();
@@ -5586,7 +5610,7 @@ fn open_res_file_publishes_a_valid_fcb_and_preserves_other_access_paths() {
     bus.write_word(addr::FS_FCB_LEN, 94);
     bus.write_word(addr::CUR_APREF_NUM, 2);
     disp.open_files.insert(96, "Other Data".to_string());
-    disp.vfs_rsrc.insert("Profiles/Player".to_string(), vec![]);
+    disp.vfs_rsrc.insert("Profiles/Player".to_string(), TrapDispatcher::empty_resource_fork_bytes());
     disp.set_vfs_entry_metadata("Profiles/Player", *b"SAVE", *b"TEST", 0);
     let metadata = disp.vfs_file_metadata("Profiles/Player").unwrap();
     // Keep the Pascal filename outside allocations made by the Resource Manager.
@@ -5634,7 +5658,7 @@ fn open_res_file_publishes_a_valid_fcb_and_preserves_other_access_paths() {
 #[test]
 fn open_res_file_reports_exhausted_fcb_table_without_changing_current_file() {
     let (mut disp, mut cpu, mut bus) = setup();
-    disp.vfs_rsrc.insert("Player".to_string(), vec![]);
+    disp.vfs_rsrc.insert("Player".to_string(), TrapDispatcher::empty_resource_fork_bytes());
     for index in 0..342 {
         disp.open_files
             .insert(2 + 94 * index, "Occupied".to_string());
@@ -5658,8 +5682,8 @@ fn open_res_file_reopen_creates_a_new_current_map() {
     let sp = TEST_SP;
     let name_ptr = 0x200260u32;
 
-    disp.vfs_rsrc.insert("Shapes".to_string(), vec![]);
-    disp.vfs_rsrc.insert("Sounds".to_string(), vec![]);
+    disp.vfs_rsrc.insert("Shapes".to_string(), TrapDispatcher::empty_resource_fork_bytes());
+    disp.vfs_rsrc.insert("Sounds".to_string(), TrapDispatcher::empty_resource_fork_bytes());
 
     bus.write_long(sp, name_ptr);
     bus.write_word(sp + 4, 0xBEEF);
@@ -5707,8 +5731,8 @@ fn open_res_file_canonical_read_reopen_creates_a_new_current_map() {
     let sp = TEST_SP;
     let name_ptr = 0x200265u32;
 
-    disp.vfs_rsrc.insert("Folder/Shapes".to_string(), vec![]);
-    disp.vfs_rsrc.insert("Sounds".to_string(), vec![]);
+    disp.vfs_rsrc.insert("Folder/Shapes".to_string(), TrapDispatcher::empty_resource_fork_bytes());
+    disp.vfs_rsrc.insert("Sounds".to_string(), TrapDispatcher::empty_resource_fork_bytes());
 
     bus.write_long(sp, name_ptr);
     bus.write_word(sp + 4, 0xBEEF);
@@ -5777,7 +5801,7 @@ fn hopenresfile_success_returns_refnum_and_sets_current_resource_file() {
     let sp = TEST_SP;
     let name_ptr = 0x2002f0u32;
 
-    disp.vfs_rsrc.insert("Shapes".to_string(), vec![]);
+    disp.vfs_rsrc.insert("Shapes".to_string(), TrapDispatcher::empty_resource_fork_bytes());
 
     bus.write_word(sp, 1); // fsRdPerm
     bus.write_long(sp + 2, name_ptr);
@@ -5829,8 +5853,8 @@ fn hopenresfile_read_reopen_creates_a_new_current_map() {
     let sp = TEST_SP;
     let name_ptr = 0x200400u32;
 
-    disp.vfs_rsrc.insert("Shapes".to_string(), vec![]);
-    disp.vfs_rsrc.insert("Sounds".to_string(), vec![]);
+    disp.vfs_rsrc.insert("Shapes".to_string(), TrapDispatcher::empty_resource_fork_bytes());
+    disp.vfs_rsrc.insert("Sounds".to_string(), TrapDispatcher::empty_resource_fork_bytes());
 
     // First open: Shapes.
     bus.write_word(sp, 1);
@@ -5888,8 +5912,8 @@ fn hopenresfile_canonical_read_reopen_creates_a_new_current_map() {
     let sp = TEST_SP;
     let name_ptr = 0x200410u32;
 
-    disp.vfs_rsrc.insert("Folder/Shapes".to_string(), vec![]);
-    disp.vfs_rsrc.insert("Sounds".to_string(), vec![]);
+    disp.vfs_rsrc.insert("Folder/Shapes".to_string(), TrapDispatcher::empty_resource_fork_bytes());
+    disp.vfs_rsrc.insert("Sounds".to_string(), TrapDispatcher::empty_resource_fork_bytes());
 
     bus.write_word(sp, 1);
     bus.write_long(sp + 2, name_ptr);

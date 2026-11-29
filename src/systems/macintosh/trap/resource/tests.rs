@@ -6060,8 +6060,8 @@ fn hlfs_dispatch_fspopenresfile_read_reopen_selects_new_current_resource_file() 
     // TN1120 supersedes the old manual: read reopens create a current map.
     let (mut disp, mut cpu, mut bus) = setup();
 
-    disp.vfs_rsrc.insert("First".to_string(), vec![]);
-    disp.vfs_rsrc.insert("Second".to_string(), vec![]);
+    disp.vfs_rsrc.insert("First".to_string(), super::super::TrapDispatcher::empty_resource_fork_bytes());
+    disp.vfs_rsrc.insert("Second".to_string(), super::super::TrapDispatcher::empty_resource_fork_bytes());
 
     let first_spec = 0x300080u32;
     let second_spec = 0x3000A0u32;
@@ -6107,8 +6107,8 @@ fn openresfile_read_reopen_selects_new_current_resource_file() {
     // TN1120: OpenResFile uses fsCurPerm and creates a new current read map.
     let (mut disp, mut cpu, mut bus) = setup();
 
-    disp.vfs_rsrc.insert("First".to_string(), vec![]);
-    disp.vfs_rsrc.insert("Second".to_string(), vec![]);
+    disp.vfs_rsrc.insert("First".to_string(), super::super::TrapDispatcher::empty_resource_fork_bytes());
+    disp.vfs_rsrc.insert("Second".to_string(), super::super::TrapDispatcher::empty_resource_fork_bytes());
 
     let first_name = 0x3000C0u32;
     let second_name = 0x3000E0u32;
@@ -12289,7 +12289,7 @@ fn resource_open_tn1120_permission_matrix_and_named_lookup() {
                 }
                 let (mut disp, mut cpu, mut bus) = setup();
                 disp.vfs_rsrc.insert("Sounds".into(), tn1120_named_fork());
-                disp.vfs_rsrc.insert("Other".into(), vec![]);
+                disp.vfs_rsrc.insert("Other".into(), super::super::TrapDispatcher::empty_resource_fork_bytes());
                 let first = tn1120_open(
                     &mut disp,
                     &mut cpu,
