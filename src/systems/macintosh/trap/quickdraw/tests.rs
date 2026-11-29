@@ -11142,6 +11142,28 @@
     }
 
     #[test]
+    fn fill_procedures_record_pattern_in_port_fillpat() {
+        // FillRect, FillOval, FillRoundRect, FillArc, FillPoly and FillRgn
+        // store their pattern in thePort^.fillPat, as Mac OS 8.1 does.
+        const PORT_PTR: u32 = 0x181000;
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        bus.write_bytes(PORT_PTR + 40, &[0xFF; 8]);
+        let pat_ptr = 0x300000u32;
+        bus.write_bytes(pat_ptr, &[0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01]);
+        let rect_ptr = 0x300010u32;
+        write_rect(&mut bus, rect_ptr, 10, 10, 20, 20);
+        bus.write_long(TEST_SP, pat_ptr);
+        bus.write_long(TEST_SP + 4, rect_ptr);
+        d.dispatch_quickdraw(true, 0x0A5, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            bus.read_bytes(PORT_PTR + 40, 8),
+            vec![0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01]
+        );
+    }
+
+    #[test]
     fn test_fill_rect() {
         let (mut d, mut cpu, mut bus) = setup_with_port();
         let pat_ptr = 0x300000u32;
