@@ -6743,12 +6743,14 @@ impl super::TrapDispatcher {
             // Logically shifts value by count bits (positive=left, negative=right).
             // FUNCTION BitShift(value: LONGINT; count: INTEGER): LONGINT;
             // Inside Macintosh Volume I, I-472. IM says the count is taken
-            // MOD 32, but BasiliskII/System 7.5.3 returns 0 for |count| >= 32.
+            // MOD 32, but the ROM negates a negative count as a word and
+            // shifts with a 68K register count, which the CPU takes MOD 64:
+            // |count| MOD 64 in 32..63 yields 0, and e.g. 81 shifts left 17.
             (true, 0x05C) => {
                 let sp = cpu.read_reg(Register::A7);
                 let count = bus.read_word(sp) as i16;
                 let value = bus.read_long(sp + 2);
-                let shift = count.unsigned_abs() as u32;
+                let shift = u32::from(count.unsigned_abs()) & 63;
                 let result = if shift >= 32 {
                     0
                 } else if count >= 0 {

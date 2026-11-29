@@ -3295,6 +3295,29 @@ fn bitshift_large_positive_count_zeroes_on_basiliskii() {
     assert_eq!(cpu.read_reg(Register::A7), sp + 6);
 }
 
+#[test]
+fn bitshift_takes_register_count_modulo_64() {
+    // (value, count, expected) from Mac OS 8.1 on a Quadra ROM.
+    for (value, count, expected) in [
+        (-221250i32 as u32, 81i16, 0x3F7C_0000u32),
+        (0x4000_0000, -64, 0x4000_0000),
+        (-374653301i32 as u32, -323, 0x1D35_67D1),
+        (0x7FFF_FFFF, 32, 0),
+        (-138759i32 as u32, 1517, 0),
+    ] {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let sp = TEST_SP;
+        bus.write_word(sp, count as u16);
+        bus.write_long(sp + 2, value);
+        bus.write_long(sp + 6, 0xBEEFBEEF);
+        disp.dispatch_toolbox(true, 0x05C, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bus.read_long(sp + 6), expected, "count {count}");
+        assert_eq!(cpu.read_reg(Register::A7), sp + 6);
+    }
+}
+
 // Random ($A861) — seed=12345
 #[test]
 fn test_random() {
