@@ -21444,13 +21444,13 @@
 
         disp.current_selector_operation = Some("stale-identity");
         cpu.write_reg(Register::A7, TEST_SP);
-        bus.write_word(TEST_SP, 0x000F);
+        bus.write_word(TEST_SP, 0x0020);
         let result = disp.dispatch_dialog(true, 0x03D, &mut cpu, &mut bus);
         assert!(result.is_none());
         assert_eq!(disp.current_selector_operation, None);
         assert_eq!(cpu.read_reg(Register::A7), TEST_SP);
         assert_eq!(cpu.read_reg(Register::D0), 0x1122_3344);
-        assert_eq!(bus.read_word(TEST_SP), 0x000F);
+        assert_eq!(bus.read_word(TEST_SP), 0x0020);
 
         disp.current_selector_operation = Some("stale-identity");
         disp.current_trap_word = 0xA93D;
@@ -24025,3 +24025,22 @@
             );
         }
     }
+
+#[test]
+fn te_hilite_region_bands_produce_inversion_points() {
+    // A two-line TextEdit selection highlights the first line from the
+    // selection start to the right edge and the second line up to the
+    // selection end; region data lists each scanline's inversion points.
+    let bands = [(10, 22, 30, 200), (22, 34, 4, 60)];
+    let (bbox, data) = TrapDispatcher::region_from_bands(&bands);
+    assert_eq!(bbox, Some((10, 4, 34, 200)));
+    assert_eq!(
+        data,
+        vec![10, 30, 200, 0x7FFF, 22, 4, 30, 60, 200, 0x7FFF, 34, 4, 60, 0x7FFF, 0x7FFF]
+    );
+    // A selection on one line is a plain rectangle.
+    let (bbox, data) = TrapDispatcher::region_from_bands(&[(10, 22, 30, 50)]);
+    assert_eq!((bbox, data.is_empty()), (Some((10, 30, 22, 50)), true));
+    // An insertion point highlights nothing.
+    assert_eq!(TrapDispatcher::region_from_bands(&[]), (None, Vec::new()));
+}
