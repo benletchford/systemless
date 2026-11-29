@@ -9067,6 +9067,25 @@ fn pbhdelete_removes_empty_directory_and_refuses_busy_one() {
 }
 
 #[test]
+fn pb_delete_discards_the_open_resource_fork_backing() {
+    // A file deleted and created again under the same name must not reopen
+    // with the old resource fork's bytes (Files 1992, 2-102).
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.vfs.insert("Saved Game".to_string(), vec![1, 2, 3]);
+    disp.vfs_rsrc.insert("Saved Game".to_string(), vec![0xAA; 500]);
+    disp.vfs
+        .insert("__rsrc__Saved Game".to_string(), vec![0xAA; 500]);
+    let pb = 0x300000u32;
+    setup_param_block(&mut bus, &mut cpu, pb, b"Saved Game");
+
+    call(&mut disp, false, 0x09, &mut cpu, &mut bus).unwrap();
+
+    assert_eq!(cpu.read_reg(Register::D0), 0);
+    assert!(!disp.vfs.contains_key("Saved Game"));
+    assert!(!disp.vfs.contains_key("__rsrc__Saved Game"));
+}
+
+#[test]
 fn pb_delete_not_found() {
     let (mut disp, mut cpu, mut bus) = setup();
 
