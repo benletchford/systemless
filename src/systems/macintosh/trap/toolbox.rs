@@ -5070,7 +5070,7 @@ impl super::TrapDispatcher {
             0x28 => (4, 0),  // LDispose
             0x2C => (6, 0),  // LDoDraw
             0x30 => (8, 0),  // LDraw
-            0x34 => (8, 4),  // LFind
+            0x34 => (16, 0), // LFind: VAR offset, VAR len, theCell, lHandle
             0x38 => (16, 0), // LGetCell
             0x3C => (10, 2), // LGetSelect
             0x40 => (4, 4),  // LLastClick
@@ -5078,7 +5078,7 @@ impl super::TrapDispatcher {
             0x48 => (12, 2), // LNextCell: two Boolean words, Cell pointer, ListHandle
             0x4C => (12, 0), // LRect
             0x50 => (8, 0),  // LScroll
-            0x54 => (16, 2), // LSearch
+            0x54 => (18, 2), // LSearch: dataPtr, dataLen, searchProc, VAR theCell, lHandle
             0x58 => (14, 0), // LSetCell
             0x5C => (10, 0), // LSetSelect
             0x60 => (8, 0),  // LSize
@@ -13142,6 +13142,98 @@ impl super::TrapDispatcher {
                         Ok(())
                     }
 
+                    // LFind (selector 52 / $34)
+                    // PROCEDURE LFind(VAR offset, len: INTEGER; theCell: Cell;
+                    //   lHandle: ListHandle)
+                    // Reports where a cell's data lies in the list's cells
+                    // handle, which holds the cells' data in row-major order;
+                    // -1 for both when the cell is outside dataBounds.
+                    // Inside Macintosh Volume IV, IV-276. Pop 18 bytes.
+                    0x34 => {
+                        let list_handle = bus.read_long(sp + 2);
+                        let cell = Self::read_stack_point(bus, sp + 6);
+                        let len_ptr = bus.read_long(sp + 10);
+                        let offset_ptr = bus.read_long(sp + 14);
+                        let location = self.list_states.get_record(list_handle).map(|state| {
+                            if !Self::list_cell_is_valid(&state, cell.0, cell.1) {
+                                return (-1i16, -1i16);
+                            }
+                            self.sync_list_cell_data_handle(bus, list_handle, &state);
+                            let offset: usize = state
+                                .cells
+                                .iter()
+                                .filter(|(&key, _)| key < (cell.0, cell.1))
+                                .map(|(_, data)| data.len())
+                                .sum();
+                            let len = state.cells.get(&(cell.0, cell.1)).map_or(0, Vec::len);
+                            (
+                                offset.min(i16::MAX as usize) as i16,
+                                len.min(i16::MAX as usize) as i16,
+                            )
+                        });
+                        let (offset, len) = location.unwrap_or((-1, -1));
+                        if offset_ptr != 0 {
+                            bus.write_word(offset_ptr, offset as u16);
+                        }
+                        if len_ptr != 0 {
+                            bus.write_word(len_ptr, len as u16);
+                        }
+                        cpu.write_reg(Register::A7, sp + 18);
+                        Ok(())
+                    }
+
+                    // LSearch (selector 84 / $54)
+                    // FUNCTION LSearch(dataPtr: Ptr; dataLen: INTEGER;
+                    //   searchProc: ProcPtr; VAR theCell: Cell;
+                    //   lHandle: ListHandle): BOOLEAN
+                    // Without a searchProc, finds the first cell at or after
+                    // theCell (row-major) whose data matches, ignoring case,
+                    // and stores it in theCell. Inside Macintosh Volume IV,
+                    // IV-274. Pop 20 bytes; result at SP+20. A caller-supplied
+                    // searchProc is not invoked yet, so such searches fail.
+                    0x54 => {
+                        let list_handle = bus.read_long(sp + 2);
+                        let cell_ptr = bus.read_long(sp + 6);
+                        let search_proc = bus.read_long(sp + 10);
+                        let data_len = (bus.read_word(sp + 14) as i16).max(0) as usize;
+                        let data_ptr = bus.read_long(sp + 16);
+                        let wanted = if data_ptr != 0 {
+                            bus.read_bytes(data_ptr, data_len)
+                        } else {
+                            Vec::new()
+                        };
+                        let start = if cell_ptr != 0 {
+                            Self::read_stack_point(bus, cell_ptr)
+                        } else {
+                            (0, 0)
+                        };
+                        let found = if search_proc == 0 {
+                            self.list_states.get_record(list_handle).and_then(|state| {
+                                let mut keys: Vec<_> = state
+                                    .cells
+                                    .iter()
+                                    .filter(|(&key, data)| {
+                                        key >= start
+                                            && Self::list_cell_is_valid(&state, key.0, key.1)
+                                            && data.eq_ignore_ascii_case(&wanted)
+                                    })
+                                    .map(|(&key, _)| key)
+                                    .collect();
+                                keys.sort_unstable();
+                                keys.first().copied()
+                            })
+                        } else {
+                            None
+                        };
+                        if let (Some((v, h)), true) = (found, cell_ptr != 0) {
+                            bus.write_word(cell_ptr, v as u16);
+                            bus.write_word(cell_ptr + 2, h as u16);
+                        }
+                        bus.write_word(sp + 20, if found.is_some() { 0x0100 } else { 0 });
+                        cpu.write_reg(Register::A7, sp + 20);
+                        Ok(())
+                    }
+
                     // LAutoScroll remains accepted for stack discipline.
                     // Inside Macintosh Volume IV, IV-274.
                     0x10 => self.pack0_fallback(cpu, bus, sp, selector),
@@ -16696,6 +16788,11 @@ impl super::TrapDispatcher {
                 // metadata. Older Script Manager calls use the low byte as the
                 // routine number; System 7 text utilities use full selectors.
                 let raw_selector = bus.read_long(sp);
+                // Script Manager 2 routines that take an explicit script
+                // (CharacterByteType, CharacterType, TransliterateText) share
+                // the older routines' selectors and set this bit; their extra
+                // ScriptCode argument is the last one pushed.
+                let extra: u32 = if raw_selector & 0x4000_0000 != 0 { 2 } else { 0 };
                 let operation = script_util_operation_route(self.current_trap_word, raw_selector);
                 self.current_selector_operation = operation.map(|route| route.operation_id);
                 let selector = (raw_selector & 0xFF) as i32;
@@ -16975,10 +17072,13 @@ impl super::TrapDispatcher {
                         bus.write_word(sp + 4, 0); // smRoman
                         cpu.write_reg(Register::A7, sp + 4);
                     }
-                    // KeyScript (4): FUNCTION KeyScript: INTEGER
+                    // KeyScript (4): PROCEDURE KeyScript(code: INTEGER)
+                    // Stack: selector(4), code(2); no result. Pop 6 bytes.
+                    // Inside Macintosh: Text (1993), pp. 6-62--6-63. Only the
+                    // Roman keyboard script exists here, so the request is
+                    // accepted without changing it.
                     crate::text_utils::KEY_SCRIPT_SELECTOR => {
-                        bus.write_word(sp + 4, 0); // smRoman
-                        cpu.write_reg(Register::A7, sp + 4);
+                        cpu.write_reg(Register::A7, sp + 6);
                     }
                     // Font2Script (6): FUNCTION Font2Script(fontNum: INTEGER): INTEGER
                     // Stack: selector(4), fontNum(2), result(2)
@@ -17025,10 +17125,17 @@ impl super::TrapDispatcher {
                     }
                     // CharByte (16): FUNCTION CharByte(textBuf: Ptr; textOffset: INTEGER): INTEGER
                     // Stack: selector(4), textBuf(4), textOffset(2), result(2)
+                    // CharacterByteType ($C2060010) adds a leading
+                    // script: ScriptCode argument (Text 1993, 6-28).
                     crate::text_utils::CHAR_BYTE_SELECTOR => {
-                        let text_offset = bus.read_word(sp + 4) as i16;
-                        let text_buf = bus.read_long(sp + 6);
-                        let script = self.scriptutil_font_script();
+                        let args = sp + extra;
+                        let text_offset = bus.read_word(args + 4) as i16;
+                        let text_buf = bus.read_long(args + 6);
+                        let script = if extra != 0 {
+                            bus.read_word(sp + 4) as u8
+                        } else {
+                            self.scriptutil_font_script()
+                        };
                         let result = if text_buf != 0 && text_offset >= 0 {
                             let len = (text_offset as usize + 2).min(256);
                             let bytes = bus.read_bytes(text_buf, len);
@@ -17040,14 +17147,17 @@ impl super::TrapDispatcher {
                         } else {
                             crate::text_utils::SM_SINGLE_BYTE
                         };
-                        bus.write_word(sp + 10, result as u16);
-                        cpu.write_reg(Register::A7, sp + 10);
+                        bus.write_word(args + 10, result as u16);
+                        cpu.write_reg(Register::A7, args + 10);
                     }
                     // CharType (18): FUNCTION CharType(textBuf: Ptr; textOffset: INTEGER): INTEGER
                     // Stack: selector(4), textBuf(4), textOffset(2), result(2)
+                    // CharacterType ($C2060012) adds a leading script
+                    // argument (Text 1993, 6-30).
                     crate::text_utils::CHAR_TYPE_SELECTOR => {
-                        let text_offset = bus.read_word(sp + 4) as i16;
-                        let text_buf = bus.read_long(sp + 6);
+                        let args = sp + extra;
+                        let text_offset = bus.read_word(args + 4) as i16;
+                        let text_buf = bus.read_long(args + 6);
                         let result = if text_buf != 0 && text_offset >= 0 {
                             let len = (text_offset as usize + 1).min(256);
                             let bytes = bus.read_bytes(text_buf, len);
@@ -17055,8 +17165,8 @@ impl super::TrapDispatcher {
                         } else {
                             0
                         };
-                        bus.write_word(sp + 10, result as u16);
-                        cpu.write_reg(Register::A7, sp + 10);
+                        bus.write_word(args + 10, result as u16);
+                        cpu.write_reg(Register::A7, args + 10);
                     }
                     // Char2Pixel (22): FUNCTION Char2Pixel(textBuf: Ptr; textLen: INTEGER;
                     //   slop: INTEGER; offset: INTEGER; direction: INTEGER): INTEGER
@@ -17109,17 +17219,20 @@ impl super::TrapDispatcher {
                     // Stack: selector(4), srcMask(4), target(2), dstHandle(4),
                     //   srcHandle(4), result(2). Pop 18 bytes.
                     // Inside Macintosh Volume V, V-312
+                    // TransliterateText ($C20E0018) adds a leading
+                    // script argument (Text 1993, 6-50); pop 20 bytes.
                     crate::text_utils::TRANSLITERATE_SELECTOR => {
-                        let src_mask = bus.read_long(sp + 4);
-                        let target = bus.read_word(sp + 8) as i16;
-                        let dst_handle = bus.read_long(sp + 10);
-                        let src_handle = bus.read_long(sp + 14);
+                        let args = sp + extra;
+                        let src_mask = bus.read_long(args + 4);
+                        let target = bus.read_word(args + 8) as i16;
+                        let dst_handle = bus.read_long(args + 10);
+                        let src_handle = bus.read_long(args + 14);
                         let result = self.scriptutil_transliterate(
                             bus, src_handle, dst_handle, target, src_mask,
                         );
-                        bus.write_word(sp + 18, result as u16);
+                        bus.write_word(args + 18, result as u16);
                         cpu.write_reg(Register::D0, result as i32 as u32);
-                        cpu.write_reg(Register::A7, sp + 18);
+                        cpu.write_reg(Register::A7, args + 18);
                     }
                     // FindWord (26): PROCEDURE FindWord(textPtr: Ptr; textLength, offset: INTEGER;
                     //   leadingEdge: BOOLEAN; breaksPtr: Ptr; VAR offsets: OffsetTable)

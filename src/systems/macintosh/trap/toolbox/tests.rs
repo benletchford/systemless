@@ -18904,6 +18904,38 @@ fn scriptutil_nfindword_encoded_selector_populates_offsettable() {
 }
 
 #[test]
+fn scriptutil_script_argument_variants_and_keyscript_pop_their_frames() {
+    // CharacterType ($C2060012) is CharType with a leading ScriptCode, so it
+    // pops 12 bytes; KeyScript(code) is a procedure that pops 6. Mac OS 8.1.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let sp = TEST_SP;
+    let text_ptr = 0x365000u32;
+    bus.write_bytes(text_ptr, &[b'A', 0x8E]);
+
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, 0xC206_0012); // CharacterType
+    bus.write_word(sp + 4, 0); // script: smRoman
+    bus.write_word(sp + 6, 1); // textOffset
+    bus.write_long(sp + 8, text_ptr); // textBuf
+    bus.write_word(sp + 12, 0xBEEF); // result
+    disp.dispatch_toolbox(true, 0x0B5, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(cpu.read_reg(Register::A7), sp + 12);
+    assert_eq!(bus.read_word(sp + 12), 0x0700);
+
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, 0x8002_0004); // KeyScript
+    bus.write_word(sp + 4, 0xFFEF); // smKeyNextScript
+    bus.write_word(sp + 6, 0x1234); // caller data above the frame
+    disp.dispatch_toolbox(true, 0x0B5, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(cpu.read_reg(Register::A7), sp + 6);
+    assert_eq!(bus.read_word(sp + 6), 0x1234);
+}
+
+#[test]
 fn scriptutil_chartype_returns_ascii_and_european_categories() {
     let (mut disp, mut cpu, mut bus) = setup();
     let sp = TEST_SP;
