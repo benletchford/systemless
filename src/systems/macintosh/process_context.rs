@@ -6506,6 +6506,21 @@ struct ClassicHeapAllocatorState {
     adopted_image_allocations: HashSet<u32>,
     /// Capacity retained when a best-fit recycled block exceeds its request.
     alloc_bucket_sizes: HashMap<u32, u32>,
+    /// Heap zones an application created with InitZone. Their blocks share
+    /// the address-keyed size records above; only placement and recycling
+    /// are per zone. Inside Macintosh: Memory (1992), pp. 2-86--2-87.
+    sub_zones: Vec<ClassicSubZone>,
+}
+
+/// One application-created heap zone: the memory from its first block to
+/// `limit`, a bump pointer within it, and its own recycled blocks.
+#[derive(Debug, Clone)]
+struct ClassicSubZone {
+    start: u32,
+    first_block: u32,
+    limit: u32,
+    heap_ptr: u32,
+    free_blocks: HashMap<u32, Vec<u32>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -6549,6 +6564,7 @@ impl Default for ClassicHeapAllocatorState {
             reserved_heap_ranges: Vec::new(),
             adopted_image_allocations: HashSet::new(),
             alloc_bucket_sizes: HashMap::new(),
+            sub_zones: Vec::new(),
         }
     }
 }
@@ -6614,6 +6630,7 @@ impl SharedClassicHeapAllocator {
             && state.alloc_sizes.is_empty()
             && state.reserved_heap_ranges.is_empty()
             && state.alloc_bucket_sizes.is_empty()
+            && state.sub_zones.is_empty()
     }
 
     pub(crate) fn replace_pristine_state_from(&self, source: &Self) {
@@ -6989,9 +7006,159 @@ impl SharedClassicHeapAllocator {
                 .alloc_bucket_sizes
                 .remove(&address)
                 .unwrap_or_else(|| Self::allocation_bucket_size(size));
-            state.free_blocks.entry(bucket).or_default().push(address);
+            if let Some(zone) = state
+                .sub_zones
+                .iter_mut()
+                .find(|zone| zone.first_block <= address && address < zone.limit)
+            {
+                zone.free_blocks.entry(bucket).or_default().push(address);
+            } else {
+                state.free_blocks.entry(bucket).or_default().push(address);
+                // Disposing of the memory a zone was built in discards the
+                // zone and everything still allocated in it.
+                let end = address.saturating_add(bucket);
+                Self::drop_sub_zones_within(&mut state, address, end);
+            }
             crate::memory::bus::trace_alloc_event("free", address, size, bucket);
         }
+    }
+
+    const SUB_ZONE_HEADER_SIZE: u32 = 52;
+
+    fn drop_sub_zones_within(state: &mut ClassicHeapAllocatorState, start: u32, end: u32) {
+        let dropped: Vec<(u32, u32)> = state
+            .sub_zones
+            .iter()
+            .filter(|zone| zone.start < end && start < zone.limit)
+            .map(|zone| (zone.start, zone.limit))
+            .collect();
+        if dropped.is_empty() {
+            return;
+        }
+        state
+            .sub_zones
+            .retain(|zone| !(zone.start < end && start < zone.limit));
+        for (zone_start, zone_limit) in dropped {
+            let inside = |address: u32| zone_start <= address && address < zone_limit;
+            state.alloc_sizes.retain(|&address, _| !inside(address));
+            state.alloc_bucket_sizes.retain(|&address, _| !inside(address));
+            state
+                .reserved_heap_ranges
+                .retain(|&range| range != (zone_start & !3, zone_limit.saturating_add(3) & !3));
+        }
+    }
+
+    /// Start (or restart) an application heap zone over `[start, limit)`.
+    /// Any zone already overlapping that memory is discarded with its blocks,
+    /// as reinitialising a zone does. The range is reserved so the
+    /// application heap never places a block inside it.
+    pub(crate) fn register_sub_zone(&self, start: u32, limit: u32) -> bool {
+        let first_block = start.saturating_add(Self::SUB_ZONE_HEADER_SIZE + 3) & !3;
+        if limit <= first_block.saturating_add(8) {
+            return false;
+        }
+        let mut state = self.0.borrow_mut();
+        Self::drop_sub_zones_within(&mut state, start, limit);
+        state.sub_zones.push(ClassicSubZone {
+            start,
+            first_block,
+            limit,
+            heap_ptr: first_block,
+            free_blocks: HashMap::new(),
+        });
+        let reserved = (start & !3, limit.saturating_add(3) & !3);
+        state.reserved_heap_ranges.push(reserved);
+        state.reserved_heap_ranges.sort_unstable();
+        true
+    }
+
+    /// The start of the application zone whose header is at `zone`, if any.
+    pub(crate) fn sub_zone_at(&self, zone: u32) -> Option<u32> {
+        self.0
+            .borrow()
+            .sub_zones
+            .iter()
+            .any(|candidate| candidate.start == zone)
+            .then_some(zone)
+    }
+
+    /// The application zone whose memory contains `address`, if any.
+    pub(crate) fn sub_zone_containing(&self, address: u32) -> Option<u32> {
+        self.0
+            .borrow()
+            .sub_zones
+            .iter()
+            .find(|zone| zone.start <= address && address < zone.limit)
+            .map(|zone| zone.start)
+    }
+
+    /// Total free bytes and the largest block that could be allocated in an
+    /// application zone (FreeMem and MaxMem for that zone).
+    pub(crate) fn sub_zone_free_space(&self, zone: u32) -> Option<(u32, u32)> {
+        let state = self.0.borrow();
+        let zone = state.sub_zones.iter().find(|candidate| candidate.start == zone)?;
+        let tail = zone.limit.saturating_sub(zone.heap_ptr).saturating_sub(4) & !3;
+        let mut total = tail;
+        let mut largest = tail;
+        for (&bucket, blocks) in &zone.free_blocks {
+            total = total.saturating_add(bucket.saturating_mul(blocks.len() as u32));
+            if !blocks.is_empty() {
+                largest = largest.max(bucket);
+            }
+        }
+        Some((total, largest))
+    }
+
+    /// Allocate a block inside an application zone: an exact or close
+    /// recycled block first, then fresh space below the zone's limit.
+    pub(crate) fn allocate_in_sub_zone(&self, zone: u32, size: u32) -> u32 {
+        let Some(aligned_size) = Self::checked_allocation_bucket_size(size) else {
+            return 0;
+        };
+        let mut state = self.0.borrow_mut();
+        let Some(index) = state.sub_zones.iter().position(|candidate| candidate.start == zone)
+        else {
+            return 0;
+        };
+        let chosen = {
+            let zone = &state.sub_zones[index];
+            if zone.free_blocks.get(&aligned_size).is_some_and(|blocks| !blocks.is_empty()) {
+                Some(aligned_size)
+            } else {
+                zone.free_blocks
+                    .iter()
+                    .filter(|(&bucket, blocks)| {
+                        bucket > aligned_size
+                            && !blocks.is_empty()
+                            && Self::can_reuse_bucket_for_request(bucket, aligned_size)
+                    })
+                    .map(|(&bucket, _)| bucket)
+                    .min()
+            }
+        };
+        let address = if let Some(bucket) = chosen {
+            let zone = &mut state.sub_zones[index];
+            let address = zone.free_blocks.get_mut(&bucket).and_then(Vec::pop).unwrap_or(0);
+            if address != 0 && bucket != aligned_size {
+                state.alloc_bucket_sizes.insert(address, bucket);
+            }
+            address
+        } else {
+            let zone = &mut state.sub_zones[index];
+            let address = zone.heap_ptr;
+            match address.checked_add(aligned_size) {
+                Some(end) if end <= zone.limit => {
+                    zone.heap_ptr = end;
+                    address
+                }
+                _ => 0,
+            }
+        };
+        if address != 0 {
+            state.alloc_sizes.insert(address, size);
+            crate::memory::bus::trace_alloc_event("zone", address, size, aligned_size);
+        }
+        address
     }
 }
 
@@ -7369,6 +7536,53 @@ impl ProcessNativeMemoryManager {
         );
     }
 
+    /// Choose where a classic block goes. A new block belongs to the
+    /// current zone (`TheZone`); a block replacing an existing handle's
+    /// storage stays in the zone that holds the handle. Blocks outside any
+    /// application-created zone use the application heap allocator.
+    /// Inside Macintosh: Memory (1992), pp. 2-17--2-19, 2-80.
+    fn place_classic_block(
+        &self,
+        bus: &MacMemoryBus,
+        size: u32,
+        ceiling: u32,
+        owner: Option<u32>,
+    ) -> u32 {
+        let allocator = self.classic_allocator();
+        let zone = match owner {
+            Some(address) => allocator.sub_zone_containing(address),
+            None => allocator.sub_zone_at(bus.read_long(crate::memory::globals::addr::THE_ZONE)),
+        };
+        match zone {
+            Some(zone) => allocator.allocate_in_sub_zone(zone, size),
+            None => allocator.allocate(size, 4, ceiling),
+        }
+    }
+
+    /// The application-created zone `TheZone` names, if any.
+    pub(crate) fn current_classic_sub_zone(&self, bus: &MacMemoryBus) -> Option<u32> {
+        self.classic_allocator
+            .as_ref()?
+            .sub_zone_at(bus.read_long(crate::memory::globals::addr::THE_ZONE))
+    }
+
+    /// The application-created zone containing `address`, if any.
+    pub(crate) fn classic_sub_zone_containing(&self, address: u32) -> Option<u32> {
+        self.classic_allocator.as_ref()?.sub_zone_containing(address)
+    }
+
+    /// FreeMem/MaxMem for an application-created zone.
+    pub(crate) fn classic_sub_zone_free_space(&self, zone: u32) -> Option<(u32, u32)> {
+        self.classic_allocator.as_ref()?.sub_zone_free_space(zone)
+    }
+
+    /// Make `[start, limit)` an application-created zone (InitZone).
+    pub(crate) fn register_classic_sub_zone(&self, start: u32, limit: u32) -> bool {
+        self.classic_allocator
+            .as_ref()
+            .is_some_and(|allocator| allocator.register_sub_zone(start, limit))
+    }
+
     fn classic_allocator(&self) -> &SharedClassicHeapAllocator {
         self.classic_allocator
             .as_ref()
@@ -7468,8 +7682,7 @@ impl ProcessNativeMemoryManager {
         } else {
             process_ceiling
         };
-        self.classic_allocator()
-            .allocate(size, 4, effective_ceiling)
+        self.place_classic_block(bus, size, effective_ceiling, None)
     }
 
     /// Release a native or classic nonrelocatable block owned by this process.
@@ -7561,12 +7774,13 @@ impl ProcessNativeMemoryManager {
         _heap: ProcessHandleHeap,
     ) -> Result<ProcessHandleRecord, i16> {
         self.assert_classic_memory_bus_attached(bus);
-        let allocator = self.classic_allocator();
-        let ptr = allocator.allocate(size, 4, self.classic_heap_ceiling());
+        let ceiling = self.classic_heap_ceiling();
+        let ptr = self.place_classic_block(bus, size, ceiling, None);
         if ptr == 0 && size > 0 {
             return Err(Self::MEM_FULL_ERR);
         }
-        let handle = allocator.allocate(4, 4, self.classic_heap_ceiling());
+        let handle = self.place_classic_block(bus, 4, ceiling, None);
+        let allocator = self.classic_allocator();
         if handle == 0 {
             allocator.free(ptr);
             return Err(Self::MEM_FULL_ERR);
@@ -7754,9 +7968,7 @@ impl ProcessNativeMemoryManager {
     /// Memory (1992), pp. 2-33--2-34.
     pub(crate) fn new_empty_classic_handle(&mut self, bus: &mut MacMemoryBus) -> Result<u32, i16> {
         self.assert_classic_memory_bus_attached(bus);
-        let handle = self
-            .classic_allocator()
-            .allocate(4, 4, self.classic_heap_ceiling());
+        let handle = self.place_classic_block(bus, 4, self.classic_heap_ceiling(), None);
         if handle == 0 {
             return Err(Self::MEM_FULL_ERR);
         }
@@ -8044,9 +8256,8 @@ impl ProcessNativeMemoryManager {
             return Self::NO_ERR;
         }
 
-        let new_ptr = self
-            .classic_allocator()
-            .allocate(new_size, 4, self.classic_heap_ceiling());
+        let new_ptr =
+            self.place_classic_block(bus, new_size, self.classic_heap_ceiling(), Some(handle));
         if new_ptr == 0 && new_size > 0 {
             return Self::MEM_FULL_ERR;
         }
@@ -8140,9 +8351,8 @@ impl ProcessNativeMemoryManager {
             return Ok((old_ptr, old_ptr));
         }
 
-        let new_ptr = self
-            .classic_allocator()
-            .allocate(new_size, 4, self.classic_heap_ceiling());
+        let new_ptr =
+            self.place_classic_block(bus, new_size, self.classic_heap_ceiling(), Some(handle));
         if new_ptr == 0 && new_size > 0 {
             return Err(Self::MEM_FULL_ERR);
         }
@@ -8232,9 +8442,8 @@ impl ProcessNativeMemoryManager {
                 true,
             )?
         } else {
-            let new_ptr = self
-                .classic_allocator()
-                .allocate(size, 4, self.classic_heap_ceiling());
+            let new_ptr =
+                self.place_classic_block(bus, size, self.classic_heap_ceiling(), Some(handle));
             if new_ptr == 0 && size > 0 {
                 return Err(Self::MEM_FULL_ERR);
             }
