@@ -352,7 +352,46 @@ impl super::TrapDispatcher {
             0
         };
         self.event_queue.push_back(event);
+        if qel_ptr != 0 {
+            self.live_posted_qels.push((qel_ptr, event));
+        }
         (0, qel_ptr)
+    }
+
+    /// Fold guest edits to `PPostEvent` queue elements back into the queued
+    /// events, and stop tracking elements whose event has left the queue. Inside
+    /// Macintosh Volume II, II-69: PPostEvent returns the element so the
+    /// caller can change it; the Event Manager delivers the element's
+    /// contents.
+    fn sync_live_posted_qels(&mut self, bus: &MacMemoryBus) {
+        if self.live_posted_qels.is_empty() {
+            return;
+        }
+        let tracked = std::mem::take(&mut self.live_posted_qels);
+        let mut claimed = Vec::with_capacity(tracked.len());
+        for (ptr, snapshot) in tracked {
+            let index = self
+                .event_queue
+                .iter()
+                .enumerate()
+                .position(|(index, event)| event == snapshot && !claimed.contains(&index));
+            let Some(index) = index else {
+                continue;
+            };
+            claimed.push(index);
+            let current = super::dispatch::QueuedEvent {
+                what: bus.read_word(ptr + Self::EVQEL_WHAT_OFFSET),
+                message: bus.read_long(ptr + Self::EVQEL_MESSAGE_OFFSET),
+                when: bus.read_long(ptr + Self::EVQEL_WHEN_OFFSET),
+                where_v: bus.read_word(ptr + Self::EVQEL_WHERE_V_OFFSET) as i16,
+                where_h: bus.read_word(ptr + Self::EVQEL_WHERE_H_OFFSET) as i16,
+                modifiers: bus.read_word(ptr + Self::EVQEL_MODIFIERS_OFFSET),
+            };
+            if current != snapshot {
+                self.event_queue.with_mut(|queue| queue[index] = current);
+            }
+            self.live_posted_qels.push((ptr, current));
+        }
     }
 
     fn flush_events_with_masks(&mut self, event_mask: u16, stop_mask: u16) -> u32 {
@@ -541,6 +580,7 @@ impl super::TrapDispatcher {
         bus: &MacMemoryBus,
         event_mask: u16,
     ) -> Option<super::dispatch::QueuedEvent> {
+        self.sync_live_posted_qels(bus);
         self.enqueue_open_application_event_if_needed(event_mask);
         self.enqueue_auto_key_if_due(
             bus.read_word(crate::memory::globals::addr::SYS_EVT_MASK),
@@ -586,6 +626,7 @@ impl super::TrapDispatcher {
         bus: &MacMemoryBus,
         event_mask: u16,
     ) -> Option<super::dispatch::QueuedEvent> {
+        self.sync_live_posted_qels(bus);
         self.enqueue_auto_key_if_due(
             bus.read_word(crate::memory::globals::addr::SYS_EVT_MASK),
             event_mask,
@@ -608,6 +649,7 @@ impl super::TrapDispatcher {
         bus: &mut MacMemoryBus,
         event_mask: u16,
     ) -> (u16, u32, u32, i16, i16, u16, bool) {
+        self.sync_live_posted_qels(bus);
         self.enqueue_open_application_event_if_needed(event_mask);
         self.enqueue_auto_key_if_due(
             bus.read_word(crate::memory::globals::addr::SYS_EVT_MASK),
@@ -866,6 +908,7 @@ impl super::TrapDispatcher {
         bus: &MacMemoryBus,
         event_mask: u16,
     ) -> (u16, u32, u32, i16, i16, u16, bool) {
+        self.sync_live_posted_qels(bus);
         self.enqueue_auto_key_if_due(
             bus.read_word(crate::memory::globals::addr::SYS_EVT_MASK),
             event_mask,

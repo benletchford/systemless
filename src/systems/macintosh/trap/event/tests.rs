@@ -1450,6 +1450,36 @@ fn posted_event_timestamp_survives_later_retrieval() {
     assert_eq!(modifiers & 0x0080, 0x0080);
 }
 
+#[test]
+fn ppostevent_element_edits_reach_the_delivered_event() {
+    // PPostEvent returns the queue element so the caller can change the
+    // event before it is retrieved. Inside Macintosh Volume II, II-69.
+    let (mut disp, mut cpu, mut bus) = setup();
+    bus.write_word(crate::memory::globals::addr::SYS_EVT_MASK, u16::MAX);
+    disp.current_trap_word = 0xA12F;
+    cpu.write_reg(Register::A0, 3);
+    cpu.write_reg(Register::D0, 0x0000_0B61);
+    disp.dispatch_event(false, 0x2F, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(cpu.read_reg(Register::D0), 0);
+    let qel = cpu.read_reg(Register::A0);
+    assert_ne!(qel, 0);
+    bus.write_long(qel + 12, 1000); // evtQWhen
+    bus.write_word(qel + 16, 0x13); // evtQWhere.v
+    bus.write_word(qel + 18, 0x35); // evtQWhere.h
+    bus.write_word(qel + 20, 0x0100); // evtQModifiers: cmdKey
+
+    let (what, message, when, where_v, where_h, modifiers, has_event) =
+        disp.dequeue_event(&bus, 1 << 3);
+    assert!(has_event);
+    assert_eq!(
+        (what, message, when, where_v, where_h, modifiers),
+        (3, 0x0B61, 1000, 0x13, 0x35, 0x0100)
+    );
+    assert!(disp.event_queue.is_empty());
+}
+
 // ---- OSEventAvail ($A030) ----
 
 #[test]

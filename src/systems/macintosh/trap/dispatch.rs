@@ -2000,6 +2000,10 @@ pub struct TrapDispatcher {
     /// One-shot update events recovered after FlushEvents drops queue entries
     /// while the Window Manager update region remains dirty.
     pub(crate) flushed_update_events: VecDeque<QueuedEvent>,
+    /// Queue elements handed out by `PPostEvent`, with the event they held
+    /// when last synchronised. Callers may rewrite the element's EventRecord
+    /// fields before the event is retrieved (Inside Macintosh II-69).
+    pub(crate) live_posted_qels: Vec<(u32, QueuedEvent)>,
     /// Full trap word currently being dispatched. Some OS traps share the
     /// low 8-bit trap number and require bit 8 to distinguish variants.
     pub(crate) current_trap_word: u16,
@@ -4196,6 +4200,7 @@ impl TrapDispatcher {
             pending_modal_dialog_mouse_up: false,
             pending_modal_dialog_mouse_down: None,
             flushed_update_events: VecDeque::new(),
+            live_posted_qels: Vec::new(),
             current_trap_word: 0,
             last_null_event_poll: false,
             last_bounded_sound_status: false,
