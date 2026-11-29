@@ -238,7 +238,11 @@ fn oids_starts_at_native_playfield_size_in_sixteen_colors() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = load(&root, Mode::Preview).unwrap();
     let games = compiled(&source);
-    let oids = games.entries.iter().find(|entry| entry.id == "oids").unwrap();
+    let oids = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "oids")
+        .unwrap();
 
     assert_eq!(oids.runtime.screen_size, Some((640, 480)));
     assert_eq!(oids.runtime.screen_depth, Some(4));
