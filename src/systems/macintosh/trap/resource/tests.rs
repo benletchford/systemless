@@ -12909,3 +12909,52 @@ fn gestalt_value_dispatch_adds_answers_and_deletes_selectors() {
         assert_eq!(bus.read_word(sp + 4) as i16, expected);
     }
 }
+
+#[test]
+fn setresattrs_attributes_are_written_when_the_file_closes() {
+    // Mac OS 8.1 keeps attributes set with SetResAttrs in the file once
+    // CloseResFile writes the map, even without ChangedResource.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let fork = crate::managers::resource::serialize_resource_fork(&[
+        crate::managers::resource::ResourceForkEntry {
+            res_type: *b"MTvT",
+            id: 128,
+            name: Vec::new(),
+            data: vec![1, 2, 3],
+            attrs: 0,
+        },
+    ])
+    .unwrap();
+    disp.vfs.insert("Prefs".to_string(), Vec::new());
+    disp.vfs_rsrc.insert("Prefs".to_string(), fork);
+    let refnum = disp.open_resource_file_from_vfs_key(&mut bus, "Prefs", true);
+    // UseResFile(refnum)
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_word(TEST_SP, refnum);
+    disp.dispatch_toolbox(true, 0x198, &mut cpu, &mut bus).unwrap().unwrap();
+
+    // Get1Resource('MTvT', 128)
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_word(TEST_SP, 128);
+    bus.write_long(TEST_SP + 2, u32::from_be_bytes(*b"MTvT"));
+    call(&mut disp, true, 0x01F, &mut cpu, &mut bus).unwrap();
+    let handle = bus.read_long(cpu.read_reg(Register::A7));
+    assert_ne!(handle, 0);
+
+    // SetResAttrs(handle, resPurgeable + resPreload)
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_word(TEST_SP, 0x24);
+    bus.write_long(TEST_SP + 2, handle);
+    disp.dispatch_toolbox(true, 0x1A7, &mut cpu, &mut bus).unwrap().unwrap();
+
+    // CloseResFile(refnum)
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_word(TEST_SP, refnum);
+    disp.dispatch_toolbox(true, 0x19A, &mut cpu, &mut bus).unwrap().unwrap();
+
+    let saved = crate::managers::resource::ResourceFork::parse(disp.vfs_rsrc.get("Prefs").unwrap())
+        .expect("resource fork after CloseResFile");
+    let resource = saved.resources().get(&(*b"MTvT", 128)).expect("resource kept");
+    assert_eq!(resource.attrs & 0x24, 0x24);
+    assert_eq!(resource.data, vec![1, 2, 3]);
+}
