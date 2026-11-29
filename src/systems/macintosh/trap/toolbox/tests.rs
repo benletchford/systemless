@@ -18936,6 +18936,33 @@ fn scriptutil_script_argument_variants_and_keyscript_pop_their_frames() {
 }
 
 #[test]
+fn pack12_pickcolor_pops_its_frame_and_keeps_the_callers_colour() {
+    // PickColor ($0213) pops 6 bytes and returns noErr; a pending
+    // Command-period dismisses the picker without changing the colour.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let sp = TEST_SP;
+    let info = 0x367000u32;
+    bus.write_bytes(info, &[0x5A; 40]);
+    disp.event_queue.push_back(crate::trap::dispatch::QueuedEvent {
+        what: 3,
+        message: 0x2F2E,
+        when: 0,
+        where_v: 0,
+        where_h: 0,
+        modifiers: 0x0100,
+    });
+    cpu.write_reg(Register::A7, sp);
+    bus.write_word(sp, 0x0213);
+    bus.write_long(sp + 2, info);
+    bus.write_word(sp + 6, 0xBEEF);
+    disp.dispatch_toolbox(true, 0x02E, &mut cpu, &mut bus).unwrap().unwrap();
+    assert_eq!(cpu.read_reg(Register::A7), sp + 6);
+    assert_eq!(bus.read_word(sp + 6), 0);
+    assert_eq!(bus.read_bytes(info, 40), vec![0x5A; 40]);
+    assert!(disp.event_queue.is_empty());
+}
+
+#[test]
 fn scriptutil_chartype_returns_ascii_and_european_categories() {
     let (mut disp, mut cpu, mut bus) = setup();
     let sp = TEST_SP;
