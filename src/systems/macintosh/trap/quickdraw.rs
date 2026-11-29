@@ -3040,6 +3040,7 @@ impl super::TrapDispatcher {
             (true, 0x0A5) => {
                 let sp = cpu.read_reg(Register::A7);
                 let pat_ptr = bus.read_long(sp);
+                self.store_fill_pattern(bus, cpu.read_reg(Register::A5), pat_ptr);
                 let rect_ptr = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
                 let r = read_rect(bus, rect_ptr);
@@ -3158,6 +3159,7 @@ impl super::TrapDispatcher {
             (true, 0x0BB) => {
                 let sp = cpu.read_reg(Register::A7);
                 let pat_ptr = bus.read_long(sp);
+                self.store_fill_pattern(bus, cpu.read_reg(Register::A5), pat_ptr);
                 let rect_ptr = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
                 let r = read_rect(bus, rect_ptr);
@@ -3289,6 +3291,7 @@ impl super::TrapDispatcher {
             (true, 0x0B4) => {
                 let sp = cpu.read_reg(Register::A7);
                 let pat_ptr = bus.read_long(sp);
+                self.store_fill_pattern(bus, cpu.read_reg(Register::A5), pat_ptr);
                 let oval_height = bus.read_word(sp + 4) as i16;
                 let oval_width = bus.read_word(sp + 6) as i16;
                 let rect_ptr = bus.read_long(sp + 8);
@@ -8703,6 +8706,7 @@ impl super::TrapDispatcher {
             (true, 0x0C2) => {
                 let sp = cpu.read_reg(Register::A7);
                 let pat_ptr = bus.read_long(sp);
+                self.store_fill_pattern(bus, cpu.read_reg(Register::A5), pat_ptr);
                 let arc_angle = bus.read_word(sp + 4) as i16;
                 let start_angle = bus.read_word(sp + 6) as i16;
                 let rect_ptr = bus.read_long(sp + 8);
@@ -11847,6 +11851,7 @@ impl super::TrapDispatcher {
             (true, 0x0CA) => {
                 let sp = cpu.read_reg(Register::A7);
                 let pat_ptr = bus.read_long(sp);
+                self.store_fill_pattern(bus, cpu.read_reg(Register::A5), pat_ptr);
                 let poly_handle = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
                 if self.extend_recording_region_from_poly(bus, poly_handle) && self.pn_vis < 0 {
@@ -11939,6 +11944,7 @@ impl super::TrapDispatcher {
             (true, 0x0D6) => {
                 let sp = cpu.read_reg(Register::A7);
                 let pat_ptr = bus.read_long(sp);
+                self.store_fill_pattern(bus, cpu.read_reg(Register::A5), pat_ptr);
                 let rgn_handle = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
                 if self.extend_recording_region_from_rgn(bus, rgn_handle) && self.pn_vis < 0 {
@@ -25307,6 +25313,21 @@ impl super::TrapDispatcher {
             bus.write_word(ctab + 22, rgb.2);
         }
         bus.write_word(pp_ptr + 14, 0);
+    }
+
+    /// The Fill procedures record their pattern in the current port's
+    /// `fillPat` before drawing (Inside Macintosh Volume I, I-150 and
+    /// I-177), so a following StdRect/StdOval `fill` verb or a direct read of
+    /// the port sees it. Only basic GrafPorts hold a `Pattern` at +40.
+    fn store_fill_pattern(&self, bus: &mut MacMemoryBus, a5: u32, pat_ptr: u32) {
+        let port = self.effective_the_port(bus, a5);
+        if port == 0 || pat_ptr == 0 || (bus.read_word(port + 6) & 0xC000) == 0xC000 {
+            return;
+        }
+        for offset in 0..8 {
+            let byte = bus.read_byte(pat_ptr + offset);
+            bus.write_byte(port + 40 + offset, byte);
+        }
     }
 
     fn pixpat_fill_pattern(
