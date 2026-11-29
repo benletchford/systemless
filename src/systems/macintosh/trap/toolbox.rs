@@ -14591,6 +14591,107 @@ impl super::TrapDispatcher {
                         cpu.write_reg(Register::D0, 0);
                         Ok(())
                     }
+                    // Type selection (Mac OS 8 Toolbox, "Type Select
+                    // Utilities"). TypeSelectRecord: tsrLastKeyTime(4),
+                    // tsrScript(2), tsrKeyStrokes Str63(64) = 70 bytes.
+                    // PROCEDURE TypeSelectClear(VAR tsr: TypeSelectRecord)
+                    // Stack: sel(2) + tsr(4). Pop 6.
+                    0x0028 => {
+                        // Mac OS 8.1 forgets the time and the typed keys but
+                        // keeps tsrScript and the old string bytes.
+                        let tsr = bus.read_long(sp + 2);
+                        if tsr != 0 {
+                            bus.write_long(tsr, 0);
+                            bus.write_byte(tsr + 6, 0);
+                        }
+                        cpu.write_reg(Register::A7, sp + 6);
+                        Ok(())
+                    }
+                    // FUNCTION TypeSelectNewKey(VAR theEvent: EventRecord;
+                    //   VAR tsr: TypeSelectRecord): Boolean
+                    // A keyDown or autoKey adds its character, starting a
+                    // new string when more than twice KeyThresh ticks have
+                    // passed since the last key. Stack: sel(2) + tsr(4) +
+                    // event(4) + result(2). Pop 10.
+                    0x002A => {
+                        let tsr = bus.read_long(sp + 2);
+                        let event = bus.read_long(sp + 6);
+                        let what = if event != 0 { bus.read_word(event) } else { 0 };
+                        // Only keyDown counts. A control character or a
+                        // Command-key press ends the typed string instead
+                        // (Mac OS 8.1).
+                        let key_down = tsr != 0 && what == 3;
+                        let ch = if key_down { bus.read_byte(event + 5) } else { 0 };
+                        let command = key_down && bus.read_word(event + 14) & 0x0100 != 0;
+                        if key_down && (ch < 0x20 || command) {
+                            bus.write_long(tsr, 0);
+                            bus.write_byte(tsr + 6, 0);
+                        }
+                        let accepted = key_down && ch >= 0x20 && !command;
+                        if accepted {
+                            let when = bus.read_long(event + 6);
+                            let last = bus.read_long(tsr);
+                            let threshold = u32::from(
+                                bus.read_word(crate::memory::globals::addr::KEY_THRESH),
+                            )
+                            .saturating_mul(2);
+                            let mut len = bus.read_byte(tsr + 6);
+                            // Keys typed in another keyboard script also start
+                            // a new string, which takes the current (Roman)
+                            // keyboard script.
+                            if when.wrapping_sub(last) > threshold || bus.read_word(tsr + 4) != 0 {
+                                len = 0;
+                                bus.write_word(tsr + 4, 0);
+                            }
+                            if len < 63 {
+                                len += 1;
+                                bus.write_byte(tsr + 6 + u32::from(len), ch);
+                                bus.write_byte(tsr + 6, len);
+                            }
+                            bus.write_long(tsr, when);
+                        }
+                        bus.write_word(sp + 10, if accepted { 0x0100 } else { 0 });
+                        cpu.write_reg(Register::A7, sp + 10);
+                        Ok(())
+                    }
+                    // FUNCTION TypeSelectFindItem(tsr: TypeSelectRecord;
+                    //   listSize: INTEGER; selectMode: TSCode;
+                    //   getList: IndexToStringUPP; yourDataPtr: Ptr): INTEGER
+                    // Stack: sel(2) + yourDataPtr(4) + getList(4) +
+                    // selectMode(2) + listSize(2) + tsr(4) + result(2).
+                    // Pop 18. The getList callback is not invoked yet, so
+                    // no item is found.
+                    0x002C => {
+                        bus.write_word(sp + 18, 0);
+                        cpu.write_reg(Register::A7, sp + 18);
+                        Ok(())
+                    }
+                    // FUNCTION TypeSelectCompare(tsr: TypeSelectRecord;
+                    //   testStringScript: ScriptCode; testStringPtr:
+                    //   StringPtr): INTEGER
+                    // Compares the typed keys with as many leading
+                    // characters of the test string, ignoring case: -1, 0
+                    // or 1. Stack: sel(2) + testStringPtr(4) + script(2) +
+                    // tsr(4) + result(2). Pop 12.
+                    0x002E => {
+                        let test = bus.read_long(sp + 2);
+                        let tsr = bus.read_long(sp + 8);
+                        let typed = if tsr != 0 { bus.read_pstring(tsr + 6) } else { Vec::new() };
+                        let candidate = if test != 0 { bus.read_pstring(test) } else { Vec::new() };
+                        let prefix = &candidate[..candidate.len().min(typed.len())];
+                        let order = typed
+                            .iter()
+                            .map(u8::to_ascii_lowercase)
+                            .cmp(prefix.iter().map(u8::to_ascii_lowercase));
+                        let result: i16 = match order {
+                            std::cmp::Ordering::Less => -1,
+                            std::cmp::Ordering::Equal => 0,
+                            std::cmp::Ordering::Greater => 1,
+                        };
+                        bus.write_word(sp + 12, result as u16);
+                        cpu.write_reg(Register::A7, sp + 12);
+                        Ok(())
+                    }
                     _ => {
                         // Defensive fallback: pop only the selector
                         // word so a future System addition or buggy
