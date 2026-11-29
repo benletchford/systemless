@@ -45,7 +45,8 @@ const VISE_36_FULL_FILE_SUFFIX_LEN: usize = 16;
 fn depth_catalog(version: u32) -> bool {
     matches!(
         version,
-        VISE_VERSION_36_FULL
+        VISE_VERSION_35_LITE
+            | VISE_VERSION_36_FULL
             | VISE_VERSION_36_LITE
             | VISE_VERSION_EXTENDED_CATALOG
             | VISE_VERSION_PACKED_CATALOG
@@ -1088,8 +1089,8 @@ fn decode_huffman_block(
     }
 }
 
-// VISE 3.6 Full and Lite catalogs are depth-first: the parent field is a
-// nesting depth. Sibling subdirectories can
+// VISE 3.5 Lite and 3.6 Full and Lite catalogs are depth-first: the parent
+// field is a nesting depth. Sibling subdirectories can
 // therefore use the same parent value for their files.
 fn depth_catalog_parent(stack: &[usize], depth: usize) -> Result<usize, String> {
     if depth == 0 {
@@ -2081,6 +2082,7 @@ pub(crate) mod tests {
     #[test]
     fn catalog_preserves_nested_and_sibling_directory_depths() {
         for version in [
+            VISE_VERSION_35_LITE,
             VISE_VERSION_36_FULL,
             VISE_VERSION_36_LITE,
             VISE_VERSION_EXTENDED_CATALOG,
@@ -2121,6 +2123,9 @@ pub(crate) mod tests {
                             VISE_36_FULL_DIRECTORY_SUFFIX_LEN
                         } else if version == VISE_VERSION_EXTENDED_CATALOG {
                             VISE_EXTENDED_DIRECTORY_SUFFIX_LEN
+                        } else if version == VISE_VERSION_35_LITE {
+                            // 3.5 Lite directory records have no extension.
+                            0
                         } else {
                             6
                         }
