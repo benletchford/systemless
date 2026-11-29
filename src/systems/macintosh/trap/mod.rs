@@ -17,6 +17,7 @@ mod cinepak;
 mod collection;
 mod control;
 mod dialog;
+mod drag;
 pub mod dispatch;
 mod event;
 pub(crate) mod extended80;

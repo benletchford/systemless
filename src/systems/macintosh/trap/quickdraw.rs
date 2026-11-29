@@ -724,6 +724,15 @@ impl super::TrapDispatcher {
             self.load_port_draw_state(bus, port);
         }
         Some(match (is_tool, trap_num) {
+            // _DragDispatch ($ABED): Drag Manager, including ZoomRects and
+            // ZoomRegion. See trap/drag.rs. Handler installation and the
+            // Finder's private $C301 probe keep reporting the manager as
+            // unavailable (below), matching Gestalt, so applications that
+            // check stay on their non-drag paths.
+            (true, 0x3ED) if !matches!(cpu.read_reg(Register::D0), 1 | 2 | 0xC301) => {
+                self.dispatch_drag_manager(cpu, bus)
+            }
+
             // ========== QuickDraw Initialization ==========
 
             // InitGraf ($A86E)
