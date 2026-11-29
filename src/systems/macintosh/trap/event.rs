@@ -723,7 +723,7 @@ impl super::TrapDispatcher {
         );
         let pending = self.peek_pending_native_menu_event(event_mask);
         let queued = self.event_queue.iter().find(|event| {
-            Self::is_low_level_os_event(event.what)
+            Self::is_os_queue_event(event.what)
                 && Self::event_matches_mask(event_mask, event.what)
         });
         match (pending, queued) {
@@ -1002,7 +1002,7 @@ impl super::TrapDispatcher {
             bus.read_word(crate::memory::globals::addr::KEY_REP_THRESH),
         );
         let queued_idx = self.event_queue.iter().position(|event| {
-            Self::is_low_level_os_event(event.what)
+            Self::is_os_queue_event(event.what)
                 && Self::event_matches_mask(event_mask, event.what)
         });
         if queued_idx.is_none() || self.pending_native_menu_wins_fifo_tie() {
@@ -1058,10 +1058,6 @@ impl super::TrapDispatcher {
                 false,
             )
         }
-    }
-
-    fn is_low_level_os_event(what: u16) -> bool {
-        matches!(what, 1..=5 | 7)
     }
 
     fn enqueue_qelem(&self, bus: &mut MacMemoryBus, q_entry: u32, q_header: u32) {
