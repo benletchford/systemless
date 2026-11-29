@@ -3173,6 +3173,79 @@ impl super::TrapDispatcher {
                 Ok(())
             }
 
+            // _MenuDispatch ($A825) item properties (Menus.h, Mac OS 8). The
+            // routine word in D0 is (argument words << 8) | routine; each
+            // takes a Pascal frame and returns an OSErr, paramErr for a NIL
+            // menu or an item outside the menu.
+            //   $0502 SetMenuItemCommandID(menu, item, commandID)
+            //   $0503 GetMenuItemCommandID(menu, item, VAR commandID)
+            //   $0404 SetMenuItemModifiers(menu, item, modifiers)
+            //   $0505 GetMenuItemModifiers(menu, item, VAR modifiers)
+            // Other routines pop their encoded arguments and return
+            // paramErr instead of halting.
+            (true, 0x025) => {
+                let sp = cpu.read_reg(Register::A7);
+                let routine = cpu.read_reg(Register::D0) as u16;
+                let argument_bytes = u32::from(routine >> 8) * 2;
+                let item_in_menu = |bus: &MacMemoryBus, menu: u32, item: u16| {
+                    menu != 0 && item >= 1 && item <= count_menu_items_from_memory(bus, menu)
+                };
+                let error: i16 = match routine {
+                    0x0502 | 0x0503 | 0x0505 => {
+                        let (item, menu) = (bus.read_word(sp + 4), bus.read_long(sp + 6));
+                        if !item_in_menu(bus, menu, item) {
+                            -50
+                        } else {
+                            let value = bus.read_long(sp);
+                            match routine {
+                                0x0502 => {
+                                    self.menu_item_command_ids.insert((menu, item), value);
+                                }
+                                0x0503 => {
+                                    let id = self
+                                        .menu_item_command_ids
+                                        .get(&(menu, item))
+                                        .copied()
+                                        .unwrap_or(0);
+                                    if value != 0 {
+                                        bus.write_long(value, id);
+                                    }
+                                }
+                                _ => {
+                                    let modifiers = self
+                                        .menu_item_modifiers
+                                        .get(&(menu, item))
+                                        .copied()
+                                        .unwrap_or(0);
+                                    if value != 0 {
+                                        bus.write_byte(value, modifiers);
+                                    }
+                                }
+                            }
+                            0
+                        }
+                    }
+                    0x0404 => {
+                        let (modifiers, item, menu) =
+                            (bus.read_word(sp) as u8, bus.read_word(sp + 2), bus.read_long(sp + 4));
+                        if item_in_menu(bus, menu, item) {
+                            self.menu_item_modifiers.insert((menu, item), modifiers);
+                            0
+                        } else {
+                            -50
+                        }
+                    }
+                    _ => {
+                        eprintln!("[MENU] Unsupported _MenuDispatch routine ${routine:04X}");
+                        -50
+                    }
+                };
+                bus.write_word(sp + argument_bytes, error as u16);
+                cpu.write_reg(Register::D0, error as i32 as u32);
+                cpu.write_reg(Register::A7, sp + argument_bytes);
+                Ok(())
+            }
+
             // MenuKey ($A93E)
             // Determines which menu item corresponds to a given keyboard equivalent.
             // FUNCTION MenuKey(ch: CHAR): LONGINT;

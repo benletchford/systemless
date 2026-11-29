@@ -11820,3 +11820,33 @@ fn hilitemenu_already_clear_preserves_pixels_and_registers() {
     disp.open_menu_dropdown(&mut bus, 0);
     assert!(!disp.hilite_menu_clear_is_noop(&bus, 0));
 }
+
+#[test]
+fn menu_dispatch_stores_command_ids_and_rejects_items_outside_the_menu() {
+    // SetMenuItemCommandID ($0502) then GetMenuItemCommandID ($0503) round
+    // trips; an item past the end is paramErr. Both pop 10 bytes. Mac OS 8.1.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let menu = new_menu_with_title(&mut disp, &mut cpu, &mut bus, 128, 0x310000, "File");
+    append_menu_data(&mut disp, &mut cpu, &mut bus, menu, 0x310100, "Open;Close");
+
+    let dispatch = |disp: &mut super::super::TrapDispatcher,
+                    cpu: &mut MockCpu,
+                    bus: &mut crate::memory::MacMemoryBus,
+                    routine: u32,
+                    item: u16,
+                    value: u32| {
+        cpu.write_reg(Register::A7, TEST_SP);
+        cpu.write_reg(Register::D0, routine);
+        bus.write_long(TEST_SP, value);
+        bus.write_word(TEST_SP + 4, item);
+        bus.write_long(TEST_SP + 6, menu);
+        disp.dispatch_menu(true, 0x025, cpu, bus).unwrap().unwrap();
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 10);
+        bus.read_word(TEST_SP + 10) as i16
+    };
+    let out = 0x310200u32;
+    assert_eq!(dispatch(&mut disp, &mut cpu, &mut bus, 0x0502, 2, 0x6F70656E), 0);
+    assert_eq!(dispatch(&mut disp, &mut cpu, &mut bus, 0x0503, 2, out), 0);
+    assert_eq!(bus.read_long(out), 0x6F70656E);
+    assert_eq!(dispatch(&mut disp, &mut cpu, &mut bus, 0x0503, 3, out), -50);
+}
