@@ -973,6 +973,39 @@ fn dispatch_cfm_symbols<C: CpuOps>(
         return Ok(());
     }
     let selector = bus.read_word(sp);
+    // GetSharedLibrary (1), GetDiskFragment (2), GetMemFragment (3) and
+    // CloseConnection (4). Fragments cannot be prepared for 68K code here, as
+    // on a Mac OS 8.1 68K system without CFM-68K: the loaders fail with
+    // -2817 and copy the fragment name into errMessage, and CloseConnection
+    // rejects the connection. Each still pops its full Pascal frame
+    // (Universal Interfaces 3.4, CodeFragments.h).
+    let load = match selector {
+        // (argument bytes, name offset, errMessage offset) from SP; the last
+        // argument pushed, errMessage, is at SP+2 after the selector word.
+        1 => Some((24, 22, 2)), // libName, archType, loadFlags, connID, mainAddr, errMessage
+        2 => Some((32, 18, 2)), // fileSpec, offset, length, fragName, loadFlags, connID, mainAddr, errMessage
+        3 => Some((28, 18, 2)), // memAddr, length, fragName, loadFlags, connID, mainAddr, errMessage
+        4 => Some((4, 0, 0)),   // VAR connID
+        _ => None,
+    };
+    if let Some((argument_bytes, name_offset, message_offset)) = load {
+        let result_slot = sp + 2 + argument_bytes;
+        let result: i16 = if selector == 4 {
+            -2801 // fragConnectionIDErr
+        } else {
+            let name_ptr = bus.read_long(sp + name_offset);
+            let message_ptr = bus.read_long(sp + message_offset);
+            if message_ptr != 0 && name_ptr != 0 {
+                let name = bus.read_pstring(name_ptr);
+                bus.write_pstring(message_ptr, &name[..name.len().min(255)]);
+            }
+            -2817
+        };
+        bus.write_word(result_slot, result as u16);
+        cpu.write_reg(Register::D0, result as i32 as u32);
+        cpu.write_reg(Register::A7, result_slot);
+        return Ok(());
+    }
     let argument_bytes = match selector {
         5 => 16,
         6 => 8,

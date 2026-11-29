@@ -18997,6 +18997,30 @@ fn typeselect_pack6_routines_pop_their_frames_and_collect_keys() {
 }
 
 #[test]
+fn cfm_get_shared_library_pops_its_frame_and_reports_the_library() {
+    // GetSharedLibrary (CodeFragmentDispatch selector 1) pops 26 bytes and,
+    // with no 68K fragment support, fails with -2817 and names the library
+    // in errMessage, as Mac OS 8.1 does without CFM-68K.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let sp = TEST_SP;
+    let name = 0x368000u32;
+    let message = 0x368100u32;
+    bus.write_pstring(name, b"MathLib");
+    cpu.write_reg(Register::A7, sp);
+    bus.write_word(sp, 1);
+    bus.write_long(sp + 2, message);
+    bus.write_long(sp + 6, 0x368200); // mainAddr
+    bus.write_long(sp + 10, 0x368204); // connID
+    bus.write_long(sp + 14, 2); // kPrivateCFragCopy... load flags
+    bus.write_long(sp + 18, u32::from_be_bytes(*b"m68k"));
+    bus.write_long(sp + 22, name);
+    disp.dispatch_toolbox(true, 0x25A, &mut cpu, &mut bus).unwrap().unwrap();
+    assert_eq!(cpu.read_reg(Register::A7), sp + 26);
+    assert_eq!(bus.read_word(sp + 26) as i16, -2817);
+    assert_eq!(bus.read_pstring(message), b"MathLib".to_vec());
+}
+
+#[test]
 fn scriptutil_chartype_returns_ascii_and_european_categories() {
     let (mut disp, mut cpu, mut bus) = setup();
     let sp = TEST_SP;
