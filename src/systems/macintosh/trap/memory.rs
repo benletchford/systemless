@@ -267,6 +267,21 @@ fn return_noerr<C: CpuOps>(cpu: &mut C) -> Result<()> {
     Ok(())
 }
 
+impl super::TrapDispatcher {
+    /// Total free bytes and largest allocatable block in the current zone,
+    /// when `TheZone` names a zone the application created with InitZone.
+    fn current_sub_zone_space(&mut self, bus: &mut MacMemoryBus) -> Option<(u32, u32)> {
+        let manager = self.process_memory_manager();
+        manager.borrow_mut().attach_classic_memory_bus(bus);
+        let manager = manager.borrow();
+        let zone = manager.current_classic_sub_zone(bus)?;
+        let space = manager.classic_sub_zone_free_space(zone)?;
+        // Keep the header's zcbFree in step for code that reads it directly.
+        bus.write_long(zone + 12, space.0);
+        Some(space)
+    }
+}
+
 #[inline]
 fn set_mem_error(bus: &mut MacMemoryBus, result: u32) {
     bus.write_word(addr::MEM_ERR, result as u16);
@@ -1578,6 +1593,11 @@ impl super::TrapDispatcher {
             // reading real low-mem state.
             // PurgeSpace ($A062): Per IM:IV IV-14 returns total free space (after purging purgeable blocks) in A0 and largest contiguous free block in D0; Systemless doesn't model fragmentation or purgeable blocks so both registers get the free_heap_estimate value (same helper used by FreeMem / MaxMem / CompactMem). Replaces a prior hardcoded 4MB constant that was below modern minimum-RAM gates.
             (false, 0x62) => {
+                if let Some((total, largest)) = self.current_sub_zone_space(bus) {
+                    cpu.write_reg(Register::A0, total);
+                    cpu.write_reg(Register::D0, largest);
+                    return Some(Ok(()));
+                }
                 let free = free_heap_estimate(bus);
                 cpu.write_reg(Register::A0, free); // total purgeable
                 cpu.write_reg(Register::D0, free); // largest contiguous
@@ -1802,6 +1822,10 @@ impl super::TrapDispatcher {
             // Inside Macintosh Volume II, II-39
             // FreeMem ($A01C): Per IM:II II-39 returns total free memory in current heap; Systemless returns free_heap_estimate (Systemless doesn't model fragmentation so FreeMem == MaxMem == CompactMem). The 24MB floor applies only to unconstrained launches; explicit app partitions report their actual free span.
             (false, 0x1C) => {
+                if let Some((total, _)) = self.current_sub_zone_space(bus) {
+                    cpu.write_reg(Register::D0, total);
+                    return Some(Ok(()));
+                }
                 cpu.write_reg(Register::D0, free_heap_estimate(bus));
                 Ok(())
             }
@@ -1820,6 +1844,12 @@ impl super::TrapDispatcher {
             // it cannot represent the remaining launch-time growth allowance.
             // $A11D dispatches here via the OS-trap low-byte (0x1D) decode.
             (false, 0x1D) => {
+                // An application-created zone cannot grow (IM:Memory 2-74).
+                if let Some((_, largest)) = self.current_sub_zone_space(bus) {
+                    cpu.write_reg(Register::D0, largest);
+                    cpu.write_reg(Register::A0, 0);
+                    return Some(Ok(()));
+                }
                 let mut free = free_heap_estimate(bus);
                 if bus.read_long(addr::MEM_TOP) != 0 {
                     let manager = self.process_memory_manager();
@@ -1841,6 +1871,10 @@ impl super::TrapDispatcher {
             // Inside Macintosh Volume II, II-40
             // CompactMem ($A04C): Per IM:II II-40 takes cbNeeded in D0 and returns the largest free block (after compacting purgeable resources) in D0; Systemless doesn't model heap compaction so the cbNeeded input is IGNORED and returns free_heap_estimate.
             (false, 0x4C) => {
+                if let Some((_, largest)) = self.current_sub_zone_space(bus) {
+                    cpu.write_reg(Register::D0, largest);
+                    return Some(Ok(()));
+                }
                 cpu.write_reg(Register::D0, free_heap_estimate(bus));
                 Ok(())
             }
@@ -2387,11 +2421,20 @@ impl super::TrapDispatcher {
             // Restores the properties of a relocatable block.
             // PROCEDURE HSetState (h: Handle; flags: SignedByte);
             // Inside Macintosh: Memory (1992), p. 2-49.
+            //
+            // Like the other handle-property traps, the ROM reports its
+            // result in D0 and MemErr: noErr for a live block, nilHandleErr
+            // for NIL or an empty (purged) handle, whose state is left alone.
             (false, 0x6A) => {
                 let handle = cpu.read_reg(Register::A0);
+                if handle == 0 || bus.read_long(handle) == 0 {
+                    write_memory_result(cpu, bus, NIL_HANDLE_ERR);
+                    return Some(Ok(()));
+                }
                 self.process_memory_manager()
                     .borrow_mut()
                     .restore_process_handle_state(handle, cpu.read_reg(Register::D0) as u8);
+                write_memory_result(cpu, bus, NO_ERR);
                 Ok(())
             }
 
@@ -2842,6 +2885,21 @@ impl super::TrapDispatcher {
                 let more_masters = bus.read_word(param_block + 8);
                 let grow_zone = bus.read_long(param_block + 10);
                 init_zone_header(bus, start, limit, more_masters, grow_zone);
+                // A zone other than the application or system heap gets its
+                // own allocator over [start, limit); blocks allocated while it
+                // is current are placed there (IM:Memory 2-86..2-87).
+                if start != bus.read_long(addr::APP_L_ZONE) && start != bus.read_long(addr::SYS_ZONE) {
+                    let manager = self.process_memory_manager();
+                    manager.borrow_mut().attach_classic_memory_bus(bus);
+                    if manager.borrow().register_classic_sub_zone(start, limit) {
+                        eprintln!(
+                            "[MEMORY] InitZone application zone ${:08X}..${:08X} ({} bytes)",
+                            start,
+                            limit,
+                            limit.saturating_sub(start)
+                        );
+                    }
+                }
                 bus.write_long(addr::THE_ZONE, start);
                 cpu.write_reg(Register::D0, 0); // noErr
                 Ok(())
@@ -4170,6 +4228,10 @@ impl super::TrapDispatcher {
             // constant; the 24MB floor passes those gates.
             // MaxBlock ($A061): Per IM:Memory 1992 2-47 returns max contiguous free space (after hypothetical compaction). Systemless doesn't model fragmentation so MaxBlock == FreeMem == MaxMem == CompactMem == PurgeSpace via the shared free_heap_estimate helper. Replaces a prior hardcoded 2MB constant that was below modern 4MB+ contiguous-block gates (sound buffer, GWorld pixmap allocations).
             (false, 0x61) => {
+                if let Some((_, largest)) = self.current_sub_zone_space(bus) {
+                    cpu.write_reg(Register::D0, largest);
+                    return Some(Ok(()));
+                }
                 cpu.write_reg(Register::D0, free_heap_estimate(bus));
                 Ok(())
             }
@@ -4401,7 +4463,13 @@ impl super::TrapDispatcher {
                     if !valid {
                         cpu.write_reg(Register::D0, (-111i32) as u32); // memWZErr
                     } else {
-                        let the_zone = bus.read_long(0x0118); // TheZone low-mem global
+                        // A block in an application-created zone belongs
+                        // to that zone; otherwise report TheZone as before.
+                        let the_zone = self
+                            .process_memory_manager()
+                            .borrow()
+                            .classic_sub_zone_containing(handle)
+                            .unwrap_or_else(|| bus.read_long(0x0118));
                         cpu.write_reg(Register::A0, the_zone);
                         cpu.write_reg(Register::D0, 0); // noErr
                     }
@@ -4436,7 +4504,13 @@ impl super::TrapDispatcher {
                     if !valid {
                         cpu.write_reg(Register::D0, (-111i32) as u32); // memWZErr
                     } else {
-                        let the_zone = bus.read_long(0x0118); // TheZone low-mem global
+                        // A block in an application-created zone belongs
+                        // to that zone; otherwise report TheZone as before.
+                        let the_zone = self
+                            .process_memory_manager()
+                            .borrow()
+                            .classic_sub_zone_containing(ptr)
+                            .unwrap_or_else(|| bus.read_long(0x0118));
                         cpu.write_reg(Register::A0, the_zone);
                         cpu.write_reg(Register::D0, 0); // noErr
                     }

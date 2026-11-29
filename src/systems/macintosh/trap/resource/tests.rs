@@ -6060,8 +6060,8 @@ fn hlfs_dispatch_fspopenresfile_read_reopen_selects_new_current_resource_file() 
     // TN1120 supersedes the old manual: read reopens create a current map.
     let (mut disp, mut cpu, mut bus) = setup();
 
-    disp.vfs_rsrc.insert("First".to_string(), vec![]);
-    disp.vfs_rsrc.insert("Second".to_string(), vec![]);
+    disp.vfs_rsrc.insert("First".to_string(), super::super::TrapDispatcher::empty_resource_fork_bytes());
+    disp.vfs_rsrc.insert("Second".to_string(), super::super::TrapDispatcher::empty_resource_fork_bytes());
 
     let first_spec = 0x300080u32;
     let second_spec = 0x3000A0u32;
@@ -6107,8 +6107,8 @@ fn openresfile_read_reopen_selects_new_current_resource_file() {
     // TN1120: OpenResFile uses fsCurPerm and creates a new current read map.
     let (mut disp, mut cpu, mut bus) = setup();
 
-    disp.vfs_rsrc.insert("First".to_string(), vec![]);
-    disp.vfs_rsrc.insert("Second".to_string(), vec![]);
+    disp.vfs_rsrc.insert("First".to_string(), super::super::TrapDispatcher::empty_resource_fork_bytes());
+    disp.vfs_rsrc.insert("Second".to_string(), super::super::TrapDispatcher::empty_resource_fork_bytes());
 
     let first_name = 0x3000C0u32;
     let second_name = 0x3000E0u32;
@@ -9040,6 +9040,49 @@ fn pb_delete() {
     assert_eq!(cpu.read_reg(Register::D0), 0);
     assert_eq!(bus.read_word(pb + 16), 0);
     assert!(!disp.vfs.contains_key("Pilot 1"));
+}
+
+#[test]
+fn pbhdelete_removes_empty_directory_and_refuses_busy_one() {
+    // PBHDelete deletes an empty directory and returns fBsyErr for one that
+    // still holds entries. Inside Macintosh: Files (1992), 2-189.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let parent = disp.ensure_vfs_directory("Temp");
+    disp.ensure_vfs_directory("Temp/Empty");
+    disp.ensure_vfs_directory("Temp/Busy");
+    disp.vfs.insert("Temp/Busy/Data".to_string(), vec![1]);
+    disp.current_trap_word = 0xA209;
+
+    for (name, expected) in [(&b"Busy"[..], -47i16), (&b"Empty"[..], 0), (&b"Empty"[..], -43)] {
+        let pb = 0x300000u32;
+        setup_param_block(&mut bus, &mut cpu, pb, name);
+        bus.write_word(pb + 22, super::super::dispatch::BOOT_VOLUME_REF_NUM as u16);
+        bus.write_long(pb + 48, parent);
+        call(&mut disp, false, 0x09, &mut cpu, &mut bus).unwrap();
+        assert_eq!(cpu.read_reg(Register::D0) as i32, i32::from(expected));
+        assert_eq!(bus.read_word(pb + 16) as i16, expected);
+    }
+    assert!(disp.vfs.contains_key("Temp/Busy/Data"));
+    assert!(disp.vfs_directories.iter().all(|dir| dir.path != "Temp/Empty"));
+}
+
+#[test]
+fn pb_delete_discards_the_open_resource_fork_backing() {
+    // A file deleted and created again under the same name must not reopen
+    // with the old resource fork's bytes (Files 1992, 2-102).
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.vfs.insert("Saved Game".to_string(), vec![1, 2, 3]);
+    disp.vfs_rsrc.insert("Saved Game".to_string(), vec![0xAA; 500]);
+    disp.vfs
+        .insert("__rsrc__Saved Game".to_string(), vec![0xAA; 500]);
+    let pb = 0x300000u32;
+    setup_param_block(&mut bus, &mut cpu, pb, b"Saved Game");
+
+    call(&mut disp, false, 0x09, &mut cpu, &mut bus).unwrap();
+
+    assert_eq!(cpu.read_reg(Register::D0), 0);
+    assert!(!disp.vfs.contains_key("Saved Game"));
+    assert!(!disp.vfs.contains_key("__rsrc__Saved Game"));
 }
 
 #[test]
@@ -12342,7 +12385,7 @@ fn resource_open_tn1120_permission_matrix_and_named_lookup() {
                 }
                 let (mut disp, mut cpu, mut bus) = setup();
                 disp.vfs_rsrc.insert("Sounds".into(), tn1120_named_fork());
-                disp.vfs_rsrc.insert("Other".into(), vec![]);
+                disp.vfs_rsrc.insert("Other".into(), super::super::TrapDispatcher::empty_resource_fork_bytes());
                 let first = tn1120_open(
                     &mut disp,
                     &mut cpu,

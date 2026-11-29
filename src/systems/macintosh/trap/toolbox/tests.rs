@@ -5254,7 +5254,7 @@ fn open_rf_perm_rejects_write_access_to_mounted_image_resources() {
         0,
     );
     disp.vfs_rsrc
-        .insert("Resource Disk/Assets".to_string(), vec![]);
+        .insert("Resource Disk/Assets".to_string(), TrapDispatcher::empty_resource_fork_bytes());
     disp.vfs_rsrc.insert("Assets".to_string(), vec![0x42]);
     bus.write_byte(sp, 3); // fsRdWrPerm
     bus.write_word(sp + 2, volume_ref as u16);
@@ -5292,7 +5292,7 @@ fn open_rf_perm_present_file_returns_refnum_and_sets_current_file() {
     let sp = TEST_SP;
     let name_ptr = 0x200100u32;
 
-    disp.vfs_rsrc.insert("Shapes".to_string(), vec![]);
+    disp.vfs_rsrc.insert("Shapes".to_string(), TrapDispatcher::empty_resource_fork_bytes());
 
     bus.write_word(sp, 1); // fsRdPerm
     bus.write_word(sp + 2, 0); // vRefNum
@@ -5320,8 +5320,8 @@ fn open_rf_perm_reopen_creates_a_new_current_map() {
     let sp = TEST_SP;
     let name_ptr = 0x200200u32;
 
-    disp.vfs_rsrc.insert("Shapes".to_string(), vec![]);
-    disp.vfs_rsrc.insert("Sounds".to_string(), vec![]);
+    disp.vfs_rsrc.insert("Shapes".to_string(), TrapDispatcher::empty_resource_fork_bytes());
+    disp.vfs_rsrc.insert("Sounds".to_string(), TrapDispatcher::empty_resource_fork_bytes());
 
     // First open: Shapes.
     bus.write_word(sp, 0x0100);
@@ -5376,7 +5376,7 @@ fn open_rf_perm_read_after_write_creates_distinct_read_only_maps() {
     let sp = TEST_SP;
     let name_ptr = 0x200240u32;
 
-    disp.vfs_rsrc.insert("Shapes".to_string(), vec![]);
+    disp.vfs_rsrc.insert("Shapes".to_string(), TrapDispatcher::empty_resource_fork_bytes());
 
     bus.write_word(sp, 0);
     bus.write_byte(sp, 3); // fsRdWrPerm
@@ -5437,8 +5437,8 @@ fn open_rf_perm_mirrors_refnum_in_d0_on_success_and_reopen() {
     let sp = TEST_SP;
     let name_ptr = 0x200480u32;
 
-    disp.vfs_rsrc.insert("Shapes".to_string(), vec![]);
-    disp.vfs_rsrc.insert("Sounds".to_string(), vec![]);
+    disp.vfs_rsrc.insert("Shapes".to_string(), TrapDispatcher::empty_resource_fork_bytes());
+    disp.vfs_rsrc.insert("Sounds".to_string(), TrapDispatcher::empty_resource_fork_bytes());
 
     bus.write_word(sp, 0x0100);
     bus.write_word(sp + 2, 0);
@@ -5492,8 +5492,8 @@ fn open_rf_perm_reopen_selects_new_map_after_a_different_file_was_current() {
     let sp = TEST_SP;
     let name_ptr = 0x200280u32;
 
-    disp.vfs_rsrc.insert("Shapes".to_string(), vec![]);
-    disp.vfs_rsrc.insert("Sounds".to_string(), vec![]);
+    disp.vfs_rsrc.insert("Shapes".to_string(), TrapDispatcher::empty_resource_fork_bytes());
+    disp.vfs_rsrc.insert("Sounds".to_string(), TrapDispatcher::empty_resource_fork_bytes());
 
     // Open Shapes.
     bus.write_word(sp, 0x0100); // fsRdPerm
@@ -5555,7 +5555,7 @@ fn open_res_file_present_returns_refnum_and_sets_current_file() {
     let sp = TEST_SP;
     let name_ptr = 0x200250u32;
 
-    disp.vfs_rsrc.insert("Shapes".to_string(), vec![]);
+    disp.vfs_rsrc.insert("Shapes".to_string(), TrapDispatcher::empty_resource_fork_bytes());
 
     bus.write_long(sp, name_ptr);
     bus.write_word(sp + 4, 0xBEEF);
@@ -5575,6 +5575,30 @@ fn open_res_file_present_returns_refnum_and_sets_current_file() {
 }
 
 #[test]
+fn open_res_file_with_zero_length_fork_returns_minus_one_and_eoferr() {
+    // A file with an empty resource fork has no map: Mac OS 8.1 returns -1
+    // with ResErr = eofErr and leaves the current resource file alone.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let sp = TEST_SP;
+    let name_ptr = 0x200250u32;
+    disp.vfs.insert("Data Only".to_string(), vec![1, 2, 3]);
+    disp.vfs_rsrc.insert("Data Only".to_string(), Vec::new());
+    let current = disp.current_resource_refnum();
+
+    bus.write_long(sp, name_ptr);
+    bus.write_word(sp + 4, 0xBEEF);
+    bus.write_pstring(name_ptr, b"Data Only");
+    disp.dispatch_toolbox(true, 0x197, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(bus.read_word(sp + 4) as i16, -1);
+    assert_eq!(bus.read_word(0x0A60) as i16, -39);
+    assert_eq!(disp.current_resource_refnum(), current);
+    assert_eq!(cpu.read_reg(Register::A7), sp + 4);
+}
+
+#[test]
 fn open_res_file_publishes_a_valid_fcb_and_preserves_other_access_paths() {
     use crate::memory::globals::addr;
     let (mut disp, mut cpu, mut bus) = setup();
@@ -5586,7 +5610,7 @@ fn open_res_file_publishes_a_valid_fcb_and_preserves_other_access_paths() {
     bus.write_word(addr::FS_FCB_LEN, 94);
     bus.write_word(addr::CUR_APREF_NUM, 2);
     disp.open_files.insert(96, "Other Data".to_string());
-    disp.vfs_rsrc.insert("Profiles/Player".to_string(), vec![]);
+    disp.vfs_rsrc.insert("Profiles/Player".to_string(), TrapDispatcher::empty_resource_fork_bytes());
     disp.set_vfs_entry_metadata("Profiles/Player", *b"SAVE", *b"TEST", 0);
     let metadata = disp.vfs_file_metadata("Profiles/Player").unwrap();
     // Keep the Pascal filename outside allocations made by the Resource Manager.
@@ -5634,7 +5658,7 @@ fn open_res_file_publishes_a_valid_fcb_and_preserves_other_access_paths() {
 #[test]
 fn open_res_file_reports_exhausted_fcb_table_without_changing_current_file() {
     let (mut disp, mut cpu, mut bus) = setup();
-    disp.vfs_rsrc.insert("Player".to_string(), vec![]);
+    disp.vfs_rsrc.insert("Player".to_string(), TrapDispatcher::empty_resource_fork_bytes());
     for index in 0..342 {
         disp.open_files
             .insert(2 + 94 * index, "Occupied".to_string());
@@ -5658,8 +5682,8 @@ fn open_res_file_reopen_creates_a_new_current_map() {
     let sp = TEST_SP;
     let name_ptr = 0x200260u32;
 
-    disp.vfs_rsrc.insert("Shapes".to_string(), vec![]);
-    disp.vfs_rsrc.insert("Sounds".to_string(), vec![]);
+    disp.vfs_rsrc.insert("Shapes".to_string(), TrapDispatcher::empty_resource_fork_bytes());
+    disp.vfs_rsrc.insert("Sounds".to_string(), TrapDispatcher::empty_resource_fork_bytes());
 
     bus.write_long(sp, name_ptr);
     bus.write_word(sp + 4, 0xBEEF);
@@ -5707,8 +5731,8 @@ fn open_res_file_canonical_read_reopen_creates_a_new_current_map() {
     let sp = TEST_SP;
     let name_ptr = 0x200265u32;
 
-    disp.vfs_rsrc.insert("Folder/Shapes".to_string(), vec![]);
-    disp.vfs_rsrc.insert("Sounds".to_string(), vec![]);
+    disp.vfs_rsrc.insert("Folder/Shapes".to_string(), TrapDispatcher::empty_resource_fork_bytes());
+    disp.vfs_rsrc.insert("Sounds".to_string(), TrapDispatcher::empty_resource_fork_bytes());
 
     bus.write_long(sp, name_ptr);
     bus.write_word(sp + 4, 0xBEEF);
@@ -5777,7 +5801,7 @@ fn hopenresfile_success_returns_refnum_and_sets_current_resource_file() {
     let sp = TEST_SP;
     let name_ptr = 0x2002f0u32;
 
-    disp.vfs_rsrc.insert("Shapes".to_string(), vec![]);
+    disp.vfs_rsrc.insert("Shapes".to_string(), TrapDispatcher::empty_resource_fork_bytes());
 
     bus.write_word(sp, 1); // fsRdPerm
     bus.write_long(sp + 2, name_ptr);
@@ -5829,8 +5853,8 @@ fn hopenresfile_read_reopen_creates_a_new_current_map() {
     let sp = TEST_SP;
     let name_ptr = 0x200400u32;
 
-    disp.vfs_rsrc.insert("Shapes".to_string(), vec![]);
-    disp.vfs_rsrc.insert("Sounds".to_string(), vec![]);
+    disp.vfs_rsrc.insert("Shapes".to_string(), TrapDispatcher::empty_resource_fork_bytes());
+    disp.vfs_rsrc.insert("Sounds".to_string(), TrapDispatcher::empty_resource_fork_bytes());
 
     // First open: Shapes.
     bus.write_word(sp, 1);
@@ -5888,8 +5912,8 @@ fn hopenresfile_canonical_read_reopen_creates_a_new_current_map() {
     let sp = TEST_SP;
     let name_ptr = 0x200410u32;
 
-    disp.vfs_rsrc.insert("Folder/Shapes".to_string(), vec![]);
-    disp.vfs_rsrc.insert("Sounds".to_string(), vec![]);
+    disp.vfs_rsrc.insert("Folder/Shapes".to_string(), TrapDispatcher::empty_resource_fork_bytes());
+    disp.vfs_rsrc.insert("Sounds".to_string(), TrapDispatcher::empty_resource_fork_bytes());
 
     bus.write_word(sp, 1);
     bus.write_long(sp + 2, name_ptr);
@@ -18880,6 +18904,99 @@ fn scriptutil_nfindword_encoded_selector_populates_offsettable() {
 }
 
 #[test]
+fn scriptutil_script_argument_variants_and_keyscript_pop_their_frames() {
+    // CharacterType ($C2060012) is CharType with a leading ScriptCode, so it
+    // pops 12 bytes; KeyScript(code) is a procedure that pops 6. Mac OS 8.1.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let sp = TEST_SP;
+    let text_ptr = 0x365000u32;
+    bus.write_bytes(text_ptr, &[b'A', 0x8E]);
+
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, 0xC206_0012); // CharacterType
+    bus.write_word(sp + 4, 0); // script: smRoman
+    bus.write_word(sp + 6, 1); // textOffset
+    bus.write_long(sp + 8, text_ptr); // textBuf
+    bus.write_word(sp + 12, 0xBEEF); // result
+    disp.dispatch_toolbox(true, 0x0B5, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(cpu.read_reg(Register::A7), sp + 12);
+    assert_eq!(bus.read_word(sp + 12), 0x0700);
+
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, 0x8002_0004); // KeyScript
+    bus.write_word(sp + 4, 0xFFEF); // smKeyNextScript
+    bus.write_word(sp + 6, 0x1234); // caller data above the frame
+    disp.dispatch_toolbox(true, 0x0B5, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(cpu.read_reg(Register::A7), sp + 6);
+    assert_eq!(bus.read_word(sp + 6), 0x1234);
+}
+
+#[test]
+fn pack12_pickcolor_pops_its_frame_and_keeps_the_callers_colour() {
+    // PickColor ($0213) pops 6 bytes and returns noErr; a pending
+    // Command-period dismisses the picker without changing the colour.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let sp = TEST_SP;
+    let info = 0x367000u32;
+    bus.write_bytes(info, &[0x5A; 40]);
+    disp.event_queue.push_back(crate::trap::dispatch::QueuedEvent {
+        what: 3,
+        message: 0x2F2E,
+        when: 0,
+        where_v: 0,
+        where_h: 0,
+        modifiers: 0x0100,
+    });
+    cpu.write_reg(Register::A7, sp);
+    bus.write_word(sp, 0x0213);
+    bus.write_long(sp + 2, info);
+    bus.write_word(sp + 6, 0xBEEF);
+    disp.dispatch_toolbox(true, 0x02E, &mut cpu, &mut bus).unwrap().unwrap();
+    assert_eq!(cpu.read_reg(Register::A7), sp + 6);
+    assert_eq!(bus.read_word(sp + 6), 0);
+    assert_eq!(bus.read_bytes(info, 40), vec![0x5A; 40]);
+    assert!(disp.event_queue.is_empty());
+}
+
+#[test]
+fn typeselect_pack6_routines_pop_their_frames_and_collect_keys() {
+    // _Pack6 TypeSelectClear ($28) pops 6 and TypeSelectNewKey ($2A) pops 10,
+    // appending keyDown characters to tsrKeyStrokes. Mac OS 8.1.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let sp = TEST_SP;
+    let tsr = 0x366000u32;
+    let event = 0x366100u32;
+    bus.write_bytes(tsr, &[0xAA; 70]);
+    bus.write_word(tsr + 4, 0); // tsrScript: Roman
+
+    cpu.write_reg(Register::A7, sp);
+    bus.write_word(sp, 0x0028);
+    bus.write_long(sp + 2, tsr);
+    disp.dispatch_toolbox(true, 0x1ED, &mut cpu, &mut bus).unwrap().unwrap();
+    assert_eq!(cpu.read_reg(Register::A7), sp + 6);
+    assert_eq!((bus.read_long(tsr), bus.read_byte(tsr + 6)), (0, 0));
+
+    for (ch, when) in [(b'a', 100u32), (b'b', 105)] {
+        bus.write_word(event, 3); // keyDown
+        bus.write_long(event + 2, u32::from(ch));
+        bus.write_long(event + 6, when);
+        bus.write_word(event + 14, 0);
+        cpu.write_reg(Register::A7, sp);
+        bus.write_word(sp, 0x002A);
+        bus.write_long(sp + 2, tsr);
+        bus.write_long(sp + 6, event);
+        disp.dispatch_toolbox(true, 0x1ED, &mut cpu, &mut bus).unwrap().unwrap();
+        assert_eq!(cpu.read_reg(Register::A7), sp + 10);
+        assert_eq!(bus.read_word(sp + 10), 0x0100);
+    }
+    assert_eq!(bus.read_pstring(tsr + 6), b"ab".to_vec());
+}
+
+#[test]
 fn scriptutil_chartype_returns_ascii_and_european_categories() {
     let (mut disp, mut cpu, mut bus) = setup();
     let sp = TEST_SP;
@@ -22566,4 +22683,54 @@ fn standard_file_minus_one_where_centres_get_and_put_dialogs() {
     assert_eq!(disp.standard_file_put_dialog_bounds(Some((-1, -1))), centred_put);
     assert!(centred_put.1 > 4 && centred_put.0 > 24, "centred, not pinned: {centred_put:?}");
     assert_eq!(disp.standard_file_put_dialog_bounds(Some((60, 80))).0, 60);
+}
+
+#[test]
+fn alias_get_info_reads_names_and_new_alias_minimal_reports_missing_targets() {
+    // GetAliasInfo ($0007) returns the volume (-1) and target (0) names of a
+    // minimal alias and an empty parent (1); NewAliasMinimal ($0008) on a
+    // missing target is fnfErr with a NIL alias. Mac OS 8.1.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let sp = TEST_SP;
+    let path = 0x369000u32;
+    let alias_out = 0x369100u32;
+    let full_path = b"Disk:Folder:File";
+    bus.write_bytes(path, full_path);
+    cpu.write_reg(Register::A7, sp);
+    cpu.write_reg(Register::D0, 9); // NewAliasMinimalFromFullPath
+    bus.write_long(sp, alias_out);
+    bus.write_long(sp + 4, 0);
+    bus.write_long(sp + 8, 0);
+    bus.write_long(sp + 12, path);
+    bus.write_word(sp + 16, full_path.len() as u16);
+    disp.dispatch_toolbox(true, 0x023, &mut cpu, &mut bus).unwrap().unwrap();
+    let alias = bus.read_long(alias_out);
+    assert_ne!(alias, 0);
+
+    let string = 0x369200u32;
+    for (index, expected) in [(-1i16, &b"Disk"[..]), (0, b"File"), (1, b"")] {
+        cpu.write_reg(Register::A7, sp);
+        cpu.write_reg(Register::D0, 7); // GetAliasInfo
+        bus.write_long(sp, string);
+        bus.write_word(sp + 4, index as u16);
+        bus.write_long(sp + 6, alias);
+        disp.dispatch_toolbox(true, 0x023, &mut cpu, &mut bus).unwrap().unwrap();
+        assert_eq!(cpu.read_reg(Register::A7), sp + 10);
+        assert_eq!(bus.read_word(sp + 10), 0);
+        assert_eq!(bus.read_pstring(string), expected.to_vec(), "index {index}");
+    }
+
+    let spec = 0x369300u32;
+    bus.write_word(spec, crate::trap::dispatch::BOOT_VOLUME_REF_NUM as u16);
+    bus.write_long(spec + 2, 2);
+    bus.write_pstring(spec + 6, b"Nowhere");
+    bus.write_long(alias_out, 0xDEAD_BEEF);
+    cpu.write_reg(Register::A7, sp);
+    cpu.write_reg(Register::D0, 8); // NewAliasMinimal
+    bus.write_long(sp, alias_out);
+    bus.write_long(sp + 4, spec);
+    disp.dispatch_toolbox(true, 0x023, &mut cpu, &mut bus).unwrap().unwrap();
+    assert_eq!(cpu.read_reg(Register::A7), sp + 8);
+    assert_eq!(bus.read_word(sp + 8) as i16, -43);
+    assert_eq!(bus.read_long(alias_out), 0);
 }

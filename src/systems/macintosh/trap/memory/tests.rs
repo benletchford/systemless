@@ -1824,6 +1824,34 @@ fn hclrrbit_nil_handle_returns_nilhandleerr_in_d0() {
 }
 
 #[test]
+fn hsetstate_reports_noerr_and_nilhandleerr_in_d0_and_memerr() {
+    // Mac OS 8.1 returns HSetState's result in D0 and MemErr: noErr for a
+    // live block, nilHandleErr (-109) for an empty handle.
+    let (mut dispatcher, mut cpu, mut bus) = setup();
+    let data_ptr = bus.alloc(16);
+    let handle = bus.alloc(4);
+    bus.write_long(handle, data_ptr);
+    bus.write_word(addr::MEM_ERR, 0xEB16);
+
+    cpu.write_reg(Register::A0, handle);
+    cpu.write_reg(Register::D0, 0xE0);
+    let result = dispatcher.dispatch_memory(false, 0x6A, &mut cpu, &mut bus);
+    assert!(result.unwrap().is_ok());
+    assert_eq!(cpu.read_reg(Register::D0), 0);
+    assert_eq!(bus.read_word(addr::MEM_ERR), 0);
+    assert_eq!(dispatcher.handle_state_bits(handle).unwrap_or(0) & 0x80, 0x80);
+
+    let empty = bus.alloc(4);
+    bus.write_long(empty, 0);
+    cpu.write_reg(Register::A0, empty);
+    cpu.write_reg(Register::D0, 0xFF);
+    let result = dispatcher.dispatch_memory(false, 0x6A, &mut cpu, &mut bus);
+    assert!(result.unwrap().is_ok());
+    assert_eq!(cpu.read_reg(Register::D0) as i32, -109);
+    assert_eq!(bus.read_word(addr::MEM_ERR) as i16, -109);
+}
+
+#[test]
 fn hsetrbit_then_hgetstate_round_trips_resource_bit() {
     // Pins the documented HSetRBit ↔ HGetState round-trip contract
     // (BasiliskII System 7.5.3 ROM). Per IM:Memory 1992 p. 2-43, callers
@@ -2256,6 +2284,79 @@ fn initzone_uses_register_calling_convention_without_stack_arguments() {
         sp_before,
         "InitZone should preserve A7 in its register calling convention"
     );
+}
+
+fn memory_trap(
+    dispatcher: &mut crate::trap::dispatch::TrapDispatcher,
+    cpu: &mut MockCpu,
+    bus: &mut crate::memory::MacMemoryBus,
+    trap: u16,
+    a0: u32,
+    d0: u32,
+) -> (u32, u32) {
+    cpu.write_reg(Register::A0, a0);
+    cpu.write_reg(Register::D0, d0);
+    dispatcher.current_trap_word = 0xA000 | trap;
+    dispatcher
+        .dispatch_memory(false, trap & 0xFF, cpu, bus)
+        .unwrap()
+        .unwrap();
+    (cpu.read_reg(Register::A0), cpu.read_reg(Register::D0))
+}
+
+#[test]
+fn blocks_allocated_in_an_initzone_heap_stay_inside_it() {
+    // InitZone makes a heap zone in memory the application supplies, and
+    // NewHandle/NewPtr allocate from the current zone. FreeMem reports that
+    // zone, which runs out instead of growing. Inside Macintosh: Memory
+    // (1992), pp. 2-17--2-19, 2-80, 2-86--2-87.
+    let (mut dispatcher, mut cpu, mut bus) = setup();
+    let zone_size = 0x1000u32;
+    let (start, err) = memory_trap(&mut dispatcher, &mut cpu, &mut bus, 0x1E, 0, zone_size);
+    assert_eq!(err, 0);
+    let limit = start + zone_size;
+    let param_block = bus.alloc(14);
+    bus.write_long(param_block, start);
+    bus.write_long(param_block + 4, limit);
+    bus.write_word(param_block + 8, 16);
+    bus.write_long(param_block + 10, 0);
+    let app_zone = bus.read_long(0x0118);
+    memory_trap(&mut dispatcher, &mut cpu, &mut bus, 0x19, param_block, 0);
+    assert_eq!(bus.read_long(0x0118), start);
+
+    let (_, free_before) = memory_trap(&mut dispatcher, &mut cpu, &mut bus, 0x1C, 0, 0);
+    assert!(free_before < zone_size && free_before > zone_size / 2, "{free_before}");
+
+    let (handle, err) = memory_trap(&mut dispatcher, &mut cpu, &mut bus, 0x22, 0, 100);
+    assert_eq!(err, 0);
+    let block = bus.read_long(handle);
+    for address in [handle, block, block + 99] {
+        assert!((start..limit).contains(&address), "${address:08X} outside zone");
+    }
+    let (zone, err) = memory_trap(&mut dispatcher, &mut cpu, &mut bus, 0x126, handle, 0);
+    assert_eq!((zone, err), (start, 0));
+    let (_, free_after) = memory_trap(&mut dispatcher, &mut cpu, &mut bus, 0x1C, 0, 0);
+    assert!(free_after < free_before);
+
+    // SetHandleSize growth stays in the zone.
+    memory_trap(&mut dispatcher, &mut cpu, &mut bus, 0x24, handle, 600);
+    assert!((start..limit).contains(&bus.read_long(handle)));
+
+    // The zone fills up rather than borrowing from the application heap.
+    let (nil, err) = memory_trap(&mut dispatcher, &mut cpu, &mut bus, 0x22, 0, zone_size);
+    assert_eq!((nil, err as i32), (0, -108));
+
+    // Back in the application zone, allocations leave the private zone.
+    bus.write_long(0x0118, app_zone);
+    let (outside, _) = memory_trap(&mut dispatcher, &mut cpu, &mut bus, 0x22, 0, 16);
+    assert!(!(start..limit).contains(&outside));
+
+    // Disposing of the zone's memory discards the zone.
+    memory_trap(&mut dispatcher, &mut cpu, &mut bus, 0x1F, start, 0);
+    bus.write_long(0x0118, start);
+    let (handle, err) = memory_trap(&mut dispatcher, &mut cpu, &mut bus, 0x22, 0, 16);
+    assert_eq!(err, 0);
+    assert_ne!(handle, 0);
 }
 
 #[test]

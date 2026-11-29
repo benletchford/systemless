@@ -1196,6 +1196,8 @@ impl super::TrapDispatcher {
     const ALIAS_KIND_FOLDER: u16 = 1;
     const ALIAS_EXTRA_PARENT_DIR_NAME: i16 = 0;
     const ALIAS_EXTRA_FULL_PATH: i16 = 2;
+    const ALIAS_EXTRA_ZONE_NAME: i16 = 3;
+    const ALIAS_EXTRA_SERVER_NAME: i16 = 4;
     const ALIAS_EXTRA_END: i16 = -1;
 
     /// `kApplicationThreadID` from Threads.h — the thread the process
@@ -3682,6 +3684,86 @@ impl super::TrapDispatcher {
         v >= top && v < bottom && h >= left && h < right
     }
 
+    /// The VFS file an alias record leads to: its full path, or the target
+    /// name inside its parent directory. Inside Macintosh: Files (1992),
+    /// 4-27..4-31.
+    fn resolve_alias_record(&mut self, bus: &MacMemoryBus, alias_data_ptr: u32) -> Option<String> {
+        if alias_data_ptr == 0 {
+            return None;
+        }
+        self.ensure_vfs_catalog();
+        if let Some(path_bytes) =
+            Self::alias_extra_data(bus, alias_data_ptr, Self::ALIAS_EXTRA_FULL_PATH)
+        {
+            let full_path = decode_mac_roman(&path_bytes);
+            let relative_path = full_path
+                .split_once(':')
+                .map(|(_, relative)| relative)
+                .unwrap_or(full_path.as_str());
+            let normalized = Self::normalize_hfs_path(relative_path);
+            return Self::find_case_insensitive_relative_key(self.vfs.keys(), &normalized).or_else(
+                || Self::find_case_insensitive_relative_key(self.vfs_rsrc.keys(), &normalized),
+            );
+        }
+        // Records from NewAlias name the target and its parent directory.
+        let length = usize::from(bus.read_byte(alias_data_ptr + 50)).min(63);
+        let name = decode_mac_roman(&bus.read_bytes(alias_data_ptr + 51, length));
+        let parent_dir_id = bus.read_long(alias_data_ptr + 46);
+        if name.is_empty() {
+            return None;
+        }
+        self.find_vfs_file_in_directory(parent_dir_id, &name)
+            .filter(|key| Self::vfs_basename(key).eq_ignore_ascii_case(&name))
+            .or_else(|| {
+                self.find_vfs_rsrc_file_in_directory(parent_dir_id, &name)
+                    .filter(|key| Self::vfs_basename(key).eq_ignore_ascii_case(&name))
+            })
+    }
+
+    /// Fill an FSSpec naming the VFS file `key`.
+    fn write_fsspec_for_vfs_key(&mut self, bus: &mut MacMemoryBus, spec_ptr: u32, key: &str) {
+        let metadata = self.vfs_file_metadata(key);
+        let parent_dir_id = metadata.map(|entry| entry.parent_dir_id).unwrap_or(2);
+        let name = encode_mac_roman_lossy(Self::vfs_basename(key));
+        let name_len = name.len().min(63);
+        let vref = self.volume_ref_num_for_vfs_path(key);
+        bus.write_word(spec_ptr, vref as u16);
+        bus.write_long(spec_ptr + 2, self.hfs_dir_id(vref, parent_dir_id));
+        bus.write_byte(spec_ptr + 6, name_len as u8);
+        bus.write_bytes(spec_ptr + 7, &name[..name_len]);
+    }
+
+    /// Whether the file or folder an FSSpec names exists.
+    fn fsspec_target_exists(&mut self, bus: &MacMemoryBus, spec_ptr: u32) -> bool {
+        if spec_ptr == 0 {
+            return false;
+        }
+        let vref = bus.read_word(spec_ptr) as i16;
+        let dir_id = bus.read_long(spec_ptr + 2);
+        let name = crate::trap::types::read_fsspec_name(bus, spec_ptr);
+        self.hfs_lookup_directory_ids(vref, dir_id).into_iter().any(|directory| {
+            self.find_vfs_directory_in_directory(directory, &name).is_some()
+                || self
+                    .find_vfs_file_in_directory(directory, &name)
+                    .is_some_and(|key| Self::vfs_basename(&key).eq_ignore_ascii_case(&name))
+                || self.find_vfs_rsrc_file_in_directory(directory, &name).is_some()
+        })
+    }
+
+    /// Store `bytes` in a new handle; NIL when memory is exhausted.
+    fn new_alias_handle(&mut self, bus: &mut MacMemoryBus, bytes: &[u8]) -> u32 {
+        let alias_data = bus.alloc(bytes.len() as u32);
+        let alias_handle = if alias_data != 0 { bus.alloc(4) } else { 0 };
+        if alias_handle == 0 {
+            bus.free(alias_data);
+            return 0;
+        }
+        bus.write_bytes(alias_data, bytes);
+        bus.write_long(alias_handle, alias_data);
+        self.track_handle_ptr(alias_data, alias_handle);
+        alias_handle
+    }
+
     fn build_alias_record(&mut self, bus: &MacMemoryBus, target_ptr: u32) -> Vec<u8> {
         let vref = bus.read_word(target_ptr) as i16;
         let dir_id = bus.read_long(target_ptr + 2);
@@ -3758,7 +3840,12 @@ impl super::TrapDispatcher {
         record
     }
 
-    fn build_minimal_alias_record_from_full_path(&self, full_path: &[u8]) -> Vec<u8> {
+    fn build_minimal_alias_record_from_full_path(
+        &self,
+        full_path: &[u8],
+        zone_name: &[u8],
+        server_name: &[u8],
+    ) -> Vec<u8> {
         let path = decode_mac_roman(full_path);
         let components: Vec<&str> = path
             .split(':')
@@ -3793,6 +3880,12 @@ impl super::TrapDispatcher {
             &encode_mac_roman_lossy(parent_name),
         );
         Self::append_alias_extra(&mut record, Self::ALIAS_EXTRA_FULL_PATH, full_path);
+        if !zone_name.is_empty() {
+            Self::append_alias_extra(&mut record, Self::ALIAS_EXTRA_ZONE_NAME, zone_name);
+        }
+        if !server_name.is_empty() {
+            Self::append_alias_extra(&mut record, Self::ALIAS_EXTRA_SERVER_NAME, server_name);
+        }
         Self::append_alias_extra(&mut record, Self::ALIAS_EXTRA_END, &[]);
 
         let size = record.len().min(u16::MAX as usize) as u16;
@@ -5070,7 +5163,7 @@ impl super::TrapDispatcher {
             0x28 => (4, 0),  // LDispose
             0x2C => (6, 0),  // LDoDraw
             0x30 => (8, 0),  // LDraw
-            0x34 => (8, 4),  // LFind
+            0x34 => (16, 0), // LFind: VAR offset, VAR len, theCell, lHandle
             0x38 => (16, 0), // LGetCell
             0x3C => (10, 2), // LGetSelect
             0x40 => (4, 4),  // LLastClick
@@ -5078,7 +5171,7 @@ impl super::TrapDispatcher {
             0x48 => (12, 2), // LNextCell: two Boolean words, Cell pointer, ListHandle
             0x4C => (12, 0), // LRect
             0x50 => (8, 0),  // LScroll
-            0x54 => (16, 2), // LSearch
+            0x54 => (18, 2), // LSearch: dataPtr, dataLen, searchProc, VAR theCell, lHandle
             0x58 => (14, 0), // LSetCell
             0x5C => (10, 0), // LSetSelect
             0x60 => (8, 0),  // LSize
@@ -13138,6 +13231,98 @@ impl super::TrapDispatcher {
                         Ok(())
                     }
 
+                    // LFind (selector 52 / $34)
+                    // PROCEDURE LFind(VAR offset, len: INTEGER; theCell: Cell;
+                    //   lHandle: ListHandle)
+                    // Reports where a cell's data lies in the list's cells
+                    // handle, which holds the cells' data in row-major order;
+                    // -1 for both when the cell is outside dataBounds.
+                    // Inside Macintosh Volume IV, IV-276. Pop 18 bytes.
+                    0x34 => {
+                        let list_handle = bus.read_long(sp + 2);
+                        let cell = Self::read_stack_point(bus, sp + 6);
+                        let len_ptr = bus.read_long(sp + 10);
+                        let offset_ptr = bus.read_long(sp + 14);
+                        let location = self.list_states.get_record(list_handle).map(|state| {
+                            if !Self::list_cell_is_valid(&state, cell.0, cell.1) {
+                                return (-1i16, -1i16);
+                            }
+                            self.sync_list_cell_data_handle(bus, list_handle, &state);
+                            let offset: usize = state
+                                .cells
+                                .iter()
+                                .filter(|(&key, _)| key < (cell.0, cell.1))
+                                .map(|(_, data)| data.len())
+                                .sum();
+                            let len = state.cells.get(&(cell.0, cell.1)).map_or(0, Vec::len);
+                            (
+                                offset.min(i16::MAX as usize) as i16,
+                                len.min(i16::MAX as usize) as i16,
+                            )
+                        });
+                        let (offset, len) = location.unwrap_or((-1, -1));
+                        if offset_ptr != 0 {
+                            bus.write_word(offset_ptr, offset as u16);
+                        }
+                        if len_ptr != 0 {
+                            bus.write_word(len_ptr, len as u16);
+                        }
+                        cpu.write_reg(Register::A7, sp + 18);
+                        Ok(())
+                    }
+
+                    // LSearch (selector 84 / $54)
+                    // FUNCTION LSearch(dataPtr: Ptr; dataLen: INTEGER;
+                    //   searchProc: ProcPtr; VAR theCell: Cell;
+                    //   lHandle: ListHandle): BOOLEAN
+                    // Without a searchProc, finds the first cell at or after
+                    // theCell (row-major) whose data matches, ignoring case,
+                    // and stores it in theCell. Inside Macintosh Volume IV,
+                    // IV-274. Pop 20 bytes; result at SP+20. A caller-supplied
+                    // searchProc is not invoked yet, so such searches fail.
+                    0x54 => {
+                        let list_handle = bus.read_long(sp + 2);
+                        let cell_ptr = bus.read_long(sp + 6);
+                        let search_proc = bus.read_long(sp + 10);
+                        let data_len = (bus.read_word(sp + 14) as i16).max(0) as usize;
+                        let data_ptr = bus.read_long(sp + 16);
+                        let wanted = if data_ptr != 0 {
+                            bus.read_bytes(data_ptr, data_len)
+                        } else {
+                            Vec::new()
+                        };
+                        let start = if cell_ptr != 0 {
+                            Self::read_stack_point(bus, cell_ptr)
+                        } else {
+                            (0, 0)
+                        };
+                        let found = if search_proc == 0 {
+                            self.list_states.get_record(list_handle).and_then(|state| {
+                                let mut keys: Vec<_> = state
+                                    .cells
+                                    .iter()
+                                    .filter(|(&key, data)| {
+                                        key >= start
+                                            && Self::list_cell_is_valid(&state, key.0, key.1)
+                                            && data.eq_ignore_ascii_case(&wanted)
+                                    })
+                                    .map(|(&key, _)| key)
+                                    .collect();
+                                keys.sort_unstable();
+                                keys.first().copied()
+                            })
+                        } else {
+                            None
+                        };
+                        if let (Some((v, h)), true) = (found, cell_ptr != 0) {
+                            bus.write_word(cell_ptr, v as u16);
+                            bus.write_word(cell_ptr + 2, h as u16);
+                        }
+                        bus.write_word(sp + 20, if found.is_some() { 0x0100 } else { 0 });
+                        cpu.write_reg(Register::A7, sp + 20);
+                        Ok(())
+                    }
+
                     // LAutoScroll remains accepted for stack discipline.
                     // Inside Macintosh Volume IV, IV-274.
                     0x10 => self.pack0_fallback(cpu, bus, sp, selector),
@@ -14495,6 +14680,107 @@ impl super::TrapDispatcher {
                         cpu.write_reg(Register::D0, 0);
                         Ok(())
                     }
+                    // Type selection (Mac OS 8 Toolbox, "Type Select
+                    // Utilities"). TypeSelectRecord: tsrLastKeyTime(4),
+                    // tsrScript(2), tsrKeyStrokes Str63(64) = 70 bytes.
+                    // PROCEDURE TypeSelectClear(VAR tsr: TypeSelectRecord)
+                    // Stack: sel(2) + tsr(4). Pop 6.
+                    0x0028 => {
+                        // Mac OS 8.1 forgets the time and the typed keys but
+                        // keeps tsrScript and the old string bytes.
+                        let tsr = bus.read_long(sp + 2);
+                        if tsr != 0 {
+                            bus.write_long(tsr, 0);
+                            bus.write_byte(tsr + 6, 0);
+                        }
+                        cpu.write_reg(Register::A7, sp + 6);
+                        Ok(())
+                    }
+                    // FUNCTION TypeSelectNewKey(VAR theEvent: EventRecord;
+                    //   VAR tsr: TypeSelectRecord): Boolean
+                    // A keyDown or autoKey adds its character, starting a
+                    // new string when more than twice KeyThresh ticks have
+                    // passed since the last key. Stack: sel(2) + tsr(4) +
+                    // event(4) + result(2). Pop 10.
+                    0x002A => {
+                        let tsr = bus.read_long(sp + 2);
+                        let event = bus.read_long(sp + 6);
+                        let what = if event != 0 { bus.read_word(event) } else { 0 };
+                        // Only keyDown counts. A control character or a
+                        // Command-key press ends the typed string instead
+                        // (Mac OS 8.1).
+                        let key_down = tsr != 0 && what == 3;
+                        let ch = if key_down { bus.read_byte(event + 5) } else { 0 };
+                        let command = key_down && bus.read_word(event + 14) & 0x0100 != 0;
+                        if key_down && (ch < 0x20 || command) {
+                            bus.write_long(tsr, 0);
+                            bus.write_byte(tsr + 6, 0);
+                        }
+                        let accepted = key_down && ch >= 0x20 && !command;
+                        if accepted {
+                            let when = bus.read_long(event + 6);
+                            let last = bus.read_long(tsr);
+                            let threshold = u32::from(
+                                bus.read_word(crate::memory::globals::addr::KEY_THRESH),
+                            )
+                            .saturating_mul(2);
+                            let mut len = bus.read_byte(tsr + 6);
+                            // Keys typed in another keyboard script also start
+                            // a new string, which takes the current (Roman)
+                            // keyboard script.
+                            if when.wrapping_sub(last) > threshold || bus.read_word(tsr + 4) != 0 {
+                                len = 0;
+                                bus.write_word(tsr + 4, 0);
+                            }
+                            if len < 63 {
+                                len += 1;
+                                bus.write_byte(tsr + 6 + u32::from(len), ch);
+                                bus.write_byte(tsr + 6, len);
+                            }
+                            bus.write_long(tsr, when);
+                        }
+                        bus.write_word(sp + 10, if accepted { 0x0100 } else { 0 });
+                        cpu.write_reg(Register::A7, sp + 10);
+                        Ok(())
+                    }
+                    // FUNCTION TypeSelectFindItem(tsr: TypeSelectRecord;
+                    //   listSize: INTEGER; selectMode: TSCode;
+                    //   getList: IndexToStringUPP; yourDataPtr: Ptr): INTEGER
+                    // Stack: sel(2) + yourDataPtr(4) + getList(4) +
+                    // selectMode(2) + listSize(2) + tsr(4) + result(2).
+                    // Pop 18. The getList callback is not invoked yet, so
+                    // no item is found.
+                    0x002C => {
+                        bus.write_word(sp + 18, 0);
+                        cpu.write_reg(Register::A7, sp + 18);
+                        Ok(())
+                    }
+                    // FUNCTION TypeSelectCompare(tsr: TypeSelectRecord;
+                    //   testStringScript: ScriptCode; testStringPtr:
+                    //   StringPtr): INTEGER
+                    // Compares the typed keys with as many leading
+                    // characters of the test string, ignoring case: -1, 0
+                    // or 1. Stack: sel(2) + testStringPtr(4) + script(2) +
+                    // tsr(4) + result(2). Pop 12.
+                    0x002E => {
+                        let test = bus.read_long(sp + 2);
+                        let tsr = bus.read_long(sp + 8);
+                        let typed = if tsr != 0 { bus.read_pstring(tsr + 6) } else { Vec::new() };
+                        let candidate = if test != 0 { bus.read_pstring(test) } else { Vec::new() };
+                        let prefix = &candidate[..candidate.len().min(typed.len())];
+                        let order = typed
+                            .iter()
+                            .map(u8::to_ascii_lowercase)
+                            .cmp(prefix.iter().map(u8::to_ascii_lowercase));
+                        let result: i16 = match order {
+                            std::cmp::Ordering::Less => -1,
+                            std::cmp::Ordering::Equal => 0,
+                            std::cmp::Ordering::Greater => 1,
+                        };
+                        bus.write_word(sp + 12, result as u16);
+                        cpu.write_reg(Register::A7, sp + 12);
+                        Ok(())
+                    }
                     _ => {
                         // Defensive fallback: pop only the selector
                         // word so a future System addition or buggy
@@ -14792,6 +15078,32 @@ impl super::TrapDispatcher {
                         cpu.write_reg(Register::D0, 0);
                         cpu.write_reg(Register::A7, sp + 18);
                     }
+                    // PickColor ($0213) / NPickColor ($0227)
+                    // FUNCTION PickColor(VAR theColorInfo: ColorPickerInfo): OSErr;
+                    // FUNCTION NPickColor(VAR theColorInfo: NColorPickerInfo): OSErr;
+                    // Stack: [result(2)] [info(4)] [sel(2)] — pop 6, leave 2.
+                    // Color Picker Manager 2.0 (Mac OS 8). The picker dialog
+                    // is not modelled: the caller's colour is kept, which
+                    // leaves newColorChosen false, as when the user
+                    // dismisses the picker without choosing.
+                    0x0213 | 0x0227 => {
+                        // The modal picker consumes events up to the key
+                        // that dismisses it: Return, Enter, Escape or
+                        // Command-period.
+                        self.event_queue.with_mut(|queue| {
+                            if let Some(index) = queue.iter().position(|event| {
+                                let ch = event.message & 0xFF;
+                                event.what == 3
+                                    && (matches!(ch, 0x03 | 0x0D | 0x1B)
+                                        || (ch == u32::from(b'.') && event.modifiers & 0x0100 != 0))
+                            }) {
+                                queue.drain(..=index);
+                            }
+                        });
+                        bus.write_word(sp + 6, 0); // noErr
+                        cpu.write_reg(Register::D0, 0);
+                        cpu.write_reg(Register::A7, sp + 6);
+                    }
                     _ => {
                         eprintln!("[PACK12] Unknown selector {} — popping 2 bytes", selector);
                         cpu.write_reg(Register::A7, sp + 2);
@@ -14976,49 +15288,13 @@ impl super::TrapDispatcher {
                             0
                         };
 
-                        let full_path = (alias_data_ptr != 0)
-                            .then(|| {
-                                Self::alias_extra_data(
-                                    bus,
-                                    alias_data_ptr,
-                                    Self::ALIAS_EXTRA_FULL_PATH,
-                                )
-                            })
-                            .flatten();
-                        let found = full_path.and_then(|path_bytes| {
-                            let full_path = decode_mac_roman(&path_bytes);
-                            let relative_path = full_path
-                                .split_once(':')
-                                .map(|(_, relative)| relative)
-                                .unwrap_or(full_path.as_str());
-                            let normalized = Self::normalize_hfs_path(relative_path);
-                            self.ensure_vfs_catalog();
-                            Self::find_case_insensitive_relative_key(self.vfs.keys(), &normalized)
-                                .or_else(|| {
-                                    Self::find_case_insensitive_relative_key(
-                                        self.vfs_rsrc.keys(),
-                                        &normalized,
-                                    )
-                                })
-                        });
+                        let found = self.resolve_alias_record(bus, alias_data_ptr);
 
                         if was_changed_ptr != 0 {
                             bus.write_byte(was_changed_ptr, 0);
                         }
                         let resolved = if let (Some(found), true) = (found, target_ptr != 0) {
-                            let metadata = self.vfs_file_metadata(&found);
-                            let parent_dir_id =
-                                metadata.map(|entry| entry.parent_dir_id).unwrap_or(2);
-                            let name = encode_mac_roman_lossy(Self::vfs_basename(&found));
-                            let name_len = name.len().min(63);
-                            let target_vref = self.volume_ref_num_for_vfs_path(&found);
-                            bus.write_word(target_ptr, target_vref as u16);
-                            bus.write_long(
-                                target_ptr + 2,
-                                self.hfs_dir_id(target_vref, parent_dir_id),
-                            );
-                            bus.write_byte(target_ptr + 6, name_len as u8);
-                            bus.write_bytes(target_ptr + 7, &name[..name_len]);
+                            self.write_fsspec_for_vfs_key(bus, target_ptr, &found);
                             eprintln!("[ALIAS] ResolveAlias target='{}'", found);
                             true
                         } else {
@@ -15027,6 +15303,142 @@ impl super::TrapDispatcher {
 
                         bus.write_word(sp + 16, if resolved { 0 } else { (-43i16) as u16 });
                         cpu.write_reg(Register::A7, sp + 16);
+                    }
+                    // MatchAlias (selector $0005)
+                    // FUNCTION MatchAlias(fromFile: FSSpecPtr; rulesMask: LongInt;
+                    //   alias: AliasHandle; VAR aliasCount: INTEGER;
+                    //   aliasList: FSSpecArrayPtr; VAR needsUpdate: Boolean;
+                    //   aliasFilter: AliasFilterProcPtr; yourDataPtr: Ptr): OSErr;
+                    // Stack: SP+0 yourDataPtr, +4 aliasFilter, +8 needsUpdate,
+                    // +12 aliasList, +16 aliasCount, +20 alias, +24 rulesMask,
+                    // +28 fromFile; result at SP+32. Files (1992), 4-29.
+                    0x0005 => {
+                        let needs_update_ptr = bus.read_long(sp + 8);
+                        let list_ptr = bus.read_long(sp + 12);
+                        let count_ptr = bus.read_long(sp + 16);
+                        let alias_handle = bus.read_long(sp + 20);
+                        let capacity = if count_ptr != 0 { bus.read_word(count_ptr) as i16 } else { 0 };
+                        let record = if alias_handle != 0 { bus.read_long(alias_handle) } else { 0 };
+                        let result: i16 = if record == 0 || list_ptr == 0 || capacity < 1 {
+                            -50 // paramErr
+                        } else if let Some(found) = self.resolve_alias_record(bus, record) {
+                            self.write_fsspec_for_vfs_key(bus, list_ptr, &found);
+                            bus.write_word(count_ptr, 1);
+                            0
+                        } else {
+                            bus.write_word(count_ptr, 0);
+                            -43 // fnfErr
+                        };
+                        if needs_update_ptr != 0 {
+                            bus.write_byte(needs_update_ptr, 0);
+                        }
+                        bus.write_word(sp + 32, result as u16);
+                        cpu.write_reg(Register::A7, sp + 32);
+                    }
+                    // UpdateAlias (selector $0006)
+                    // FUNCTION UpdateAlias(fromFile, target: FSSpecPtr;
+                    //   alias: AliasHandle; VAR wasChanged: Boolean): OSErr;
+                    // Stack: SP+0 wasChanged, +4 alias, +8 target, +12 fromFile;
+                    // result at SP+16. The record is rebuilt for an existing
+                    // target; a missing one is fnfErr. Files (1992), 4-33.
+                    0x0006 => {
+                        let was_changed_ptr = bus.read_long(sp);
+                        let alias_handle = bus.read_long(sp + 4);
+                        let target_ptr = bus.read_long(sp + 8);
+                        let result: i16 = if alias_handle == 0 || target_ptr == 0 {
+                            -50
+                        } else if !self.fsspec_target_exists(bus, target_ptr) {
+                            -43
+                        } else {
+                            let bytes = self.build_alias_record(bus, target_ptr);
+                            let old = bus.read_long(alias_handle);
+                            let old_bytes = if old != 0 {
+                                bus.read_bytes(old, bytes.len())
+                            } else {
+                                Vec::new()
+                            };
+                            let changed = old_bytes != bytes;
+                            if changed {
+                                let replacement = self.new_alias_handle(bus, &bytes);
+                                if replacement != 0 {
+                                    // Move the new record behind the caller's handle.
+                                    let data = bus.read_long(replacement);
+                                    bus.write_long(alias_handle, data);
+                                    self.track_handle_ptr(data, alias_handle);
+                                }
+                            }
+                            if was_changed_ptr != 0 {
+                                bus.write_byte(was_changed_ptr, u8::from(changed));
+                            }
+                            0
+                        };
+                        bus.write_word(sp + 16, result as u16);
+                        cpu.write_reg(Register::A7, sp + 16);
+                    }
+                    // GetAliasInfo (selector $0007)
+                    // FUNCTION GetAliasInfo(alias: AliasHandle; index: AliasInfoType;
+                    //   VAR theString: Str63): OSErr;
+                    // Stack: SP+0 theString(4), SP+4 index(2), SP+6 alias(4),
+                    // SP+10 result(2). index -3/-2 name the AppleShare zone and
+                    // server, -1 the volume, 0 the target, and 1.. its parent
+                    // folders; an absent piece is an empty string. Inside
+                    // Macintosh: Files (1992), 4-35.
+                    0x0007 => {
+                        let string_ptr = bus.read_long(sp);
+                        let index = bus.read_word(sp + 4) as i16;
+                        let alias_handle = bus.read_long(sp + 6);
+                        let record = if alias_handle != 0 { bus.read_long(alias_handle) } else { 0 };
+                        let result: i16 = if record == 0 || string_ptr == 0 || index < -3 {
+                            -50 // paramErr
+                        } else {
+                            let fixed_name = |offset: u32, capacity: usize| {
+                                let length = usize::from(bus.read_byte(record + offset)).min(capacity);
+                                bus.read_bytes(record + offset + 1, length)
+                            };
+                            // Minimal aliases (made from a full path) carry no
+                            // parent folder names.
+                            let minimal =
+                                Self::alias_extra_data(bus, record, Self::ALIAS_EXTRA_FULL_PATH).is_some();
+                            let name = match index {
+                                -3 => Self::alias_extra_data(bus, record, Self::ALIAS_EXTRA_ZONE_NAME),
+                                -2 => Self::alias_extra_data(bus, record, Self::ALIAS_EXTRA_SERVER_NAME),
+                                -1 => Some(fixed_name(10, 27)),
+                                0 => Some(fixed_name(50, 63)),
+                                1 if !minimal => Self::alias_extra_data(
+                                    bus,
+                                    record,
+                                    Self::ALIAS_EXTRA_PARENT_DIR_NAME,
+                                ),
+                                _ => None,
+                            }
+                            .unwrap_or_default();
+                            bus.write_pstring(string_ptr, &name[..name.len().min(63)]);
+                            0
+                        };
+                        bus.write_word(sp + 10, result as u16);
+                        cpu.write_reg(Register::A7, sp + 10);
+                    }
+                    // NewAliasMinimal (selector $0008)
+                    // FUNCTION NewAliasMinimal(target: FSSpecPtr;
+                    //   VAR alias: AliasHandle): OSErr;
+                    // Stack: SP+0 alias, +4 target; result at SP+8. A missing
+                    // target is fnfErr with a NIL alias. Files (1992), 4-25.
+                    0x0008 => {
+                        let alias_ptr = bus.read_long(sp);
+                        let target_ptr = bus.read_long(sp + 4);
+                        let result: i16 = if alias_ptr == 0 || target_ptr == 0 {
+                            -50
+                        } else if !self.fsspec_target_exists(bus, target_ptr) {
+                            bus.write_long(alias_ptr, 0);
+                            -43
+                        } else {
+                            let bytes = self.build_alias_record(bus, target_ptr);
+                            let handle = self.new_alias_handle(bus, &bytes);
+                            bus.write_long(alias_ptr, handle);
+                            if handle == 0 { -108 } else { 0 }
+                        };
+                        bus.write_word(sp + 8, result as u16);
+                        cpu.write_reg(Register::A7, sp + 8);
                     }
                     // NewAliasMinimalFromFullPath (selector $0009)
                     // FUNCTION NewAliasMinimalFromFullPath(fullPathLength: INTEGER;
@@ -15039,8 +15451,8 @@ impl super::TrapDispatcher {
                     //   SP+16: fullPathLength(2)  SP+18: result(2)
                     0x0009 => {
                         let alias_ptr = bus.read_long(sp);
-                        let _server_name_ptr = bus.read_long(sp + 4);
-                        let _zone_name_ptr = bus.read_long(sp + 8);
+                        let server_name_ptr = bus.read_long(sp + 4);
+                        let zone_name_ptr = bus.read_long(sp + 8);
                         let full_path_ptr = bus.read_long(sp + 12);
                         let full_path_len = bus.read_word(sp + 16) as usize;
 
@@ -15051,8 +15463,14 @@ impl super::TrapDispatcher {
                                 "[ALIAS] NewAliasMinimalFromFullPath path='{}'",
                                 decode_mac_roman(&full_path)
                             );
-                            let alias_data_bytes =
-                                self.build_minimal_alias_record_from_full_path(&full_path);
+                            let read_name = |pointer: u32| {
+                                if pointer == 0 { Vec::new() } else { bus.read_pstring(pointer) }
+                            };
+                            let alias_data_bytes = self.build_minimal_alias_record_from_full_path(
+                                &full_path,
+                                &read_name(zone_name_ptr),
+                                &read_name(server_name_ptr),
+                            );
                             let alias_data = bus.alloc(alias_data_bytes.len() as u32);
                             bus.write_bytes(alias_data, &alias_data_bytes);
                             let alias_handle = bus.alloc(4);
@@ -15121,6 +15539,39 @@ impl super::TrapDispatcher {
                         // Pop 14 bytes params, leave 2-byte result
                         bus.write_word(sp + 14, if found { 0 } else { (-43i16) as u16 });
                         cpu.write_reg(Register::A7, sp + 14);
+                    }
+                    // FollowFinderAlias (selector $000F)
+                    // FUNCTION FollowFinderAlias(fromFile: FSSpecPtr;
+                    //   alias: AliasHandle; logon: Boolean; VAR target: FSSpec;
+                    //   VAR wasChanged: Boolean): OSErr;
+                    // Stack: SP+0 wasChanged, +4 target, +8 logon(2), +10 alias,
+                    // +14 fromFile; result at SP+18. Files (1992), 4-31.
+                    0x000F => {
+                        let was_changed_ptr = bus.read_long(sp);
+                        let target_ptr = bus.read_long(sp + 4);
+                        let alias_handle = bus.read_long(sp + 10);
+                        let record = if alias_handle != 0 { bus.read_long(alias_handle) } else { 0 };
+                        if was_changed_ptr != 0 {
+                            bus.write_byte(was_changed_ptr, 0);
+                        }
+                        let result: i16 = match self.resolve_alias_record(bus, record) {
+                            Some(found) if target_ptr != 0 => {
+                                self.write_fsspec_for_vfs_key(bus, target_ptr, &found);
+                                0
+                            }
+                            _ if record == 0 || target_ptr == 0 => -50,
+                            _ => -43,
+                        };
+                        bus.write_word(sp + 18, result as u16);
+                        cpu.write_reg(Register::A7, sp + 18);
+                    }
+                    // ResolveAliasFileWithMountFlags ($29), IsAliasFile ($2A)
+                    // and ResolveAliasWithMountFlags ($2B) arrived with Mac OS
+                    // 8.5. The 8.1 Alias Manager rejects them: paramErr in D0
+                    // and at the top of the stack, with nothing popped.
+                    0x0029..=0x002B => {
+                        bus.write_word(sp, (-50i16) as u16);
+                        cpu.write_reg(Register::D0, (-50i32) as u32);
                     }
                     _ => {
                         eprintln!(
@@ -16692,6 +17143,11 @@ impl super::TrapDispatcher {
                 // metadata. Older Script Manager calls use the low byte as the
                 // routine number; System 7 text utilities use full selectors.
                 let raw_selector = bus.read_long(sp);
+                // Script Manager 2 routines that take an explicit script
+                // (CharacterByteType, CharacterType, TransliterateText) share
+                // the older routines' selectors and set this bit; their extra
+                // ScriptCode argument is the last one pushed.
+                let extra: u32 = if raw_selector & 0x4000_0000 != 0 { 2 } else { 0 };
                 let operation = script_util_operation_route(self.current_trap_word, raw_selector);
                 self.current_selector_operation = operation.map(|route| route.operation_id);
                 let selector = (raw_selector & 0xFF) as i32;
@@ -16971,10 +17427,13 @@ impl super::TrapDispatcher {
                         bus.write_word(sp + 4, 0); // smRoman
                         cpu.write_reg(Register::A7, sp + 4);
                     }
-                    // KeyScript (4): FUNCTION KeyScript: INTEGER
+                    // KeyScript (4): PROCEDURE KeyScript(code: INTEGER)
+                    // Stack: selector(4), code(2); no result. Pop 6 bytes.
+                    // Inside Macintosh: Text (1993), pp. 6-62--6-63. Only the
+                    // Roman keyboard script exists here, so the request is
+                    // accepted without changing it.
                     crate::text_utils::KEY_SCRIPT_SELECTOR => {
-                        bus.write_word(sp + 4, 0); // smRoman
-                        cpu.write_reg(Register::A7, sp + 4);
+                        cpu.write_reg(Register::A7, sp + 6);
                     }
                     // Font2Script (6): FUNCTION Font2Script(fontNum: INTEGER): INTEGER
                     // Stack: selector(4), fontNum(2), result(2)
@@ -17021,10 +17480,17 @@ impl super::TrapDispatcher {
                     }
                     // CharByte (16): FUNCTION CharByte(textBuf: Ptr; textOffset: INTEGER): INTEGER
                     // Stack: selector(4), textBuf(4), textOffset(2), result(2)
+                    // CharacterByteType ($C2060010) adds a leading
+                    // script: ScriptCode argument (Text 1993, 6-28).
                     crate::text_utils::CHAR_BYTE_SELECTOR => {
-                        let text_offset = bus.read_word(sp + 4) as i16;
-                        let text_buf = bus.read_long(sp + 6);
-                        let script = self.scriptutil_font_script();
+                        let args = sp + extra;
+                        let text_offset = bus.read_word(args + 4) as i16;
+                        let text_buf = bus.read_long(args + 6);
+                        let script = if extra != 0 {
+                            bus.read_word(sp + 4) as u8
+                        } else {
+                            self.scriptutil_font_script()
+                        };
                         let result = if text_buf != 0 && text_offset >= 0 {
                             let len = (text_offset as usize + 2).min(256);
                             let bytes = bus.read_bytes(text_buf, len);
@@ -17036,14 +17502,17 @@ impl super::TrapDispatcher {
                         } else {
                             crate::text_utils::SM_SINGLE_BYTE
                         };
-                        bus.write_word(sp + 10, result as u16);
-                        cpu.write_reg(Register::A7, sp + 10);
+                        bus.write_word(args + 10, result as u16);
+                        cpu.write_reg(Register::A7, args + 10);
                     }
                     // CharType (18): FUNCTION CharType(textBuf: Ptr; textOffset: INTEGER): INTEGER
                     // Stack: selector(4), textBuf(4), textOffset(2), result(2)
+                    // CharacterType ($C2060012) adds a leading script
+                    // argument (Text 1993, 6-30).
                     crate::text_utils::CHAR_TYPE_SELECTOR => {
-                        let text_offset = bus.read_word(sp + 4) as i16;
-                        let text_buf = bus.read_long(sp + 6);
+                        let args = sp + extra;
+                        let text_offset = bus.read_word(args + 4) as i16;
+                        let text_buf = bus.read_long(args + 6);
                         let result = if text_buf != 0 && text_offset >= 0 {
                             let len = (text_offset as usize + 1).min(256);
                             let bytes = bus.read_bytes(text_buf, len);
@@ -17051,8 +17520,8 @@ impl super::TrapDispatcher {
                         } else {
                             0
                         };
-                        bus.write_word(sp + 10, result as u16);
-                        cpu.write_reg(Register::A7, sp + 10);
+                        bus.write_word(args + 10, result as u16);
+                        cpu.write_reg(Register::A7, args + 10);
                     }
                     // Char2Pixel (22): FUNCTION Char2Pixel(textBuf: Ptr; textLen: INTEGER;
                     //   slop: INTEGER; offset: INTEGER; direction: INTEGER): INTEGER
@@ -17105,17 +17574,20 @@ impl super::TrapDispatcher {
                     // Stack: selector(4), srcMask(4), target(2), dstHandle(4),
                     //   srcHandle(4), result(2). Pop 18 bytes.
                     // Inside Macintosh Volume V, V-312
+                    // TransliterateText ($C20E0018) adds a leading
+                    // script argument (Text 1993, 6-50); pop 20 bytes.
                     crate::text_utils::TRANSLITERATE_SELECTOR => {
-                        let src_mask = bus.read_long(sp + 4);
-                        let target = bus.read_word(sp + 8) as i16;
-                        let dst_handle = bus.read_long(sp + 10);
-                        let src_handle = bus.read_long(sp + 14);
+                        let args = sp + extra;
+                        let src_mask = bus.read_long(args + 4);
+                        let target = bus.read_word(args + 8) as i16;
+                        let dst_handle = bus.read_long(args + 10);
+                        let src_handle = bus.read_long(args + 14);
                         let result = self.scriptutil_transliterate(
                             bus, src_handle, dst_handle, target, src_mask,
                         );
-                        bus.write_word(sp + 18, result as u16);
+                        bus.write_word(args + 18, result as u16);
                         cpu.write_reg(Register::D0, result as i32 as u32);
-                        cpu.write_reg(Register::A7, sp + 18);
+                        cpu.write_reg(Register::A7, args + 18);
                     }
                     // FindWord (26): PROCEDURE FindWord(textPtr: Ptr; textLength, offset: INTEGER;
                     //   leadingEdge: BOOLEAN; breaksPtr: Ptr; VAR offsets: OffsetTable)

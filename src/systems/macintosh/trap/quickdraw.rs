@@ -724,6 +724,15 @@ impl super::TrapDispatcher {
             self.load_port_draw_state(bus, port);
         }
         Some(match (is_tool, trap_num) {
+            // _DragDispatch ($ABED): Drag Manager, including ZoomRects and
+            // ZoomRegion. See trap/drag.rs. Handler installation and the
+            // Finder's private $C301 probe keep reporting the manager as
+            // unavailable (below), matching Gestalt, so applications that
+            // check stay on their non-drag paths.
+            (true, 0x3ED) if !matches!(cpu.read_reg(Register::D0), 1 | 2 | 0xC301) => {
+                self.dispatch_drag_manager(cpu, bus)
+            }
+
             // ========== QuickDraw Initialization ==========
 
             // InitGraf ($A86E)
@@ -3040,6 +3049,7 @@ impl super::TrapDispatcher {
             (true, 0x0A5) => {
                 let sp = cpu.read_reg(Register::A7);
                 let pat_ptr = bus.read_long(sp);
+                self.store_fill_pattern(bus, cpu.read_reg(Register::A5), pat_ptr);
                 let rect_ptr = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
                 let r = read_rect(bus, rect_ptr);
@@ -3158,6 +3168,7 @@ impl super::TrapDispatcher {
             (true, 0x0BB) => {
                 let sp = cpu.read_reg(Register::A7);
                 let pat_ptr = bus.read_long(sp);
+                self.store_fill_pattern(bus, cpu.read_reg(Register::A5), pat_ptr);
                 let rect_ptr = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
                 let r = read_rect(bus, rect_ptr);
@@ -3289,6 +3300,7 @@ impl super::TrapDispatcher {
             (true, 0x0B4) => {
                 let sp = cpu.read_reg(Register::A7);
                 let pat_ptr = bus.read_long(sp);
+                self.store_fill_pattern(bus, cpu.read_reg(Register::A5), pat_ptr);
                 let oval_height = bus.read_word(sp + 4) as i16;
                 let oval_width = bus.read_word(sp + 6) as i16;
                 let rect_ptr = bus.read_long(sp + 8);
@@ -8703,6 +8715,7 @@ impl super::TrapDispatcher {
             (true, 0x0C2) => {
                 let sp = cpu.read_reg(Register::A7);
                 let pat_ptr = bus.read_long(sp);
+                self.store_fill_pattern(bus, cpu.read_reg(Register::A5), pat_ptr);
                 let arc_angle = bus.read_word(sp + 4) as i16;
                 let start_angle = bus.read_word(sp + 6) as i16;
                 let rect_ptr = bus.read_long(sp + 8);
@@ -11847,6 +11860,7 @@ impl super::TrapDispatcher {
             (true, 0x0CA) => {
                 let sp = cpu.read_reg(Register::A7);
                 let pat_ptr = bus.read_long(sp);
+                self.store_fill_pattern(bus, cpu.read_reg(Register::A5), pat_ptr);
                 let poly_handle = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
                 if self.extend_recording_region_from_poly(bus, poly_handle) && self.pn_vis < 0 {
@@ -11939,6 +11953,7 @@ impl super::TrapDispatcher {
             (true, 0x0D6) => {
                 let sp = cpu.read_reg(Register::A7);
                 let pat_ptr = bus.read_long(sp);
+                self.store_fill_pattern(bus, cpu.read_reg(Register::A5), pat_ptr);
                 let rgn_handle = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
                 if self.extend_recording_region_from_rgn(bus, rgn_handle) && self.pn_vis < 0 {
@@ -12044,21 +12059,8 @@ impl super::TrapDispatcher {
                 let dst_bottom = bus.read_word(dst_rect_ptr + 4) as i16;
                 let dst_right = bus.read_word(dst_rect_ptr + 6) as i16;
 
-                let src_w = (src_right - src_left) as i32;
-                let src_h = (src_bottom - src_top) as i32;
-                let dst_w = (dst_right - dst_left) as i32;
-                let dst_h = (dst_bottom - dst_top) as i32;
-
-                let mapped_h = if src_w != 0 {
-                    dst_left as i32 + (pt_h as i32 - src_left as i32) * dst_w / src_w
-                } else {
-                    pt_h as i32
-                };
-                let mapped_v = if src_h != 0 {
-                    dst_top as i32 + (pt_v as i32 - src_top as i32) * dst_h / src_h
-                } else {
-                    pt_v as i32
-                };
+                let mapped_h = qd_map_coordinate(pt_h, src_left, src_right, dst_left, dst_right);
+                let mapped_v = qd_map_coordinate(pt_v, src_top, src_bottom, dst_top, dst_bottom);
 
                 bus.write_word(pt_ptr, mapped_v as u16);
                 bus.write_word(pt_ptr + 2, mapped_h as u16);
@@ -12092,24 +12094,11 @@ impl super::TrapDispatcher {
                     let d_bottom = bus.read_word(dst_rect_ptr + 4) as i16 as i32;
                     let d_right = bus.read_word(dst_rect_ptr + 6) as i16 as i32;
 
-                    let s_w = s_right - s_left;
-                    let s_h = s_bottom - s_top;
-                    let d_w = d_right - d_left;
-                    let d_h = d_bottom - d_top;
-
-                    let map_h = |h: i32| -> i32 {
-                        if s_w != 0 {
-                            d_left + (h - s_left) * d_w / s_w
-                        } else {
-                            h
-                        }
+                    let map_h = |h: i32| -> i16 {
+                        qd_map_coordinate(h as i16, s_left as i16, s_right as i16, d_left as i16, d_right as i16)
                     };
-                    let map_v = |v: i32| -> i32 {
-                        if s_h != 0 {
-                            d_top + (v - s_top) * d_h / s_h
-                        } else {
-                            v
-                        }
+                    let map_v = |v: i32| -> i16 {
+                        qd_map_coordinate(v as i16, s_top as i16, s_bottom as i16, d_top as i16, d_bottom as i16)
                     };
 
                     bus.write_word(r_ptr, map_v(r_top) as u16);
@@ -12171,26 +12160,13 @@ impl super::TrapDispatcher {
                         let dst_bottom = bus.read_word(dst_rect_ptr + 4) as i16 as i32;
                         let dst_right = bus.read_word(dst_rect_ptr + 6) as i16 as i32;
 
-                        let src_w = src_right - src_left;
-                        let src_h = src_bottom - src_top;
-                        let dst_w = dst_right - dst_left;
-                        let dst_h = dst_bottom - dst_top;
-
                         let size = bus.read_word(poly_ptr) as u32;
-                        // Map bbox (4 words at +2)
+                        // MapPoly maps every vertex with MapPt (IM:I I-197).
                         let map_h = |h: i16| -> i16 {
-                            if src_w != 0 {
-                                (dst_left + (h as i32 - src_left) * dst_w / src_w) as i16
-                            } else {
-                                h
-                            }
+                            qd_map_coordinate(h, src_left as i16, src_right as i16, dst_left as i16, dst_right as i16)
                         };
                         let map_v = |v: i16| -> i16 {
-                            if src_h != 0 {
-                                (dst_top + (v as i32 - src_top) * dst_h / src_h) as i16
-                            } else {
-                                v
-                            }
+                            qd_map_coordinate(v, src_top as i16, src_bottom as i16, dst_top as i16, dst_bottom as i16)
                         };
 
                         // Map bbox
@@ -25309,6 +25285,21 @@ impl super::TrapDispatcher {
         bus.write_word(pp_ptr + 14, 0);
     }
 
+    /// The Fill procedures record their pattern in the current port's
+    /// `fillPat` before drawing (Inside Macintosh Volume I, I-150 and
+    /// I-177), so a following StdRect/StdOval `fill` verb or a direct read of
+    /// the port sees it. Only basic GrafPorts hold a `Pattern` at +40.
+    fn store_fill_pattern(&self, bus: &mut MacMemoryBus, a5: u32, pat_ptr: u32) {
+        let port = self.effective_the_port(bus, a5);
+        if port == 0 || pat_ptr == 0 || (bus.read_word(port + 6) & 0xC000) == 0xC000 {
+            return;
+        }
+        for offset in 0..8 {
+            let byte = bus.read_byte(pat_ptr + offset);
+            bus.write_byte(port + 40 + offset, byte);
+        }
+    }
+
     fn pixpat_fill_pattern(
         &self,
         bus: &MacMemoryBus,
@@ -26400,4 +26391,28 @@ impl<C: CpuOps> crate::quickdraw::routines::QuickDrawRoutineContext
         self.dispatcher
             .draw_rect(self.cpu, self.bus, &rect, ShapeOp::Erase);
     }
+}
+
+/// Map one coordinate from the span `[src0, src1)` onto `[dst0, dst1)` as
+/// QuickDraw's MapPt does (Inside Macintosh Volume I, I-196). Mac OS 8.1
+/// rounds the scaled offset to the nearest integer, halves away from zero,
+/// rather than truncating; an inverted source span maps everything to
+/// `dst0`, and an empty one leaves the coordinate unchanged. Spans and
+/// offsets wrap to 16 bits like the ROM's word arithmetic.
+pub(crate) fn qd_map_coordinate(value: i16, src0: i16, src1: i16, dst0: i16, dst1: i16) -> i16 {
+    let src_span = i64::from(src1.wrapping_sub(src0));
+    if src_span == 0 {
+        return value;
+    }
+    if src_span < 0 {
+        return dst0;
+    }
+    let dst_span = i64::from(dst1.wrapping_sub(dst0));
+    let product = i64::from(value.wrapping_sub(src0)) * dst_span;
+    let scaled = if product >= 0 {
+        (product + src_span / 2) / src_span
+    } else {
+        -((-product + src_span / 2) / src_span)
+    };
+    (scaled as i16).wrapping_add(dst0)
 }

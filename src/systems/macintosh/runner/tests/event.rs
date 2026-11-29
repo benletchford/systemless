@@ -27,7 +27,9 @@ fn eventavail_runner_dispatch_peeks_without_dequeueing() {
     let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
     let base = 0x0001_0000u32;
     let sp = 0x0010_0000u32;
-    let event = 0x0020_0000u32;
+    // Below the classic heap (which starts at $200000): the Event Manager
+    // allocates the queue's EvQEl elements there.
+    let event = 0x0011_0000u32;
 
     runner.bus.write_word(base, 0xA971); // _EventAvail
     runner.m68k.cpu.write_reg(Register::PC, base);
