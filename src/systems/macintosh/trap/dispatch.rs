@@ -2000,10 +2000,13 @@ pub struct TrapDispatcher {
     /// One-shot update events recovered after FlushEvents drops queue entries
     /// while the Window Manager update region remains dirty.
     pub(crate) flushed_update_events: VecDeque<QueuedEvent>,
-    /// Queue elements handed out by `PPostEvent`, with the event they held
-    /// when last synchronised. Callers may rewrite the element's EventRecord
-    /// fields before the event is retrieved (Inside Macintosh II-69).
-    pub(crate) live_posted_qels: Vec<(u32, QueuedEvent)>,
+    /// The EvQEl chain last published at low-memory `EventQueue`, with the
+    /// event each element held then. See `reconcile_os_event_queue`.
+    pub(crate) os_event_queue_nodes: Vec<(u32, QueuedEvent)>,
+    /// EvQEl storage this dispatcher allocated, and the subset now unused.
+    pub(crate) os_event_queue_owned_nodes: Vec<u32>,
+    pub(crate) os_event_queue_free_nodes: Vec<u32>,
+    pub(crate) os_event_queue_published: bool,
     /// Full trap word currently being dispatched. Some OS traps share the
     /// low 8-bit trap number and require bit 8 to distinguish variants.
     pub(crate) current_trap_word: u16,
@@ -4200,7 +4203,10 @@ impl TrapDispatcher {
             pending_modal_dialog_mouse_up: false,
             pending_modal_dialog_mouse_down: None,
             flushed_update_events: VecDeque::new(),
-            live_posted_qels: Vec::new(),
+            os_event_queue_nodes: Vec::new(),
+            os_event_queue_owned_nodes: Vec::new(),
+            os_event_queue_free_nodes: Vec::new(),
+            os_event_queue_published: false,
             current_trap_word: 0,
             last_null_event_poll: false,
             last_bounded_sound_status: false,
@@ -8802,7 +8808,10 @@ impl TrapDispatcher {
         cpu: &mut C,
         bus: &mut MacMemoryBus,
     ) -> Result<()> {
-        self.dispatch_inner(trap, cpu, bus, None, None)
+        self.reconcile_os_event_queue(bus);
+        let result = self.dispatch_inner(trap, cpu, bus, None, None);
+        self.reconcile_os_event_queue(bus);
+        result
     }
 
     pub(crate) fn dispatch_with_process_services<C: CpuOps>(
@@ -8813,7 +8822,10 @@ impl TrapDispatcher {
         cfm: &crate::cfm::CfmState,
         bindings: Option<&mut dyn crate::cfm::CfmSymbolBindings>,
     ) -> Result<()> {
-        self.dispatch_inner(trap, cpu, bus, Some(cfm), bindings)
+        self.reconcile_os_event_queue(bus);
+        let result = self.dispatch_inner(trap, cpu, bus, Some(cfm), bindings);
+        self.reconcile_os_event_queue(bus);
+        result
     }
 
     /// Resume the manager that owned a retired classic callback before any

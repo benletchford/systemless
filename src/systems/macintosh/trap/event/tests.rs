@@ -1469,6 +1469,7 @@ fn ppostevent_element_edits_reach_the_delivered_event() {
     bus.write_word(qel + 16, 0x13); // evtQWhere.v
     bus.write_word(qel + 18, 0x35); // evtQWhere.h
     bus.write_word(qel + 20, 0x0100); // evtQModifiers: cmdKey
+    disp.reconcile_os_event_queue(&mut bus); // trap boundary
 
     let (what, message, when, where_v, where_h, modifiers, has_event) =
         disp.dequeue_event(&bus, 1 << 3);
@@ -1478,6 +1479,40 @@ fn ppostevent_element_edits_reach_the_delivered_event() {
         (3, 0x0B61, 1000, 0x13, 0x35, 0x0100)
     );
     assert!(disp.event_queue.is_empty());
+}
+
+#[test]
+fn os_event_queue_header_lists_queued_events_and_adopts_guest_dequeue() {
+    // The low-memory EventQueue header ($014A) chains the queued OS events
+    // (Inside Macintosh Volume I, I-261); a Dequeue through it removes the
+    // event (Volume II, II-71).
+    let (mut disp, mut cpu, mut bus) = setup();
+    bus.write_word(crate::memory::globals::addr::SYS_EVT_MASK, u16::MAX);
+    for (what, message) in [(1u32, 0u32), (3, 0x0B61)] {
+        cpu.write_reg(Register::A0, what);
+        cpu.write_reg(Register::D0, message);
+        disp.dispatch_event(false, 0x2F, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+    }
+    disp.reconcile_os_event_queue(&mut bus);
+    let first = bus.read_long(0x014A + 2);
+    assert_ne!(first, 0);
+    let second = bus.read_long(first);
+    assert_eq!(bus.read_long(0x014A + 6), second);
+    assert_eq!(bus.read_long(second), 0);
+    assert_eq!(bus.read_word(first + 6), 1);
+    assert_eq!(bus.read_word(second + 6), 3);
+    assert_eq!(bus.read_long(second + 8), 0x0B61);
+
+    // Unlink the mouseDown as Dequeue(first, GetEvQHdr()) would.
+    bus.write_long(0x014A + 2, second);
+    disp.reconcile_os_event_queue(&mut bus);
+    let (what, message, ..) = disp.dequeue_event(&bus, u16::MAX);
+    assert_eq!((what, message), (3, 0x0B61));
+    disp.reconcile_os_event_queue(&mut bus);
+    assert_eq!(bus.read_long(0x014A + 2), 0);
+    assert_eq!(bus.read_long(0x014A + 6), 0);
 }
 
 // ---- OSEventAvail ($A030) ----
