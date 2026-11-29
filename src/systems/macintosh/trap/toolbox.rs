@@ -1196,6 +1196,8 @@ impl super::TrapDispatcher {
     const ALIAS_KIND_FOLDER: u16 = 1;
     const ALIAS_EXTRA_PARENT_DIR_NAME: i16 = 0;
     const ALIAS_EXTRA_FULL_PATH: i16 = 2;
+    const ALIAS_EXTRA_ZONE_NAME: i16 = 3;
+    const ALIAS_EXTRA_SERVER_NAME: i16 = 4;
     const ALIAS_EXTRA_END: i16 = -1;
 
     /// `kApplicationThreadID` from Threads.h — the thread the process
@@ -3682,6 +3684,86 @@ impl super::TrapDispatcher {
         v >= top && v < bottom && h >= left && h < right
     }
 
+    /// The VFS file an alias record leads to: its full path, or the target
+    /// name inside its parent directory. Inside Macintosh: Files (1992),
+    /// 4-27..4-31.
+    fn resolve_alias_record(&mut self, bus: &MacMemoryBus, alias_data_ptr: u32) -> Option<String> {
+        if alias_data_ptr == 0 {
+            return None;
+        }
+        self.ensure_vfs_catalog();
+        if let Some(path_bytes) =
+            Self::alias_extra_data(bus, alias_data_ptr, Self::ALIAS_EXTRA_FULL_PATH)
+        {
+            let full_path = decode_mac_roman(&path_bytes);
+            let relative_path = full_path
+                .split_once(':')
+                .map(|(_, relative)| relative)
+                .unwrap_or(full_path.as_str());
+            let normalized = Self::normalize_hfs_path(relative_path);
+            return Self::find_case_insensitive_relative_key(self.vfs.keys(), &normalized).or_else(
+                || Self::find_case_insensitive_relative_key(self.vfs_rsrc.keys(), &normalized),
+            );
+        }
+        // Records from NewAlias name the target and its parent directory.
+        let length = usize::from(bus.read_byte(alias_data_ptr + 50)).min(63);
+        let name = decode_mac_roman(&bus.read_bytes(alias_data_ptr + 51, length));
+        let parent_dir_id = bus.read_long(alias_data_ptr + 46);
+        if name.is_empty() {
+            return None;
+        }
+        self.find_vfs_file_in_directory(parent_dir_id, &name)
+            .filter(|key| Self::vfs_basename(key).eq_ignore_ascii_case(&name))
+            .or_else(|| {
+                self.find_vfs_rsrc_file_in_directory(parent_dir_id, &name)
+                    .filter(|key| Self::vfs_basename(key).eq_ignore_ascii_case(&name))
+            })
+    }
+
+    /// Fill an FSSpec naming the VFS file `key`.
+    fn write_fsspec_for_vfs_key(&mut self, bus: &mut MacMemoryBus, spec_ptr: u32, key: &str) {
+        let metadata = self.vfs_file_metadata(key);
+        let parent_dir_id = metadata.map(|entry| entry.parent_dir_id).unwrap_or(2);
+        let name = encode_mac_roman_lossy(Self::vfs_basename(key));
+        let name_len = name.len().min(63);
+        let vref = self.volume_ref_num_for_vfs_path(key);
+        bus.write_word(spec_ptr, vref as u16);
+        bus.write_long(spec_ptr + 2, self.hfs_dir_id(vref, parent_dir_id));
+        bus.write_byte(spec_ptr + 6, name_len as u8);
+        bus.write_bytes(spec_ptr + 7, &name[..name_len]);
+    }
+
+    /// Whether the file or folder an FSSpec names exists.
+    fn fsspec_target_exists(&mut self, bus: &MacMemoryBus, spec_ptr: u32) -> bool {
+        if spec_ptr == 0 {
+            return false;
+        }
+        let vref = bus.read_word(spec_ptr) as i16;
+        let dir_id = bus.read_long(spec_ptr + 2);
+        let name = crate::trap::types::read_fsspec_name(bus, spec_ptr);
+        self.hfs_lookup_directory_ids(vref, dir_id).into_iter().any(|directory| {
+            self.find_vfs_directory_in_directory(directory, &name).is_some()
+                || self
+                    .find_vfs_file_in_directory(directory, &name)
+                    .is_some_and(|key| Self::vfs_basename(&key).eq_ignore_ascii_case(&name))
+                || self.find_vfs_rsrc_file_in_directory(directory, &name).is_some()
+        })
+    }
+
+    /// Store `bytes` in a new handle; NIL when memory is exhausted.
+    fn new_alias_handle(&mut self, bus: &mut MacMemoryBus, bytes: &[u8]) -> u32 {
+        let alias_data = bus.alloc(bytes.len() as u32);
+        let alias_handle = if alias_data != 0 { bus.alloc(4) } else { 0 };
+        if alias_handle == 0 {
+            bus.free(alias_data);
+            return 0;
+        }
+        bus.write_bytes(alias_data, bytes);
+        bus.write_long(alias_handle, alias_data);
+        self.track_handle_ptr(alias_data, alias_handle);
+        alias_handle
+    }
+
     fn build_alias_record(&mut self, bus: &MacMemoryBus, target_ptr: u32) -> Vec<u8> {
         let vref = bus.read_word(target_ptr) as i16;
         let dir_id = bus.read_long(target_ptr + 2);
@@ -3758,7 +3840,12 @@ impl super::TrapDispatcher {
         record
     }
 
-    fn build_minimal_alias_record_from_full_path(&self, full_path: &[u8]) -> Vec<u8> {
+    fn build_minimal_alias_record_from_full_path(
+        &self,
+        full_path: &[u8],
+        zone_name: &[u8],
+        server_name: &[u8],
+    ) -> Vec<u8> {
         let path = decode_mac_roman(full_path);
         let components: Vec<&str> = path
             .split(':')
@@ -3793,6 +3880,12 @@ impl super::TrapDispatcher {
             &encode_mac_roman_lossy(parent_name),
         );
         Self::append_alias_extra(&mut record, Self::ALIAS_EXTRA_FULL_PATH, full_path);
+        if !zone_name.is_empty() {
+            Self::append_alias_extra(&mut record, Self::ALIAS_EXTRA_ZONE_NAME, zone_name);
+        }
+        if !server_name.is_empty() {
+            Self::append_alias_extra(&mut record, Self::ALIAS_EXTRA_SERVER_NAME, server_name);
+        }
         Self::append_alias_extra(&mut record, Self::ALIAS_EXTRA_END, &[]);
 
         let size = record.len().min(u16::MAX as usize) as u16;
@@ -15199,49 +15292,13 @@ impl super::TrapDispatcher {
                             0
                         };
 
-                        let full_path = (alias_data_ptr != 0)
-                            .then(|| {
-                                Self::alias_extra_data(
-                                    bus,
-                                    alias_data_ptr,
-                                    Self::ALIAS_EXTRA_FULL_PATH,
-                                )
-                            })
-                            .flatten();
-                        let found = full_path.and_then(|path_bytes| {
-                            let full_path = decode_mac_roman(&path_bytes);
-                            let relative_path = full_path
-                                .split_once(':')
-                                .map(|(_, relative)| relative)
-                                .unwrap_or(full_path.as_str());
-                            let normalized = Self::normalize_hfs_path(relative_path);
-                            self.ensure_vfs_catalog();
-                            Self::find_case_insensitive_relative_key(self.vfs.keys(), &normalized)
-                                .or_else(|| {
-                                    Self::find_case_insensitive_relative_key(
-                                        self.vfs_rsrc.keys(),
-                                        &normalized,
-                                    )
-                                })
-                        });
+                        let found = self.resolve_alias_record(bus, alias_data_ptr);
 
                         if was_changed_ptr != 0 {
                             bus.write_byte(was_changed_ptr, 0);
                         }
                         let resolved = if let (Some(found), true) = (found, target_ptr != 0) {
-                            let metadata = self.vfs_file_metadata(&found);
-                            let parent_dir_id =
-                                metadata.map(|entry| entry.parent_dir_id).unwrap_or(2);
-                            let name = encode_mac_roman_lossy(Self::vfs_basename(&found));
-                            let name_len = name.len().min(63);
-                            let target_vref = self.volume_ref_num_for_vfs_path(&found);
-                            bus.write_word(target_ptr, target_vref as u16);
-                            bus.write_long(
-                                target_ptr + 2,
-                                self.hfs_dir_id(target_vref, parent_dir_id),
-                            );
-                            bus.write_byte(target_ptr + 6, name_len as u8);
-                            bus.write_bytes(target_ptr + 7, &name[..name_len]);
+                            self.write_fsspec_for_vfs_key(bus, target_ptr, &found);
                             eprintln!("[ALIAS] ResolveAlias target='{}'", found);
                             true
                         } else {
@@ -15250,6 +15307,142 @@ impl super::TrapDispatcher {
 
                         bus.write_word(sp + 16, if resolved { 0 } else { (-43i16) as u16 });
                         cpu.write_reg(Register::A7, sp + 16);
+                    }
+                    // MatchAlias (selector $0005)
+                    // FUNCTION MatchAlias(fromFile: FSSpecPtr; rulesMask: LongInt;
+                    //   alias: AliasHandle; VAR aliasCount: INTEGER;
+                    //   aliasList: FSSpecArrayPtr; VAR needsUpdate: Boolean;
+                    //   aliasFilter: AliasFilterProcPtr; yourDataPtr: Ptr): OSErr;
+                    // Stack: SP+0 yourDataPtr, +4 aliasFilter, +8 needsUpdate,
+                    // +12 aliasList, +16 aliasCount, +20 alias, +24 rulesMask,
+                    // +28 fromFile; result at SP+32. Files (1992), 4-29.
+                    0x0005 => {
+                        let needs_update_ptr = bus.read_long(sp + 8);
+                        let list_ptr = bus.read_long(sp + 12);
+                        let count_ptr = bus.read_long(sp + 16);
+                        let alias_handle = bus.read_long(sp + 20);
+                        let capacity = if count_ptr != 0 { bus.read_word(count_ptr) as i16 } else { 0 };
+                        let record = if alias_handle != 0 { bus.read_long(alias_handle) } else { 0 };
+                        let result: i16 = if record == 0 || list_ptr == 0 || capacity < 1 {
+                            -50 // paramErr
+                        } else if let Some(found) = self.resolve_alias_record(bus, record) {
+                            self.write_fsspec_for_vfs_key(bus, list_ptr, &found);
+                            bus.write_word(count_ptr, 1);
+                            0
+                        } else {
+                            bus.write_word(count_ptr, 0);
+                            -43 // fnfErr
+                        };
+                        if needs_update_ptr != 0 {
+                            bus.write_byte(needs_update_ptr, 0);
+                        }
+                        bus.write_word(sp + 32, result as u16);
+                        cpu.write_reg(Register::A7, sp + 32);
+                    }
+                    // UpdateAlias (selector $0006)
+                    // FUNCTION UpdateAlias(fromFile, target: FSSpecPtr;
+                    //   alias: AliasHandle; VAR wasChanged: Boolean): OSErr;
+                    // Stack: SP+0 wasChanged, +4 alias, +8 target, +12 fromFile;
+                    // result at SP+16. The record is rebuilt for an existing
+                    // target; a missing one is fnfErr. Files (1992), 4-33.
+                    0x0006 => {
+                        let was_changed_ptr = bus.read_long(sp);
+                        let alias_handle = bus.read_long(sp + 4);
+                        let target_ptr = bus.read_long(sp + 8);
+                        let result: i16 = if alias_handle == 0 || target_ptr == 0 {
+                            -50
+                        } else if !self.fsspec_target_exists(bus, target_ptr) {
+                            -43
+                        } else {
+                            let bytes = self.build_alias_record(bus, target_ptr);
+                            let old = bus.read_long(alias_handle);
+                            let old_bytes = if old != 0 {
+                                bus.read_bytes(old, bytes.len())
+                            } else {
+                                Vec::new()
+                            };
+                            let changed = old_bytes != bytes;
+                            if changed {
+                                let replacement = self.new_alias_handle(bus, &bytes);
+                                if replacement != 0 {
+                                    // Move the new record behind the caller's handle.
+                                    let data = bus.read_long(replacement);
+                                    bus.write_long(alias_handle, data);
+                                    self.track_handle_ptr(data, alias_handle);
+                                }
+                            }
+                            if was_changed_ptr != 0 {
+                                bus.write_byte(was_changed_ptr, u8::from(changed));
+                            }
+                            0
+                        };
+                        bus.write_word(sp + 16, result as u16);
+                        cpu.write_reg(Register::A7, sp + 16);
+                    }
+                    // GetAliasInfo (selector $0007)
+                    // FUNCTION GetAliasInfo(alias: AliasHandle; index: AliasInfoType;
+                    //   VAR theString: Str63): OSErr;
+                    // Stack: SP+0 theString(4), SP+4 index(2), SP+6 alias(4),
+                    // SP+10 result(2). index -3/-2 name the AppleShare zone and
+                    // server, -1 the volume, 0 the target, and 1.. its parent
+                    // folders; an absent piece is an empty string. Inside
+                    // Macintosh: Files (1992), 4-35.
+                    0x0007 => {
+                        let string_ptr = bus.read_long(sp);
+                        let index = bus.read_word(sp + 4) as i16;
+                        let alias_handle = bus.read_long(sp + 6);
+                        let record = if alias_handle != 0 { bus.read_long(alias_handle) } else { 0 };
+                        let result: i16 = if record == 0 || string_ptr == 0 || index < -3 {
+                            -50 // paramErr
+                        } else {
+                            let fixed_name = |offset: u32, capacity: usize| {
+                                let length = usize::from(bus.read_byte(record + offset)).min(capacity);
+                                bus.read_bytes(record + offset + 1, length)
+                            };
+                            // Minimal aliases (made from a full path) carry no
+                            // parent folder names.
+                            let minimal =
+                                Self::alias_extra_data(bus, record, Self::ALIAS_EXTRA_FULL_PATH).is_some();
+                            let name = match index {
+                                -3 => Self::alias_extra_data(bus, record, Self::ALIAS_EXTRA_ZONE_NAME),
+                                -2 => Self::alias_extra_data(bus, record, Self::ALIAS_EXTRA_SERVER_NAME),
+                                -1 => Some(fixed_name(10, 27)),
+                                0 => Some(fixed_name(50, 63)),
+                                1 if !minimal => Self::alias_extra_data(
+                                    bus,
+                                    record,
+                                    Self::ALIAS_EXTRA_PARENT_DIR_NAME,
+                                ),
+                                _ => None,
+                            }
+                            .unwrap_or_default();
+                            bus.write_pstring(string_ptr, &name[..name.len().min(63)]);
+                            0
+                        };
+                        bus.write_word(sp + 10, result as u16);
+                        cpu.write_reg(Register::A7, sp + 10);
+                    }
+                    // NewAliasMinimal (selector $0008)
+                    // FUNCTION NewAliasMinimal(target: FSSpecPtr;
+                    //   VAR alias: AliasHandle): OSErr;
+                    // Stack: SP+0 alias, +4 target; result at SP+8. A missing
+                    // target is fnfErr with a NIL alias. Files (1992), 4-25.
+                    0x0008 => {
+                        let alias_ptr = bus.read_long(sp);
+                        let target_ptr = bus.read_long(sp + 4);
+                        let result: i16 = if alias_ptr == 0 || target_ptr == 0 {
+                            -50
+                        } else if !self.fsspec_target_exists(bus, target_ptr) {
+                            bus.write_long(alias_ptr, 0);
+                            -43
+                        } else {
+                            let bytes = self.build_alias_record(bus, target_ptr);
+                            let handle = self.new_alias_handle(bus, &bytes);
+                            bus.write_long(alias_ptr, handle);
+                            if handle == 0 { -108 } else { 0 }
+                        };
+                        bus.write_word(sp + 8, result as u16);
+                        cpu.write_reg(Register::A7, sp + 8);
                     }
                     // NewAliasMinimalFromFullPath (selector $0009)
                     // FUNCTION NewAliasMinimalFromFullPath(fullPathLength: INTEGER;
@@ -15262,8 +15455,8 @@ impl super::TrapDispatcher {
                     //   SP+16: fullPathLength(2)  SP+18: result(2)
                     0x0009 => {
                         let alias_ptr = bus.read_long(sp);
-                        let _server_name_ptr = bus.read_long(sp + 4);
-                        let _zone_name_ptr = bus.read_long(sp + 8);
+                        let server_name_ptr = bus.read_long(sp + 4);
+                        let zone_name_ptr = bus.read_long(sp + 8);
                         let full_path_ptr = bus.read_long(sp + 12);
                         let full_path_len = bus.read_word(sp + 16) as usize;
 
@@ -15274,8 +15467,14 @@ impl super::TrapDispatcher {
                                 "[ALIAS] NewAliasMinimalFromFullPath path='{}'",
                                 decode_mac_roman(&full_path)
                             );
-                            let alias_data_bytes =
-                                self.build_minimal_alias_record_from_full_path(&full_path);
+                            let read_name = |pointer: u32| {
+                                if pointer == 0 { Vec::new() } else { bus.read_pstring(pointer) }
+                            };
+                            let alias_data_bytes = self.build_minimal_alias_record_from_full_path(
+                                &full_path,
+                                &read_name(zone_name_ptr),
+                                &read_name(server_name_ptr),
+                            );
                             let alias_data = bus.alloc(alias_data_bytes.len() as u32);
                             bus.write_bytes(alias_data, &alias_data_bytes);
                             let alias_handle = bus.alloc(4);
@@ -15344,6 +15543,39 @@ impl super::TrapDispatcher {
                         // Pop 14 bytes params, leave 2-byte result
                         bus.write_word(sp + 14, if found { 0 } else { (-43i16) as u16 });
                         cpu.write_reg(Register::A7, sp + 14);
+                    }
+                    // FollowFinderAlias (selector $000F)
+                    // FUNCTION FollowFinderAlias(fromFile: FSSpecPtr;
+                    //   alias: AliasHandle; logon: Boolean; VAR target: FSSpec;
+                    //   VAR wasChanged: Boolean): OSErr;
+                    // Stack: SP+0 wasChanged, +4 target, +8 logon(2), +10 alias,
+                    // +14 fromFile; result at SP+18. Files (1992), 4-31.
+                    0x000F => {
+                        let was_changed_ptr = bus.read_long(sp);
+                        let target_ptr = bus.read_long(sp + 4);
+                        let alias_handle = bus.read_long(sp + 10);
+                        let record = if alias_handle != 0 { bus.read_long(alias_handle) } else { 0 };
+                        if was_changed_ptr != 0 {
+                            bus.write_byte(was_changed_ptr, 0);
+                        }
+                        let result: i16 = match self.resolve_alias_record(bus, record) {
+                            Some(found) if target_ptr != 0 => {
+                                self.write_fsspec_for_vfs_key(bus, target_ptr, &found);
+                                0
+                            }
+                            _ if record == 0 || target_ptr == 0 => -50,
+                            _ => -43,
+                        };
+                        bus.write_word(sp + 18, result as u16);
+                        cpu.write_reg(Register::A7, sp + 18);
+                    }
+                    // ResolveAliasFileWithMountFlags ($29), IsAliasFile ($2A)
+                    // and ResolveAliasWithMountFlags ($2B) arrived with Mac OS
+                    // 8.5. The 8.1 Alias Manager rejects them: paramErr in D0
+                    // and at the top of the stack, with nothing popped.
+                    0x0029..=0x002B => {
+                        bus.write_word(sp, (-50i16) as u16);
+                        cpu.write_reg(Register::D0, (-50i32) as u32);
                     }
                     _ => {
                         eprintln!(

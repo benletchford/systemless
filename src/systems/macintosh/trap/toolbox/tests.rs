@@ -22684,3 +22684,53 @@ fn standard_file_minus_one_where_centres_get_and_put_dialogs() {
     assert!(centred_put.1 > 4 && centred_put.0 > 24, "centred, not pinned: {centred_put:?}");
     assert_eq!(disp.standard_file_put_dialog_bounds(Some((60, 80))).0, 60);
 }
+
+#[test]
+fn alias_get_info_reads_names_and_new_alias_minimal_reports_missing_targets() {
+    // GetAliasInfo ($0007) returns the volume (-1) and target (0) names of a
+    // minimal alias and an empty parent (1); NewAliasMinimal ($0008) on a
+    // missing target is fnfErr with a NIL alias. Mac OS 8.1.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let sp = TEST_SP;
+    let path = 0x369000u32;
+    let alias_out = 0x369100u32;
+    let full_path = b"Disk:Folder:File";
+    bus.write_bytes(path, full_path);
+    cpu.write_reg(Register::A7, sp);
+    cpu.write_reg(Register::D0, 9); // NewAliasMinimalFromFullPath
+    bus.write_long(sp, alias_out);
+    bus.write_long(sp + 4, 0);
+    bus.write_long(sp + 8, 0);
+    bus.write_long(sp + 12, path);
+    bus.write_word(sp + 16, full_path.len() as u16);
+    disp.dispatch_toolbox(true, 0x023, &mut cpu, &mut bus).unwrap().unwrap();
+    let alias = bus.read_long(alias_out);
+    assert_ne!(alias, 0);
+
+    let string = 0x369200u32;
+    for (index, expected) in [(-1i16, &b"Disk"[..]), (0, b"File"), (1, b"")] {
+        cpu.write_reg(Register::A7, sp);
+        cpu.write_reg(Register::D0, 7); // GetAliasInfo
+        bus.write_long(sp, string);
+        bus.write_word(sp + 4, index as u16);
+        bus.write_long(sp + 6, alias);
+        disp.dispatch_toolbox(true, 0x023, &mut cpu, &mut bus).unwrap().unwrap();
+        assert_eq!(cpu.read_reg(Register::A7), sp + 10);
+        assert_eq!(bus.read_word(sp + 10), 0);
+        assert_eq!(bus.read_pstring(string), expected.to_vec(), "index {index}");
+    }
+
+    let spec = 0x369300u32;
+    bus.write_word(spec, crate::trap::dispatch::BOOT_VOLUME_REF_NUM as u16);
+    bus.write_long(spec + 2, 2);
+    bus.write_pstring(spec + 6, b"Nowhere");
+    bus.write_long(alias_out, 0xDEAD_BEEF);
+    cpu.write_reg(Register::A7, sp);
+    cpu.write_reg(Register::D0, 8); // NewAliasMinimal
+    bus.write_long(sp, alias_out);
+    bus.write_long(sp + 4, spec);
+    disp.dispatch_toolbox(true, 0x023, &mut cpu, &mut bus).unwrap().unwrap();
+    assert_eq!(cpu.read_reg(Register::A7), sp + 8);
+    assert_eq!(bus.read_word(sp + 8) as i16, -43);
+    assert_eq!(bus.read_long(alias_out), 0);
+}
