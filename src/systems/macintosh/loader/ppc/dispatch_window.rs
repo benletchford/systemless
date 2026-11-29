@@ -1,7 +1,7 @@
 //! Typed Window Manager dispatch for PowerPC imports.
 
 use super::*;
-use crate::systems::macintosh::window_definition::WindowDefinitionEvent;
+use crate::systems::macintosh::window_definition::{self, WindowDefinitionEvent};
 #[path = "dispatch_window_alignment.rs"]
 pub(super) mod alignment;
 use std::collections::VecDeque;
@@ -36,6 +36,29 @@ pub(crate) struct PpcGoAwayCall {
     pub(crate) start_point: u32,
     pub(crate) stack_pointer: u32,
     pub(crate) return_address: u32,
+}
+
+/// A wHit message queued for an application window definition by FindWindow
+/// or TrackGoAway, with the definition's answer once it returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PpcWindowHit {
+    /// The asking import's arguments (r3 and r4), to recognise its re-entry.
+    pub(crate) call: (u32, u32),
+    pub(crate) window: u32,
+    pub(crate) answer: Option<u32>,
+}
+
+/// TrackGoAway for an application definition's close box, which the
+/// definition tests with wHit and highlights with wDraw(wInGoAway).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PpcDefinitionGoAway {
+    pub(crate) call: PpcGoAwayCall,
+    /// The point the definition last tested.
+    pub(crate) tested: (i16, i16),
+    pub(crate) highlighted: bool,
+    /// The result once the mouse button is up, while the definition removes
+    /// its highlighting.
+    pub(crate) finished: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1408,10 +1431,65 @@ pub(super) fn dispatch_window_import(
                 menu_bar_height,
                 fullscreen_context_active,
             );
-            let (part, window) = if in_menu_bar {
+            // An application window definition asked with wHit returns to
+            // this import, which runs again with the same arguments.
+            let call = (cpu.gpr[3], cpu.gpr[4]);
+            let mut answered = None;
+            let mut asked = None;
+            if let Some(hit) = toolbox_startup.window_hit.take_if(|hit| hit.call == call) {
+                match hit.answer {
+                    Some(answer) => match window_definition::find_window_part(answer) {
+                        Some(part) => answered = Some((part, hit.window)),
+                        None => asked = Some(hit.window),
+                    },
+                    // The definition could not be called.
+                    None => {
+                        let front = ppc_front_visible_process_window(memory, window_list);
+                        let part = ppc_standard_window_part(
+                            memory,
+                            gworlds,
+                            front,
+                            hit.window,
+                            v,
+                            h,
+                            menu_bar_height,
+                        );
+                        answered = Some((part.unwrap_or(3), hit.window));
+                    }
+                }
+            }
+            let (part, window) = if let Some(found) = answered {
+                found
+            } else if in_menu_bar {
                 (1, 0)
             } else if in_screen {
-                ppc_find_window_at_point(memory, gworlds, window_list, v, h, menu_bar_height)
+                match ppc_find_window_step(
+                    memory,
+                    gworlds,
+                    window_list,
+                    v,
+                    h,
+                    menu_bar_height,
+                    asked,
+                ) {
+                    PpcFindWindowStep::Found(part, window) => (part, window),
+                    PpcFindWindowStep::Ask(window) => {
+                        // FindWindow asks an application definition which
+                        // part of its window the point is in (wHit, Macintosh
+                        // Toolbox Essentials (1992), p. 4-122).
+                        toolbox_startup.window_hit = Some(PpcWindowHit {
+                            call,
+                            window,
+                            answer: None,
+                        });
+                        toolbox_startup.window_definition_messages.push_back((
+                            window,
+                            window_definition::WHIT,
+                            window_definition::hit_parameter(v, h),
+                        ));
+                        return Some(PpcImportAction::Continue);
+                    }
+                }
             } else {
                 (0, 0)
             };
@@ -4228,48 +4306,118 @@ pub(super) fn ppc_find_window_at_point(
 ) -> (i16, u32) {
     let front_window = ppc_front_visible_process_window(memory, window_list);
     for window in window_list.windows() {
-        if !ppc_window_is_visible(memory, window) {
-            continue;
-        }
-        let Some((top, left, bottom, right)) =
-            ppc_window_global_content_bounds(memory, gworlds, window)
-        else {
-            continue;
-        };
-        let is_front = front_window == Some(window);
-        let proc_id = ppc_window_proc_id(memory, window);
-        if is_front && matches!(proc_id, 0 | 8) {
-            if v >= bottom.saturating_sub(15)
-                && v < bottom
-                && h >= right.saturating_sub(15)
-                && h < right
-            {
-                return (5, window);
-            }
-        }
-        if v >= top && v < bottom && h >= left && h < right {
-            return (3, window);
-        }
-        let title_top = top.saturating_sub(18).max(menu_bar_height);
-        if v >= title_top && v < top && h >= left && h < right {
-            let go_away = memory
-                .read_u8(window.wrapping_add(PPC_CWINDOW_GO_AWAY_OFFSET))
-                .unwrap_or(0)
-                != 0;
-            if is_front && go_away && h < left.saturating_add(18) {
-                return (6, window);
-            }
-            if is_front
-                && matches!(proc_id, 8 | 12)
-                && h >= right.saturating_sub(24)
-                && h < right.saturating_sub(6)
-            {
-                return (7, window);
-            }
-            return (4, window);
+        if let Some(part) =
+            ppc_standard_window_part(memory, gworlds, front_window, window, v, h, menu_bar_height)
+        {
+            return (part, window);
         }
     }
     (0, 0)
+}
+
+/// One step of FindWindow's search.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PpcFindWindowStep {
+    /// The part code and window (inDesk and NIL when no window is hit).
+    Found(i16, u32),
+    /// The point is in this window's structure region, and its application
+    /// definition must say which part with wHit.
+    Ask(u32),
+}
+
+/// FindWindow's search, front to back, starting after `after` when the
+/// window definition asked about it answered wNoHit. A visible window with an
+/// application definition and a calculated structure region is asked through
+/// wHit when the point is in that region; other windows use the standard
+/// definitions' geometry.
+pub(super) fn ppc_find_window_step(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    window_list: &SharedProcessWindowList,
+    v: i16,
+    h: i16,
+    menu_bar_height: i16,
+    after: Option<u32>,
+) -> PpcFindWindowStep {
+    let front_window = ppc_front_visible_process_window(memory, window_list);
+    let windows = window_list.windows();
+    let start = after
+        .and_then(|asked| windows.iter().position(|&window| window == asked))
+        .map_or(0, |index| index + 1);
+    for &window in &windows[start..] {
+        if !ppc_window_is_visible(memory, window) {
+            continue;
+        }
+        if ppc_application_window_regions(memory, window).is_some() {
+            let structure = memory
+                .read_u32_be(window.wrapping_add(PPC_CWINDOW_STRUCTURE_RGN_OFFSET))
+                .unwrap_or(0);
+            if ppc_point_in_region(memory, structure, v, h) {
+                return PpcFindWindowStep::Ask(window);
+            }
+            continue;
+        }
+        if let Some(part) =
+            ppc_standard_window_part(memory, gworlds, front_window, window, v, h, menu_bar_height)
+        {
+            return PpcFindWindowStep::Found(part, window);
+        }
+    }
+    PpcFindWindowStep::Found(0, 0)
+}
+
+/// The part of `window` a standard definition reports for a global point,
+/// or `None` when the point is outside the window.
+pub(super) fn ppc_standard_window_part(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    front_window: Option<u32>,
+    window: u32,
+    v: i16,
+    h: i16,
+    menu_bar_height: i16,
+) -> Option<i16> {
+    if !ppc_window_is_visible(memory, window) {
+        return None;
+    }
+    let Some((top, left, bottom, right)) =
+        ppc_window_global_content_bounds(memory, gworlds, window)
+    else {
+        return None;
+    };
+    let is_front = front_window == Some(window);
+    let proc_id = ppc_window_proc_id(memory, window);
+    if is_front && matches!(proc_id, 0 | 8) {
+        if v >= bottom.saturating_sub(15)
+            && v < bottom
+            && h >= right.saturating_sub(15)
+            && h < right
+        {
+            return Some(5);
+        }
+    }
+    if v >= top && v < bottom && h >= left && h < right {
+        return Some(3);
+    }
+    let title_top = top.saturating_sub(18).max(menu_bar_height);
+    if v >= title_top && v < top && h >= left && h < right {
+        let go_away = memory
+            .read_u8(window.wrapping_add(PPC_CWINDOW_GO_AWAY_OFFSET))
+            .unwrap_or(0)
+            != 0;
+        if is_front && go_away && h < left.saturating_add(18) {
+            return Some(6);
+        }
+        if is_front
+            && matches!(proc_id, 8 | 12)
+            && h >= right.saturating_sub(24)
+            && h < right.saturating_sub(6)
+        {
+            return Some(7);
+        }
+        return Some(4);
+    }
+    None
 }
 
 pub(super) fn ppc_set_window_visible(
@@ -7955,6 +8103,81 @@ pub(super) fn ppc_dispatch_grow_window(
     PpcImportAction::Yield(u64::MAX)
 }
 
+/// One pass of TrackGoAway for an application definition's close box: read
+/// a wHit answer, toggle the highlighting when the pointer has crossed the
+/// close box, test a moved pointer, or finish at mouse-up after removing the
+/// highlighting.
+fn ppc_continue_definition_go_away(
+    memory: &mut PpcSectionMem,
+    window_list: &SharedProcessWindowList,
+    startup: &mut PpcToolboxStartupState,
+    event_queue: &mut VecDeque<PpcQueuedEvent>,
+    input: PpcInputSnapshot,
+    mut state: PpcDefinitionGoAway,
+) -> PpcImportAction {
+    if let Some(inside) = state.finished {
+        return PpcImportAction::Return(u32::from(inside));
+    }
+    let window = state.call.window;
+    let mut toggle = false;
+    if let Some(answer) = startup
+        .window_hit
+        .take_if(|hit| hit.window == window)
+        .and_then(|hit| hit.answer)
+    {
+        let inside = window_definition::hit_is_go_away(answer);
+        toggle = inside != state.highlighted;
+        state.highlighted = inside;
+    }
+    let valid = window_list.contains_window(window) && ppc_window_is_visible(memory, window);
+    let mouse = (input.mouse_v, input.mouse_h);
+    let down = input.mouse_button && valid;
+    let ask = valid && !toggle && mouse != state.tested;
+    if !down && !toggle && !ask {
+        // Mouse-up belongs to TrackGoAway's private loop rather than the
+        // application's next Event Manager call.
+        if let Some(index) = event_queue.iter().position(|event| event.what == 2) {
+            event_queue.remove(index);
+        }
+        let inside = state.highlighted && valid;
+        if !inside {
+            return PpcImportAction::Return(0);
+        }
+        state.finished = Some(true);
+        state.highlighted = false;
+        toggle = true;
+    }
+    let action = if toggle {
+        startup.window_definition_messages.push_back((
+            window,
+            window_definition::WDRAW,
+            window_definition::W_IN_GO_AWAY,
+        ));
+        if state.finished.is_some() {
+            PpcImportAction::Continue
+        } else {
+            PpcImportAction::Yield(u64::MAX)
+        }
+    } else if ask {
+        state.tested = mouse;
+        startup.window_hit = Some(PpcWindowHit {
+            call: (state.call.window, state.call.start_point),
+            window,
+            answer: None,
+        });
+        startup.window_definition_messages.push_back((
+            window,
+            window_definition::WHIT,
+            window_definition::hit_parameter(mouse.0, mouse.1),
+        ));
+        PpcImportAction::Continue
+    } else {
+        PpcImportAction::Yield(u64::MAX)
+    };
+    startup.definition_go_away = Some(state);
+    action
+}
+
 pub(super) fn ppc_go_away_call(cpu: &PpcCpu) -> PpcGoAwayCall {
     PpcGoAwayCall {
         window: cpu.gpr[3],
@@ -8078,6 +8301,19 @@ pub(super) fn ppc_dispatch_track_go_away(
         return PpcImportAction::Return(0);
     };
     let call = ppc_go_away_call(cpu);
+    if let Some(state) = startup
+        .definition_go_away
+        .take_if(|state| state.call == call)
+    {
+        return ppc_continue_definition_go_away(
+            memory,
+            window_list,
+            startup,
+            event_queue,
+            input,
+            state,
+        );
+    }
     if let Some(state) = startup.go_away_tracking.as_ref() {
         if state.call != call {
             return PpcImportAction::Return(0);
@@ -8119,6 +8355,30 @@ pub(super) fn ppc_dispatch_track_go_away(
         return PpcImportAction::Return(u32::from(inside));
     }
 
+    let window = params.window_ptr();
+    if startup.execution.menu().is_none()
+        && input.mouse_button
+        && ppc_window_is_visible(memory, window)
+        && ppc_application_window_regions(memory, window).is_some()
+    {
+        // The caller's FindWindow reported this close box through wHit. The
+        // definition highlights it (wDraw with wInGoAway, Macintosh Toolbox
+        // Essentials (1992), p. 4-121) while the import keeps control until
+        // mouse-up (p. 4-103).
+        let (v, h) = params.start_point();
+        startup.definition_go_away = Some(PpcDefinitionGoAway {
+            call,
+            tested: (v, h),
+            highlighted: true,
+            finished: None,
+        });
+        startup.window_definition_messages.push_back((
+            window,
+            window_definition::WDRAW,
+            window_definition::W_IN_GO_AWAY,
+        ));
+        return PpcImportAction::Yield(u64::MAX);
+    }
     if startup.execution.menu().is_some()
         || !input.mouse_button
         || !ppc_go_away_window_is_trackable(memory, gworlds, window_list, params.window_ptr())

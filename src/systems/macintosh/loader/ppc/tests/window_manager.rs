@@ -12199,3 +12199,244 @@ fn get_aux_win_with_nil_window_returns_the_default_auxiliary_record() {
     assert_eq!(loaded.memory.read_u32_be(out), Some(handle));
     assert_eq!(loaded.heap_cursor(), heap_cursor);
 }
+
+use crate::systems::macintosh::window_definition;
+
+const LOGGING_WDEF_VECTOR: u32 = 0x0180_0000;
+/// The answer the logging WDEF returns, its call count at +16, and each
+/// call's message and param from +32.
+const LOGGING_WDEF_LOG: u32 = LOGGING_WDEF_VECTOR + 0x80;
+
+/// Installs application WDEF 128 as native code that logs every message and
+/// param and returns the word at `LOGGING_WDEF_LOG`.
+fn install_logging_wdef(loaded: &mut PpcLoadedApp) {
+    loaded
+        .memory
+        .add_region(LOGGING_WDEF_VECTOR, vec![0; 0x400]);
+    loaded
+        .memory
+        .write_u32_be(LOGGING_WDEF_VECTOR, LOGGING_WDEF_VECTOR + 8)
+        .unwrap();
+    loaded
+        .memory
+        .write_u32_be(LOGGING_WDEF_VECTOR + 4, PPC_DATA_BASE)
+        .unwrap();
+    for (index, word) in [
+        0x3d80_0180u32, // lis r12, LOG@h
+        0x618c_0080,    // ori r12, r12, 0x80
+        0x816c_0010,    // lwz r11, 16(r12)
+        0x556a_1838,    // slwi r10, r11, 3
+        0x7d4a_6214,    // add r10, r10, r12
+        0x90aa_0020,    // stw r5, 32(r10): message
+        0x90ca_0024,    // stw r6, 36(r10): param
+        0x396b_0001,    // addi r11, r11, 1
+        0x916c_0010,    // stw r11, 16(r12)
+        0x806c_0000,    // lwz r3, 0(r12): the answer
+        0x4e80_0020,    // blr
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        loaded
+            .memory
+            .write_u32_be(LOGGING_WDEF_VECTOR + 8 + index as u32 * 4, word)
+            .unwrap();
+    }
+    let mut descriptor =
+        vec![0; (PPC_ROUTINE_DESCRIPTOR_HEADER_SIZE + PPC_ROUTINE_RECORD_SIZE) as usize];
+    descriptor[..2].copy_from_slice(&PPC_MIXED_MODE_TRAP.to_be_bytes());
+    descriptor[2] = PPC_ROUTINE_DESCRIPTOR_VERSION;
+    let record = PPC_ROUTINE_DESCRIPTOR_HEADER_SIZE as usize;
+    descriptor[record..record + 4].copy_from_slice(&0x3bb0u32.to_be_bytes());
+    descriptor[record + 5] = PPC_ROUTINE_RECORD_POWERPC_ISA;
+    descriptor[record + 6..record + 8]
+        .copy_from_slice(&PPC_ROUTINE_FLAG_USE_NATIVE_ISA.to_be_bytes());
+    descriptor[record + 8..record + 12].copy_from_slice(&LOGGING_WDEF_VECTOR.to_be_bytes());
+    let ref_num = *loaded.process_file_system.current_resource_file;
+    loaded
+        .process_file_system
+        .push_vfs_resource(PpcVfsResourceRecord {
+            ref_num,
+            path: String::new(),
+            res_type: u32::from_be_bytes(*b"WDEF"),
+            res_id: 128,
+            name: Vec::new(),
+            data: descriptor.into(),
+            raw_data: None,
+            raw_attrs: None,
+            attrs: 0,
+            handle: 0,
+        });
+}
+
+/// The (message, param) pairs the logging WDEF received after the first
+/// `skip` calls.
+fn logging_wdef_calls(loaded: &mut PpcLoadedApp, skip: u32) -> Vec<(u32, u32)> {
+    let count = loaded.memory.read_u32_be(LOGGING_WDEF_LOG + 16).unwrap();
+    (skip..count)
+        .map(|call| {
+            let entry = LOGGING_WDEF_LOG + 32 + call * 8;
+            (
+                loaded.memory.read_u32_be(entry).unwrap(),
+                loaded.memory.read_u32_be(entry + 4).unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// Creates a visible window drawn by the logging WDEF, which receives its
+/// creation messages as NewCWindow returns.
+fn new_logging_wdef_window(loaded: &mut PpcLoadedApp, rect: (i16, i16, i16, i16)) -> u32 {
+    install_logging_wdef(loaded);
+    let bounds_ptr = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(bounds_ptr, vec![0; 32]);
+    ppc_write_rect(
+        &mut loaded.memory,
+        bounds_ptr,
+        rect.0,
+        rect.1,
+        rect.2,
+        rect.3,
+    )
+    .unwrap();
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::NewCWindow;
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = 0;
+    loaded.cpu.gpr[4] = bounds_ptr;
+    loaded.cpu.gpr[5] = 0;
+    loaded.cpu.gpr[6] = 1;
+    loaded.cpu.gpr[7] = 128 * 16;
+    loaded.cpu.gpr[8] = u32::MAX;
+    loaded.cpu.gpr[9] = 1;
+    loaded.cpu.gpr[10] = 0;
+    let probe = loaded.run_with_hle_imports(512);
+    assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+    assert!(
+        logging_wdef_call_count(loaded) > 0,
+        "creation messages reach the WDEF"
+    );
+    let window = loaded.cpu.gpr[3];
+    assert_ne!(window, 0);
+    window
+}
+
+fn logging_wdef_call_count(loaded: &mut PpcLoadedApp) -> u32 {
+    loaded.memory.read_u32_be(LOGGING_WDEF_LOG + 16).unwrap()
+}
+
+#[test]
+fn find_window_asks_an_application_definition_with_whit_and_reports_its_part() {
+    // FindWindow sends wHit with the global point to an application window
+    // definition and reports its answer plus two as the part code; wNoHit
+    // searches on behind. Macintosh Toolbox Essentials (1992), p. 4-122.
+    let pef = synthetic_pef_with_import(b"NewCWindow");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let window = new_logging_wdef_window(&mut loaded, (60, 60, 100, 160));
+    let scratch = PPC_DATA_BASE + 0x1100;
+    loaded.memory.add_region(scratch, vec![0; 16]);
+    let point = window_definition::hit_parameter(70, 80);
+
+    for (answer, part, found) in [(4u32, 6u32, window), (1, 3, window), (0, 0, 0)] {
+        loaded
+            .memory
+            .write_u32_be(LOGGING_WDEF_LOG, answer)
+            .unwrap();
+        let before = logging_wdef_call_count(&mut loaded);
+        loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::FindWindow;
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = PPC_HALT_PC;
+        loaded.cpu.gpr[3] = point;
+        loaded.cpu.gpr[4] = scratch;
+        let probe = loaded.run_with_hle_imports(512);
+        assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+        assert_eq!(
+            logging_wdef_calls(&mut loaded, before),
+            vec![(window_definition::WHIT as u32, point)]
+        );
+        assert_eq!(loaded.cpu.gpr[3], part, "answer {answer}");
+        assert_eq!(loaded.memory.read_u32_be(scratch), Some(found));
+        assert!(loaded.toolbox_startup.window_hit.is_none());
+    }
+
+    // A point outside the structure region never reaches the definition.
+    loaded.memory.write_u32_be(LOGGING_WDEF_LOG, 4).unwrap();
+    let before = logging_wdef_call_count(&mut loaded);
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = window_definition::hit_parameter(200, 300);
+    loaded.cpu.gpr[4] = scratch;
+    let probe = loaded.run_with_hle_imports(512);
+    assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+    assert_eq!(logging_wdef_calls(&mut loaded, before), vec![]);
+    assert_eq!(loaded.cpu.gpr[3], 0);
+}
+
+#[test]
+fn track_go_away_lets_an_application_definition_test_and_highlight_its_close_box() {
+    // TrackGoAway asks the definition to highlight its close box with wDraw
+    // and wInGoAway, re-tests a moved pointer with wHit and removes the
+    // highlighting before it returns. Macintosh Toolbox Essentials (1992),
+    // pp. 4-103 and 4-121.
+    use window_definition::{WDRAW, WHIT, W_IN_GO_AWAY};
+    let pef = synthetic_pef_with_import(b"NewCWindow");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let window = new_logging_wdef_window(&mut loaded, (60, 60, 100, 160));
+    let draw = (WDRAW as u32, W_IN_GO_AWAY);
+    let input = |button: bool, v: i16, h: i16| PpcInputSnapshot {
+        mouse_button: button,
+        mouse_v: v,
+        mouse_h: h,
+        ..PpcInputSnapshot::default()
+    };
+    let mouse_up = |v: i16, h: i16| PpcQueuedEvent {
+        what: 2,
+        message: 0,
+        when: 0,
+        where_v: v,
+        where_h: h,
+        modifiers: 0,
+    };
+
+    for release_inside in [false, true] {
+        let before = logging_wdef_call_count(&mut loaded);
+        loaded.imports[0].dispatcher_target =
+            PpcImportDispatcherTarget::LegacyWindow(PpcLegacyWindowOperation::TrackGoAway);
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = PPC_HALT_PC;
+        loaded.cpu.gpr[3] = window;
+        loaded.cpu.gpr[4] = window_definition::hit_parameter(62, 66);
+        loaded.set_input_snapshot(input(true, 62, 66));
+        let probe = loaded.run_with_hle_imports(512);
+        assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+        assert_eq!(loaded.cpu.gpr[3], window);
+        assert_eq!(logging_wdef_calls(&mut loaded, before), vec![draw]);
+
+        let expected = if release_inside {
+            loaded.event_queue.push_back(mouse_up(62, 66));
+            loaded.set_input_snapshot(input(false, 62, 66));
+            vec![draw, draw]
+        } else {
+            // Held and moved: the definition tests the point (wInContent,
+            // not the close box), and the highlighting comes off.
+            loaded.memory.write_u32_be(LOGGING_WDEF_LOG, 1).unwrap();
+            loaded.set_input_snapshot(input(true, 90, 150));
+            let probe = loaded.run_with_hle_imports(512);
+            assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+            loaded.event_queue.push_back(mouse_up(90, 150));
+            loaded.set_input_snapshot(input(false, 90, 150));
+            vec![
+                draw,
+                (WHIT as u32, window_definition::hit_parameter(90, 150)),
+                draw,
+            ]
+        };
+        let probe = loaded.run_with_hle_imports(512);
+        assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+        assert_eq!(logging_wdef_calls(&mut loaded, before), expected);
+        assert_eq!(loaded.cpu.gpr[3], u32::from(release_inside));
+        assert!(loaded.toolbox_startup.definition_go_away.is_none());
+        assert!(!loaded.event_queue.iter().any(|event| event.what == 2));
+        loaded.memory.write_u32_be(LOGGING_WDEF_LOG, 0).unwrap();
+    }
+}

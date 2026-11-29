@@ -51,6 +51,11 @@ pub struct PpcToolboxStartupState {
     pub(super) icon_refs: dispatch_icon_services::PpcIconRefState,
     pub(super) align_window_frames: Vec<dispatch_window::alignment::AlignWindowFrame>,
     pub(crate) go_away_tracking: Option<PpcGoAwayTrackingState>,
+    /// TrackGoAway for an application window definition's close box.
+    pub(crate) definition_go_away: Option<dispatch_window::PpcDefinitionGoAway>,
+    /// The wHit message last queued for an application window definition,
+    /// with its answer once the definition returns.
+    pub(crate) window_hit: Option<dispatch_window::PpcWindowHit>,
     pub(crate) drag_window_tracking: Option<PpcDragWindowTrackingState>,
     pub(crate) drag_hilite: Option<PpcDragHilite>,
     pub(crate) grow_window_tracking: Option<PpcGrowWindowTrackingState>,
@@ -192,6 +197,8 @@ impl Default for PpcToolboxStartupState {
             icon_refs: dispatch_icon_services::PpcIconRefState::default(),
             align_window_frames: Vec::new(),
             go_away_tracking: None,
+            definition_go_away: None,
+            window_hit: None,
             drag_window_tracking: None,
             drag_hilite: None,
             grow_window_tracking: None,

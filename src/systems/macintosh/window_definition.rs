@@ -17,6 +17,13 @@ use crate::guest_procedure::GuestProcedureMemory;
 /// wDraw: draw the window frame in the Window Manager port (Toolbox
 /// Essentials, p. 4-121).
 pub(crate) const WDRAW: i16 = 0;
+/// wHit: report which part of the window a mouse-down point is in. `param`
+/// holds the global point, v in the high word and h in the low word
+/// (p. 4-122).
+pub(crate) const WHIT: i16 = 1;
+/// wHit's result for the close box, and the wDraw `param` that toggles the
+/// close box's highlighting (pp. 4-121 and 4-122).
+pub(crate) const W_IN_GO_AWAY: u32 = 4;
 /// wCalcRgns: calculate the structure and content regions (p. 4-123).
 pub(crate) const WCALC_RGNS: i16 = 2;
 /// wNew: perform any additional initialization (p. 4-123).
@@ -73,6 +80,28 @@ pub(crate) fn messages(event: WindowDefinitionEvent) -> &'static [(i16, u32)] {
             &[(WCALC_RGNS, 0), (WDRAW, 0)]
         }
     }
+}
+
+/// The wHit `param` for a global point.
+pub(crate) fn hit_parameter(v: i16, h: i16) -> u32 {
+    (u32::from(v as u16) << 16) | u32::from(h as u16)
+}
+
+/// FindWindow's part code for a definition's wHit result: wInContent
+/// through wInZoomOut become inContent through inZoomOut. wNoHit usually
+/// means the point is outside the window (Inside Macintosh Volume I,
+/// p. I-300), so it gives `None` and the search goes on to the windows
+/// behind.
+pub(crate) fn find_window_part(hit: u32) -> Option<i16> {
+    match hit as u16 as i16 {
+        0 => None,
+        hit => Some(hit.wrapping_add(2)),
+    }
+}
+
+/// Whether a wHit result reports the close box.
+pub(crate) fn hit_is_go_away(hit: u32) -> bool {
+    u32::from(hit as u16) == W_IN_GO_AWAY
 }
 
 /// Classic GrafPort fields a color window lends to its definition function.

@@ -2512,6 +2512,7 @@
             hit_rect: (0, 0, 18, 18),
             highlight_rect: (3, 8, 14, 19),
             highlighted: true,
+            definition: None,
         });
     }
 

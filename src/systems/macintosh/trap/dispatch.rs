@@ -962,6 +962,39 @@ pub(crate) struct GoAwayTrackingState {
     pub hit_rect: (i16, i16, i16, i16),
     pub highlight_rect: (i16, i16, i16, i16),
     pub highlighted: bool,
+    /// Set for an application window definition, which tests and highlights
+    /// its own close box through wHit and wDraw(wInGoAway).
+    pub definition: Option<DefinitionGoAway>,
+}
+
+/// TrackGoAway's close box when an application window definition draws it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DefinitionGoAway {
+    /// The point the definition last tested with wHit.
+    pub tested: (i16, i16),
+    /// Where the definition stores its wHit answer, while one is pending.
+    pub answer: Option<u32>,
+    /// TrackGoAway's result once the mouse button is up, while the
+    /// definition removes its highlighting.
+    pub finished: Option<bool>,
+    /// The caller's port and device, restored after each definition call.
+    pub port: u32,
+    pub device: u32,
+}
+
+/// FindWindow after asking an application window definition about its
+/// point with wHit. The definition returns to the FindWindow trap, which
+/// reads the answer and reports the part or searches on behind the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FindWindowHit {
+    pub stack_ptr: u32,
+    pub point: (i16, i16),
+    pub window_ptr: u32,
+    /// Where the definition stored its wHit answer.
+    pub answer: u32,
+    /// The caller's port and device, restored with the answer.
+    pub port: u32,
+    pub device: u32,
 }
 
 /// Retained state for GrowWindow while the mouse button remains down.
@@ -1495,6 +1528,11 @@ pub struct TrapDispatcher {
     /// Address of the lazily-allocated trampoline template used by the
     /// Window Manager to call a guest WDEF procedure.
     pub(crate) window_def_trampoline: u32,
+    /// The trampoline that calls an application window definition and keeps
+    /// its result (wHit), allocated on first use.
+    pub(crate) window_def_hit_trampoline: u32,
+    /// FindWindow waiting for an application window definition's wHit answer.
+    pub(crate) find_window_hit: Option<FindWindowHit>,
     /// Address of the lazily-allocated trampoline template used by the
     /// Control Manager to call a guest CDEF procedure.
     pub(crate) control_def_trampoline: u32,
@@ -4037,6 +4075,8 @@ impl TrapDispatcher {
             device_loop_trampoline: 0,
             list_def_trampoline: 0,
             window_def_trampoline: 0,
+            window_def_hit_trampoline: 0,
+            find_window_hit: None,
             control_def_trampoline: 0,
             control_def_trampoline_chain: Vec::new(),
             control_callback_stack: Vec::new(),
