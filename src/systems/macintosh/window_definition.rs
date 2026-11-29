@@ -90,7 +90,7 @@ pub(crate) fn hit_parameter(v: i16, h: i16) -> u32 {
 /// FindWindow's part code for a definition's wHit result: wInContent
 /// through wInZoomOut become inContent through inZoomOut. wNoHit usually
 /// means the point is outside the window (Inside Macintosh Volume I,
-/// p. I-300), so it gives `None` and the search goes on to the windows
+/// p. I-301), so it gives `None` and the search goes on to the windows
 /// behind.
 pub(crate) fn find_window_part(hit: u32) -> Option<i16> {
     match hit as u16 as i16 {
