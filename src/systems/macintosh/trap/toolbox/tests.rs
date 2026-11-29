@@ -18963,6 +18963,40 @@ fn pack12_pickcolor_pops_its_frame_and_keeps_the_callers_colour() {
 }
 
 #[test]
+fn typeselect_pack6_routines_pop_their_frames_and_collect_keys() {
+    // _Pack6 TypeSelectClear ($28) pops 6 and TypeSelectNewKey ($2A) pops 10,
+    // appending keyDown characters to tsrKeyStrokes. Mac OS 8.1.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let sp = TEST_SP;
+    let tsr = 0x366000u32;
+    let event = 0x366100u32;
+    bus.write_bytes(tsr, &[0xAA; 70]);
+    bus.write_word(tsr + 4, 0); // tsrScript: Roman
+
+    cpu.write_reg(Register::A7, sp);
+    bus.write_word(sp, 0x0028);
+    bus.write_long(sp + 2, tsr);
+    disp.dispatch_toolbox(true, 0x1ED, &mut cpu, &mut bus).unwrap().unwrap();
+    assert_eq!(cpu.read_reg(Register::A7), sp + 6);
+    assert_eq!((bus.read_long(tsr), bus.read_byte(tsr + 6)), (0, 0));
+
+    for (ch, when) in [(b'a', 100u32), (b'b', 105)] {
+        bus.write_word(event, 3); // keyDown
+        bus.write_long(event + 2, u32::from(ch));
+        bus.write_long(event + 6, when);
+        bus.write_word(event + 14, 0);
+        cpu.write_reg(Register::A7, sp);
+        bus.write_word(sp, 0x002A);
+        bus.write_long(sp + 2, tsr);
+        bus.write_long(sp + 6, event);
+        disp.dispatch_toolbox(true, 0x1ED, &mut cpu, &mut bus).unwrap().unwrap();
+        assert_eq!(cpu.read_reg(Register::A7), sp + 10);
+        assert_eq!(bus.read_word(sp + 10), 0x0100);
+    }
+    assert_eq!(bus.read_pstring(tsr + 6), b"ab".to_vec());
+}
+
+#[test]
 fn scriptutil_chartype_returns_ascii_and_european_categories() {
     let (mut disp, mut cpu, mut bus) = setup();
     let sp = TEST_SP;
