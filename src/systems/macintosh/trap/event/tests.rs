@@ -1515,6 +1515,26 @@ fn os_event_queue_header_lists_queued_events_and_adopts_guest_dequeue() {
     assert_eq!(bus.read_long(0x014A + 6), 0);
 }
 
+#[test]
+fn get_os_event_delivers_application_defined_events_in_queue_order() {
+    // GetOSEvent and OSEventAvail return any event in the OS queue that the
+    // mask selects, including app1-app4 posted with PostEvent (Inside
+    // Macintosh Volume II, II-69 to II-70).
+    let (mut disp, mut cpu, mut bus) = setup();
+    bus.write_word(crate::memory::globals::addr::SYS_EVT_MASK, u16::MAX);
+    for (what, message) in [(14u32, 0xE526_BE5Eu32), (3, 0x0B61)] {
+        cpu.write_reg(Register::A0, what);
+        cpu.write_reg(Register::D0, message);
+        disp.dispatch_event(false, 0x2F, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+    }
+    let (what, message, ..) = disp.dequeue_event(&bus, u16::MAX);
+    assert_eq!((what, message), (14, 0xE526_BE5E));
+    let (what, ..) = disp.dequeue_event(&bus, 1 << 14);
+    assert_eq!(what, 0, "only the keyDown remains");
+}
+
 // ---- OSEventAvail ($A030) ----
 
 #[test]
