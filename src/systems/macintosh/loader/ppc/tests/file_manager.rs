@@ -13804,84 +13804,110 @@ fn fs_open_then_write_respects_the_resolved_volume() {
 }
 
 #[test]
-fn every_open_honours_a_locked_volume() {
-    // FSpOpenDF, PBHOpenDF and FSpOpenRF follow the same rule as FSOpen: on
-    // a volume locked by hardware or software (vcbAtrb bits 7 and 15, Inside
-    // Macintosh Volume II (1985), p. II-126), fsCurPerm opens read-only and
-    // an explicit write permission fails with wPrErr.
+fn locked_volume_paths_open_for_writing_read_and_refuse_every_mutation() {
+    // A path can be opened for writing on a locked volume; the error waits
+    // for PBWrite, PBSetEOF or PBAllocate: wPrErr for a hardware lock (vcbAtrb
+    // bit 7), vLckdErr for a software lock (bit 15). Inside Macintosh Volume
+    // II (1985), pp. II-108--II-113 and II-126. This holds for data and
+    // resource fork access paths alike.
     const DISC_VREF: i16 = -2;
-    const W_PR_ERR: i16 = -44;
+    const FS_RD_WR_PERM: u32 = 3;
     let disc_root = PPC_FIRST_DYNAMIC_DIR_ID + 1;
-    for attributes in [0x0080, 0x8000] {
-        for target in [
-            PpcImportDispatcherTarget::FSpOpenDF,
-            PpcImportDispatcherTarget::PBHOpenDF,
-            PpcImportDispatcherTarget::FSpOpenRF,
-        ] {
-            for (permission, expected) in [(0u8, PPC_NO_ERR), (3, W_PR_ERR)] {
-                let mut loaded = load_folder_named_like_a_file(b"FSpOpenDF");
-                loaded.seed_vfs_volumes(vec![PpcVfsVolumeRecord {
-                    ref_num: DISC_VREF,
-                    name: "Disc".into(),
-                    root_dir_id: disc_root,
-                    attributes,
-                    file_count: 1,
-                    allocation_block_count: 1,
-                    allocation_block_size: 512,
-                    clump_size: 512,
-                    free_blocks: 0,
-                    bitmap_start: 0,
-                    allocation_pointer: 0,
-                    allocation_start: 0,
-                    next_catalog_id: 100,
-                    created_date: 0,
-                    modified_date: 0,
-                }]);
-                loaded.push_vfs_resource_file(PpcVfsResourceFileRecord {
-                    path: "Disc/Game".to_string(),
-                    creator: 0,
-                    file_type: 0,
-                    finder_flags: 0,
-                    resource_len: 4,
-                    raw_data: Some(b"fork".to_vec().into()),
-                    map_attrs: 0,
-                    dirty: false,
-                });
-                let scratch = PPC_DATA_BASE + 0x1000;
-                let name = scratch + 64;
-                let ref_num_out = scratch + 120;
-                write_ppc_pstring(&mut loaded.memory, name, b"Game");
-                let files_before = loaded.files.len();
-                let ref_num = if target == PpcImportDispatcherTarget::PBHOpenDF {
-                    let pb = scratch;
-                    loaded.memory.write_u32_be(pb + 18, name).unwrap();
-                    loaded.memory.write_u16_be(pb + 22, DISC_VREF as u16).unwrap();
-                    loaded.memory.write_u8(pb + 27, permission).unwrap();
-                    loaded.memory.write_u32_be(pb + 48, disc_root).unwrap();
-                    loaded.cpu.gpr[3] = pb;
-                    run_test_import(&mut loaded, target);
-                    loaded.memory.read_u16_be(pb + 24)
-                } else {
-                    // FSSpec: vRefNum, parID, name.
-                    let spec = scratch;
-                    loaded.memory.write_u16_be(spec, DISC_VREF as u16).unwrap();
-                    loaded.memory.write_u32_be(spec + 2, disc_root).unwrap();
-                    write_ppc_pstring(&mut loaded.memory, spec + 6, b"Game");
-                    loaded.cpu.gpr[3] = spec;
-                    loaded.cpu.gpr[4] = u32::from(permission);
-                    loaded.cpu.gpr[5] = ref_num_out;
-                    run_test_import(&mut loaded, target);
-                    loaded.memory.read_u16_be(ref_num_out)
-                };
-                let case = format!("{target:?} permission {permission} attributes {attributes:#x}");
-                assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(expected), "{case}");
-                if expected == PPC_NO_ERR {
-                    let ref_num = ref_num.unwrap();
-                    assert!(!loaded.writable_refnums.contains(&ref_num), "{case}");
-                } else {
-                    assert_eq!(loaded.files.len(), files_before, "{case}");
-                }
-            }
+    for (attributes, lock_error) in [(0x0080u16, -44i16), (0x8000, -46)] {
+        for open in [PpcImportDispatcherTarget::FSpOpenDF, PpcImportDispatcherTarget::FSpOpenRF] {
+            let mut loaded = load_folder_named_like_a_file(b"FSpOpenDF");
+            loaded.seed_vfs_volumes(vec![PpcVfsVolumeRecord {
+                ref_num: DISC_VREF,
+                name: "Disc".into(),
+                root_dir_id: disc_root,
+                attributes,
+                file_count: 1,
+                allocation_block_count: 1,
+                allocation_block_size: 512,
+                clump_size: 512,
+                free_blocks: 0,
+                bitmap_start: 0,
+                allocation_pointer: 0,
+                allocation_start: 0,
+                next_catalog_id: 100,
+                created_date: 0,
+                modified_date: 0,
+            }]);
+            loaded.push_vfs_resource_file(PpcVfsResourceFileRecord {
+                path: "Disc/Game".to_string(),
+                creator: 0,
+                file_type: 0,
+                finder_flags: 0,
+                resource_len: 4,
+                raw_data: Some(b"fork".to_vec().into()),
+                map_attrs: 0,
+                dirty: false,
+            });
+            let fork: &[u8] = if open == PpcImportDispatcherTarget::FSpOpenDF {
+                b"installer"
+            } else {
+                b"fork"
+            };
+            let case = format!("{open:?} attributes {attributes:#x}");
+            let scratch = PPC_DATA_BASE + 0x1000;
+            let ref_num_out = scratch + 120;
+            let count = scratch + 100;
+            let buffer = scratch + 104;
+            // FSSpec: vRefNum, parID, name.
+            loaded.memory.write_u16_be(scratch, DISC_VREF as u16).unwrap();
+            loaded.memory.write_u32_be(scratch + 2, disc_root).unwrap();
+            write_ppc_pstring(&mut loaded.memory, scratch + 6, b"Game");
+            loaded.cpu.gpr[3] = scratch;
+            loaded.cpu.gpr[4] = FS_RD_WR_PERM;
+            loaded.cpu.gpr[5] = ref_num_out;
+            run_test_import(&mut loaded, open);
+            assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR), "{case} open");
+            let ref_num = u32::from(loaded.memory.read_u16_be(ref_num_out).unwrap());
+            assert!(loaded.writable_refnums.contains(&(ref_num as u16)), "{case}");
+
+            // Reading works.
+            loaded.memory.write_u32_be(count, 2).unwrap();
+            loaded.cpu.gpr[3] = ref_num;
+            loaded.cpu.gpr[4] = count;
+            loaded.cpu.gpr[5] = buffer;
+            run_test_import(&mut loaded, PpcImportDispatcherTarget::FSRead);
+            assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR), "{case} read");
+            assert_eq!(loaded.memory.read_u8(buffer), Some(fork[0]), "{case}");
+
+            // Writing reports the lock and writes nothing.
+            loaded.memory.write_u32_be(count, 2).unwrap();
+            loaded.memory.write_u8(buffer, b'X').unwrap();
+            loaded.memory.write_u8(buffer + 1, b'X').unwrap();
+            loaded.cpu.gpr[3] = ref_num;
+            loaded.cpu.gpr[4] = count;
+            loaded.cpu.gpr[5] = buffer;
+            run_test_import(&mut loaded, PpcImportDispatcherTarget::FSWrite);
+            assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(lock_error), "{case} write");
+            assert_eq!(loaded.memory.read_u32_be(count), Some(0), "{case} count");
+
+            // SetEOF and AllocContig report the lock too.
+            loaded.cpu.gpr[3] = ref_num;
+            loaded.cpu.gpr[4] = 0;
+            run_test_import(&mut loaded, PpcImportDispatcherTarget::SetEOF);
+            assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(lock_error), "{case} SetEOF");
+            loaded.memory.write_u32_be(count, 512).unwrap();
+            loaded.cpu.gpr[3] = ref_num;
+            loaded.cpu.gpr[4] = count;
+            run_test_import(&mut loaded, PpcImportDispatcherTarget::AllocContig);
+            assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(lock_error), "{case} Allocate");
+            assert_eq!(loaded.memory.read_u32_be(count), Some(0), "{case} allocated");
+
+            // The fork's bytes and length are unchanged, and nothing is dirty.
+            let path = &loaded
+                .files
+                .iter()
+                .find(|file| u32::from(file.ref_num as u16) == ref_num)
+                .unwrap()
+                .path
+                .clone();
+            let file = loaded.vfs_files.iter().find(|file| &file.path == path).unwrap();
+            assert_eq!(&file.data[..], fork, "{case} bytes");
+            assert!(!file.dirty, "{case} dirty");
         }
     }
 }

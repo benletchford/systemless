@@ -5132,6 +5132,15 @@ impl TrapDispatcher {
         })
     }
 
+    /// The error a mutation of `path` returns when its volume is locked:
+    /// wPrErr for a hardware lock, vLckdErr for a software lock.
+    pub(crate) fn vfs_path_lock_error(&self, path: &str) -> Option<i16> {
+        let path = Self::resource_fork_backing_path(path).unwrap_or(path);
+        self.vfs_volume_for_path(path).and_then(|volume| {
+            crate::systems::macintosh::file_manager::volume_lock_error(volume.attributes)
+        })
+    }
+
     pub(crate) fn boot_volume_ref_num_u16() -> u16 {
         BOOT_VOLUME_REF_NUM as u16
     }

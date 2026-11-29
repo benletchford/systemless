@@ -7814,7 +7814,6 @@ impl super::TrapDispatcher {
                 let dir_id = bus.read_long(pb + 48);
                 let filename = Self::read_pb_filename(bus, name_ptr);
                 let permission = bus.read_byte(pb + 27) as i8 as i16;
-                let wants_write = file_manager::permission_requests_write(permission);
                 eprintln!("[TRAP] PBOpenRF(\"{}\")", filename);
 
                 let is_hfs_variant = matches!(
@@ -7854,11 +7853,6 @@ impl super::TrapDispatcher {
                     scoped_vfs_key.or_else(|| self.find_vfs_rsrc_file(&filename))
                 };
                 if let Some(vfs_key) = vfs_key {
-                    if wants_write && self.vfs_path_is_read_only(&vfs_key) {
-                        bus.write_word(pb + 16, (-44i16) as u16); // wPrErr
-                        cpu.write_reg(Register::D0, (-44i32) as u32);
-                        return Some(Ok(()));
-                    }
                     let rsrc_data = self.vfs_rsrc.get(&vfs_key).unwrap().to_vec();
                     eprintln!(
                         "[TRAP] PBOpenRF: found rsrc fork for \"{}\" ({} bytes)",
@@ -7878,10 +7872,12 @@ impl super::TrapDispatcher {
                     // when the volume permits it, just as it does for the
                     // data-fork PBOpen path. Classic installers commonly
                     // create a file, open its empty resource fork with
-                    // fsCurPerm, then populate it through FSWrite.
-                    if file_manager::permission_grants_write(
+                    // fsCurPerm, then populate it through FSWrite. A path
+                    // can be opened for writing on a locked volume; the
+                    // error waits for the write (Volume II, p. II-108).
+                    if file_manager::open_grants_write(
                         permission,
-                        !self.vfs_path_is_read_only(&vfs_key),
+                        self.vfs_path_is_read_only(&vfs_key),
                     ) {
                         self.write_refnums.insert(refnum);
                     }

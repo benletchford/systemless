@@ -802,6 +802,8 @@ fn ppc_fs_transfer_fork(ctx: &mut PpcFsRefContext, write: bool) -> Result<i16, i
             ctx.files,
             ctx.writable_refnums,
             ctx.vfs_files,
+            ctx.vfs_directories,
+            ctx.vfs_volumes,
         )
     } else {
         ppc_fs_read(&mut call, ctx.memory, ctx.files, ctx.vfs_files)
@@ -886,6 +888,8 @@ fn ppc_fs_set_fork_size(ctx: &mut PpcFsRefContext) -> Result<i16, i16> {
         ctx.files,
         ctx.writable_refnums,
         ctx.vfs_files,
+        ctx.vfs_directories,
+        ctx.vfs_volumes,
     ))
 }
 

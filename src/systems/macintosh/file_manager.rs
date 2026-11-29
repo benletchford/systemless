@@ -123,25 +123,43 @@ pub(crate) fn permission_grants_write(permission: i16, file_writable: bool) -> b
     file_writable && (permission == i16::from(FS_CUR_PERM) || permission_requests_write(permission))
 }
 
-/// vcbAtrb bits 7 and 15: the volume is locked by hardware or by software
-/// (Inside Macintosh Volume II (1985), p. II-126).
-pub(crate) const VOLUME_LOCKED_ATTRIBUTES: u16 = 0x8080;
+/// vcbAtrb bit 7: the volume is locked by hardware (Inside Macintosh
+/// Volume II (1985), p. II-126).
+pub(crate) const VOLUME_HARDWARE_LOCK: u16 = 0x0080;
 
-/// wPrErr: the volume is locked.
+/// vcbAtrb bit 15: the volume is locked by software (p. II-126).
+pub(crate) const VOLUME_SOFTWARE_LOCK: u16 = 0x8000;
+
+/// wPrErr: "Hardware volume lock".
 pub(crate) const W_PR_ERR: i16 = -44;
 
+/// vLckdErr: "Software volume lock".
+pub(crate) const V_LCKD_ERR: i16 = -46;
+
 pub(crate) fn volume_is_locked(attributes: u16) -> bool {
-    attributes & VOLUME_LOCKED_ATTRIBUTES != 0
+    volume_lock_error(attributes).is_some()
 }
 
-/// Whether an access path opened with `permission` on a file on a volume
-/// that is or isn't locked can write. An explicit write permission on a
-/// locked volume fails with wPrErr; fsCurPerm settles for read-only.
-pub(crate) fn open_write_access(permission: i16, volume_locked: bool) -> Result<bool, i16> {
-    if volume_locked && permission_requests_write(permission) {
-        return Err(W_PR_ERR);
+/// The error a write, SetEOF or Allocate on a locked volume returns: wPrErr
+/// for a hardware lock, vLckdErr for a software lock (Volume II,
+/// pp. II-110--II-113).
+pub(crate) fn volume_lock_error(attributes: u16) -> Option<i16> {
+    if attributes & VOLUME_HARDWARE_LOCK != 0 {
+        Some(W_PR_ERR)
+    } else if attributes & VOLUME_SOFTWARE_LOCK != 0 {
+        Some(V_LCKD_ERR)
+    } else {
+        None
     }
-    Ok(permission_grants_write(permission, !volume_locked))
+}
+
+/// Whether an access path opened with `permission` can write. A path can be
+/// opened for writing on a locked volume; the error waits for the first
+/// PBWrite, PBSetEOF or PBAllocate (Volume II, p. II-108). fsCurPerm asks
+/// only for what is allowed, so on a locked volume it opens read-only.
+pub(crate) fn open_grants_write(permission: i16, volume_locked: bool) -> bool {
+    permission_requests_write(permission)
+        || (permission == i16::from(FS_CUR_PERM) && !volume_locked)
 }
 
 #[cfg(test)]
@@ -149,17 +167,19 @@ mod permission_tests {
     use super::*;
 
     #[test]
-    fn locked_volumes_refuse_explicit_writes_and_open_current_permission_read_only() {
-        assert_eq!(open_write_access(i16::from(FS_CUR_PERM), true), Ok(false));
-        assert_eq!(open_write_access(1, true), Ok(false));
+    fn locked_volumes_open_for_writing_and_fail_the_mutation() {
+        // Explicit write permissions open writable whatever the lock.
         for permission in 2..=4 {
-            assert_eq!(open_write_access(permission, true), Err(W_PR_ERR));
-            assert_eq!(open_write_access(permission, false), Ok(true));
+            assert!(open_grants_write(permission, true));
+            assert!(open_grants_write(permission, false));
         }
-        assert_eq!(open_write_access(i16::from(FS_CUR_PERM), false), Ok(true));
-        assert!(volume_is_locked(0x0080));
-        assert!(volume_is_locked(0x8000));
-        assert!(!volume_is_locked(0x0040));
+        assert!(!open_grants_write(i16::from(FS_CUR_PERM), true));
+        assert!(open_grants_write(i16::from(FS_CUR_PERM), false));
+        assert!(!open_grants_write(1, false));
+        assert_eq!(volume_lock_error(0x0080), Some(W_PR_ERR));
+        assert_eq!(volume_lock_error(0x8000), Some(V_LCKD_ERR));
+        assert_eq!(volume_lock_error(0x8080), Some(W_PR_ERR));
+        assert_eq!(volume_lock_error(0x0040), None);
     }
 
     #[test]
