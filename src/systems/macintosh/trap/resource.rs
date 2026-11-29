@@ -5724,6 +5724,9 @@ impl super::TrapDispatcher {
                     }
                     self.vfs.remove(&vfs_name);
                     self.vfs_rsrc.remove(&vfs_name);
+                    // Drop the open-fork backing too, or a file recreated under this
+                    // name would reopen with the deleted resource fork's bytes.
+                    self.vfs.remove(&format!("__rsrc__{vfs_name}"));
                     self.remove_vfs_entry_metadata(&vfs_name);
 
                     let stale_refs: Vec<u16> = self
@@ -7043,6 +7046,9 @@ impl super::TrapDispatcher {
                             } else {
                                 self.vfs.remove(&vfs_name);
                                 self.vfs_rsrc.remove(&vfs_name);
+                                // Drop the open-fork backing too, or a file recreated under this
+                                // name would reopen with the deleted resource fork's bytes.
+                                self.vfs.remove(&format!("__rsrc__{vfs_name}"));
                                 self.remove_vfs_entry_metadata(&vfs_name);
                                 true
                             }
@@ -7053,6 +7059,9 @@ impl super::TrapDispatcher {
                             } else {
                                 self.vfs.remove(&vfs_name);
                                 self.vfs_rsrc.remove(&vfs_name);
+                                // Drop the open-fork backing too, or a file recreated under this
+                                // name would reopen with the deleted resource fork's bytes.
+                                self.vfs.remove(&format!("__rsrc__{vfs_name}"));
                                 self.remove_vfs_entry_metadata(&vfs_name);
                                 true
                             }
