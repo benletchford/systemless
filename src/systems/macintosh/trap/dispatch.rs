@@ -1443,6 +1443,10 @@ pub struct TrapDispatcher {
     /// Values added through NewGestaltValue/ReplaceGestaltValue/SetGestaltValue
     /// ($ABF1); they answer Gestalt in place of the built-in response.
     pub(crate) gestalt_values: FastHashMap<u32, u32>,
+    /// Mac OS 8 menu item command IDs and modifier keys, keyed by menu
+    /// handle and item number (SetMenuItemCommandID/SetMenuItemModifiers).
+    pub(crate) menu_item_command_ids: FastHashMap<(u32, u16), u32>,
+    pub(crate) menu_item_modifiers: FastHashMap<(u32, u16), u8>,
     /// State stashed across an AE handler invocation. When a Pack8
     /// `AEProcessAppleEvent` (routine 27) call dispatches an installed
     /// handler, the trap pushes a trampoline return address onto the
@@ -4019,6 +4023,8 @@ impl TrapDispatcher {
             ae_coercion_handlers: HashMap::default(),
             gestalt_registry: HashMap::default(),
             gestalt_values: HashMap::default(),
+            menu_item_command_ids: HashMap::default(),
+            menu_item_modifiers: HashMap::default(),
             ae_call_state: None,
             ae_call_state_stack: Vec::new(),
             ae_trampoline_addr: None,
