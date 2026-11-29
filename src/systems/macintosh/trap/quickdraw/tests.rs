@@ -4800,6 +4800,36 @@
     }
 
     #[test]
+    fn mappt_rounds_halves_away_from_zero_like_the_rom() {
+        // (pt, srcRect, dstRect, expected) recorded on Mac OS 8.1.
+        let cases: [((i16, i16), [i16; 4], [i16; 4], (i16, i16)); 3] = [
+            ((-144, -178), [-59, 134, 7, 205], [-49, 188, 44, 261], (-169, -133)),
+            ((145, -160), [149, -106, 165, -25], [-108, -150, -14, -76], (-132, -199)),
+            ((-3, -264), [0, 0, 30, 26], [0, 0, 91, 90], (-9, -914)),
+        ];
+        for ((v, h), src, dst, expected) in cases {
+            let (mut d, mut cpu, mut bus) = setup();
+            let pt_ptr = 0x300020u32;
+            let src_rect_ptr = 0x300120u32;
+            let dst_rect_ptr = 0x300220u32;
+            bus.write_word(pt_ptr, v as u16);
+            bus.write_word(pt_ptr + 2, h as u16);
+            write_rect(&mut bus, src_rect_ptr, src[0], src[1], src[2], src[3]);
+            write_rect(&mut bus, dst_rect_ptr, dst[0], dst[1], dst[2], dst[3]);
+            bus.write_long(TEST_SP, dst_rect_ptr);
+            bus.write_long(TEST_SP + 4, src_rect_ptr);
+            bus.write_long(TEST_SP + 8, pt_ptr);
+            d.dispatch_quickdraw(true, 0x0F9, &mut cpu, &mut bus)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                (bus.read_word(pt_ptr) as i16, bus.read_word(pt_ptr + 2) as i16),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn mappt_consumes_point_and_rect_arguments() {
         // Inside Macintosh Volume I (1985), p. I-196:
         // MapPt(pt, srcRect, dstRect) consumes 12 bytes of pointers.
