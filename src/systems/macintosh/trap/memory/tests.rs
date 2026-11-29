@@ -1824,6 +1824,34 @@ fn hclrrbit_nil_handle_returns_nilhandleerr_in_d0() {
 }
 
 #[test]
+fn hsetstate_reports_noerr_and_nilhandleerr_in_d0_and_memerr() {
+    // Mac OS 8.1 returns HSetState's result in D0 and MemErr: noErr for a
+    // live block, nilHandleErr (-109) for an empty handle.
+    let (mut dispatcher, mut cpu, mut bus) = setup();
+    let data_ptr = bus.alloc(16);
+    let handle = bus.alloc(4);
+    bus.write_long(handle, data_ptr);
+    bus.write_word(addr::MEM_ERR, 0xEB16);
+
+    cpu.write_reg(Register::A0, handle);
+    cpu.write_reg(Register::D0, 0xE0);
+    let result = dispatcher.dispatch_memory(false, 0x6A, &mut cpu, &mut bus);
+    assert!(result.unwrap().is_ok());
+    assert_eq!(cpu.read_reg(Register::D0), 0);
+    assert_eq!(bus.read_word(addr::MEM_ERR), 0);
+    assert_eq!(dispatcher.handle_state_bits(handle).unwrap_or(0) & 0x80, 0x80);
+
+    let empty = bus.alloc(4);
+    bus.write_long(empty, 0);
+    cpu.write_reg(Register::A0, empty);
+    cpu.write_reg(Register::D0, 0xFF);
+    let result = dispatcher.dispatch_memory(false, 0x6A, &mut cpu, &mut bus);
+    assert!(result.unwrap().is_ok());
+    assert_eq!(cpu.read_reg(Register::D0) as i32, -109);
+    assert_eq!(bus.read_word(addr::MEM_ERR) as i16, -109);
+}
+
+#[test]
 fn hsetrbit_then_hgetstate_round_trips_resource_bit() {
     // Pins the documented HSetRBit ↔ HGetState round-trip contract
     // (BasiliskII System 7.5.3 ROM). Per IM:Memory 1992 p. 2-43, callers

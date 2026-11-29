@@ -2387,11 +2387,20 @@ impl super::TrapDispatcher {
             // Restores the properties of a relocatable block.
             // PROCEDURE HSetState (h: Handle; flags: SignedByte);
             // Inside Macintosh: Memory (1992), p. 2-49.
+            //
+            // Like the other handle-property traps, the ROM reports its
+            // result in D0 and MemErr: noErr for a live block, nilHandleErr
+            // for NIL or an empty (purged) handle, whose state is left alone.
             (false, 0x6A) => {
                 let handle = cpu.read_reg(Register::A0);
+                if handle == 0 || bus.read_long(handle) == 0 {
+                    write_memory_result(cpu, bus, NIL_HANDLE_ERR);
+                    return Some(Ok(()));
+                }
                 self.process_memory_manager()
                     .borrow_mut()
                     .restore_process_handle_state(handle, cpu.read_reg(Register::D0) as u8);
+                write_memory_result(cpu, bus, NO_ERR);
                 Ok(())
             }
 
