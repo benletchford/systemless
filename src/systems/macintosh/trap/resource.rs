@@ -5705,7 +5705,17 @@ impl super::TrapDispatcher {
                     self.find_vfs_file_in_directory(directory, &filename)
                 } else {
                     self.find_vfs_file(&filename)
-                };
+                }
+                // Delete only the named entry itself: lookup fallbacks that
+                // resolve a name to a file inside a similarly named folder
+                // must never make PBDelete remove that file.
+                .filter(|name| {
+                    (self.vfs.contains_key(name) || self.vfs_rsrc.contains_key(name))
+                        && super::TrapDispatcher::hfs_name_from_vfs_component(
+                            super::TrapDispatcher::vfs_basename(name),
+                        )
+                        .eq_ignore_ascii_case(&filename)
+                });
                 if let Some(vfs_name) = target {
                     if self.vfs_path_is_read_only(&vfs_name) {
                         bus.write_word(pb + 16, (-44i16) as u16); // wPrErr
@@ -5742,8 +5752,43 @@ impl super::TrapDispatcher {
                     bus.write_word(pb + 16, 0);
                     cpu.write_reg(Register::D0, 0);
                 } else {
-                    bus.write_word(pb + 16, (-43i16) as u16); // fnfErr
-                    cpu.write_reg(Register::D0, (-43i32) as u32);
+                    // PBDelete and PBHDelete also remove an empty directory,
+                    // and refuse one that still has entries with fBsyErr
+                    // (Files 1992, 2-102 and 2-189).
+                    let parent = if is_hfs && dir_id > 1 {
+                        self.resolve_directory_id(vref, dir_id)
+                    } else {
+                        self.resolve_directory_id(vref, 0)
+                    };
+                    let result: i16 = match self.find_vfs_directory_in_directory(parent, &filename) {
+                        Some(path) if path.is_empty() => -47, // fBsyErr: volume root
+                        Some(path) => {
+                            let prefix = format!("{}/", path.to_ascii_lowercase());
+                            let has_entries = self
+                                .vfs
+                                .keys()
+                                .chain(self.vfs_rsrc.keys())
+                                .any(|key| key.to_ascii_lowercase().starts_with(&prefix))
+                                || self
+                                    .vfs_directories
+                                    .iter()
+                                    .any(|dir| dir.path.to_ascii_lowercase().starts_with(&prefix));
+                            if has_entries {
+                                -47 // fBsyErr
+                            } else if self.vfs_path_is_read_only(&path) {
+                                -44 // wPrErr
+                            } else {
+                                self.remove_vfs_path(&path);
+                                if let Some(ref dir) = self.output_dir {
+                                    let _ = std::fs::remove_dir(dir.join(&path));
+                                }
+                                0
+                            }
+                        }
+                        None => -43, // fnfErr
+                    };
+                    bus.write_word(pb + 16, result as u16);
+                    cpu.write_reg(Register::D0, result as i32 as u32);
                 }
                 Ok(())
             }

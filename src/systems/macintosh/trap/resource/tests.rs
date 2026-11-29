@@ -9043,6 +9043,30 @@ fn pb_delete() {
 }
 
 #[test]
+fn pbhdelete_removes_empty_directory_and_refuses_busy_one() {
+    // PBHDelete deletes an empty directory and returns fBsyErr for one that
+    // still holds entries. Inside Macintosh: Files (1992), 2-189.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let parent = disp.ensure_vfs_directory("Temp");
+    disp.ensure_vfs_directory("Temp/Empty");
+    disp.ensure_vfs_directory("Temp/Busy");
+    disp.vfs.insert("Temp/Busy/Data".to_string(), vec![1]);
+    disp.current_trap_word = 0xA209;
+
+    for (name, expected) in [(&b"Busy"[..], -47i16), (&b"Empty"[..], 0), (&b"Empty"[..], -43)] {
+        let pb = 0x300000u32;
+        setup_param_block(&mut bus, &mut cpu, pb, name);
+        bus.write_word(pb + 22, super::super::dispatch::BOOT_VOLUME_REF_NUM as u16);
+        bus.write_long(pb + 48, parent);
+        call(&mut disp, false, 0x09, &mut cpu, &mut bus).unwrap();
+        assert_eq!(cpu.read_reg(Register::D0) as i32, i32::from(expected));
+        assert_eq!(bus.read_word(pb + 16) as i16, expected);
+    }
+    assert!(disp.vfs.contains_key("Temp/Busy/Data"));
+    assert!(disp.vfs_directories.iter().all(|dir| dir.path != "Temp/Empty"));
+}
+
+#[test]
 fn pb_delete_not_found() {
     let (mut disp, mut cpu, mut bus) = setup();
 
