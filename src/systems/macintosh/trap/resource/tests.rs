@@ -12879,3 +12879,33 @@ fn hlfs_dispatch_fsprename_renames_file_in_place() {
         -43
     );
 }
+
+#[test]
+fn gestalt_value_dispatch_adds_answers_and_deletes_selectors() {
+    // NewGestaltValue ($0401) adds a selector that Gestalt then answers;
+    // DeleteGestaltValue ($0203) removes it, and a second delete is
+    // gestaltUndefSelectorErr. Mac OS 8.1.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let selector = u32::from_be_bytes(*b"MTvT");
+    let sp = TEST_SP;
+    cpu.write_reg(Register::A7, sp);
+    cpu.write_reg(Register::D0, 0x0401);
+    bus.write_long(sp, 0x1234_5678);
+    bus.write_long(sp + 4, selector);
+    call(&mut disp, true, 0x3F1, &mut cpu, &mut bus).unwrap();
+    assert_eq!(cpu.read_reg(Register::A7), sp + 8);
+    assert_eq!(bus.read_word(sp + 8), 0);
+
+    cpu.write_reg(Register::D0, selector);
+    call(&mut disp, false, 0xAD, &mut cpu, &mut bus).unwrap();
+    assert_eq!((cpu.read_reg(Register::D0), cpu.read_reg(Register::A0)), (0, 0x1234_5678));
+
+    for expected in [0i16, -5551] {
+        cpu.write_reg(Register::A7, sp);
+        cpu.write_reg(Register::D0, 0x0203);
+        bus.write_long(sp, selector);
+        call(&mut disp, true, 0x3F1, &mut cpu, &mut bus).unwrap();
+        assert_eq!(cpu.read_reg(Register::A7), sp + 4);
+        assert_eq!(bus.read_word(sp + 4) as i16, expected);
+    }
+}
