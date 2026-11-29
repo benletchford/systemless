@@ -1757,6 +1757,7 @@ fn ppc_window_removal_exposure_uses_pattern_when_host_hides_menu_bar() {
         &mut event_queue,
         0,
         PpcInputSnapshot::default(),
+        None,
     );
 
     let black = ppc_physical_screen_color_pixel(
@@ -1819,6 +1820,7 @@ fn ppc_window_geometry_exposure_preserves_newly_covered_pixels() {
         &mut event_queue,
         0,
         PpcInputSnapshot::default(),
+        None,
     );
 
     assert_eq!(
@@ -1876,6 +1878,7 @@ fn content_pixel_after_removal_exposure(proc_id: u32) -> Option<u16> {
         &mut event_queue,
         0,
         PpcInputSnapshot::default(),
+        None,
     );
     ppc_quickdraw_read_pixel(&mut loaded.memory, front, (40, 40))
 }
@@ -1956,6 +1959,7 @@ fn content_pixel_after_caller_storage_exposure(loaded: &mut PpcLoadedApp) -> Opt
         &mut event_queue,
         0,
         PpcInputSnapshot::default(),
+        None,
     );
     ppc_quickdraw_read_pixel(&mut loaded.memory, front, (40, 40))
 }
@@ -12480,4 +12484,68 @@ fn nested_find_window_preserves_both_powerpc_whit_answers() {
     assert_eq!(loaded.memory.read_u32_be(log + 8), Some(3));
     assert_eq!(loaded.memory.read_u32_be(log + 4), Some(window));
     assert!(loaded.toolbox_startup.window_hits.is_empty());
+}
+
+#[test]
+fn hiding_a_window_has_an_uncovered_application_definition_redraw_its_frame_through_clip_above() {
+    // Removing a window repaints the frames it uncovered. An application
+    // definition draws its own (wDraw, Macintosh Toolbox Essentials (1992),
+    // p. 4-121) in the Window Manager port, clipped to the desktop less the
+    // windows still in front (ClipAbove, Inside Macintosh Volume I, p. I-296).
+    let pef = synthetic_pef_with_import(b"NewCWindow");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let behind = new_logging_wdef_window(&mut loaded, (60, 60, 160, 260));
+    let bounds_ptr = PPC_DATA_BASE + 0x1000;
+    let front = create_test_cwindow(
+        &mut loaded,
+        bounds_ptr,
+        (100, 200, 200, 400),
+        0,
+        true,
+        u32::MAX,
+    );
+    let covering = create_test_cwindow(
+        &mut loaded,
+        bounds_ptr,
+        (80, 70, 120, 150),
+        0,
+        true,
+        u32::MAX,
+    );
+    // Creation draws the frame as before, without a lent clip.
+    assert_eq!(loaded.toolbox_startup.definition_clip, 0);
+    let before = logging_wdef_call_count(&mut loaded);
+
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::HideWindow;
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = covering;
+    let probe = loaded.run_with_hle_imports(512);
+
+    assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+    assert_eq!(
+        logging_wdef_calls(&mut loaded, before),
+        vec![(window_definition::WDRAW as u32, 0)]
+    );
+    // The definition drew through GrayRgn less the visible window in front.
+    let gray = ppc_region_storage(&mut loaded.memory, PPC_GRAY_RGN_HANDLE).unwrap();
+    let front_structure = loaded
+        .memory
+        .read_u32_be(front + PPC_CWINDOW_STRUCTURE_RGN_OFFSET)
+        .unwrap();
+    let front_structure = ppc_region_storage(&mut loaded.memory, front_structure).unwrap();
+    let expected =
+        ppc_region_storage_boolean(&gray, &front_structure, PpcRegionBooleanOp::Difference)
+            .unwrap();
+    let lent = loaded.toolbox_startup.definition_clip;
+    assert_ne!(lent, 0);
+    assert_eq!(ppc_region_storage(&mut loaded.memory, lent), Some(expected));
+    // The port has its own clip region back.
+    assert_eq!(
+        loaded
+            .memory
+            .read_u32_be(PPC_MAIN_GWORLD + PPC_CGRAF_PORT_CLIP_RGN_OFFSET),
+        Some(PPC_MAIN_CLIP_RGN_HANDLE)
+    );
+    let _ = behind;
 }

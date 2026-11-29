@@ -35,9 +35,15 @@ pub struct PpcToolboxStartupState {
     pub(super) system_allocations: PpcSystemAllocationPool,
     pub(super) definition_stack: Vec<PpcDefinitionFrame>,
     pub(super) definition_globals: u32,
+    /// The clip region a window definition draws its frame through, lent to
+    /// the Window Manager port for each wDraw.
+    pub(super) definition_clip: u32,
     /// Application window definition messages queued by the import being
     /// dispatched: window, message, param.
     pub(super) window_definition_messages: VecDeque<(u32, i16, u32)>,
+    /// Windows whose queued wDraw repaints a frame another window uncovered,
+    /// drawn through ClipAbove.
+    pub(super) clip_above_frames: Vec<u32>,
     pub(super) kchr_cache_ptr: u32,
     pub(crate) pending_launch: Option<dispatch_launch::PpcPendingLaunch>,
     /// Bounded USB Expert diagnostic log: device, status, Pascal-string bytes, value.
@@ -185,7 +191,9 @@ impl Default for PpcToolboxStartupState {
             system_allocations: PpcSystemAllocationPool::default(),
             definition_stack: Vec::new(),
             definition_globals: 0,
+            definition_clip: 0,
             window_definition_messages: VecDeque::new(),
+            clip_above_frames: Vec::new(),
             kchr_cache_ptr: 0,
             pending_launch: None,
             usb_expert_log: Vec::new(),
@@ -446,5 +454,39 @@ impl PpcToolboxStartupState {
         }
         self.execution
             .with_existing_menu_context_mut(|context| context.definition = None);
+    }
+}
+
+/// Where the Window Manager queues the frames of application-definition
+/// windows that removing or moving another window uncovered.
+pub(super) struct PpcUncoveredFrames<'a> {
+    messages: &'a mut VecDeque<(u32, i16, u32)>,
+    clip_above: &'a mut Vec<u32>,
+}
+
+impl PpcUncoveredFrames<'_> {
+    /// Queue wDraw for `window`, drawn only where no window in front of it
+    /// covers it.
+    pub(super) fn queue(&mut self, window: u32) {
+        let draw = (
+            window,
+            crate::systems::macintosh::window_definition::WDRAW,
+            0,
+        );
+        if !self.messages.contains(&draw) {
+            self.messages.push_back(draw);
+        }
+        if !self.clip_above.contains(&window) {
+            self.clip_above.push(window);
+        }
+    }
+}
+
+impl PpcToolboxStartupState {
+    pub(super) fn uncovered_frames(&mut self) -> PpcUncoveredFrames<'_> {
+        PpcUncoveredFrames {
+            messages: &mut self.window_definition_messages,
+            clip_above: &mut self.clip_above_frames,
+        }
     }
 }

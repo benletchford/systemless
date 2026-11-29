@@ -32,6 +32,11 @@ pub(super) struct PpcDefinitionFrame {
     lent_bounds: Option<(u32, [u32; 2])>,
     /// The definition and message running while this frame waits for it.
     in_flight: Option<(PpcDefinitionTarget, u16)>,
+    /// The port whose clip region handle a window definition borrows, with
+    /// the handle to put back.
+    lent_clip: Option<(u32, u32)>,
+    /// Windows whose wDraw repaints a frame another window uncovered.
+    clip_above: Vec<u32>,
 }
 
 impl PpcDefinitionFrame {
@@ -40,7 +45,67 @@ impl PpcDefinitionFrame {
             let _ = memory.write_u32_be(window.wrapping_add(8), saved[0]);
             let _ = memory.write_u32_be(window.wrapping_add(12), saved[1]);
         }
+        if let Some((port, clip)) = self.lent_clip.take() {
+            let _ = memory.write_u32_be(port.wrapping_add(PPC_CGRAF_PORT_CLIP_RGN_OFFSET), clip);
+        }
     }
+}
+
+/// The part of the desktop where `window` shows: GrayRgn less the structure
+/// regions of the visible windows in front of it (the Window Manager's
+/// ClipAbove, Inside Macintosh Volume I, p. I-294).
+fn ppc_clip_above(
+    memory: &mut PpcSectionMem,
+    window_list: &SharedProcessWindowList,
+    window: u32,
+) -> Option<Vec<u8>> {
+    let mut clip = ppc_region_storage(memory, PPC_GRAY_RGN_HANDLE)?;
+    for front in window_list.windows() {
+        if front == window {
+            return Some(clip);
+        }
+        if !ppc_window_is_visible(memory, front) {
+            continue;
+        }
+        let Some(structure) = memory
+            .read_u32_be(front.wrapping_add(PPC_CWINDOW_STRUCTURE_RGN_OFFSET))
+            .and_then(|region| ppc_region_storage(memory, region))
+        else {
+            continue;
+        };
+        clip =
+            ppc_region_storage_boolean(&clip, &structure, PpcRegionBooleanOp::Difference).ok()?;
+    }
+    None
+}
+
+/// Lend `port` a clip region holding `storage` for a definition call,
+/// returning the port's own clip region handle.
+fn ppc_lend_definition_clip(
+    manager: &mut ProcessNativeMemoryManager,
+    memory: &mut PpcSectionMem,
+    heap_cursor: &mut u32,
+    last_mem_error: &mut i16,
+    startup: &mut PpcToolboxStartupState,
+    port: u32,
+    storage: &[u8],
+) -> Option<u32> {
+    let size = u32::try_from(storage.len()).ok()?;
+    if startup.definition_clip == 0 {
+        startup.definition_clip = manager.new_native_handle(memory, size, false);
+    } else if manager.set_native_handle_size(memory, startup.definition_clip, size) != PPC_NO_ERR {
+        startup.definition_clip = 0;
+    }
+    ppc_apply_process_native_allocator(manager, memory, heap_cursor, last_mem_error);
+    let clip = startup.definition_clip;
+    let data = (clip != 0).then(|| memory.read_u32_be(clip)).flatten()?;
+    for (offset, byte) in storage.iter().enumerate() {
+        memory.write_u8(data.checked_add(u32::try_from(offset).ok()?)?, *byte)?;
+    }
+    let clip_field = port.wrapping_add(PPC_CGRAF_PORT_CLIP_RGN_OFFSET);
+    let own = memory.read_u32_be(clip_field)?;
+    memory.write_u32_be(clip_field, clip)?;
+    Some(own)
 }
 
 /// Queue the messages the Window Manager sends an application window
@@ -169,6 +234,7 @@ pub(super) fn ppc_definition_continuation(
     last_mem_error: &mut i16,
     controls: &mut [PpcControlRecord],
     gworlds: &[PpcGWorldRecord],
+    window_list: &SharedProcessWindowList,
     resources: &mut [PpcVfsResourceRecord],
     resource_file: i16,
     last_resource_error: &mut i16,
@@ -202,6 +268,7 @@ pub(super) fn ppc_definition_continuation(
         {
             return Some(completion);
         }
+        let clip_above = std::mem::take(&mut startup.clip_above_frames);
         let mut handles = manager.native_handle_records().to_vec();
         // A window's frame comes before the controls drawn in it.
         let mut pending: VecDeque<_> = startup
@@ -270,6 +337,8 @@ pub(super) fn ppc_definition_continuation(
             pending,
             lent_bounds: None,
             in_flight: None,
+            lent_clip: None,
+            clip_above,
         }
     } else {
         if !matches!(
@@ -323,6 +392,8 @@ pub(super) fn ppc_definition_continuation(
             pending,
             lent_bounds: None,
             in_flight: None,
+            lent_clip: None,
+            clip_above: Vec::new(),
         }
     };
 
@@ -398,6 +469,24 @@ pub(super) fn ppc_definition_continuation(
             let _ = memory.write_u32_be(startup.init_graf_global_ptr, *port);
         }
         if let PpcDefinitionTarget::Window(window) = definition {
+            // A frame another window uncovered is drawn only where no window
+            // in front covers it.
+            if message == window_definition::WDRAW as u16 && frame.clip_above.contains(&window) {
+                frame.clip_above.retain(|&uncovered| uncovered != window);
+                if let Some(own) = ppc_clip_above(memory, window_list, window).and_then(|clip| {
+                    ppc_lend_definition_clip(
+                        manager,
+                        memory,
+                        heap_cursor,
+                        last_mem_error,
+                        startup,
+                        definition_port,
+                        &clip,
+                    )
+                }) {
+                    frame.lent_clip = Some((definition_port, own));
+                }
+            }
             if let Some(bounds) = window_definition::legacy_port_bounds(memory, window) {
                 let _ = memory.write_u32_be(window + 8, bounds.lent[0]);
                 let _ = memory.write_u32_be(window + 12, bounds.lent[1]);
