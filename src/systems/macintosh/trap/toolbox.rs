@@ -11009,7 +11009,10 @@ impl super::TrapDispatcher {
                             };
                             vfs_key
                         } else {
+                            // vRefNum 0 with dirID 0 names the default
+                            // directory (Files 1992, 2-151..2-153).
                             self.find_vfs_file(&name)
+                                .or_else(|| self.vfs_key_for_fsspec(0, 0, &name))
                                 .unwrap_or_else(|| Self::normalize_vfs_path(&name))
                         };
                         if self.vfs_path_is_read_only(&vfs_key) {

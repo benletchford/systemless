@@ -3821,9 +3821,12 @@ impl super::TrapDispatcher {
                 let res_err: i16 = if name.is_empty() {
                     -37 // bdNamErr
                 } else {
+                    // A new file goes in the default directory, which
+                    // SetVol/HSetVol select (Files 1992, 2-151..2-153).
                     let vfs_key = self
                         .find_vfs_rsrc_file(&name)
                         .or_else(|| self.find_vfs_file(&name))
+                        .or_else(|| self.vfs_key_for_fsspec(0, 0, &name))
                         .unwrap_or_else(|| super::TrapDispatcher::normalize_vfs_path(&name));
                     let existing_rsrc_has_map = self
                         .vfs_rsrc

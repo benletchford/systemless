@@ -12958,3 +12958,20 @@ fn setresattrs_attributes_are_written_when_the_file_closes() {
     assert_eq!(resource.attrs & 0x24, 0x24);
     assert_eq!(resource.data, vec![1, 2, 3]);
 }
+
+#[test]
+fn createresfile_creates_a_new_file_in_the_default_directory() {
+    // CreateResFile names a file relative to the default directory, which
+    // HSetVol selects (Files 1992, 2-151..2-153). Mac OS 8.1 creates it there.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let folder = disp.ensure_vfs_directory("Game/Saves");
+    disp.default_dir_id.with_mut(|dir| *dir = folder);
+    let name_ptr = 0x300400u32;
+    write_pstring(&mut bus, name_ptr, b"Slot 1");
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, name_ptr);
+    call(&mut disp, true, 0x1B1, &mut cpu, &mut bus).unwrap();
+    assert_eq!(bus.read_word(0x0A60), 0);
+    assert!(disp.vfs_rsrc.contains_key("Game/Saves/Slot 1"));
+    assert!(!disp.vfs_rsrc.contains_key("Slot 1"));
+}
