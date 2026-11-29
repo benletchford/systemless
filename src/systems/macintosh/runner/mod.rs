@@ -11885,6 +11885,9 @@ impl FixtureRunner {
         self.dispatcher.with_process_state(|d| {
             d.post_auto_key_if_due(sys_evt_mask, rate_ticks);
         });
+        // Publish input queued since the last trap so code that polls the
+        // low-memory EventQueue header without calling a trap still sees it.
+        self.dispatcher.reconcile_os_event_queue(&mut self.bus);
 
         // Sync MBState ($0172) from the internal button state.
         // On real hardware the VBL interrupt handler reads the ADB mouse
