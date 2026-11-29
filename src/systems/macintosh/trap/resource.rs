@@ -7885,12 +7885,32 @@ impl super::TrapDispatcher {
                 // divergence class as PBGetWDInfo selector $0007
                 // (rfNumErr-vs-nsvErr split).
                 if selector == 8 {
-                    let ref_num = bus.read_word(pb + 24);
+                    let mut ref_num = bus.read_word(pb + 24);
                     let fcb_index = bus.read_word(pb + 28) as i16;
                     eprintln!(
                         "[TRAP] FSDispatch PBGetFCBInfo refNum={} fcbIndx={}",
                         ref_num, fcb_index
                     );
+
+                    // A positive ioFCBIndx selects the nth open access path,
+                    // ignoring ioRefNum, restricted to ioVRefNum unless it is
+                    // zero; the chosen refnum is returned in ioRefNum. An
+                    // index past the last open path ends the enumeration
+                    // with fnOpnErr (Files 1992, 2-241..2-243).
+                    if fcb_index > 0 {
+                        let filter_volume = bus.read_word(pb + 22) as i16;
+                        match self.indexed_open_fcb_ref_num(fcb_index as usize, filter_volume) {
+                            Some(found) => {
+                                ref_num = found;
+                                bus.write_word(pb + 24, found);
+                            }
+                            None => {
+                                bus.write_word(pb + 16, (-38i16) as u16); // fnOpnErr
+                                cpu.write_reg(Register::D0, (-38i32) as u32);
+                                return Some(Ok(()));
+                            }
+                        }
+                    }
 
                     // Look up the file by reference number. refNum 0 names the
                     // current application's resource fork. PBOpenRF mirrors
