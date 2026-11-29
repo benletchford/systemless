@@ -2608,7 +2608,10 @@
     }
 
     #[test]
-    fn find_vfs_file_in_directory_falls_back_from_colon_path_to_basename() {
+    fn find_vfs_file_in_directory_does_not_flatten_a_missing_folder() {
+        // A partial pathname names its folders: ":Resources:Settings" is in a
+        // Resources folder, so the same name directly in the requested
+        // directory doesn't satisfy it.
         let mut disp = TrapDispatcher::new();
         disp.vfs
             .insert("Disk/App Folder/Settings".to_string(), vec![1, 2, 3]);
@@ -2616,6 +2619,10 @@
 
         assert_eq!(
             disp.find_vfs_file_in_directory(dir_id, ":Resources:Settings"),
+            None
+        );
+        assert_eq!(
+            disp.find_vfs_file_in_directory(dir_id, "Settings"),
             Some("Disk/App Folder/Settings".to_string())
         );
     }
@@ -2696,7 +2703,8 @@
     }
 
     #[test]
-    fn find_vfs_rsrc_file_in_directory_falls_back_from_colon_path_to_basename() {
+    fn find_vfs_rsrc_file_in_directory_does_not_flatten_a_missing_folder() {
+        // Same rule as data forks: a partial pathname names its folders.
         let mut disp = TrapDispatcher::new();
         disp.vfs_rsrc
             .insert("Disk/App Folder/Companion.rsrc".to_string(), vec![1, 2, 3]);
@@ -2704,6 +2712,10 @@
 
         assert_eq!(
             disp.find_vfs_rsrc_file_in_directory(dir_id, ":Resources:Companion.rsrc"),
+            None
+        );
+        assert_eq!(
+            disp.find_vfs_rsrc_file_in_directory(dir_id, "Companion.rsrc"),
             Some("Disk/App Folder/Companion.rsrc".to_string())
         );
     }

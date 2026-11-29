@@ -5924,72 +5924,9 @@ impl TrapDispatcher {
     }
 
     pub(crate) fn find_vfs_file_in_directory(&mut self, dir_id: u32, name: &str) -> Option<String> {
-        self.ensure_vfs_catalog();
-        let normalized = Self::normalize_hfs_lookup_path(name);
-        if let Some(dir_path) = self.directory_path_for_id(dir_id) {
-            let candidate = if dir_path.is_empty() {
-                normalized.clone()
-            } else {
-                format!("{dir_path}/{normalized}")
-            };
-            if let Some(found) = Self::find_case_insensitive_key(self.vfs.keys(), &candidate) {
-                return Some(found);
-            }
-
-            // Fallback: search inside subdirectories whose names start with
-            // the requested filename.  StuffIt archives sometimes nest a file
-            // in a folder whose name differs only by a trailing "s" or extra
-            // suffix (e.g. "Physics Models/Standard" when the app asks for
-            // "Physics Model").  Look for the first data-fork file inside any
-            // matching subdirectory.
-            let prefix = format!("{}/", candidate);
-            let prefix_lower = prefix.to_ascii_lowercase();
-            // Sort keys for deterministic "first match" when multiple
-            // subdirectory entries share the same prefix. HashMap iteration
-            // order is randomized so the first-match would otherwise vary
-            // across runs.
-            let mut sorted_keys: Vec<&String> = self.vfs.keys().collect();
-            sorted_keys.sort_unstable();
-            let mut subdir_match: Option<String> = None;
-            for key in sorted_keys {
-                let key_lower = key.to_ascii_lowercase();
-                if key_lower.starts_with(&prefix_lower) {
-                    // Skip resource-fork "Icon" files — prefer actual data files.
-                    let basename = key.rsplit('/').next().unwrap_or(key);
-                    if basename.eq_ignore_ascii_case("Icon") {
-                        continue;
-                    }
-                    subdir_match = Some(key.clone());
-                    break;
-                }
-            }
-            if let Some(found) = subdir_match {
-                return Some(found);
-            }
-
-            // Some archives flatten companion folders while the app still
-            // asks for a partial pathname such as ":Resources:Settings".
-            // Keep that compatibility fallback scoped to the explicitly
-            // requested parent directory; do not degrade to a volume-wide
-            // basename search when a concrete parent dirID was supplied.
-            let basename = normalized.rsplit('/').next().unwrap_or(normalized.as_str());
-            if basename != normalized {
-                let sibling = if dir_path.is_empty() {
-                    basename.to_string()
-                } else {
-                    format!("{dir_path}/{basename}")
-                };
-                if let Some(found) = Self::find_case_insensitive_key(self.vfs.keys(), &sibling) {
-                    return Some(found);
-                }
-            }
-        }
-        if normalized.contains('/') {
-            if let Some(found) = Self::find_case_insensitive_key(self.vfs.keys(), &normalized) {
-                return Some(found);
-            }
-        }
-        None
+        // `dir_id` is an internal directory ID; the boot vRefNum keeps it as
+        // given.
+        self.resolve_data_fork_by_name(crate::systems::macintosh::file_manager::BOOT_VOLUME_REF_NUM, dir_id, name).ok()
     }
 
     pub(crate) fn find_vfs_rsrc_file_in_directory(
@@ -5997,51 +5934,7 @@ impl TrapDispatcher {
         dir_id: u32,
         name: &str,
     ) -> Option<String> {
-        self.ensure_vfs_catalog();
-        let normalized = Self::normalize_hfs_lookup_path(name);
-        if let Some(dir_path) = self.directory_path_for_id(dir_id) {
-            let candidate = if dir_path.is_empty() {
-                normalized.clone()
-            } else {
-                format!("{dir_path}/{normalized}")
-            };
-            if let Some(found) = Self::find_case_insensitive_key(self.vfs_rsrc.keys(), &candidate) {
-                return Some(found);
-            }
-            if let Some(found) = self.materialize_named_quilt_resource_file(&candidate) {
-                return Some(found);
-            }
-        }
-        if normalized.contains('/') {
-            if let Some(found) = Self::find_case_insensitive_key(self.vfs_rsrc.keys(), &normalized)
-            {
-                return Some(found);
-            }
-            if let Some(found) = self.materialize_named_quilt_resource_file(&normalized) {
-                return Some(found);
-            }
-        }
-        if let Some(dir_path) = self.directory_path_for_id(dir_id) {
-            let basename = normalized.rsplit('/').next().unwrap_or(normalized.as_str());
-            if basename != normalized {
-                let sibling = if dir_path.is_empty() {
-                    basename.to_string()
-                } else {
-                    format!("{dir_path}/{basename}")
-                };
-                if let Some(found) = Self::find_case_insensitive_key(self.vfs_rsrc.keys(), &sibling)
-                {
-                    return Some(found);
-                }
-                if let Some(found) = self.materialize_named_quilt_resource_file(&sibling) {
-                    return Some(found);
-                }
-            }
-        }
-        if let Some(found) = self.materialize_named_quilt_resource_file(name) {
-            return Some(found);
-        }
-        None
+        self.resolve_resource_fork_by_name(crate::systems::macintosh::file_manager::BOOT_VOLUME_REF_NUM, dir_id, name).ok()
     }
 
     pub(crate) fn find_vfs_directory_in_directory(

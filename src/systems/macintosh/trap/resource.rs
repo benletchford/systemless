@@ -9315,12 +9315,8 @@ impl super::TrapDispatcher {
         dir_id: u32,
         filename: &str,
     ) -> Option<String> {
-        for candidate_dir_id in self.hfs_lookup_directory_ids(vref, dir_id) {
-            if let Some(path) = self.find_vfs_file_in_directory(candidate_dir_id, filename) {
-                return Some(path);
-            }
-        }
-        None
+        // The resolver both CPU sides share (`file_manager::resolve`).
+        self.resolve_data_fork_by_name(vref, dir_id, filename).ok()
     }
 
     pub(crate) fn find_vfs_rsrc_file_for_hfs_lookup(
@@ -9329,15 +9325,7 @@ impl super::TrapDispatcher {
         dir_id: u32,
         filename: &str,
     ) -> Option<String> {
-        for candidate_dir_id in self.hfs_lookup_directory_ids(vref, dir_id) {
-            if let Some(path) = self.find_vfs_rsrc_file_in_directory(candidate_dir_id, filename) {
-                return Some(path);
-            }
-        }
-        if let Some(path) = self.materialize_named_quilt_resource_file(filename) {
-            return Some(path);
-        }
-        None
+        self.resolve_resource_fork_by_name(vref, dir_id, filename).ok()
     }
 
     /// Moves one catalogue entry (a file with both forks, or a directory with
