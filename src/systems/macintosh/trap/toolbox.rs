@@ -14888,6 +14888,32 @@ impl super::TrapDispatcher {
                         cpu.write_reg(Register::D0, 0);
                         cpu.write_reg(Register::A7, sp + 18);
                     }
+                    // PickColor ($0213) / NPickColor ($0227)
+                    // FUNCTION PickColor(VAR theColorInfo: ColorPickerInfo): OSErr;
+                    // FUNCTION NPickColor(VAR theColorInfo: NColorPickerInfo): OSErr;
+                    // Stack: [result(2)] [info(4)] [sel(2)] — pop 6, leave 2.
+                    // Color Picker Manager 2.0 (Mac OS 8). The picker dialog
+                    // is not modelled: the caller's colour is kept, which
+                    // leaves newColorChosen false, as when the user
+                    // dismisses the picker without choosing.
+                    0x0213 | 0x0227 => {
+                        // The modal picker consumes events up to the key
+                        // that dismisses it: Return, Enter, Escape or
+                        // Command-period.
+                        self.event_queue.with_mut(|queue| {
+                            if let Some(index) = queue.iter().position(|event| {
+                                let ch = event.message & 0xFF;
+                                event.what == 3
+                                    && (matches!(ch, 0x03 | 0x0D | 0x1B)
+                                        || (ch == u32::from(b'.') && event.modifiers & 0x0100 != 0))
+                            }) {
+                                queue.drain(..=index);
+                            }
+                        });
+                        bus.write_word(sp + 6, 0); // noErr
+                        cpu.write_reg(Register::D0, 0);
+                        cpu.write_reg(Register::A7, sp + 6);
+                    }
                     _ => {
                         eprintln!("[PACK12] Unknown selector {} — popping 2 bytes", selector);
                         cpu.write_reg(Register::A7, sp + 2);
