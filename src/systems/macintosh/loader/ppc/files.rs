@@ -2395,8 +2395,41 @@ fn ppc_resolve_name(
     name: &str,
     lookup: Option<crate::systems::macintosh::file_manager::Lookup>,
 ) -> Result<String, i16> {
+    ppc_resolve_name_from(
+        vfs_directories,
+        vfs_files,
+        vfs_resource_files,
+        vfs_volumes,
+        &HashMap::new(),
+        PPC_ROOT_DIR_ID,
+        &NameLocation { vref, dir_id, name },
+        lookup,
+    )
+}
+
+/// A by-name request's volume or working-directory reference, directory ID
+/// and name.
+struct NameLocation<'n> {
+    vref: i16,
+    dir_id: u32,
+    name: &'n str,
+}
+
+/// [`ppc_resolve_name`] with the process's working directories and default
+/// directory, for calls whose vRefNum may be 0 or a working directory.
+#[allow(clippy::too_many_arguments)]
+fn ppc_resolve_name_from(
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_files: &[PpcVfsFileRecord],
+    vfs_resource_files: &[PpcVfsResourceFileRecord],
+    vfs_volumes: &[PpcVfsVolumeRecord],
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
+    default_dir_id: u32,
+    location: &NameLocation<'_>,
+    lookup: Option<crate::systems::macintosh::file_manager::Lookup>,
+) -> Result<String, i16> {
     use crate::systems::macintosh::file_manager::{resolve, resolve_location, Catalog, NameRequest};
-    let working_directories = HashMap::new();
+    let NameLocation { vref, dir_id, name } = *location;
     let catalog = Catalog {
         files: vfs_files.iter().map(|file| file.path.as_str()).collect(),
         resource_files: vfs_resource_files
@@ -2405,8 +2438,8 @@ fn ppc_resolve_name(
             .collect(),
         directories: vfs_directories,
         volumes: vfs_volumes,
-        working_directories: &working_directories,
-        default_dir_id: PPC_ROOT_DIR_ID,
+        working_directories,
+        default_dir_id,
     };
     let request = NameRequest { vref, dir_id, name };
     match lookup {
@@ -2568,148 +2601,6 @@ pub(super) fn ppc_vfs_target_path(
     ppc_vfs_file_or_resource_path(vfs_files, vfs_resource_files, path)
 }
 
-pub(super) fn ppc_vfs_file_or_resource_path_by_suffix_or_unique_basename(
-    vfs_files: &[PpcVfsFileRecord],
-    vfs_resource_files: &[PpcVfsResourceFileRecord],
-    path: &str,
-) -> Option<String> {
-    let normalized_path = ppc_normalize_vfs_path(path);
-    if normalized_path.is_empty() {
-        return None;
-    }
-    let suffix = format!("/{}", normalized_path.to_ascii_lowercase());
-    let all_paths = vfs_files
-        .iter()
-        .map(|file| file.path.as_str())
-        .chain(vfs_resource_files.iter().map(|file| file.path.as_str()))
-        .collect::<Vec<_>>();
-    let suffix_matches = all_paths
-        .iter()
-        .copied()
-        .filter(|candidate| candidate.to_ascii_lowercase().ends_with(&suffix))
-        .collect::<Vec<_>>();
-    if let Some(path) = ppc_unique_case_insensitive_path(suffix_matches) {
-        return Some(path);
-    }
-
-    let basename = ppc_vfs_basename(&normalized_path);
-    let basename_matches = all_paths
-        .iter()
-        .copied()
-        .filter(|candidate| ppc_vfs_basename(candidate).eq_ignore_ascii_case(basename))
-        .collect::<Vec<_>>();
-    ppc_unique_case_insensitive_path(basename_matches)
-}
-
-pub(super) fn ppc_vfs_file_or_resource_path_by_nearest_basename(
-    vfs_files: &[PpcVfsFileRecord],
-    vfs_resource_files: &[PpcVfsResourceFileRecord],
-    path: &str,
-    context_path: Option<&str>,
-) -> Option<String> {
-    let context_path = context_path?;
-    let normalized_path = ppc_normalize_vfs_path(path);
-    let basename = ppc_vfs_basename(&normalized_path);
-    if basename.is_empty() {
-        return None;
-    }
-    let mut matches = vfs_files
-        .iter()
-        .map(|file| file.path.as_str())
-        .chain(vfs_resource_files.iter().map(|file| file.path.as_str()))
-        .filter(|candidate| ppc_vfs_basename(candidate).eq_ignore_ascii_case(basename))
-        .collect::<Vec<_>>();
-    matches.sort_by_key(|candidate| candidate.to_ascii_lowercase());
-    matches.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
-
-    let common_prefix_len = |candidate: &str| {
-        candidate
-            .split('/')
-            .zip(context_path.split('/'))
-            .take_while(|(left, right)| left.eq_ignore_ascii_case(right))
-            .count()
-    };
-    let best_prefix_len = matches
-        .iter()
-        .map(|candidate| common_prefix_len(candidate))
-        .max()?;
-    if best_prefix_len == 0 {
-        return None;
-    }
-    let mut best = matches
-        .into_iter()
-        .filter(|candidate| common_prefix_len(candidate) == best_prefix_len);
-    let selected = best.next()?;
-    best.next().is_none().then(|| selected.to_string())
-}
-
-pub(super) fn ppc_vfs_file_or_resource_path_by_suffix(
-    vfs_files: &[PpcVfsFileRecord],
-    vfs_resource_files: &[PpcVfsResourceFileRecord],
-    path: &str,
-) -> Option<String> {
-    let normalized_path = ppc_normalize_vfs_path(path);
-    if normalized_path.is_empty() {
-        return None;
-    }
-    let suffix = format!("/{}", normalized_path.to_ascii_lowercase());
-    let all_paths = vfs_files
-        .iter()
-        .map(|file| file.path.as_str())
-        .chain(vfs_resource_files.iter().map(|file| file.path.as_str()))
-        .collect::<Vec<_>>();
-    let suffix_matches = all_paths
-        .iter()
-        .copied()
-        .filter(|candidate| candidate.to_ascii_lowercase().ends_with(&suffix))
-        .collect::<Vec<_>>();
-    ppc_unique_case_insensitive_path(suffix_matches)
-}
-
-pub(super) fn ppc_vfs_file_or_resource_path_by_parent_basename(
-    vfs_files: &[PpcVfsFileRecord],
-    vfs_resource_files: &[PpcVfsResourceFileRecord],
-    path: &str,
-) -> Option<String> {
-    let normalized_path = ppc_normalize_vfs_path(path);
-    let (parent, basename) = normalized_path.rsplit_once('/')?;
-    let parent_basename = ppc_vfs_basename(parent);
-    if parent_basename.is_empty() || basename.is_empty() {
-        return None;
-    }
-    let all_paths = vfs_files
-        .iter()
-        .map(|file| file.path.as_str())
-        .chain(vfs_resource_files.iter().map(|file| file.path.as_str()))
-        .collect::<Vec<_>>();
-    let matches = all_paths
-        .iter()
-        .copied()
-        .filter(|candidate| {
-            let Some((candidate_parent, candidate_basename)) = candidate.rsplit_once('/') else {
-                return false;
-            };
-            candidate_basename.eq_ignore_ascii_case(basename)
-                && ppc_vfs_basename(candidate_parent).eq_ignore_ascii_case(parent_basename)
-        })
-        .collect::<Vec<_>>();
-    ppc_unique_case_insensitive_path(matches)
-}
-
-pub(super) fn ppc_unique_case_insensitive_path(mut paths: Vec<&str>) -> Option<String> {
-    paths.sort_by_key(|path| path.to_ascii_lowercase());
-    let mut unique = Vec::new();
-    for path in paths {
-        if !unique
-            .iter()
-            .any(|candidate: &&str| candidate.eq_ignore_ascii_case(path))
-        {
-            unique.push(path);
-        }
-    }
-    (unique.len() == 1).then(|| unique[0].to_string())
-}
-
 pub(super) fn ppc_vfs_file_index(vfs_files: &[PpcVfsFileRecord], path: &str) -> Option<usize> {
     vfs_files
         .iter()
@@ -2734,12 +2625,6 @@ pub(super) fn ppc_vfs_resource_file_index(
         .position(|record| record.path.eq_ignore_ascii_case(path))
     {
         return Some(index);
-    }
-    if !path.contains('/') {
-        let basename = ppc_vfs_basename(path);
-        return vfs_resource_files
-            .iter()
-            .position(|record| ppc_vfs_basename(&record.path).eq_ignore_ascii_case(basename));
     }
     None
 }
@@ -4615,43 +4500,50 @@ pub(super) fn ppc_open_res_file(
     next_file_ref_num: &mut i16,
     current_resource_refnum: &mut i16,
     last_resource_error: &mut i16,
-    launched_app_path: Option<&str>,
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
+    default_dir_id: u32,
 ) -> i16 {
     let name_ptr = cpu.gpr[3];
     let Some(name_bytes) = ppc_read_pstring_bytes(memory, name_ptr) else {
         *last_resource_error = PPC_PARAM_ERR;
         return -1;
     };
-    let normalized_name = crate::trap::TrapDispatcher::normalize_hfs_lookup_path(&decode_mac_roman(&name_bytes));
-    if normalized_name.is_empty() {
-        *last_resource_error = PPC_PARAM_ERR;
-        return -1;
-    }
-    let path = if normalized_name.contains('/') {
-        ppc_vfs_file_or_resource_path_by_suffix(vfs_files, vfs_resource_files, &normalized_name)
-            .or_else(|| {
-                ppc_vfs_file_or_resource_path_by_parent_basename(
-                    vfs_files,
-                    vfs_resource_files,
-                    &normalized_name,
-                )
-            })
-            .unwrap_or(normalized_name)
-    } else {
-        ppc_vfs_file_or_resource_path_by_suffix_or_unique_basename(
+    // OpenResFile looks in the default volume and directory (Inside
+    // Macintosh Volume I, p. I-115), through the resolver both CPU sides
+    // share.
+    let name = decode_mac_roman(&name_bytes);
+    let resolve = |lookup| {
+        ppc_resolve_name_from(
+            vfs_directories,
             vfs_files,
             vfs_resource_files,
-            &normalized_name,
+            vfs_volumes,
+            working_directories,
+            default_dir_id,
+            &NameLocation {
+                vref: 0,
+                dir_id: 0,
+                name: &name,
+            },
+            lookup,
         )
-        .or_else(|| {
-            ppc_vfs_file_or_resource_path_by_nearest_basename(
-                vfs_files,
-                vfs_resource_files,
-                &normalized_name,
-                launched_app_path,
-            )
-        })
-        .unwrap_or(normalized_name)
+    };
+    let path = match resolve(Some(crate::systems::macintosh::file_manager::Lookup::ResourceFork)) {
+        Ok(path) => path,
+        // Where the file would be; the open below reports what is missing.
+        Err(PPC_FNF_ERR) => match resolve(None) {
+            Ok(path) => path,
+            Err(error) => {
+                *last_resource_error = error;
+                return -1;
+            }
+        },
+        Err(error) => {
+            *last_resource_error = error;
+            return -1;
+        }
     };
     // Inside Macintosh Volume I, I-110: reopening an already open resource
     // file returns its reference without changing the current resource file.

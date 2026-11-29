@@ -6143,9 +6143,20 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     }
 
     #[test]
-    fn hle_import_runner_handles_open_res_file_by_basename() {
+    fn hle_import_runner_open_res_file_opens_in_the_default_directory() {
+        // OpenResFile opens the named file "in the application's default
+        // directory" (Inside Macintosh: More Macintosh Toolbox (1993),
+        // p. 1-66); a reopen returns the same reference.
         let pef = synthetic_pef_with_import(b"OpenResFile");
         let mut loaded = load_pef_application(&pef).unwrap();
+        // CurDirStore is the default directory every call reads back.
+        loaded
+            .memory
+            .write_u32_be(crate::memory::globals::addr::CUR_DIR_STORE, PPC_PREFERENCES_DIR_ID)
+            .unwrap();
+        loaded
+            .default_dir_id
+            .with_mut(|default_dir_id| *default_dir_id = PPC_PREFERENCES_DIR_ID);
         let name_ptr = PPC_DATA_BASE + 0x1000;
         loaded.memory.add_region(name_ptr, vec![0; 64]);
         write_ppc_pstring(&mut loaded.memory, name_ptr, b"Test App Prefs");
@@ -6195,40 +6206,89 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     }
 
     #[test]
-    fn hle_import_runner_open_res_file_scopes_duplicate_basename_to_launched_app() {
-        let pef = synthetic_pef_with_import(b"OpenResFile");
-        let mut loaded = load_pef_application(&pef).unwrap();
-        let name_ptr = PPC_DATA_BASE + 0x1000;
-        loaded.memory.add_region(name_ptr, vec![0; 64]);
-        write_ppc_pstring(&mut loaded.memory, name_ptr, b"Board.Map");
-        loaded.set_launched_app_path("Demo Install/Game Folder/Gridz Demo");
-        for path in [
-            "Full Install/Game Data/Graphics/Board.Map",
-            "Demo Install/Game Folder/Game Data/Graphics/Board.Map",
+    fn hle_import_runner_open_res_file_ignores_a_namesake_outside_the_default_directory() {
+        // OpenResFile looks only in the default directory (More Macintosh
+        // Toolbox, p. 1-66). An application that keeps its art in a folder
+        // makes that folder the default first; a file of the same name
+        // elsewhere on the volume is never chosen, and without the folder
+        // selected the open fails.
+        for (default_folder, expected) in [
+            (Some("Demo Install/Game Folder/Game Data/Graphics"), Some(1usize)),
+            (None, None),
         ] {
-            loaded.push_vfs_resource_file(PpcVfsResourceFileRecord {
-                path: path.to_string(),
-                creator: u32::from_be_bytes(*b"BABL"),
-                file_type: u32::from_be_bytes(*b"PICT"),
-                finder_flags: 0,
-                resource_len: 0,
-                raw_data: None,
-                map_attrs: 0,
-                dirty: false,
-            });
+            let pef = synthetic_pef_with_import(b"OpenResFile");
+            let mut loaded = load_pef_application(&pef).unwrap();
+            let name_ptr = PPC_DATA_BASE + 0x1000;
+            loaded.memory.add_region(name_ptr, vec![0; 64]);
+            write_ppc_pstring(&mut loaded.memory, name_ptr, b"Board.Map");
+            let paths = [
+                "Full Install/Game Data/Graphics/Board.Map",
+                "Demo Install/Game Folder/Game Data/Graphics/Board.Map",
+            ];
+            let mut directories = initial_ppc_vfs_directories();
+            let mut next_dir_id = PPC_FIRST_DYNAMIC_DIR_ID;
+            for path in paths {
+                let mut parent = PPC_ROOT_DIR_ID;
+                let mut prefix = String::new();
+                let components: Vec<_> = path.split('/').collect();
+                for component in &components[..components.len() - 1] {
+                    if !prefix.is_empty() {
+                        prefix.push('/');
+                    }
+                    prefix.push_str(component);
+                    if let Some(existing) = directories.iter().find(|dir| dir.path == prefix) {
+                        parent = existing.dir_id;
+                        continue;
+                    }
+                    directories.push(PpcVfsDirectory {
+                        dir_id: next_dir_id,
+                        parent_dir_id: parent,
+                        path: prefix.clone(),
+                        creator: PPC_DIRECTORY_CREATOR,
+                        file_type: PPC_DIRECTORY_FILE_TYPE,
+                        finder_flags: 0,
+                        dirty: false,
+                    });
+                    parent = next_dir_id;
+                    next_dir_id += 1;
+                }
+                loaded.push_vfs_resource_file(PpcVfsResourceFileRecord {
+                    path: path.to_string(),
+                    creator: u32::from_be_bytes(*b"BABL"),
+                    file_type: u32::from_be_bytes(*b"PICT"),
+                    finder_flags: 0,
+                    resource_len: 0,
+                    raw_data: None,
+                    map_attrs: 0,
+                    dirty: false,
+                });
+            }
+            let default_dir_id = default_folder
+                .and_then(|folder| directories.iter().find(|dir| dir.path == folder))
+                .map_or(PPC_ROOT_DIR_ID, |dir| dir.dir_id);
+            loaded.seed_vfs_directories(directories, default_dir_id, next_dir_id);
+            loaded
+                .memory
+                .write_u32_be(crate::memory::globals::addr::CUR_DIR_STORE, default_dir_id)
+                .unwrap();
+            loaded.cpu.gpr[3] = name_ptr;
+
+            let probe = loaded.run_with_hle_imports(64);
+
+            assert_eq!(probe.handled_import_count, 1);
+            assert_eq!(probe.unsupported_import_index, None);
+            match expected {
+                Some(index) => {
+                    assert_eq!(loaded.cpu.gpr[3], PPC_FIRST_FILE_REF_NUM as u16 as u32);
+                    assert_eq!(loaded.resource_files.len(), 1);
+                    assert_eq!(loaded.resource_files[0].path, paths[index]);
+                }
+                None => {
+                    assert_eq!(loaded.cpu.gpr[3], u32::from(u16::MAX));
+                    assert!(loaded.resource_files.is_empty());
+                }
+            }
         }
-        loaded.cpu.gpr[3] = name_ptr;
-
-        let probe = loaded.run_with_hle_imports(64);
-
-        assert_eq!(probe.handled_import_count, 1);
-        assert_eq!(probe.unsupported_import_index, None);
-        assert_eq!(loaded.cpu.gpr[3], PPC_FIRST_FILE_REF_NUM as u16 as u32);
-        assert_eq!(loaded.resource_files.len(), 1);
-        assert_eq!(
-            loaded.resource_files[0].path,
-            "Demo Install/Game Folder/Game Data/Graphics/Board.Map"
-        );
     }
 
     #[test]
@@ -6566,36 +6626,6 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
                 && resource.res_type == u32::from_be_bytes(*b"PICT")
                 && resource.data == b"pictdata"
         }));
-    }
-
-    #[test]
-    fn ppc_vfs_file_or_resource_path_matches_path_qualified_parent_basename() {
-        let vfs_files = vec![PpcVfsFileRecord {
-            path: "Gridz Demo/Gridz Data/Control Files/Game Control 2".to_string(),
-            data: (Vec::new()).into(),
-            creator: 0,
-            file_type: 0,
-            finder_flags: 0,
-            dirty: false,
-        }];
-        let vfs_resource_files = Vec::new();
-
-        assert_eq!(
-            ppc_vfs_file_or_resource_path_by_parent_basename(
-                &vfs_files,
-                &vfs_resource_files,
-                "Gridz Demo Mojibake/Gridz Data Mojibake/Control Files/Game Control 2",
-            ),
-            Some("Gridz Demo/Gridz Data/Control Files/Game Control 2".to_string())
-        );
-        assert_eq!(
-            ppc_vfs_file_or_resource_path_by_parent_basename(
-                &vfs_files,
-                &vfs_resource_files,
-                "Gridz Demo Mojibake/Gridz Data Mojibake/Graphics/Common/Game Control 2",
-            ),
-            None
-        );
     }
 
     #[test]

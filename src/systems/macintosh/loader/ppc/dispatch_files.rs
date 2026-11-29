@@ -439,7 +439,10 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 next_file_ref_num,
                 current_resource_refnum,
                 last_resource_error,
-                launched_app_path,
+                vfs_directories,
+                vfs_volumes,
+                working_directories,
+                default_dir_id,
             );
             ppc_p2cstr(cpu, memory);
             Some(PpcImportAction::Return(refnum as u16 as u32))
@@ -454,7 +457,10 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
             next_file_ref_num,
             current_resource_refnum,
             last_resource_error,
-            launched_app_path,
+            vfs_directories,
+            vfs_volumes,
+            working_directories,
+            default_dir_id,
         ) as u16
             as u32)),
         PpcImportDispatcherTarget::OpenRFPerm => {

@@ -483,6 +483,24 @@ fn launched_application_resource_reference_is_usable_by_file_manager() {
     assert_eq!(eof.memory.read_u32_be(output), Some(4));
 
     let mut reopen = load_pef_application(&synthetic_pef_with_import(b"OpenResFile")).unwrap();
+    // At launch the default directory is the application's folder, where
+    // OpenResFile looks (More Macintosh Toolbox (1993), p. 1-66).
+    let games_dir_id = PPC_FIRST_DYNAMIC_DIR_ID;
+    let mut directories = initial_ppc_vfs_directories();
+    directories.push(PpcVfsDirectory {
+        dir_id: games_dir_id,
+        parent_dir_id: PPC_ROOT_DIR_ID,
+        path: "Games".to_string(),
+        creator: PPC_DIRECTORY_CREATOR,
+        file_type: PPC_DIRECTORY_FILE_TYPE,
+        finder_flags: 0,
+        dirty: false,
+    });
+    reopen.seed_vfs_directories(directories, games_dir_id, games_dir_id + 1);
+    reopen
+        .memory
+        .write_u32_be(crate::memory::globals::addr::CUR_DIR_STORE, games_dir_id)
+        .unwrap();
     reopen.set_launched_app_path("Games/Test App");
     reopen.initialize_application_resource_reference().unwrap();
     reopen.push_resource_file(PpcResourceFileRecord {
