@@ -13083,6 +13083,11 @@ fn pb_get_v_info_fills_only_the_64_byte_volume_param() {
 fn pb_get_finfo_reports_the_open_fork_reference_number_or_zero() {
     let pef = synthetic_pef_with_import(b"PBGetFInfoSync");
     let mut loaded = load_pef_application(&pef).unwrap();
+    // CurDirStore is the default directory every call reads back.
+    loaded
+        .memory
+        .write_u32_be(crate::memory::globals::addr::CUR_DIR_STORE, PPC_PREFERENCES_DIR_ID)
+        .unwrap();
     loaded
         .default_dir_id
         .with_mut(|default_dir_id| *default_dir_id = PPC_PREFERENCES_DIR_ID);
@@ -13114,6 +13119,9 @@ fn pb_get_finfo_reports_the_open_fork_reference_number_or_zero() {
     loaded.memory.write_u16_be(pb + 24, 0x1234).unwrap();
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
+    // GetFInfo returned the volume in ioVRefNum; ask the default directory
+    // again rather than the root of that volume.
+    loaded.memory.write_u16_be(pb + 22, 0).unwrap();
     loaded.cpu.gpr[3] = pb;
     let _ = loaded.run_with_hle_imports(64);
     assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
@@ -13122,6 +13130,9 @@ fn pb_get_finfo_reports_the_open_fork_reference_number_or_zero() {
     assert!(ppc_write_pstring_bytes(&mut loaded.memory, name_ptr, b"BOOT DATA"));
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
+    // GetFInfo returned the volume in ioVRefNum; ask the default directory
+    // again rather than the root of that volume.
+    loaded.memory.write_u16_be(pb + 22, 0).unwrap();
     loaded.cpu.gpr[3] = pb;
     let _ = loaded.run_with_hle_imports(64);
     assert_eq!(

@@ -869,21 +869,25 @@ pub(super) fn ppc_pb_finfo_path_for_lookup(
     if normalized_name.is_empty() {
         return None;
     }
-    if let Some(parent_path) = ppc_directory_path_for_id(vfs_directories, dir_id) {
-        let candidate = ppc_join_vfs_path(parent_path, &normalized_name);
-        if let Some(path) = ppc_vfs_file_or_resource_path(vfs_files, vfs_resource_files, &candidate)
-        {
-            return Some(path);
-        }
-    }
-    if normalized_name.contains('/') {
-        if let Some(path) =
-            ppc_vfs_file_or_resource_path(vfs_files, vfs_resource_files, &normalized_name)
-        {
-            return Some(path);
-        }
-    }
-    ppc_vfs_file_or_resource_path_by_basename(vfs_files, vfs_resource_files, &normalized_name)
+    // The resolver both CPU sides share: the named file in `dir_id` (an
+    // internal directory, kept as given with the boot vRefNum), whether it
+    // has a data fork or only a resource fork.
+    use crate::systems::macintosh::file_manager::Lookup;
+    let name = decode_mac_roman(name_bytes);
+    let find = |lookup| {
+        ppc_resolve_name(
+            vfs_directories,
+            vfs_files,
+            vfs_resource_files,
+            &[],
+            PPC_BOOT_VOLUME_REF_NUM,
+            dir_id,
+            &name,
+            Some(lookup),
+        )
+        .ok()
+    };
+    find(Lookup::DataFork).or_else(|| find(Lookup::ResourceFork))
 }
 
 /// Resolve an absolute HFS pathname against its named mounted volume.
@@ -946,6 +950,9 @@ pub(super) fn ppc_vfs_file_or_resource_path(
         })
 }
 
+/// A file anywhere on the volume whose leaf name matches. Only StdCLib's
+/// fopen still uses it, until that path resolves names in the default
+/// directory.
 pub(super) fn ppc_vfs_file_or_resource_path_by_basename(
     vfs_files: &[PpcVfsFileRecord],
     vfs_resource_files: &[PpcVfsResourceFileRecord],
@@ -5825,15 +5832,9 @@ pub(super) fn ppc_delete_by_name(
             if let Some(parent_path) = ppc_directory_path_for_id(vfs_directories, effective_dir_id)
             {
                 let requested_path = ppc_join_vfs_path(parent_path, &name);
+                // Only the named file in the requested directory is deleted.
                 let path =
-                    ppc_vfs_file_or_resource_path(vfs_files, vfs_resource_files, &requested_path)
-                        .or_else(|| {
-                            ppc_vfs_file_or_resource_path_by_basename(
-                                vfs_files,
-                                vfs_resource_files,
-                                &name,
-                            )
-                        });
+                    ppc_vfs_file_or_resource_path(vfs_files, vfs_resource_files, &requested_path);
                 if let Some(path) = path {
                     ppc_delete_vfs_path(
                         &path,
