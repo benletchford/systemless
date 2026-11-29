@@ -10730,6 +10730,10 @@ impl super::TrapDispatcher {
                         if let Some(resources) = resource_manager.resources.as_mut() {
                             if let Some(file) = resources.files.get_mut(&refnum) {
                                 file.attrs.insert((res_type, res_id), new_attrs);
+                                // The new attributes belong in the file's map,
+                                // which UpdateResFile/CloseResFile then write
+                                // (Mac OS 8.1 keeps them after closing).
+                                file.map_attrs |= super::TrapDispatcher::RES_MAP_CHANGED_ATTR;
                             }
                         }
                     });
