@@ -3139,10 +3139,19 @@ pub(crate) fn ppc_isp_element_list_get_next_event(
     PPC_NO_ERR
 }
 
+/// Fixed-point delta the emulated InputSprocket mouse reports per pixel of
+/// pointer movement. A real ISp mouse reports far less than 1.0 per pixel:
+/// retail Quake III Arena's mac_input.c divides each delta by its
+/// MAC_MOUSE_SCALE of 163 to recover pixels, and Jedi Knight II multiplies
+/// by the same 1/163. Reporting 1.0 ($10000) per pixel moved their menu
+/// cursors about 400 pixels for each pixel and pinned them to an edge.
+pub const PPC_ISP_MOUSE_DELTA_PER_PIXEL: i32 = 163;
+
 /// Apple Game Sprockets Legacy Reference (2003), p. 62:
 /// ISpElement_GetNextEvent reports one change on a single element. The mouse
 /// device's delta elements report the Fixed-point movement since they were
-/// last read, positive right and up; its button reports 1 on press and 0 on
+/// last read ([`PPC_ISP_MOUSE_DELTA_PER_PIXEL`] per pixel), positive right
+/// and up; its button reports 1 on press and 0 on
 /// release. Returns the event data, or None when nothing changed.
 pub(crate) fn ppc_isp_device_element_next_event(
     element: u32,
@@ -3157,13 +3166,13 @@ pub(crate) fn ppc_isp_device_element_next_event(
             let last = input_sprocket.device_mouse_h.replace(input.mouse_h);
             let delta = (i32::from(input.mouse_h) - i32::from(last?))
                 .wrapping_add(std::mem::take(&mut input_sprocket.device_mouse_h_carry));
-            (delta != 0).then_some(delta.wrapping_shl(16) as u32)
+            (delta != 0).then_some(delta.wrapping_mul(PPC_ISP_MOUSE_DELTA_PER_PIXEL) as u32)
         }
         PPC_ISP_MOUSE_Y_ELEMENT => {
             let last = input_sprocket.device_mouse_v.replace(input.mouse_v);
             let delta = (i32::from(last?) - i32::from(input.mouse_v))
                 .wrapping_add(std::mem::take(&mut input_sprocket.device_mouse_v_carry));
-            (delta != 0).then_some(delta.wrapping_shl(16) as u32)
+            (delta != 0).then_some(delta.wrapping_mul(PPC_ISP_MOUSE_DELTA_PER_PIXEL) as u32)
         }
         PPC_ISP_MOUSE_BUTTON_ELEMENT => {
             if input.mouse_button == input_sprocket.device_mouse_button {
