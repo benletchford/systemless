@@ -5775,13 +5775,14 @@ impl super::TrapDispatcher {
                 }
                 // Delete only the named entry itself: lookup fallbacks that
                 // resolve a name to a file inside a similarly named folder
-                // must never make PBDelete remove that file.
+                // must never make PBDelete remove that file. A partial or full
+                // pathname names the item in its last component.
                 .filter(|name| {
                     (self.vfs.contains_key(name) || self.vfs_rsrc.contains_key(name))
                         && super::TrapDispatcher::hfs_name_from_vfs_component(
                             super::TrapDispatcher::vfs_basename(name),
                         )
-                        .eq_ignore_ascii_case(&filename)
+                        .eq_ignore_ascii_case(file_manager::pathname_leaf(&filename))
                 });
                 if let Some(vfs_name) = target {
                     if let Some(lock_error) = self.vfs_path_lock_error(&vfs_name) {

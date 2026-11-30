@@ -82,6 +82,20 @@ mod tests {
     }
 
     #[test]
+    fn a_pathname_ends_in_its_last_component() {
+        assert_eq!(pathname_leaf("PlayRoom"), "PlayRoom");
+        assert_eq!(pathname_leaf(":Color Playroom:PlayRoom"), "PlayRoom");
+        assert_eq!(
+            pathname_leaf("MacintoshHD:Color Playroom:PlayRoom"),
+            "PlayRoom"
+        );
+        assert_eq!(
+            pathname_leaf("MacintoshHD:Color Playroom:"),
+            "Color Playroom"
+        );
+    }
+
+    #[test]
     fn newline_mode_without_a_newline_reads_to_end_of_file() {
         assert_eq!(
             read_extent(b"tail", 16, RETURN_NEWLINE_MODE),
@@ -215,4 +229,11 @@ mod permission_tests {
         assert!(!permission_grants_write(0xFF, true));
         assert!(!permission_grants_write(-1, true));
     }
+}
+
+/// The name a partial or full pathname ends in: the text after its last
+/// colon, ignoring one trailing colon that marks a directory.
+pub(crate) fn pathname_leaf(pathname: &str) -> &str {
+    let pathname = pathname.strip_suffix(':').unwrap_or(pathname);
+    pathname.rsplit(':').next().unwrap_or(pathname)
 }

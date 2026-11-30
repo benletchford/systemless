@@ -9080,6 +9080,31 @@ fn pb_delete() {
 }
 
 #[test]
+fn pb_delete_accepts_partial_and_full_pathnames() {
+    // A pathname names the item in its last component; the guard against
+    // deleting a similarly named file elsewhere compares that leaf.
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.ensure_vfs_directory("Folder");
+    disp.vfs.insert("Folder/Partial".to_string(), vec![1]);
+    disp.vfs.insert("Folder/Full".to_string(), vec![2]);
+    let full = format!(
+        "{}:Folder:Full",
+        super::super::TrapDispatcher::boot_volume_name()
+    );
+    for (name, key) in [
+        (&b":Folder:Partial"[..], "Folder/Partial"),
+        (full.as_bytes(), "Folder/Full"),
+    ] {
+        let pb = 0x300000u32;
+        setup_param_block(&mut bus, &mut cpu, pb, name);
+        call(&mut disp, false, 0x09, &mut cpu, &mut bus).unwrap();
+        assert_eq!(cpu.read_reg(Register::D0), 0, "{key}");
+        assert_eq!(bus.read_word(pb + 16), 0);
+        assert!(!disp.vfs.contains_key(key));
+    }
+}
+
+#[test]
 fn pbhdelete_removes_empty_directory_and_refuses_busy_one() {
     // PBHDelete deletes an empty directory and returns fBsyErr for one that
     // still holds entries. Inside Macintosh: Files (1992), 2-189.
