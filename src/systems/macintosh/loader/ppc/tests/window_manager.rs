@@ -12458,47 +12458,6 @@ fn track_go_away_lets_an_application_definition_test_and_highlight_its_close_box
 }
 
 #[test]
-fn nested_find_window_preserves_both_powerpc_whit_answers() {
-    let pef = synthetic_pef_with_import(b"NewCWindow");
-    let mut loaded = load_pef_application(&pef).unwrap();
-    let window = new_logging_wdef_window(&mut loaded, (60, 60, 100, 160));
-    let log = LOGGING_WDEF_VECTOR + 0x200;
-    let import = loaded.import_trap_base;
-    // On its first wHit the WDEF calls FindWindow for a second point in the
-    // same window. The inner wHit answers wInContent and the outer wInGoAway.
-    let code = [
-        0x3d60_0180, 0x616b_0200, // r11 = log
-        0x814b_0000, 0x2c0a_0000, // lwz r10,0(r11); cmpwi r10,0
-        0x4082_0054,             // bne inner
-        0x3940_0001, 0x914b_0000, // mark inner invocation
-        0x7c08_02a6, 0x9001_0008, 0x9421_ffc0, // save LR and allocate frame
-        0x3c60_0048, 0x6063_0052, // FindWindow point (72,82)
-        0x388b_0004,             // r4 = inner window result pointer
-        0x3d80_0000 | (import >> 16), 0x618c_0000 | (import & 0xffff),
-        0x7d89_03a6, 0x4e80_0421, // mtctr r12; bctrl
-        0x3d60_0180, 0x616b_0200, 0x906b_0008, // log inner part
-        0x3821_0040, 0x8001_0008, 0x7c08_03a6, // restore SP and LR
-        0x3860_0004, 0x4e80_0020, // outer: li r3,4; blr
-        0x3860_0001, 0x4e80_0020, // inner: li r3,1; blr
-    ];
-    for (index, word) in code.into_iter().enumerate() {
-        loaded.memory.write_u32_be(LOGGING_WDEF_VECTOR + 8 + index as u32 * 4, word).unwrap();
-    }
-    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::FindWindow;
-    loaded.cpu.pc = loaded.entry_pc;
-    loaded.cpu.lr = PPC_HALT_PC;
-    loaded.cpu.gpr[3] = window_definition::hit_parameter(70, 80);
-    loaded.cpu.gpr[4] = log + 12;
-    let probe = loaded.run_with_hle_imports(1024);
-    assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
-    assert_eq!(loaded.cpu.gpr[3], 6);
-    assert_eq!(loaded.memory.read_u32_be(log + 12), Some(window));
-    assert_eq!(loaded.memory.read_u32_be(log + 8), Some(3));
-    assert_eq!(loaded.memory.read_u32_be(log + 4), Some(window));
-    assert!(loaded.toolbox_startup.window_hits.is_empty());
-}
-
-#[test]
 fn hiding_a_window_has_an_uncovered_application_definition_redraw_its_frame_through_clip_above() {
     // Removing a window repaints the frames it uncovered. An application
     // definition draws its own (wDraw, Macintosh Toolbox Essentials (1992),
@@ -12563,6 +12522,29 @@ fn hiding_a_window_has_an_uncovered_application_definition_redraw_its_frame_thro
         Some(PPC_MAIN_CLIP_RGN_HANDLE)
     );
     let _ = behind;
+}
+
+#[test]
+fn uncovered_frame_skips_drawing_when_the_desktop_clip_is_unavailable() {
+    let pef = synthetic_pef_with_import(b"NewCWindow");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    new_logging_wdef_window(&mut loaded, (60, 60, 160, 260));
+    let covering = create_test_cwindow(
+        &mut loaded, PPC_DATA_BASE + 0x1000, (80, 70, 120, 150), 0, true, u32::MAX,
+    );
+    let before = logging_wdef_call_count(&mut loaded);
+    loaded.memory.write_u32_be(PPC_GRAY_RGN_HANDLE, 0).unwrap();
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::HideWindow;
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = covering;
+    let probe = loaded.run_with_hle_imports(512);
+    assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+    assert!(logging_wdef_calls(&mut loaded, before).is_empty());
+    assert_eq!(
+        loaded.memory.read_u32_be(PPC_MAIN_GWORLD + PPC_CGRAF_PORT_CLIP_RGN_OFFSET),
+        Some(PPC_MAIN_CLIP_RGN_HANDLE)
+    );
 }
 
 /// Minimal PowerPC encoders for hand-written test definitions.
@@ -12760,4 +12742,45 @@ fn nested_uncovered_frame_redraws_each_keep_their_own_clip() {
         Some(PPC_MAIN_CLIP_RGN_HANDLE)
     );
     let _ = behind;
+}
+
+#[test]
+fn nested_find_window_preserves_both_powerpc_whit_answers() {
+    let pef = synthetic_pef_with_import(b"NewCWindow");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let window = new_logging_wdef_window(&mut loaded, (60, 60, 100, 160));
+    let log = LOGGING_WDEF_VECTOR + 0x200;
+    let import = loaded.import_trap_base;
+    // On its first wHit the WDEF calls FindWindow for a second point in the
+    // same window. The inner wHit answers wInContent and the outer wInGoAway.
+    let code = [
+        0x3d60_0180, 0x616b_0200, // r11 = log
+        0x814b_0000, 0x2c0a_0000, // lwz r10,0(r11); cmpwi r10,0
+        0x4082_0054,             // bne inner
+        0x3940_0001, 0x914b_0000, // mark inner invocation
+        0x7c08_02a6, 0x9001_0008, 0x9421_ffc0, // save LR and allocate frame
+        0x3c60_0048, 0x6063_0052, // FindWindow point (72,82)
+        0x388b_0004,             // r4 = inner window result pointer
+        0x3d80_0000 | (import >> 16), 0x618c_0000 | (import & 0xffff),
+        0x7d89_03a6, 0x4e80_0421, // mtctr r12; bctrl
+        0x3d60_0180, 0x616b_0200, 0x906b_0008, // log inner part
+        0x3821_0040, 0x8001_0008, 0x7c08_03a6, // restore SP and LR
+        0x3860_0004, 0x4e80_0020, // outer: li r3,4; blr
+        0x3860_0001, 0x4e80_0020, // inner: li r3,1; blr
+    ];
+    for (index, word) in code.into_iter().enumerate() {
+        loaded.memory.write_u32_be(LOGGING_WDEF_VECTOR + 8 + index as u32 * 4, word).unwrap();
+    }
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::FindWindow;
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = window_definition::hit_parameter(70, 80);
+    loaded.cpu.gpr[4] = log + 12;
+    let probe = loaded.run_with_hle_imports(1024);
+    assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+    assert_eq!(loaded.cpu.gpr[3], 6);
+    assert_eq!(loaded.memory.read_u32_be(log + 12), Some(window));
+    assert_eq!(loaded.memory.read_u32_be(log + 8), Some(3));
+    assert_eq!(loaded.memory.read_u32_be(log + 4), Some(window));
+    assert!(loaded.toolbox_startup.window_hits.is_empty());
 }

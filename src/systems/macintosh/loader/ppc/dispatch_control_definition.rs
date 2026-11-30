@@ -68,12 +68,9 @@ fn ppc_clip_above(
         if !ppc_window_is_visible(memory, front) {
             continue;
         }
-        let Some(structure) = memory
+        let structure = memory
             .read_u32_be(front.wrapping_add(PPC_CWINDOW_STRUCTURE_RGN_OFFSET))
-            .and_then(|region| ppc_region_storage(memory, region))
-        else {
-            continue;
-        };
+            .and_then(|region| ppc_region_storage(memory, region))?;
         clip =
             ppc_region_storage_boolean(&clip, &structure, PpcRegionBooleanOp::Difference).ok()?;
     }
@@ -92,18 +89,29 @@ fn ppc_lend_definition_clip(
     storage: &[u8],
 ) -> Option<(u32, u32)> {
     let size = u32::try_from(storage.len()).ok()?;
-    let clip = match startup.definition_clips_free.pop() {
-        Some(clip) if manager.set_native_handle_size(memory, clip, size) == PPC_NO_ERR => clip,
-        _ => manager.new_native_handle(memory, size, false),
+    // Keep the handle in the pool until the port actually borrows it.
+    let clip = if let Some(&clip) = startup.definition_clips_free.last() {
+        let result = manager.set_native_handle_size(memory, clip, size);
+        ppc_apply_process_native_allocator(manager, memory, heap_cursor, last_mem_error);
+        if result != PPC_NO_ERR {
+            return None;
+        }
+        clip
+    } else {
+        let clip = manager.new_native_handle(memory, size, false);
+        ppc_apply_process_native_allocator(manager, memory, heap_cursor, last_mem_error);
+        if clip == 0 {
+            return None;
+        }
+        startup.definition_clips_free.push(clip);
+        clip
     };
-    ppc_apply_process_native_allocator(manager, memory, heap_cursor, last_mem_error);
-    let data = (clip != 0).then(|| memory.read_u32_be(clip)).flatten()?;
-    for (offset, byte) in storage.iter().enumerate() {
-        memory.write_u8(data.checked_add(u32::try_from(offset).ok()?)?, *byte)?;
-    }
+    let data = memory.read_u32_be(clip)?;
+    memory.write_bytes(data, storage)?;
     let clip_field = port.wrapping_add(PPC_CGRAF_PORT_CLIP_RGN_OFFSET);
     let own = memory.read_u32_be(clip_field)?;
     memory.write_u32_be(clip_field, clip)?;
+    startup.definition_clips_free.pop();
     Some((own, clip))
 }
 
@@ -472,7 +480,7 @@ pub(super) fn ppc_definition_continuation(
             // in front covers it.
             if message == window_definition::WDRAW as u16 && frame.clip_above.contains(&window) {
                 frame.clip_above.retain(|&uncovered| uncovered != window);
-                if let Some(own) = ppc_clip_above(memory, window_list, window).and_then(|clip| {
+                let Some((original, lent)) = ppc_clip_above(memory, window_list, window).and_then(|clip| {
                     ppc_lend_definition_clip(
                         manager,
                         memory,
@@ -482,9 +490,10 @@ pub(super) fn ppc_definition_continuation(
                         definition_port,
                         &clip,
                     )
-                }) {
-                    frame.lent_clip = Some((definition_port, own.0, own.1));
-                }
+                }) else {
+                    continue;
+                };
+                frame.lent_clip = Some((definition_port, original, lent));
             }
             if let Some(bounds) = window_definition::legacy_port_bounds(memory, window) {
                 let _ = memory.write_u32_be(window + 8, bounds.lent[0]);
