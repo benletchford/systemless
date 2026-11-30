@@ -1704,11 +1704,10 @@ pub(super) fn ppc_dispatch_file_compatibility(
                 PPC_NSV_ERR
             } else {
                 let buffer = memory.read_u32_be(pb + 32).unwrap_or(0);
-                let reply = crate::systems::macintosh::file_manager::vol_parms_reply(
-                    memory.read_u32_be(pb + 36).unwrap_or(0),
-                );
-                if !reply.is_empty()
-                    && !ppc_memory_can_write_bytes(memory, buffer, reply.len() as u32)
+                let count = memory.read_u32_be(pb + 36).unwrap_or(0);
+                let reply = crate::systems::macintosh::file_manager::vol_parms_reply(count);
+                if (count as i32) < 0 || (!reply.is_empty()
+                    && (buffer == 0 || !ppc_memory_can_write_bytes(memory, buffer, reply.len() as u32)))
                 {
                     PPC_PARAM_ERR
                 } else {

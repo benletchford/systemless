@@ -11261,16 +11261,19 @@ fn pbhgetvolparms_copies_the_shared_attributes_buffer() {
     let pb = 0x300000u32;
     let buffer = 0x300200u32;
     let info = crate::systems::macintosh::file_manager::vol_parms_info();
-    for (vref, req_count, result, copied) in [
-        (0i16, 64u32, 0i16, 20usize),
-        (super::super::dispatch::BOOT_VOLUME_REF_NUM, 6, 0, 6),
-        (0x7fff, 64, -35, 0),
+    for (vref, req_count, result, copied, destination) in [
+        (0i16, 64u32, 0i16, 20usize, buffer),
+        (super::super::dispatch::BOOT_VOLUME_REF_NUM, 6, 0, 6, buffer),
+        (0x7fff, 64, -35, 0, buffer),
+        (0, u32::MAX, -50, 0, buffer),
+        (0, 6, -50, 0, 0),
+        (0, 0, 0, 0, 0),
     ] {
         bus.write_bytes(buffer, &[0xEE; 32]);
         setup_param_block(&mut bus, &mut cpu, pb, b"");
         bus.write_long(pb + 18, 0);
         bus.write_word(pb + 22, vref as u16);
-        bus.write_long(pb + 32, buffer);
+        bus.write_long(pb + 32, destination);
         bus.write_long(pb + 36, req_count);
         bus.write_long(pb + 40, 0xDEAD_BEEF);
         cpu.write_reg(Register::D0, 0x30);

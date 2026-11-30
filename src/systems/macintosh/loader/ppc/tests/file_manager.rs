@@ -11537,17 +11537,20 @@ fn pbhgetvolparmssync_copies_the_shared_attributes_buffer() {
     loaded.memory.add_region(pb, vec![0; 64]);
     loaded.memory.add_region(buffer, vec![0; 64]);
     let info = crate::systems::macintosh::file_manager::vol_parms_info();
-    for (vref, req_count, result, copied) in [
-        (0i16, 64u32, PPC_NO_ERR, 20usize),
-        (PPC_BOOT_VOLUME_REF_NUM, 6, PPC_NO_ERR, 6),
-        (0x7fff, 64, PPC_NSV_ERR, 0),
+    for (vref, req_count, result, copied, destination) in [
+        (0i16, 64u32, PPC_NO_ERR, 20usize, buffer),
+        (PPC_BOOT_VOLUME_REF_NUM, 6, PPC_NO_ERR, 6, buffer),
+        (0x7fff, 64, PPC_NSV_ERR, 0, buffer),
+        (0, u32::MAX, -50, 0, buffer),
+        (0, 6, -50, 0, 0),
+        (0, 0, 0, 0, 0),
     ] {
         for offset in 0..32 {
             loaded.memory.write_u8(buffer + offset, 0xEE).unwrap();
         }
         loaded.memory.write_u32_be(pb + 40, 0xDEAD_BEEF).unwrap();
         loaded.memory.write_u16_be(pb + 22, vref as u16).unwrap();
-        loaded.memory.write_u32_be(pb + 32, buffer).unwrap();
+        loaded.memory.write_u32_be(pb + 32, destination).unwrap();
         loaded.memory.write_u32_be(pb + 36, req_count).unwrap();
         loaded.cpu.gpr[3] = pb;
         run_test_import(

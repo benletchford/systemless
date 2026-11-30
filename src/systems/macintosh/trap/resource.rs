@@ -8252,9 +8252,15 @@ impl super::TrapDispatcher {
                         return Some(Ok(()));
                     }
                     let buffer = bus.read_long(pb + 32);
-                    let reply = crate::systems::macintosh::file_manager::vol_parms_reply(
-                        bus.read_long(pb + 36),
-                    );
+                    let count = bus.read_long(pb + 36);
+                    let reply = file_manager::vol_parms_reply(count);
+                    if (count as i32) < 0 || (!reply.is_empty()
+                        && (buffer == 0 || !bus.is_guest_address_writable(buffer, reply.len())))
+                    {
+                        bus.write_word(pb + 16, (-50i16) as u16);
+                        cpu.write_reg(Register::D0, (-50i32) as u32);
+                        return Some(Ok(()));
+                    }
                     bus.write_bytes(buffer, &reply);
                     bus.write_long(pb + 40, reply.len() as u32);
                     bus.write_word(pb + 16, 0);
