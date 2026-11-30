@@ -5468,3 +5468,95 @@ fn weak_appearance_window_collapse_query_is_callable() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
 }
+
+#[test]
+fn checkbox_draws_with_pen_normal_and_restores_port_pen() {
+    // EV Override frames its default dialog button with PenSize(3,3) and
+    // leaves that pen in the dialog port; the "Strict Play" checkbox then
+    // drew a 3-pixel frame. The Control Manager saves the pen around CDEF
+    // draws and the standard CDEF uses PenNormal. Inside Macintosh Volume I
+    // (1985), I-328.
+    let mut loaded = load_pef_application(&synthetic_pef()).unwrap();
+    let mut last_mem_error = loaded.last_mem_error();
+    let rect = (10, 20, 30, 180);
+    let handle = with_test_controls!(
+        loaded,
+        |controls| ppc_new_control_record_values(
+            None,
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            &mut last_mem_error,
+            test_handles!(loaded),
+            controls,
+            PPC_MAIN_GWORLD,
+            rect,
+            b"Strict Play",
+            true,
+            0,
+            0,
+            1,
+            1,
+            0,
+        )
+    );
+    assert_ne!(handle, 0);
+    let port = PPC_MAIN_GWORLD;
+    loaded
+        .memory
+        .write_u32_be(port + PPC_CGRAF_PORT_PN_SIZE_OFFSET, 0x0003_0003)
+        .unwrap();
+    loaded
+        .memory
+        .write_u16_be(port + PPC_CGRAF_PORT_PN_MODE_OFFSET, 10)
+        .unwrap();
+    let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, port).unwrap();
+    let white =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_WHITE).unwrap();
+    assert!(ppc_paint_rect_bounds(
+        &mut loaded.memory,
+        &loaded.gworlds,
+        port,
+        (0, 0, 40, 200),
+        PPC_RGB_WHITE,
+        None,
+    ));
+
+    assert!(ppc_draw_control(
+        &mut loaded.memory,
+        &test_handle_records!(loaded),
+        &loaded.controls.records(),
+        &loaded.gworlds,
+        &loaded.process_file_system.vfs_resources,
+        *loaded.process_file_system.current_resource_file,
+        handle,
+    ));
+
+    let (top, left, _, _) = crate::control_manager::standard_checkbox_layout(rect).indicator;
+    let front = surface.front_buffer;
+    let black =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_BLACK).unwrap();
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (left as i32, top as i32)),
+        Some(black)
+    );
+    for inset in 1..3 {
+        assert_eq!(
+            ppc_quickdraw_read_pixel(
+                &mut loaded.memory,
+                front,
+                ((left + inset) as i32, (top + inset) as i32)
+            ),
+            Some(white),
+            "unchecked indicator interior at inset {inset}"
+        );
+    }
+    assert_eq!(
+        loaded.memory.read_u32_be(port + PPC_CGRAF_PORT_PN_SIZE_OFFSET),
+        Some(0x0003_0003)
+    );
+    assert_eq!(
+        loaded.memory.read_u16_be(port + PPC_CGRAF_PORT_PN_MODE_OFFSET),
+        Some(10)
+    );
+}
