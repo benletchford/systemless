@@ -11301,6 +11301,67 @@ fn osdispatch_private_process_service_reports_unavailable_with_pascal_frame() {
     assert_eq!(bus.read_word(TEST_SP + 10) as i16, -4);
 }
 
+// GetActiveTaskInfo, the private Process Manager selector $0001, counts the
+// running processes and fills up to maxSlot 10-byte records: process ID,
+// signature and 'VERS' 0 version (boot3 ProcessMgr Puppet.h and Puppet.c).
+#[test]
+fn osdispatch_get_active_task_info_reports_the_one_running_application() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.vfs.insert("Disk/Installer".to_string(), vec![]);
+    disp.set_vfs_entry_finfo(
+        "Disk/Installer",
+        u32::from_be_bytes(*b"APPL"),
+        u32::from_be_bytes(*b"bbkr"),
+        0,
+    );
+    disp.set_launched_app_path("Disk/Installer");
+    let table = bus.alloc(20);
+
+    // Without a 'VERS' 0 resource the version is 0; maxSlot 0 only counts.
+    for (max_slot, version) in [(2i16, None), (1, Some(0x0303_8000u32)), (0, None)] {
+        if let Some(version) = version {
+            let data = bus.alloc(4);
+            bus.write_long(data, version);
+            let other_data = bus.alloc(4);
+            bus.write_long(other_data, 0xDEAD_BEEF);
+            let version_file = |ptr| ResourceFileMap {
+                loaded: HashMap::from([((*b"VERS", 0i16), ptr)]),
+                named: HashMap::new(),
+                names_by_id: HashMap::new(),
+                attrs: HashMap::new(),
+                map_attrs: 0,
+            };
+            disp.set_loaded_resources_for_test(LoadedResources {
+                files: HashMap::from([(0, version_file(data)), (7, version_file(other_data))]),
+                names: HashMap::new(),
+                search_order: vec![0, 7],
+                current_file: 7,
+            });
+        }
+        bus.write_bytes(table, &[0xEE; 20]);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_word(TEST_SP, 0x0001);
+        bus.write_word(TEST_SP + 2, max_slot as u16);
+        bus.write_long(TEST_SP + 4, table);
+        bus.write_word(TEST_SP + 8, 0xDEAD);
+        call(&mut disp, true, 0x08F, &mut cpu, &mut bus).unwrap();
+
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 8);
+        assert_eq!(bus.read_word(TEST_SP + 8), 1, "one active process");
+        if max_slot == 0 {
+            assert_eq!(bus.read_long(table), 0xEEEE_EEEE, "maxSlot 0 fills nothing");
+            continue;
+        }
+        assert_eq!(
+            bus.read_word(table) as i16,
+            crate::process_manager::ProcessSerialNumber::CURRENT.low as i16
+        );
+        assert_eq!(bus.read_long(table + 2), u32::from_be_bytes(*b"bbkr"));
+        assert_eq!(bus.read_long(table + 6), version.unwrap_or(0));
+        assert_eq!(bus.read_word(table + 10), 0xEEEE, "only one record");
+    }
+}
+
 // Temporary Memory: Inside Macintosh Volume VI, 28-38 and 28-45.
 // Process Manager: Processes (1994), pp. 2-21 to 2-28 and p. 2-31.
 #[test]
