@@ -3368,11 +3368,11 @@ mod tests {
         );
     }
 
-    /// 68K code in a native process's ordinary memory runs with that memory
+    /// 68K code in a PowerPC process's ordinary memory runs with that memory
     /// offered to the batch loop as read-only direct regions around the PC
     /// and stack, and still matches stepped execution after its code changes.
     #[test]
-    fn native_process_memory_is_offered_to_m68k_batches_read_only() {
+    fn powerpc_process_memory_is_offered_to_m68k_batches_read_only() {
         const HEAD: u32 = 0x0100_0000;
         let mut memory = GuestAddressSpace::new();
         memory.add_region(HEAD, vec![0; 0x4000]);
@@ -3382,7 +3382,7 @@ mod tests {
         let mut bus = MacMemoryBus::new(64 * 1024);
         bus.attach_guest_address_space(memory.shared_view());
         install_m68k_trace_loop(&mut bus, HEAD);
-        bus.set_native_region_anchors(HEAD, HEAD + 0x3ffc);
+        bus.set_powerpc_region_anchors(HEAD, HEAD + 0x3ffc);
         let regions = AddressBus::fast_mem_regions(&mut bus);
         let region = regions[0].expect("the PC's region is offered");
         assert_eq!(
@@ -3425,9 +3425,9 @@ mod tests {
         let region = AddressBus::fast_mem_regions(&mut bus)[0].expect("the PC's pages remain");
         assert_eq!((region.base, region.len), (HEAD, 0x2000));
 
-        // A classic bus has no native process memory to offer.
+        // A classic bus has no PowerPC process memory to offer.
         let mut classic = MacMemoryBus::new(64 * 1024);
-        classic.set_native_region_anchors(0x1000, 0x2000);
+        classic.set_powerpc_region_anchors(0x1000, 0x2000);
         assert!(AddressBus::fast_mem_regions(&mut classic)[0].is_none());
     }
 

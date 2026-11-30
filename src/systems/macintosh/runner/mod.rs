@@ -5281,7 +5281,7 @@ impl FixtureRunner {
             let height = (bottom - top).max(1) as u16;
             self.dispatcher.screen_mode = (scrn_base, rb, width, height, pixel_size);
         }
-        // A native process's Window Manager port is its main screen GWorld,
+        // A PowerPC process's Window Manager port is its main screen GWorld,
         // which GetWMgrPort and GetCWMgrPort answer for PowerPC code. Classic
         // code the process runs through Mixed Mode, such as an application
         // window definition, draws in the same port (Macintosh Toolbox
@@ -9653,7 +9653,7 @@ impl FixtureRunner {
             self.dispatcher
                 .append_pending_native_trap_return_pcs(&mut watch_buf);
             watch_buf.extend(self.debug_m68k_breakpoint_addresses());
-            self.bus.set_native_region_anchors(
+            self.bus.set_powerpc_region_anchors(
                 self.m68k.cpu.read_reg(Register::PC),
                 self.m68k.cpu.read_reg(Register::A7),
             );

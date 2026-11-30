@@ -143,10 +143,10 @@ impl m68k::AddressBus for MacMemoryBus {
         self.store_filter_for_batch()
     }
 
-    /// A native process's memory around the 68K PC and stack, read-only.
+    /// A PowerPC process's memory around the 68K PC and stack, read-only.
     fn fast_mem_regions(&mut self) -> [Option<m68k::FastMemRegion>; m68k::MAX_FAST_MEM_REGIONS] {
         let mut out = [None; m68k::MAX_FAST_MEM_REGIONS];
-        for (slot, &(ptr, base, len)) in out.iter_mut().zip(self.native_direct_regions()) {
+        for (slot, &(ptr, base, len)) in out.iter_mut().zip(self.powerpc_direct_regions()) {
             *slot = Some(m68k::FastMemRegion {
                 ptr: ptr as *mut u8,
                 base,
