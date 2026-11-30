@@ -3246,6 +3246,14 @@ pub(super) fn ppc_dispatch_quickdraw_compatibility(
                 if usage & 0x0004 == 0 {
                     continue;
                 }
+                let Some(color) = ppc_read_rgb_color(memory, spec_ptr + 2) else {
+                    break;
+                };
+                // Inside Macintosh Volume VI (1991), p. 20-22: the palette's
+                // animated entries take the new colours even before the
+                // palette has reserved device indexes, so a later
+                // ActivatePalette reserves them with these colours.
+                let _ = ppc_write_rgb_color(memory, info_ptr, color);
                 let destination = destination as usize;
                 let allocations = toolbox_startup
                     .palette_allocations
@@ -3263,10 +3271,6 @@ pub(super) fn ppc_dispatch_quickdraw_compatibility(
                 if allocations.is_empty() {
                     continue;
                 }
-                let Some(color) = ppc_read_rgb_color(memory, spec_ptr + 2) else {
-                    break;
-                };
-                let _ = ppc_write_rgb_color(memory, info_ptr, color);
                 let rgb = [color.red, color.green, color.blue];
                 // Inside Macintosh Volume VI (1991), pp. 20-22--20-23:
                 // animation changes only the RGB at the reserved device
