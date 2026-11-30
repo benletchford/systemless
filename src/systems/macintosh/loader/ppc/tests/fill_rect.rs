@@ -4073,3 +4073,80 @@ fn ppc_1bpp_rect_routes_store_writable_bytes_around_readonly_overlay() {
         assert_eq!(run(import, true), (true, expected), "{name}");
     }
 }
+
+#[test]
+fn pat_xor_lines_invert_once_and_restore_when_redrawn() {
+    // A blinking caret (MaxZip/Theatre) draws the same patXor LineTo twice;
+    // the second must restore every pixel the first changed, even with a
+    // thick pen whose stamps overlap.
+    let pixels = initial_pixels();
+    for depth in [1, 2, 4, 8, 16] {
+        for (vis, clip) in [CLIPS[0], CLIPS[3]] {
+            let fixture = fixture(&pixels, vis, clip);
+            for pen in [(1u16, 1u16), (3, 2)] {
+                for to in [(-1, 14), (10, 9), (25, 3)] {
+                    let mut loaded =
+                        load_pef_application(&synthetic_pef_with_import(b"LineTo")).unwrap();
+                    install_port(&mut loaded, &fixture, depth);
+                    loaded
+                        .memory
+                        .write_u16_be(PORT + PPC_CGRAF_PORT_PN_SIZE_OFFSET, pen.1)
+                        .unwrap();
+                    loaded
+                        .memory
+                        .write_u16_be(PORT + PPC_CGRAF_PORT_PN_SIZE_OFFSET + 2, pen.0)
+                        .unwrap();
+                    let before = read_pixels(&mut loaded, pixels.len());
+                    let mut draw = |loaded: &mut PpcLoadedApp| {
+                        ppc_line_to_with_mode(
+                            &mut loaded.memory,
+                            &loaded.gworlds,
+                            PORT,
+                            (-1, 3),
+                            to,
+                            PPC_RGB_WHITE,
+                            Some(fixture.fg_index),
+                            PPC_RGB_WHITE,
+                            10,
+                        )
+                    };
+                    assert!(draw(&mut loaded), "depth={depth},pen={pen:?},to={to:?}");
+                    let inverted = read_pixels(&mut loaded, pixels.len());
+                    assert_ne!(inverted, before, "depth={depth},pen={pen:?},to={to:?}");
+                    assert!(draw(&mut loaded));
+                    assert_eq!(
+                        read_pixels(&mut loaded, pixels.len()),
+                        before,
+                        "depth={depth},pen={pen:?},to={to:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn pat_or_matches_pat_copy_and_not_pat_xor_leaves_lines_alone() {
+    let pixels = initial_pixels();
+    let fixture = fixture(&pixels, CLIPS[0].0, CLIPS[0].1);
+    let run = |mode: u16| {
+        let mut loaded = load_pef_application(&synthetic_pef_with_import(b"LineTo")).unwrap();
+        install_port(&mut loaded, &fixture, 8);
+        ppc_line_to_with_mode(
+            &mut loaded.memory,
+            &loaded.gworlds,
+            PORT,
+            (-1, 3),
+            (10, 9),
+            PPC_RGB_WHITE,
+            Some(fixture.fg_index),
+            PPC_RGB_WHITE,
+            mode,
+        );
+        read_pixels(&mut loaded, pixels.len())
+    };
+    assert_eq!(run(9), run(8));
+    let mut untouched = load_pef_application(&synthetic_pef_with_import(b"LineTo")).unwrap();
+    install_port(&mut untouched, &fixture, 8);
+    assert_eq!(run(14), read_pixels(&mut untouched, pixels.len()));
+}
