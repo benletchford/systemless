@@ -8163,7 +8163,7 @@ impl super::TrapDispatcher {
                                 entry.name, metadata.file_id, metadata.parent_dir_id
                             );
                         }
-                        if name_ptr != 0 {
+                        if name_ptr != 0 && file_manager::catalog_lookup_returns_name(fdir_index) {
                             let name = Self::hfs_name_from_vfs_component(&entry.name);
                             Self::write_pstring(bus, name_ptr, &name);
                         }
