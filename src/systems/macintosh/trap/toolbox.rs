@@ -7978,8 +7978,22 @@ impl super::TrapDispatcher {
                 } else {
                     scoped_vfs_key.or_else(|| self.find_vfs_rsrc_file(&filename))
                 };
+                // A file without resource data still has an empty resource
+                // fork, found by the same lookup as its data fork.
+                let vfs_key = vfs_key.or_else(|| {
+                    if is_hfs_variant {
+                        self.find_vfs_file_for_hfs_lookup(vref, dir_id, &filename)
+                    } else {
+                        self.find_vfs_file(&filename)
+                    }
+                });
                 if let Some(vfs_key) = vfs_key {
-                    let rsrc_data = self.vfs_rsrc.get(&vfs_key).unwrap().to_vec();
+                    let rsrc_data = file_manager::resource_fork_to_open(
+                        self.vfs_rsrc.get(&vfs_key),
+                        self.vfs.contains_key(&vfs_key),
+                    )
+                    .map(<[u8]>::to_vec)
+                    .unwrap_or_default();
                     eprintln!(
                         "[TRAP] PBOpenRF: found rsrc fork for \"{}\" ({} bytes)",
                         vfs_key,

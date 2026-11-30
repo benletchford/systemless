@@ -137,6 +137,46 @@ fn hopenrf_opens_resource_fork_by_directory_and_name() {
 }
 
 #[test]
+fn hopenrf_opens_the_empty_resource_fork_of_a_data_only_file() {
+    // "Every file has a resource fork and a data fork (either of which may be
+    // empty)" (Inside Macintosh Volume I, p. I-105).
+    let mut loaded = loaded_with(b"HOpenRF");
+    let name = SCRATCH;
+    let ref_out = SCRATCH + 0x80;
+    loaded.push_test_vfs_file(data_file("System Folder/Data Only", b"data", b"ttxt"));
+    for (file, result) in [
+        (&b"Data Only"[..], PPC_NO_ERR),
+        (&b"Missing"[..], PPC_FNF_ERR),
+    ] {
+        write_ppc_pstring(&mut loaded.memory, name, file);
+        loaded.cpu.gpr[3] = PPC_BOOT_VOLUME_REF_NUM as u16 as u32;
+        loaded.cpu.gpr[4] = PPC_SYSTEM_FOLDER_DIR_ID;
+        loaded.cpu.gpr[5] = name;
+        loaded.cpu.gpr[6] = 1;
+        loaded.cpu.gpr[7] = ref_out;
+        assert_eq!(run(&mut loaded), result);
+    }
+    let ref_num = loaded.memory.read_u16_be(ref_out).unwrap() as i16;
+    let open = loaded
+        .files
+        .iter()
+        .find(|file| file.ref_num == ref_num)
+        .unwrap();
+    assert_eq!(
+        open.path,
+        format!("{PPC_OPEN_RESOURCE_FORK_PREFIX}System Folder/Data Only")
+    );
+    assert!(loaded
+        .vfs_files
+        .iter()
+        .any(|file| file.path == open.path && file.data.is_empty()));
+    assert!(!loaded
+        .vfs_resource_files
+        .iter()
+        .any(|file| file.path == "System Folder/Data Only"));
+}
+
+#[test]
 fn pb_open_rf_variants_report_results_in_the_parameter_block() {
     let mut loaded = loaded_with(b"PBHOpenRFDenySync");
     let pb = SCRATCH;

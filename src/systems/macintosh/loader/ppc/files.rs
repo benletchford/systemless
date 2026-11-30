@@ -3713,17 +3713,28 @@ pub(super) fn ppc_open_resource_fork_access(
     );
     let ref_num = *next_file_ref_num;
     let next_ref_num = next_file_ref_num.checked_add(1).ok_or(PPC_PARAM_ERR)?;
-    let Some(resource_index) = ppc_vfs_resource_file_index(vfs_resource_files, path) else {
-        return Err(PPC_FNF_ERR);
+    let resource_index = ppc_vfs_resource_file_index(vfs_resource_files, path);
+    let data_index = ppc_vfs_file_index(vfs_files, path);
+    let path = match (resource_index, data_index) {
+        (Some(index), _) => vfs_resource_files[index].path.clone(),
+        (None, Some(index)) => vfs_files[index].path.clone(),
+        (None, None) => return Err(PPC_FNF_ERR),
     };
-    let path = vfs_resource_files[resource_index].path.clone();
     let open_path = format!("{PPC_OPEN_RESOURCE_FORK_PREFIX}{path}");
     if ppc_vfs_file_index(vfs_files, &open_path).is_none() {
-        let bytes = vfs_resource_files
-            .fork(&path)
-            .map(<[u8]>::to_vec)
-            .or_else(|| ppc_serialized_resource_fork(&vfs_resource_files[resource_index], vfs_resources))
-            .unwrap_or_default();
+        let stored = resource_index.map(|index| {
+            vfs_resource_files
+                .fork(&path)
+                .map(<[u8]>::to_vec)
+                .or_else(|| ppc_serialized_resource_fork(&vfs_resource_files[index], vfs_resources))
+                .unwrap_or_default()
+        });
+        let bytes = crate::systems::macintosh::file_manager::resource_fork_to_open(
+            stored.as_deref(),
+            data_index.is_some(),
+        )
+        .map(<[u8]>::to_vec)
+        .unwrap_or_default();
         vfs_files.push(PpcVfsFileRecord {
             path: open_path.clone(),
             data: bytes.into(),
