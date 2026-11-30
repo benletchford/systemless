@@ -3,7 +3,7 @@
 //! The routine number arrives in D0 (Drag.h glue `MOVEQ #n,D0; _DragDispatch`)
 //! and each routine takes a Pascal frame: the last argument is at SP and the
 //! OSErr (or Boolean) result sits just above the arguments. Drag records,
-//! items, flavors and handlers live in the process [`DragManager`] shared with
+//! items, flavors and handlers live in the process [`DragManager`](crate::systems::macintosh::drag_manager::DragManager) shared with
 //! the PowerPC DragLib imports. There is no interactive drag tracking yet:
 //! TrackDrag ends as if the user cancelled, and Gestalt still reports the
 //! Drag Manager as absent so careful applications keep their own paths.
