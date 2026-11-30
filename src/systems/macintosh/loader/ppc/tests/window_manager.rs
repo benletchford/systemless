@@ -12458,6 +12458,51 @@ fn track_go_away_lets_an_application_definition_test_and_highlight_its_close_box
 }
 
 #[test]
+fn bringing_an_application_definition_window_forward_has_it_redraw_its_frame() {
+    // SelectWindow removes the previous window's highlighting and highlights
+    // the window it brings to the front; BringToFront redraws the window in
+    // front of all others. An application definition draws its own frame
+    // for both (wDraw). Macintosh Toolbox Essentials (1992), pp. 4-87,
+    // 4-90 and 4-121.
+    let draw = (window_definition::WDRAW as u32, 0);
+    let pef = synthetic_pef_with_import(b"NewCWindow");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let back = new_logging_wdef_window(&mut loaded, (60, 60, 160, 260));
+    let front = new_wdef_window(&mut loaded, (100, 120, 200, 320));
+    let call = |loaded: &mut PpcLoadedApp, target, window| {
+        let before = logging_wdef_call_count(loaded);
+        loaded.imports[0].dispatcher_target = target;
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = PPC_HALT_PC;
+        loaded.cpu.gpr[3] = window;
+        let probe = loaded.run_with_hle_imports(512);
+        assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+        logging_wdef_calls(loaded, before)
+    };
+
+    // The window brought forward and the one it deactivates.
+    assert_eq!(
+        call(&mut loaded, PpcImportDispatcherTarget::SelectWindow, back),
+        vec![draw, draw]
+    );
+    assert_eq!(loaded.window_list.front_window(), Some(back));
+    // Already active: no effect.
+    assert_eq!(
+        call(&mut loaded, PpcImportDispatcherTarget::SelectWindow, back),
+        vec![]
+    );
+    assert_eq!(
+        call(
+            &mut loaded,
+            PpcImportDispatcherTarget::LegacyWindow(PpcLegacyWindowOperation::BringToFront),
+            front,
+        ),
+        vec![draw]
+    );
+    assert_eq!(loaded.window_list.front_window(), Some(front));
+}
+
+#[test]
 fn hiding_a_window_has_an_uncovered_application_definition_redraw_its_frame_through_clip_above() {
     // Removing a window repaints the frames it uncovered. An application
     // definition draws its own (wDraw, Macintosh Toolbox Essentials (1992),
