@@ -470,10 +470,7 @@ pub(super) fn ppc_pb_get_cat_info(
     } else {
         entry.name.clone()
     };
-    // A zero index names the target with this buffer; callers may reuse the
-    // full path in a later File Manager call. Only indexed/directory-ID
-    // lookups return a name (Inside Macintosh: Files, PBGetCatInfo).
-    if fdir_index != 0
+    if crate::systems::macintosh::file_manager::catalog_lookup_returns_name(fdir_index)
         && name_ptr != 0
         && !ppc_write_pstring_bytes(memory, name_ptr, &output_name)
     {

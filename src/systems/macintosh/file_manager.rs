@@ -41,11 +41,26 @@ pub(crate) fn read_extent(remaining: &[u8], requested: usize, pos_mode: u16) -> 
     }
 }
 
+/// Whether PBGetCatInfo writes the item's name to ioNamePtr. With a zero
+/// ioFDirIndex the buffer names the target, possibly as a full pathname the
+/// caller keeps using, so only indexed and directory-ID lookups return a
+/// name (Inside Macintosh: Files (1992), PBGetCatInfo).
+pub(crate) fn catalog_lookup_returns_name(fdir_index: i16) -> bool {
+    fdir_index != 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const RETURN_NEWLINE_MODE: u16 = 0x0D80;
+
+    #[test]
+    fn only_indexed_and_directory_id_catalog_lookups_return_a_name() {
+        assert!(!catalog_lookup_returns_name(0));
+        assert!(catalog_lookup_returns_name(3));
+        assert!(catalog_lookup_returns_name(-1));
+    }
 
     #[test]
     fn newline_mode_ends_after_the_first_newline() {

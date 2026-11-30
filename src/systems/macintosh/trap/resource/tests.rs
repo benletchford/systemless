@@ -8791,7 +8791,11 @@ fn fsdispatch_pbgetcatinfo_single_colon_names_selected_directory() {
 
     assert_eq!(cpu.read_reg(Register::D0) as i32, 0);
     assert_eq!(bus.read_word(pb + 16) as i16, 0);
-    assert_eq!(bus.read_pstring(name_ptr), b"Game Folder".to_vec());
+    assert_eq!(
+        bus.read_pstring(name_ptr),
+        b":".to_vec(),
+        "the caller's name is left as is"
+    );
     assert_eq!(bus.read_byte(pb + 30), 0x10);
     assert_eq!(bus.read_long(pb + 48), app_dir_id);
 }
@@ -8821,7 +8825,11 @@ fn fsdispatch_pbgetcatinfo_resolves_full_boot_volume_directory_path() {
 
     assert_eq!(cpu.read_reg(Register::D0) as i32, 0);
     assert_eq!(bus.read_word(pb + 16) as i16, 0);
-    assert_eq!(bus.read_pstring(name_ptr), b"Sierra");
+    // A zero ioFDirIndex leaves the caller's pathname in place.
+    assert_eq!(
+        bus.read_pstring(name_ptr),
+        b"macintoshhd:System Folder:Preferences:Sierra"
+    );
     assert_eq!(bus.read_byte(pb + 30), 0x10);
     assert_eq!(bus.read_long(pb + 48), sierra_dir_id);
     assert_eq!(bus.read_long(pb + 100), parent_dir_id);
@@ -8848,7 +8856,11 @@ fn fsdispatch_pbgetcatinfo_empty_name_returns_directory_itself() {
 
     assert_eq!(cpu.read_reg(Register::D0) as i32, 0);
     assert_eq!(bus.read_word(pb + 16) as i16, 0);
-    assert_eq!(bus.read_pstring(name_ptr), b"Game Folder".to_vec());
+    assert_eq!(
+        bus.read_pstring(name_ptr),
+        Vec::<u8>::new(),
+        "the empty name is left as is"
+    );
     assert_eq!(
         bus.read_byte(pb + 30),
         0x10,
