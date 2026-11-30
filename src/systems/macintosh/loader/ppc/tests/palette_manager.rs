@@ -3590,6 +3590,73 @@ use super::*;
     }
 
     #[test]
+    fn animate_palette_before_activation_updates_palette_entries() {
+        // Heretic PPC animates its title colours into a window palette before
+        // ActivatePalette reserves device indexes; the later activation must
+        // reserve the animated colours, so AnimatePalette stores them in the
+        // palette even though there is no device reservation yet.
+        let pef = synthetic_pef_with_import(b"AnimatePalette");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let palette_handle = PPC_DATA_BASE + 0x1000;
+        let palette_ptr = PPC_DATA_BASE + 0x2000;
+        let ctable_handle = PPC_DATA_BASE + 0x3000;
+        let ctable_ptr = PPC_DATA_BASE + 0x4000;
+        loaded.memory.add_region(palette_handle, vec![0; 4]);
+        loaded.memory.add_region(palette_ptr, vec![0; 48]);
+        loaded.memory.add_region(ctable_handle, vec![0; 4]);
+        loaded.memory.add_region(ctable_ptr, vec![0; 24]);
+        loaded
+            .memory
+            .write_u32_be(palette_handle, palette_ptr)
+            .unwrap();
+        loaded.memory.write_u16_be(palette_ptr, 2).unwrap();
+        // Entry 0 animated, entry 1 courteous (must stay untouched).
+        for (entry, usage) in [0x000Cu16, 0x0000].into_iter().enumerate() {
+            let info = palette_ptr + 16 + entry as u32 * 16;
+            loaded.memory.write_u16_be(info, 0x0101).unwrap();
+            loaded.memory.write_u16_be(info + 6, usage).unwrap();
+        }
+        loaded
+            .memory
+            .write_u32_be(ctable_handle, ctable_ptr)
+            .unwrap();
+        loaded.memory.write_u16_be(ctable_ptr + 6, 1).unwrap();
+        for (entry, rgb) in [[0x1234u16, 0x5678, 0x9abc], [0xdef0u16, 0x1357, 0x2468]]
+            .into_iter()
+            .enumerate()
+        {
+            let spec = ctable_ptr + 8 + entry as u32 * 8;
+            loaded.memory.write_u16_be(spec + 2, rgb[0]).unwrap();
+            loaded.memory.write_u16_be(spec + 4, rgb[1]).unwrap();
+            loaded.memory.write_u16_be(spec + 6, rgb[2]).unwrap();
+        }
+        loaded
+            .toolbox_startup
+            .port_palettes
+            .insert(PPC_MAIN_GWORLD, (palette_handle, 0));
+        let screen_before = loaded.screen_clut.clone();
+        loaded.cpu.gpr[3] = PPC_MAIN_GWORLD;
+        loaded.cpu.gpr[4] = ctable_handle;
+        loaded.cpu.gpr[5] = 0;
+        loaded.cpu.gpr[6] = 0;
+        loaded.cpu.gpr[7] = 2;
+
+        let probe = loaded.run_with_hle_imports(64);
+
+        assert_eq!(probe.handled_import_count, 1);
+        assert_eq!(
+            ppc_read_rgb_color(&mut loaded.memory, palette_ptr + 16),
+            Some(PpcRgbColor {
+                red: 0x1234,
+                green: 0x5678,
+                blue: 0x9abc,
+            })
+        );
+        assert_eq!(loaded.memory.read_u16_be(palette_ptr + 32), Some(0x0101));
+        assert_eq!(loaded.screen_clut, screen_before);
+    }
+
+    #[test]
     fn hle_import_runner_animates_only_reserved_device_rgb_entries() {
         let pef = synthetic_pef_with_import(b"AnimatePalette");
         let mut loaded = load_pef_application(&pef).unwrap();
