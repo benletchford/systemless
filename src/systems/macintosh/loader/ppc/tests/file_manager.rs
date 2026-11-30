@@ -11209,6 +11209,15 @@ fn import_bindings_classify_file_manager_imports() {
 
 #[test]
 fn fsp_open_rf_writes_raw_resource_fork_without_changing_data_fork() {
+    exercise_resource_fork_write(true);
+}
+
+#[test]
+fn fsp_open_rf_persists_first_write_to_empty_resource_fork() {
+    exercise_resource_fork_write(false);
+}
+
+fn exercise_resource_fork_write(existing_fork: bool) {
     let pef = synthetic_pef_with_import(b"FSpOpenRF");
     let mut loaded = load_pef_application(&pef).unwrap();
     let path = "Test Fork";
@@ -11233,16 +11242,18 @@ fn fsp_open_rf_writes_raw_resource_fork_without_changing_data_fork() {
         finder_flags: 0,
         dirty: false,
     });
-    loaded.push_vfs_resource_file(PpcVfsResourceFileRecord {
-        path: path.to_string(),
-        creator: 0,
-        file_type: 0,
-        finder_flags: 0,
-        resource_len: 4,
-        raw_data: Some(b"fork".to_vec().into()),
-        map_attrs: 0,
-        dirty: false,
-    });
+    if existing_fork {
+        loaded.push_vfs_resource_file(PpcVfsResourceFileRecord {
+            path: path.to_string(),
+            creator: 0,
+            file_type: 0,
+            finder_flags: 0,
+            resource_len: 4,
+            raw_data: Some(b"fork".to_vec().into()),
+            map_attrs: 0,
+            dirty: false,
+        });
+    }
     loaded.cpu.gpr[3] = spec_ptr;
     loaded.cpu.gpr[4] = 3;
     loaded.cpu.gpr[5] = ref_num_out_ptr;
@@ -11272,7 +11283,28 @@ fn fsp_open_rf_writes_raw_resource_fork_without_changing_data_fork() {
     assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
     assert_eq!(loaded.vfs_files.len(), 1);
     assert_eq!(loaded.vfs_files[0].data, b"data");
-    assert_eq!(loaded.vfs_resource_files[0].raw_data.as_ref().unwrap(), b"XYrk");
+    let expected: &[u8] = if existing_fork { b"XYrk" } else { b"XY" };
+    assert_eq!(&loaded.vfs_resource_files[0].raw_data.as_ref().unwrap()[..], expected);
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.imports[0].dispatcher_target = dispatcher_target_for_import("InterfaceLib", "FSpOpenRF");
+    loaded.cpu.gpr[3] = spec_ptr;
+    loaded.cpu.gpr[4] = 1;
+    loaded.cpu.gpr[5] = ref_num_out_ptr;
+    assert_eq!(loaded.run_with_hle_imports(64).handled_import_count, 1);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    let reopened = loaded.memory.read_u16_be(ref_num_out_ptr).unwrap();
+    loaded.memory.write_u32_be(count_ptr, expected.len() as u32).unwrap();
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::FSRead;
+    loaded.cpu.gpr[3] = u32::from(reopened);
+    loaded.cpu.gpr[4] = count_ptr;
+    loaded.cpu.gpr[5] = buffer_ptr;
+    loaded.memory.write_u32_be(buffer_ptr, 0).unwrap();
+    assert_eq!(loaded.run_with_hle_imports(64).handled_import_count, 1);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    for (offset, byte) in expected.iter().enumerate() {
+        assert_eq!(loaded.memory.read_u8(buffer_ptr + offset as u32), Some(*byte));
+    }
 }
 
 #[test]

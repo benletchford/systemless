@@ -7386,6 +7386,41 @@ fn test_pb_open_rf_not_found() {
 }
 
 #[test]
+fn pb_open_rf_opens_the_empty_resource_fork_of_a_data_only_file() {
+    // "Every file has a resource fork and a data fork (either of which may be
+    // empty)" (Inside Macintosh Volume I, p. I-105).
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.vfs
+        .insert("Folder/Data Only".to_string(), vec![1, 2, 3]);
+    disp.ensure_vfs_directory("Folder");
+    let pb = 0x300000u32;
+    let name_ptr = 0x310000u32;
+    for (name, result) in [
+        (&b":Folder:Data Only"[..], 0i16),
+        (&b":Folder:Missing"[..], -43),
+    ] {
+        bus.write_pstring(name_ptr, name);
+        bus.write_long(pb + 18, name_ptr);
+        bus.write_byte(pb + 27, 1); // fsRdPerm
+        bus.write_word(pb + 24, 0x7777);
+        cpu.write_reg(Register::A0, pb);
+        disp.dispatch_toolbox(false, 0x0A, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bus.read_word(pb + 16) as i16, result);
+        if result == 0 {
+            let refnum = bus.read_word(pb + 24);
+            assert_eq!(
+                disp.open_files.get(&refnum).map(String::as_str),
+                Some("__rsrc__Folder/Data Only")
+            );
+            assert_eq!(disp.vfs.get("__rsrc__Folder/Data Only"), Some(&[][..]));
+            assert!(!disp.vfs_rsrc.contains_key("Folder/Data Only"));
+        }
+    }
+}
+
+#[test]
 fn test_pb_open_rf_current_permission_allows_fswrite() {
     let (mut disp, mut cpu, mut bus) = setup();
     let filename = "Installer Output";

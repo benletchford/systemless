@@ -6919,8 +6919,11 @@ impl super::TrapDispatcher {
                             return Some(Ok(()));
                         }
 
-                        let Some(vfs_key) =
-                            self.find_vfs_rsrc_file_for_hfs_lookup(vref, dir_id, &filename)
+                        // A file without resource data still has an empty
+                        // resource fork (Inside Macintosh Volume I, p. I-105).
+                        let Some(vfs_key) = self
+                            .find_vfs_rsrc_file_for_hfs_lookup(vref, dir_id, &filename)
+                            .or_else(|| self.find_vfs_file_for_hfs_lookup(vref, dir_id, &filename))
                         else {
                             eprintln!("[TRAP] FSpOpenRF(\"{}\") -> fnfErr", filename);
                             bus.write_word(sp + 10, (-43i16) as u16); // fnfErr
@@ -9280,7 +9283,7 @@ impl super::TrapDispatcher {
         None
     }
 
-    fn find_vfs_file_for_hfs_lookup(
+    pub(super) fn find_vfs_file_for_hfs_lookup(
         &mut self,
         vref: i16,
         dir_id: u32,

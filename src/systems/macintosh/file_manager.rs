@@ -49,6 +49,14 @@ pub(crate) fn catalog_lookup_returns_name(fdir_index: i16) -> bool {
     fdir_index != 0
 }
 
+/// The bytes PBOpenRF opens for a file. "Every file has a resource fork and
+/// a data fork (either of which may be empty)" (Inside Macintosh Volume I,
+/// p. I-105), so an existing file's resource fork opens, empty, even when
+/// none is stored. `None` means the file doesn't exist.
+pub(crate) fn resource_fork_to_open(stored: Option<&[u8]>, file_exists: bool) -> Option<&[u8]> {
+    stored.or(file_exists.then_some(&[][..]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -85,6 +93,16 @@ mod tests {
                 eof: false
             }
         );
+    }
+
+    #[test]
+    fn an_existing_file_without_resource_data_opens_an_empty_resource_fork() {
+        assert_eq!(
+            resource_fork_to_open(Some(&[1, 2]), true),
+            Some(&[1, 2][..])
+        );
+        assert_eq!(resource_fork_to_open(None, true), Some(&[][..]));
+        assert_eq!(resource_fork_to_open(None, false), None);
     }
 
     #[test]

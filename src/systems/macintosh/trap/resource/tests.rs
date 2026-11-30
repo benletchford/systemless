@@ -5618,6 +5618,37 @@ fn hlfs_dispatch_fspopenrf_opens_resource_fork_access_path() {
 }
 
 #[test]
+fn hlfs_dispatch_fspopenrf_opens_the_empty_resource_fork_of_a_data_only_file() {
+    // Inside Macintosh Volume I, p. I-105: either fork may be empty.
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.vfs.insert("Data Only".to_string(), vec![1, 2, 3]);
+    let spec_ptr = 0x300000u32;
+    write_fsspec(
+        &mut bus,
+        spec_ptr,
+        super::super::dispatch::BOOT_VOLUME_REF_NUM as u16,
+        2,
+        b"Data Only",
+    );
+    let ref_num_ptr = 0x300200u32;
+    bus.write_long(TEST_SP, ref_num_ptr);
+    bus.write_word(TEST_SP + 4, 1); // fsRdPerm
+    bus.write_long(TEST_SP + 6, spec_ptr);
+    cpu.write_reg(Register::D0, 3); // FSpOpenRF
+
+    call(&mut disp, true, 0x252, &mut cpu, &mut bus).unwrap();
+
+    assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 10);
+    assert_eq!(bus.read_word(TEST_SP + 10), 0);
+    let refnum = bus.read_word(ref_num_ptr);
+    assert_eq!(
+        disp.open_files.get(&refnum).map(String::as_str),
+        Some("__rsrc__Data Only")
+    );
+    assert_eq!(disp.vfs.get("__rsrc__Data Only"), Some(&[][..]));
+}
+
+#[test]
 fn hlfs_dispatch_fspopenrf_does_not_escape_the_fsspec_directory() {
     let (mut disp, mut cpu, mut bus) = setup();
     disp.vfs_rsrc
