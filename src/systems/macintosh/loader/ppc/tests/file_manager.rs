@@ -11528,6 +11528,51 @@ fn pbsetvolsync_sets_volume_and_reports_errors_in_ioresult() {
 
 
 #[test]
+fn pbhgetvolparmssync_copies_the_shared_attributes_buffer() {
+    // Inside Macintosh: Files (1992), pp. 2-147 and following.
+    let mut loaded =
+        load_pef_application(&synthetic_pef_with_import(b"PBHGetVolParmsSync")).unwrap();
+    let pb = PPC_DATA_BASE + 0x1000;
+    let buffer = PPC_DATA_BASE + 0x1100;
+    loaded.memory.add_region(pb, vec![0; 64]);
+    loaded.memory.add_region(buffer, vec![0; 64]);
+    let info = crate::systems::macintosh::file_manager::vol_parms_info();
+    for (vref, req_count, result, copied, destination) in [
+        (0i16, 64u32, PPC_NO_ERR, 20usize, buffer),
+        (PPC_BOOT_VOLUME_REF_NUM, 6, PPC_NO_ERR, 6, buffer),
+        (0x7fff, 64, PPC_NSV_ERR, 0, buffer),
+        (0, u32::MAX, -50, 0, buffer),
+        (0, 6, -50, 0, 0),
+        (0, 0, 0, 0, 0),
+    ] {
+        for offset in 0..32 {
+            loaded.memory.write_u8(buffer + offset, 0xEE).unwrap();
+        }
+        loaded.memory.write_u32_be(pb + 40, 0xDEAD_BEEF).unwrap();
+        loaded.memory.write_u16_be(pb + 22, vref as u16).unwrap();
+        loaded.memory.write_u32_be(pb + 32, destination).unwrap();
+        loaded.memory.write_u32_be(pb + 36, req_count).unwrap();
+        loaded.cpu.gpr[3] = pb;
+        run_test_import(
+            &mut loaded,
+            PpcImportDispatcherTarget::FileCompatibility(
+                PpcFileCompatibilityOperation::PbHGetVolParmsSync,
+            ),
+        );
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(result));
+        assert_eq!(loaded.memory.read_u16_be(pb + 16), Some(result as u16));
+        let bytes: Vec<u8> = (0..32)
+            .map(|offset| loaded.memory.read_u8(buffer + offset).unwrap())
+            .collect();
+        assert_eq!(&bytes[..copied], &info[..copied]);
+        assert!(bytes[copied..].iter().all(|&byte| byte == 0xEE));
+        if result == PPC_NO_ERR {
+            assert_eq!(loaded.memory.read_u32_be(pb + 40), Some(copied as u32));
+        }
+    }
+}
+
+#[test]
 fn pbhgetvolsync_returns_working_directory_fields_at_wdpb_offsets() {
     assert_eq!(
         dispatcher_target_for_import("InterfaceLib", "PBHGetVolSync"),

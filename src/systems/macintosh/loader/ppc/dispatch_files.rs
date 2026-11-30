@@ -1688,9 +1688,38 @@ pub(super) fn ppc_dispatch_file_compatibility(
             };
             PpcImportAction::Return(ppc_i16_result(ppc_complete_pb(memory, pb, result)))
         }
-        PpcFileCompatibilityOperation::PbHGetVolParmsSync => PpcImportAction::Return(
-            ppc_i16_result(ppc_complete_pb(memory, cpu.gpr[3], PPC_NO_ERR)),
-        ),
+        PpcFileCompatibilityOperation::PbHGetVolParmsSync => {
+            // PBHGetVolParms copies the volume attributes buffer and returns
+            // its length in ioActCount. Inside Macintosh: Files (1992),
+            // pp. 2-147 and following.
+            let pb = cpu.gpr[3];
+            if pb == 0 || !ppc_memory_can_write_bytes(memory, pb, 44) {
+                return PpcImportAction::Return(ppc_i16_result(PPC_PARAM_ERR));
+            }
+            let vref = memory.read_u16_be(pb + 22).unwrap_or(0) as i16;
+            let known_volume = matches!(vref, 0 | PPC_BOOT_VOLUME_REF_NUM)
+                || working_directories.contains_key(&vref)
+                || vfs_volumes.iter().any(|volume| volume.ref_num == vref);
+            let result = if !known_volume {
+                PPC_NSV_ERR
+            } else {
+                let buffer = memory.read_u32_be(pb + 32).unwrap_or(0);
+                let count = memory.read_u32_be(pb + 36).unwrap_or(0);
+                let reply = crate::systems::macintosh::file_manager::vol_parms_reply(count);
+                if (count as i32) < 0 || (!reply.is_empty()
+                    && (buffer == 0 || !ppc_memory_can_write_bytes(memory, buffer, reply.len() as u32)))
+                {
+                    PPC_PARAM_ERR
+                } else {
+                    for (offset, byte) in reply.iter().enumerate() {
+                        let _ = memory.write_u8(buffer + offset as u32, *byte);
+                    }
+                    let _ = memory.write_u32_be(pb + 40, reply.len() as u32);
+                    PPC_NO_ERR
+                }
+            };
+            PpcImportAction::Return(ppc_i16_result(ppc_complete_pb(memory, pb, result)))
+        }
         // Directory creation is dispatched above with the mutable catalog.
         PpcFileCompatibilityOperation::PbDirCreateSync => unreachable!("directory creation dispatch"),
         PpcFileCompatibilityOperation::PbCatSearchSync => PpcImportAction::Return(

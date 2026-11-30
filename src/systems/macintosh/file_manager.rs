@@ -63,6 +63,20 @@ mod tests {
     }
 
     #[test]
+    fn vol_parms_buffer_is_version_two_and_advertises_no_optional_services() {
+        // Inside Macintosh: Files (1992), pp. 2-147 and following: vMVersion,
+        // vMAttrib, vMLocalHand, vMServerAdr, vMVolumeGrade, vMForeignPrivID.
+        let info = vol_parms_info();
+        assert_eq!(info.len(), 20);
+        assert_eq!(&info[0..2], &[0, 2]);
+        assert_eq!(u32::from_be_bytes(info[2..6].try_into().unwrap()), 1 << 29);
+        assert!(info[6..].iter().all(|&byte| byte == 0));
+        assert_eq!(vol_parms_reply(6), info[..6].to_vec());
+        assert_eq!(vol_parms_reply(64), info.to_vec());
+        assert!(vol_parms_reply(0).is_empty());
+    }
+
+    #[test]
     fn newline_mode_ends_after_the_first_newline() {
         assert_eq!(
             read_extent(b"[Section]\rKEY=VALUE\r\r", 500, RETURN_NEWLINE_MODE),
@@ -215,4 +229,32 @@ mod permission_tests {
         assert!(!permission_grants_write(0xFF, true));
         assert!(!permission_grants_write(-1, true));
     }
+}
+
+/// The GetVolParmsInfoBuffer version PBHGetVolParms returns: vMVersion,
+/// vMAttrib, vMLocalHand, vMServerAdr, vMVolumeGrade and vMForeignPrivID
+/// (Inside Macintosh: Files (1992), pp. 2-147 and following).
+pub(crate) const VOL_PARMS_VERSION: u16 = 2;
+pub(crate) const VOL_PARMS_BUFFER_LEN: usize = 20;
+/// bNoMiniFndr, documented as reserved and always set.
+const VOL_ATTRIB_NO_MINI_FNDR: u32 = 1 << 29;
+
+/// The volume attributes buffer PBHGetVolParms returns for a Systemless
+/// volume. vMAttrib advertises none of the optional File Manager services
+/// (file IDs, PBCatSearch, shared access modes, the Desktop Manager), so
+/// callers use their fallbacks; the grade, server address and foreign
+/// privilege model are 0, as for a local HFS volume.
+pub(crate) fn vol_parms_info() -> [u8; VOL_PARMS_BUFFER_LEN] {
+    let mut buffer = [0; VOL_PARMS_BUFFER_LEN];
+    buffer[0..2].copy_from_slice(&VOL_PARMS_VERSION.to_be_bytes());
+    buffer[2..6].copy_from_slice(&VOL_ATTRIB_NO_MINI_FNDR.to_be_bytes());
+    buffer
+}
+
+/// The bytes PBHGetVolParms copies into a caller's buffer of `req_count`
+/// bytes; ioActCount is their length.
+pub(crate) fn vol_parms_reply(req_count: u32) -> Vec<u8> {
+    let info = vol_parms_info();
+    let len = usize::try_from(req_count).map_or(info.len(), |count| count.min(info.len()));
+    info[..len].to_vec()
 }
