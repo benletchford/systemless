@@ -2535,7 +2535,14 @@ pub(super) fn ppc_te_draw(
                 let alignment = memory.read_u16_be(te_ptr + PPC_TE_JUST_OFFSET).unwrap_or(0) as i16;
                 let line_left =
                     crate::text_edit::aligned_line_left(left, right, width, alignment, 1);
-                let caret_offset = sel_start.min(visible_end).max(start);
+                // Text (1993), p. 2-11: the insertion point follows every
+                // character before it, including trailing spaces; only a
+                // line's closing break is not measured.
+                let mut break_start = end;
+                while break_start > start && matches!(text[break_start - 1], b'\r' | b'\n') {
+                    break_start -= 1;
+                }
+                let caret_offset = sel_start.min(break_start).max(start);
                 let measured = if styled {
                     ppc_te_measure_text_width_styled(&style_runs, &text, start, caret_offset)
                 } else {

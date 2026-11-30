@@ -1843,3 +1843,23 @@ fn te_activate_shows_the_caret_at_once_and_deactivate_removes_it() {
         "TEDeactivate leaves the blink timer alone"
     );
 }
+
+#[test]
+fn the_caret_follows_a_typed_trailing_space() {
+    let (mut loaded, te_handle, _) = caret_fixture(b"TEKey");
+    let caret_column = |loaded: &mut PpcLoadedApp| {
+        let pixels = view_pixels(loaded);
+        let background = pixels[pixels.len() - 1];
+        (0..200)
+            .find(|x| (0..30).any(|y| pixels[y * 200 + x] != background))
+            .expect("a caret")
+    };
+    let empty = caret_column(&mut loaded);
+    loaded.cpu.gpr[3] = u32::from(b' ');
+    loaded.cpu.gpr[4] = te_handle;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::TEKey);
+    // Text (1993), p. 2-11: the insertion point sits after the space.
+    // The caret moves right by the space's width.
+    let space = usize::from(ppc_text_bytes_advance_for_font(b" ", 1, 12) as u16);
+    assert_eq!(caret_column(&mut loaded), empty + space);
+}
