@@ -151,6 +151,7 @@ pub fn pack_game_sources_for_web(
         volumes: Vec::new(),
         installer_roots: Vec::new(),
         skipped_disk_image_errors: Vec::new(),
+        packed_originals: Vec::new(),
     };
     for source in sources {
         let source_payload = if is_stuffit_archive(source) {
@@ -234,8 +235,10 @@ fn pack_payload_files_for_web(file_entries: Vec<PayloadFile>) -> Result<Vec<u8>,
 }
 
 fn pack_payload_for_web(mut payload: Payload) -> Result<Vec<u8>, String> {
-    stage_bbkr_installer_files(&mut payload);
-    place_installer_outputs_on_boot_volume(&mut payload);
+    let output_directory = installer_output_directory(&payload);
+    stage_bbkr_installer_files(&mut payload, &output_directory);
+    place_installer_outputs_on_boot_volume(&mut payload, &output_directory);
+    keep_media_packed_for_installer(&mut payload, None);
     if payload.volumes.is_empty() {
         return pack_payload_files_for_web(payload.files);
     }
@@ -513,6 +516,7 @@ pub fn mount_locked_volume_from_path(
         volumes: Vec::new(),
         installer_roots: Vec::new(),
         skipped_disk_image_errors: Vec::new(),
+        packed_originals: Vec::new(),
     };
     collect_host_directory(path, path, &mut payload, HostContainers::Preserve)?;
     let bytes: u64 = payload
@@ -803,6 +807,7 @@ fn load_stuffit(runner: &mut FixtureRunner, file_data: &[u8]) -> Result<LoadedAp
         volumes: Vec::new(),
         installer_roots: Vec::new(),
         skipped_disk_image_errors: Vec::new(),
+        packed_originals: Vec::new(),
     };
 
     for entry in &archive.entries {
@@ -834,6 +839,9 @@ fn load_stuffit(runner: &mut FixtureRunner, file_data: &[u8]) -> Result<LoadedAp
         payload
             .skipped_disk_image_errors
             .extend(entry_payload.skipped_disk_image_errors);
+        payload
+            .packed_originals
+            .extend(entry_payload.packed_originals);
     }
     let payload = expand_split_vise_payloads(payload)?;
     reject_filter_suite_without_host(&payload, runner)?;
@@ -1042,6 +1050,7 @@ fn launch_installed_disc_folder(
         volumes: Vec::new(),
         installer_roots: Vec::new(),
         skipped_disk_image_errors: Vec::new(),
+        packed_originals: Vec::new(),
     };
     mount_locked_volume_contents_with_shared_data(runner, image, shared_data)?;
     load_disk_image_payload(runner, payload)
@@ -1667,6 +1676,7 @@ fn payload_from_host_directory(root: &std::path::Path) -> Result<Payload, String
         volumes: Vec::new(),
         installer_roots: Vec::new(),
         skipped_disk_image_errors: Vec::new(),
+        packed_originals: Vec::new(),
     };
     collect_host_directory(root, root, &mut payload, HostContainers::Expand)?;
     Ok(payload)
@@ -1880,6 +1890,9 @@ struct Payload {
     /// Directories produced by expanding installers, rather than source media.
     installer_roots: Vec<String>,
     skipped_disk_image_errors: Vec<String>,
+    /// 'SQUZ' files as they are on their media, by name, for files expanded
+    /// on load. Installer staging puts these back on the source volumes.
+    packed_originals: Vec<PayloadFile>,
 }
 
 fn merge_payload(target: &mut Payload, source: Payload) {
@@ -1899,6 +1912,7 @@ fn merge_payload(target: &mut Payload, source: Payload) {
     target
         .skipped_disk_image_errors
         .extend(source.skipped_disk_image_errors);
+    target.packed_originals.extend(source.packed_originals);
 }
 
 #[derive(Clone, Debug)]
@@ -2196,6 +2210,7 @@ fn collect_zip_payload(file_data: &[u8]) -> Result<Payload, String> {
         volumes: Vec::new(),
         installer_roots: Vec::new(),
         skipped_disk_image_errors: Vec::new(),
+        packed_originals: Vec::new(),
     };
     for (index, path, directory) in members {
         if consumed.contains(&index) {
@@ -2353,6 +2368,7 @@ fn payload_from_stuffit_archive(
         volumes: Vec::new(),
         installer_roots: Vec::new(),
         skipped_disk_image_errors: Vec::new(),
+        packed_originals: Vec::new(),
     };
     for entry in archive.entries.iter().filter(|entry| !entry.is_folder) {
         let (data, rsrc) = entry
@@ -2376,6 +2392,9 @@ fn payload_from_stuffit_archive(
         payload
             .skipped_disk_image_errors
             .extend(entry_payload.skipped_disk_image_errors);
+        payload
+            .packed_originals
+            .extend(entry_payload.packed_originals);
     }
     for entry in archive.entries.iter().filter(|entry| entry.is_folder) {
         payload.dirs.push(entry.name.clone());
@@ -2745,6 +2764,7 @@ fn payload_from_forks(
             volumes: Vec::new(),
             installer_roots: Vec::new(),
             skipped_disk_image_errors: Vec::new(),
+            packed_originals: Vec::new(),
         };
         for file in files {
             let embedded = payload_from_forks(
@@ -2778,6 +2798,7 @@ fn payload_from_forks(
                 volumes: Vec::new(),
                 installer_roots: vec![name.to_string()],
                 skipped_disk_image_errors: Vec::new(),
+                packed_originals: Vec::new(),
             };
             for file in files {
                 let embedded_name = format!("{name}/{}", file.name);
@@ -2835,6 +2856,15 @@ fn payload_from_forks(
             volumes: Vec::new(),
             installer_roots: Vec::new(),
             skipped_disk_image_errors: Vec::new(),
+            packed_originals: vec![PayloadFile {
+                name: name.to_string(),
+                data,
+                rsrc,
+                file_type,
+                creator,
+                finder_flags,
+                executable_priority,
+            }],
         });
     }
 
@@ -2896,6 +2926,7 @@ fn payload_from_forks(
         volumes: Vec::new(),
         installer_roots: Vec::new(),
         skipped_disk_image_errors,
+        packed_originals: Vec::new(),
     })
 }
 
@@ -2922,6 +2953,7 @@ fn expand_installer_maker_payload(
         volumes: Vec::new(),
         installer_roots: vec![name.to_string()],
         skipped_disk_image_errors: Vec::new(),
+        packed_originals: Vec::new(),
     };
     // Installer component variants can have the same HFS path. Retain each
     // original fork under a separate parent instead of overwriting one in VFS.
@@ -3021,6 +3053,7 @@ fn expand_installer_maker_payload(
                     volumes: Vec::new(),
                     installer_roots: Vec::new(),
                     skipped_disk_image_errors: Vec::new(),
+                    packed_originals: Vec::new(),
                 }
             }
             Err(error) => return Err(error),
@@ -3034,6 +3067,9 @@ fn expand_installer_maker_payload(
         payload
             .skipped_disk_image_errors
             .extend(entry_payload.skipped_disk_image_errors);
+        payload
+            .packed_originals
+            .extend(entry_payload.packed_originals);
     }
 
     Ok(Some(payload))
@@ -3149,6 +3185,7 @@ fn expand_vise_payload(
         volumes: Vec::new(),
         installer_roots: vec![name.to_string()],
         skipped_disk_image_errors: Vec::new(),
+        packed_originals: Vec::new(),
     };
     let mut entries = archive.entries;
     apply_vise_locale_overlay(&mut entries);
@@ -3235,6 +3272,9 @@ fn expand_vise_payload(
         payload
             .skipped_disk_image_errors
             .extend(entry_payload.skipped_disk_image_errors);
+        payload
+            .packed_originals
+            .extend(entry_payload.packed_originals);
     }
 
     Ok(Some(payload))
@@ -3362,6 +3402,7 @@ fn expand_split_vise_payloads(mut payload: Payload) -> Result<Payload, String> {
         payload
             .skipped_disk_image_errors
             .extend(expanded.skipped_disk_image_errors);
+        payload.packed_originals.extend(expanded.packed_originals);
     }
 
     Ok(payload)
@@ -3411,6 +3452,7 @@ fn payload_from_disk_image_with_shared_data(
         volumes: vec![(volume_name, volume_info)],
         installer_roots: Vec::new(),
         skipped_disk_image_errors: Vec::new(),
+        packed_originals: Vec::new(),
     };
     for (file, shared) in files.into_iter().zip(shared_data) {
         let data = shared.map_or_else(
@@ -3433,6 +3475,9 @@ fn payload_from_disk_image_with_shared_data(
         payload
             .skipped_disk_image_errors
             .extend(file_payload.skipped_disk_image_errors);
+        payload
+            .packed_originals
+            .extend(file_payload.packed_originals);
     }
     Ok(payload)
 }
@@ -3442,7 +3487,7 @@ fn payload_from_disk_image_with_shared_data(
 /// File Manager mutations there must still return wPrErr (Inside Macintosh:
 /// Files, pp. 2-127 and 2-144). Ordinary archives already on the boot volume
 /// retain their paths, including paths used by existing saved games.
-fn place_installer_outputs_on_boot_volume(payload: &mut Payload) {
+fn place_installer_outputs_on_boot_volume(payload: &mut Payload, destination: &str) {
     use crate::trap::dispatch::TrapDispatcher;
 
     let roots: Vec<_> = std::mem::take(&mut payload.installer_roots)
@@ -3456,25 +3501,6 @@ fn place_installer_outputs_on_boot_volume(payload: &mut Payload) {
         .collect();
     if roots.is_empty() {
         return;
-    }
-
-    // Choose an unused top-level boot directory deterministically, so loading
-    // the same archive restores the same paths and never merges with its media.
-    let occupied: Vec<_> = payload
-        .dirs
-        .iter()
-        .chain(payload.files.iter().map(|file| &file.name))
-        .chain(payload.volumes.iter().map(|(name, _)| name))
-        .map(|path| TrapDispatcher::normalize_vfs_path(path))
-        .collect();
-    let mut destination = "Installed Applications".to_string();
-    let mut suffix = 2;
-    while occupied
-        .iter()
-        .any(|path| vfs_path_matches_remove(path, &destination))
-    {
-        destination = format!("Installed Applications ({suffix})");
-        suffix += 1;
     }
     for path in payload
         .dirs
@@ -3491,13 +3517,70 @@ fn place_installer_outputs_on_boot_volume(payload: &mut Payload) {
     }
 }
 
+/// Apple's Installer application ('APPL', creator 'bbkr').
+fn is_apple_installer(file: &PayloadFile) -> bool {
+    file.file_type == *b"APPL" && file.creator == *b"bbkr"
+}
+
+/// When the requested executable is Apple's Installer, it reads its media
+/// itself, so every file the load expanded goes back to its packed original,
+/// including files no complete manifest staged (for example, one floppy of a
+/// set). Otherwise the expanded files stay for direct launches.
+fn keep_media_packed_for_installer(payload: &mut Payload, executable_override: Option<&str>) {
+    let packed_originals = std::mem::take(&mut payload.packed_originals);
+    let launches_installer = executable_override.is_some()
+        && payload.files.iter().any(|file| {
+            is_apple_installer(file)
+                && executable_override_match_rank(&file.name, executable_override) > 0
+        });
+    if !launches_installer {
+        return;
+    }
+    for original in packed_originals {
+        if let Some(file) = payload
+            .files
+            .iter_mut()
+            .find(|file| file.name == original.name)
+        {
+            *file = original;
+        }
+    }
+}
+
+/// The top-level boot-volume directory that installer output goes to: the
+/// first unused of "Installed Applications", "Installed Applications (2)", …
+/// Chosen deterministically, so loading the same archive restores the same
+/// paths, and never merged with the payload's own media.
+fn installer_output_directory(payload: &Payload) -> String {
+    use crate::trap::dispatch::TrapDispatcher;
+
+    let occupied: Vec<_> = payload
+        .dirs
+        .iter()
+        .chain(payload.files.iter().map(|file| &file.name))
+        .chain(payload.volumes.iter().map(|(name, _)| name))
+        .map(|path| TrapDispatcher::normalize_vfs_path(path))
+        .collect();
+    let mut destination = "Installed Applications".to_string();
+    let mut suffix = 2;
+    while occupied
+        .iter()
+        .any(|path| vfs_path_matches_remove(path, &destination))
+    {
+        destination = format!("Installed Applications ({suffix})");
+        suffix += 1;
+    }
+    destination
+}
+
 /// Classic Installer scripts of type `bbkr` list Pascal paths for files copied
 /// from several source disks. Stage those files together on the boot volume so
 /// relative opens from the installed application resolve as they do on a Mac.
 /// Only accept a complete, unambiguous manifest with an application entry.
-fn stage_bbkr_installer_files(payload: &mut Payload) {
+fn stage_bbkr_installer_files(payload: &mut Payload, output_directory: &str) {
     let mut staged_files = Vec::new();
-    let mut staged_roots = Vec::new();
+    let mut staged_dirs = Vec::new();
+    let mut staged_sources = Vec::new();
     for manifest in payload
         .files
         .iter()
@@ -3571,6 +3654,7 @@ fn stage_bbkr_installer_files(payload: &mut Payload) {
         }
 
         let mut installed = Vec::new();
+        let mut sources = Vec::new();
         let mut complete = true;
         for destination in destinations
             .iter()
@@ -3588,13 +3672,29 @@ fn stage_bbkr_installer_files(payload: &mut Payload) {
                 complete = false;
                 break;
             }
+            sources.push(matches[0].name.clone());
             let mut file = matches[0].clone();
-            file.name = format!("{install_volume}/{destination}");
+            // Staged copies go straight to the boot volume. The source
+            // media keep their own files and folders where they are.
+            file.name = crate::trap::dispatch::TrapDispatcher::normalize_vfs_path(&format!(
+                "{output_directory}/{install_volume}/{destination}"
+            ));
             file.executable_priority = file.executable_priority.saturating_add(1);
             installed.push(file);
         }
         if !complete || installed.len() < 3 {
             continue;
+        }
+        // Folders come only from an accepted manifest's files, so a rejected
+        // manifest leaves nothing on the boot volume.
+        for file in &installed {
+            let mut parent = file.name.as_str();
+            while let Some((dir, _)) = parent.rsplit_once('/') {
+                if !staged_dirs.iter().any(|staged: &String| staged == dir) {
+                    staged_dirs.push(dir.to_string());
+                }
+                parent = dir;
+            }
         }
         if crate::runner::trace_load_enabled() {
             eprintln!(
@@ -3603,10 +3703,29 @@ fn stage_bbkr_installer_files(payload: &mut Payload) {
                 manifest.name
             );
         }
-        staged_roots.push(format!("{install_volume}/{install_root}"));
         staged_files.extend(installed);
+        staged_sources.extend(sources);
     }
-    payload.installer_roots.extend(staged_roots);
+    // The staged copies are expanded for the installed application. The media
+    // keeps each staged file as it is on its disk, so a real Installer run
+    // from that media finds its 'SQUZ' files packed and expands them itself.
+    for file in payload
+        .files
+        .iter_mut()
+        .filter(|file| staged_sources.contains(&file.name))
+    {
+        if let Some(original) = payload
+            .packed_originals
+            .iter()
+            .find(|original| original.name == file.name)
+        {
+            *file = original.clone();
+        }
+    }
+    payload
+        .packed_originals
+        .retain(|original| !staged_sources.contains(&original.name));
+    payload.dirs.extend(staged_dirs);
     payload.files.extend(staged_files);
 }
 
@@ -3615,8 +3734,10 @@ fn insert_payload_into_vfs(
     mut payload: Payload,
     executable_entry: &mut Option<ExecutableCandidate>,
 ) {
-    stage_bbkr_installer_files(&mut payload);
-    place_installer_outputs_on_boot_volume(&mut payload);
+    let output_directory = installer_output_directory(&payload);
+    stage_bbkr_installer_files(&mut payload, &output_directory);
+    place_installer_outputs_on_boot_volume(&mut payload, &output_directory);
+    keep_media_packed_for_installer(&mut payload, executable_name_override().as_deref());
     for dir in payload.dirs {
         let normalized = crate::trap::dispatch::TrapDispatcher::normalize_vfs_path(&dir);
         runner.dispatcher_mut().ensure_vfs_directory(&normalized);
@@ -5368,11 +5489,15 @@ mod tests {
             )],
             installer_roots: vec!["Disk 1/Install".into()],
             skipped_disk_image_errors: Vec::new(),
+            packed_originals: Vec::new(),
         }
     }
 
-    #[test]
-    fn bbkr_manifest_stages_multidisk_resources_beside_installed_application() {
+    /// A three-floppy set whose 'bbkr' manifest installs PlayRoom beside its
+    /// resources. The install disk's PlayRoom was expanded on load; its packed
+    /// original has its own bytes and the 'SQUZ'/'BrSq' metadata. With
+    /// `ambiguous`, a second Other.rsrc makes the manifest incomplete.
+    fn multidisk_install_payload(ambiguous: bool) -> Payload {
         let file = |name: &str, file_type: [u8; 4]| PayloadFile {
             name: name.into(),
             data: name.as_bytes().to_vec().into(),
@@ -5392,14 +5517,21 @@ mod tests {
             script.rsrc.push(destination.len() as u8);
             script.rsrc.extend_from_slice(destination);
         }
-        let mut payload = Payload {
+        let mut installer = file("Install Disk/Installer", *b"APPL");
+        installer.creator = *b"bbkr";
+        let mut files = vec![
+            file("Install Disk/Color Playroom/PlayRoom", *b"APPL"),
+            file("Disk 2/Color Playroom/MainPlayRoom.rsrc", *b"PLR2"),
+            file("Disk 1/Color Playroom/Other.rsrc", *b"PLR2"),
+            script,
+            installer,
+        ];
+        if ambiguous {
+            files.push(file("Disk 2/Color Playroom/Other.rsrc", *b"PLR2"));
+        }
+        Payload {
             dirs: Vec::new(),
-            files: vec![
-                file("Install Disk/Color Playroom/PlayRoom", *b"APPL"),
-                file("Disk 2/Color Playroom/MainPlayRoom.rsrc", *b"PLR2"),
-                file("Disk 1/Color Playroom/Other.rsrc", *b"PLR2"),
-                script,
-            ],
+            files,
             volumes: ["Install Disk", "Disk 1", "Disk 2"]
                 .into_iter()
                 .map(|name| {
@@ -5414,29 +5546,75 @@ mod tests {
                 .collect(),
             installer_roots: Vec::new(),
             skipped_disk_image_errors: Vec::new(),
-        };
+            packed_originals: vec![packed_playroom()],
+        }
+    }
+
+    fn packed_playroom() -> PayloadFile {
+        PayloadFile {
+            name: "Install Disk/Color Playroom/PlayRoom".into(),
+            data: b"packed PlayRoom".to_vec().into(),
+            rsrc: Vec::new(),
+            file_type: *b"SQUZ",
+            creator: *b"BrSq",
+            finder_flags: 0,
+            executable_priority: 1,
+        }
+    }
+
+    #[test]
+    fn bbkr_manifest_stages_multidisk_resources_beside_installed_application() {
+        let mut payload = multidisk_install_payload(false);
         let web_payload = payload.clone();
-        stage_bbkr_installer_files(&mut payload);
-        assert_eq!(payload.files.len(), 7);
-        place_installer_outputs_on_boot_volume(&mut payload);
+        let output_directory = installer_output_directory(&payload);
+        stage_bbkr_installer_files(&mut payload, &output_directory);
+        place_installer_outputs_on_boot_volume(&mut payload, &output_directory);
+        keep_media_packed_for_installer(&mut payload, None);
+        assert_eq!(payload.files.len(), 8);
+        // The staged copies go straight to the boot volume. The install disk's
+        // own PlayRoom keeps its catalogue path and goes back to its packed
+        // original, although the expanded copy has the same path below
+        // "Installed Applications".
+        let source = payload
+            .files
+            .iter()
+            .find(|file| file.name == "Install Disk/Color Playroom/PlayRoom")
+            .unwrap();
+        assert_eq!(&source.data[..], b"packed PlayRoom");
+        assert!(source.rsrc.is_empty());
+        assert_eq!((source.file_type, source.creator), (*b"SQUZ", *b"BrSq"));
+        assert!(payload.files.iter().any(|file| {
+            file.name == "Installed Applications/Install Disk/Color Playroom/PlayRoom"
+                && file.file_type == *b"APPL"
+                && file.rsrc == [1, 2, 3]
+                && file.executable_priority == 2
+        }));
+        assert!(payload
+            .dirs
+            .iter()
+            .any(|dir| dir == "Installed Applications/Install Disk/Color Playroom/PR Resources"));
         assert!(payload.files.iter().any(|file| {
             file.name
                 == "Installed Applications/Install Disk/Color Playroom/PR Resources/MainPlayRoom.rsrc"
                 && file.rsrc == [1, 2, 3]
-        }));
-        assert!(payload.files.iter().any(|file| {
-            file.name == "Installed Applications/Install Disk/Color Playroom/PlayRoom"
-                && file.executable_priority == 2
         }));
         assert!(payload
             .files
             .iter()
             .any(|file| { file.name == "Disk 2/Color Playroom/MainPlayRoom.rsrc" }));
 
+        // The same holds after web-pack serialization and loading.
         let pack = pack_payload_for_web(web_payload).unwrap();
         let mut runner = new_runner();
         let mut loader = WebPackLoader::new(&mut runner, &pack).unwrap().unwrap();
         while !loader.load_next_chunk(&mut runner, 1024).unwrap() {}
+        let source = runner
+            .vfs_file_snapshot("Install Disk/Color Playroom/PlayRoom")
+            .unwrap();
+        assert_eq!(&source.data_fork[..], b"packed PlayRoom");
+        assert!(source.resource_fork.is_empty());
+        assert_eq!(source.file_type, u32::from_be_bytes(*b"SQUZ"));
+        assert_eq!(source.creator, u32::from_be_bytes(*b"BrSq"));
         let installed = runner
             .vfs_file_snapshot(
                 "Installed Applications/Install Disk/Color Playroom/PR Resources/MainPlayRoom.rsrc",
@@ -5447,6 +5625,50 @@ mod tests {
         assert!(runner
             .dispatcher()
             .vfs_path_is_read_only("Disk 2/Color Playroom/MainPlayRoom.rsrc"));
+    }
+
+    #[test]
+    fn an_incomplete_bbkr_manifest_stages_nothing_and_creates_no_folders() {
+        let mut payload = multidisk_install_payload(true);
+        let output_directory = installer_output_directory(&payload);
+        stage_bbkr_installer_files(&mut payload, &output_directory);
+        place_installer_outputs_on_boot_volume(&mut payload, &output_directory);
+        assert!(payload
+            .files
+            .iter()
+            .all(|file| !file.name.starts_with(&output_directory)));
+        assert!(payload
+            .dirs
+            .iter()
+            .all(|dir| !dir.starts_with(&output_directory)));
+        // Nothing was staged, so the expanded PlayRoom stays for a direct
+        // launch and its packed original waits for the Installer check.
+        assert_eq!(payload.packed_originals.len(), 1);
+        keep_media_packed_for_installer(&mut payload, None);
+        assert!(payload.files.iter().any(|file| {
+            file.name == "Install Disk/Color Playroom/PlayRoom" && file.file_type == *b"APPL"
+        }));
+    }
+
+    #[test]
+    fn launching_the_installer_keeps_unstaged_media_packed() {
+        // One floppy of the set: no manifest can be staged. When the Installer
+        // is the requested executable, it still reads the packed original.
+        for (requested, packed) in [(Some("Install Disk/Installer"), true), (None, false)] {
+            let mut payload = multidisk_install_payload(true);
+            let output_directory = installer_output_directory(&payload);
+            stage_bbkr_installer_files(&mut payload, &output_directory);
+            place_installer_outputs_on_boot_volume(&mut payload, &output_directory);
+            keep_media_packed_for_installer(&mut payload, requested);
+            let source = payload
+                .files
+                .iter()
+                .find(|file| file.name == "Install Disk/Color Playroom/PlayRoom")
+                .unwrap();
+            assert_eq!(source.file_type == *b"SQUZ", packed, "{requested:?}");
+            assert_eq!(&source.data[..] == b"packed PlayRoom", packed);
+            assert!(payload.packed_originals.is_empty());
+        }
     }
 
     #[test]
@@ -5552,7 +5774,8 @@ mod tests {
 
         let mut writable = installer_on_source_volume();
         writable.volumes.clear();
-        place_installer_outputs_on_boot_volume(&mut writable);
+        let output_directory = installer_output_directory(&writable);
+        place_installer_outputs_on_boot_volume(&mut writable, &output_directory);
         assert_eq!(
             writable.files[1].name, "Disk 1/Install/Readme",
             "an installer already on the boot volume keeps existing save paths"
@@ -6014,6 +6237,7 @@ mod tests {
             volumes: vec![("Bolo™ CD".to_string(), info)],
             installer_roots: Vec::new(),
             skipped_disk_image_errors: Vec::new(),
+            packed_originals: Vec::new(),
         })
         .unwrap();
         let mut runner = new_runner();
@@ -6224,6 +6448,7 @@ mod tests {
             volumes: Vec::new(),
             installer_roots: Vec::new(),
             skipped_disk_image_errors: Vec::new(),
+            packed_originals: Vec::new(),
         };
         for name in ["Suite/Filter One", "Suite/Filter Two"] {
             payload.files.push(PayloadFile {
