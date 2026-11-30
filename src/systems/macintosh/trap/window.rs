@@ -1060,10 +1060,10 @@ impl super::TrapDispatcher {
                 bus.write_long(window_ptr + 12, bounds.lent[1]);
                 (bounds.saved[0], bounds.saved[1])
             });
-        if self.window_def_hit_trampoline == 0 {
-            self.window_def_hit_trampoline = bus.alloc(Self::WDEF_HIT_TRAMPOLINE_SIZE);
-        }
-        let tramp = self.window_def_hit_trampoline;
+        let tramp = self
+            .window_def_hit_free
+            .pop()
+            .unwrap_or_else(|| bus.alloc(Self::WDEF_HIT_TRAMPOLINE_SIZE));
         let answer = tramp + Self::WDEF_HIT_ANSWER_OFFSET;
         let return_slot = cpu.read_reg(Register::A7).wrapping_sub(4);
         bus.write_word(tramp, 0x48E7); // MOVEM.L D0-D3/A0-A3,-(SP)
@@ -1181,7 +1181,8 @@ impl super::TrapDispatcher {
 
         let mut toggle = false;
         if let Some(answer) = definition.answer.take() {
-            let inside = window_definition::hit_is_go_away(bus.read_long(answer));
+            let answer = self.take_window_def_hit_answer(bus, answer);
+            let inside = window_definition::hit_is_go_away(answer);
             toggle = inside != tracking.highlighted;
             tracking.highlighted = inside;
         }
@@ -1229,6 +1230,13 @@ impl super::TrapDispatcher {
         tracking.definition = Some(definition);
         self.go_away_tracking = Some(tracking);
         Ok(())
+    }
+
+    /// Read a wHit answer and return its trampoline for reuse.
+    fn take_window_def_hit_answer(&mut self, bus: &MacMemoryBus, answer: u32) -> u32 {
+        self.window_def_hit_free
+            .push(answer - Self::WDEF_HIT_ANSWER_OFFSET);
+        bus.read_long(answer)
     }
 
     fn arm_window_def_on_create<C: CpuOps>(
@@ -5473,13 +5481,15 @@ impl super::TrapDispatcher {
                 // here, to this trap with its arguments still on the stack.
                 let mut answered = None;
                 let mut asked = None;
-                if let Some(hit) = self
-                    .find_window_hit
-                    .take()
-                    .filter(|hit| hit.stack_ptr == sp && hit.point == (pt_v, pt_h))
+                if let Some(index) = self
+                    .find_window_hits
+                    .iter()
+                    .rposition(|hit| hit.stack_ptr == sp && hit.point == (pt_v, pt_h))
                 {
+                    let hit = self.find_window_hits.remove(index);
                     self.set_current_port_state(bus, cpu, hit.port, Some(hit.device));
-                    match window_definition::find_window_part(bus.read_long(hit.answer)) {
+                    let answer = self.take_window_def_hit_answer(bus, hit.answer);
+                    match window_definition::find_window_part(answer) {
                         Some(part) => answered = Some((part, hit.window_ptr)),
                         None => asked = Some(hit.window_ptr),
                     }
@@ -5505,7 +5515,7 @@ impl super::TrapDispatcher {
                                 if let Some(answer) =
                                     self.arm_window_def_hit(cpu, bus, window_ptr, (pt_v, pt_h))
                                 {
-                                    self.find_window_hit = Some(super::dispatch::FindWindowHit {
+                                    self.find_window_hits.push(super::dispatch::FindWindowHit {
                                         stack_ptr: sp,
                                         point: (pt_v, pt_h),
                                         window_ptr,
@@ -7163,6 +7173,9 @@ impl super::TrapDispatcher {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod definition_tests;
 
 /// Offset (vertical, horizontal) that centres `structure` over `main`, both
 /// (top, left, bottom, right), or `None` when `structure` already lies inside

@@ -1528,11 +1528,12 @@ pub struct TrapDispatcher {
     /// Address of the lazily-allocated trampoline template used by the
     /// Window Manager to call a guest WDEF procedure.
     pub(crate) window_def_trampoline: u32,
-    /// The trampoline that calls an application window definition and keeps
-    /// its result (wHit), allocated on first use.
-    pub(crate) window_def_hit_trampoline: u32,
-    /// FindWindow waiting for an application window definition's wHit answer.
-    pub(crate) find_window_hit: Option<FindWindowHit>,
+    /// wHit trampolines not in use. Each active definition call has its own,
+    /// because a definition may call FindWindow again before it returns.
+    pub(crate) window_def_hit_free: Vec<u32>,
+    /// FindWindow calls waiting for an application window definition's wHit
+    /// answer, innermost last.
+    pub(crate) find_window_hits: Vec<FindWindowHit>,
     /// Address of the lazily-allocated trampoline template used by the
     /// Control Manager to call a guest CDEF procedure.
     pub(crate) control_def_trampoline: u32,
@@ -4075,8 +4076,8 @@ impl TrapDispatcher {
             device_loop_trampoline: 0,
             list_def_trampoline: 0,
             window_def_trampoline: 0,
-            window_def_hit_trampoline: 0,
-            find_window_hit: None,
+            window_def_hit_free: Vec::new(),
+            find_window_hits: Vec::new(),
             control_def_trampoline: 0,
             control_def_trampoline_chain: Vec::new(),
             control_callback_stack: Vec::new(),

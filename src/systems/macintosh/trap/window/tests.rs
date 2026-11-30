@@ -5347,7 +5347,9 @@ fn front_window_returns_active_document_behind_custom_utility_layer() {
     // answers wInContent.
     enter_trap(&mut disp, &mut cpu, &mut bus, 0x12C, find_sp);
     let pending = disp
-        .find_window_hit
+        .find_window_hits
+        .last()
+        .copied()
         .expect("FindWindow asks the utility's WDEF");
     assert_eq!(pending.window_ptr, utility);
     bus.write_long(pending.answer, 1);
@@ -11375,7 +11377,10 @@ fn findwindow_asks_an_application_definition_with_whit_and_reports_its_part() {
             armed_definition_call(&cpu, &bus, sp, proc_addr),
             (WHIT as u16, hit_parameter(44, 48))
         );
-        let pending = disp.find_window_hit.expect("FindWindow waits for wHit");
+        let pending = *disp
+            .find_window_hits
+            .last()
+            .expect("FindWindow waits for wHit");
         bus.write_long(pending.answer, answer);
 
         // The definition returns to the trap, which runs again.
@@ -11387,7 +11392,7 @@ fn findwindow_asks_an_application_definition_with_whit_and_reports_its_part() {
             (part, window)
         );
         assert_eq!(disp.current_port.get(), caller_port);
-        assert!(disp.find_window_hit.is_none());
+        assert!(disp.find_window_hits.is_empty());
     }
 
     // A point outside the structure region never reaches the definition.
