@@ -9534,9 +9534,10 @@ impl FixtureRunner {
         if !ppc_app.toolbox_startup.execution.calls().has_m68k_execution() {
             return None;
         }
-        // 68K code a native process calls searches the process's resource
-        // chain, which includes the application's own file (refnum 0 in the
-        // native Resource Manager): Inside Macintosh Volume I, I-125 to I-126.
+        // 68K code a PowerPC application calls searches the application's
+        // resource chain, which includes its own file (refnum 0 in the
+        // PowerPC process's Resource Manager): Inside Macintosh Volume I,
+        // I-125 to I-126.
         let open_files = self
             .process_context
             .resource_manager()

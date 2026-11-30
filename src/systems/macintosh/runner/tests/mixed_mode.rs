@@ -3182,15 +3182,16 @@ fn cursor_device_enumeration_and_warps_share_records_across_mixed_mode() {
 
 #[test]
 fn m68k_code_called_from_powerpc_finds_resources_in_the_application_file() {
-    // A native application's own resource file (refnum 0 in the native
-    // Resource Manager) is part of the chain 68K code it calls searches.
+    // A PowerPC application's own resource file (refnum 0 in the PowerPC
+    // process's Resource Manager) is part of the chain 68K code it calls
+    // searches.
     // Inside Macintosh Volume I, I-125 to I-126.
     const M68K_ENTRY: u32 = 0x0301_0000;
     const RESULT: u32 = 0x0302_0000;
     const STACK_BASE: u32 = 0x0303_0000;
     const INITIAL_SP: u32 = STACK_BASE + 0x80;
     const RETURN_PC: u32 = 0x0304_0000;
-    const APPLICATION: &str = "Native Application";
+    const APPLICATION: &str = "PowerPC Application";
 
     let app = halted_ppc_app_with_sound(PpcSoundState::default());
     let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
