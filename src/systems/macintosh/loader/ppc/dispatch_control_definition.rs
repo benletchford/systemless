@@ -32,21 +32,22 @@ pub(super) struct PpcDefinitionFrame {
     lent_bounds: Option<(u32, [u32; 2])>,
     /// The definition and message running while this frame waits for it.
     in_flight: Option<(PpcDefinitionTarget, u16)>,
-    /// The port whose clip region handle a window definition borrows, with
-    /// the handle to put back.
-    lent_clip: Option<(u32, u32)>,
+    /// The port whose clip region handle a window definition borrows, the
+    /// handle to put back, and the lent handle to return to the pool.
+    lent_clip: Option<(u32, u32, u32)>,
     /// Windows whose wDraw repaints a frame another window uncovered.
     clip_above: Vec<u32>,
 }
 
 impl PpcDefinitionFrame {
-    fn return_lent_bounds(&mut self, memory: &mut PpcSectionMem) {
+    fn return_lent_bounds(&mut self, memory: &mut PpcSectionMem, free_clips: &mut Vec<u32>) {
         if let Some((window, saved)) = self.lent_bounds.take() {
             let _ = memory.write_u32_be(window.wrapping_add(8), saved[0]);
             let _ = memory.write_u32_be(window.wrapping_add(12), saved[1]);
         }
-        if let Some((port, clip)) = self.lent_clip.take() {
-            let _ = memory.write_u32_be(port.wrapping_add(PPC_CGRAF_PORT_CLIP_RGN_OFFSET), clip);
+        if let Some((port, own, lent)) = self.lent_clip.take() {
+            let _ = memory.write_u32_be(port.wrapping_add(PPC_CGRAF_PORT_CLIP_RGN_OFFSET), own);
+            free_clips.push(lent);
         }
     }
 }
@@ -80,7 +81,7 @@ fn ppc_clip_above(
 }
 
 /// Lend `port` a clip region holding `storage` for a definition call,
-/// returning the port's own clip region handle.
+/// returning the port's own clip region handle and the lent one.
 fn ppc_lend_definition_clip(
     manager: &mut ProcessNativeMemoryManager,
     memory: &mut PpcSectionMem,
@@ -89,15 +90,13 @@ fn ppc_lend_definition_clip(
     startup: &mut PpcToolboxStartupState,
     port: u32,
     storage: &[u8],
-) -> Option<u32> {
+) -> Option<(u32, u32)> {
     let size = u32::try_from(storage.len()).ok()?;
-    if startup.definition_clip == 0 {
-        startup.definition_clip = manager.new_native_handle(memory, size, false);
-    } else if manager.set_native_handle_size(memory, startup.definition_clip, size) != PPC_NO_ERR {
-        startup.definition_clip = 0;
-    }
+    let clip = match startup.definition_clips_free.pop() {
+        Some(clip) if manager.set_native_handle_size(memory, clip, size) == PPC_NO_ERR => clip,
+        _ => manager.new_native_handle(memory, size, false),
+    };
     ppc_apply_process_native_allocator(manager, memory, heap_cursor, last_mem_error);
-    let clip = startup.definition_clip;
     let data = (clip != 0).then(|| memory.read_u32_be(clip)).flatten()?;
     for (offset, byte) in storage.iter().enumerate() {
         memory.write_u8(data.checked_add(u32::try_from(offset).ok()?)?, *byte)?;
@@ -105,7 +104,7 @@ fn ppc_lend_definition_clip(
     let clip_field = port.wrapping_add(PPC_CGRAF_PORT_CLIP_RGN_OFFSET);
     let own = memory.read_u32_be(clip_field)?;
     memory.write_u32_be(clip_field, clip)?;
-    Some(own)
+    Some((own, clip))
 }
 
 /// Queue the messages the Window Manager sends an application window
@@ -397,7 +396,7 @@ pub(super) fn ppc_definition_continuation(
         }
     };
 
-    frame.return_lent_bounds(memory);
+    frame.return_lent_bounds(memory, &mut startup.definition_clips_free);
     while let Some((definition, message, parameter)) = frame.pending.pop_front() {
         // The definition handle, the record argument, the variation code and
         // the port the definition draws in.
@@ -484,7 +483,7 @@ pub(super) fn ppc_definition_continuation(
                         &clip,
                     )
                 }) {
-                    frame.lent_clip = Some((definition_port, own));
+                    frame.lent_clip = Some((definition_port, own.0, own.1));
                 }
             }
             if let Some(bounds) = window_definition::legacy_port_bounds(memory, window) {
@@ -571,9 +570,9 @@ pub(super) fn ppc_definition_continuation(
             startup.definition_stack.push(frame);
             return Some(action);
         }
-        frame.return_lent_bounds(memory);
+        frame.return_lent_bounds(memory, &mut startup.definition_clips_free);
     }
-    frame.return_lent_bounds(memory);
+    frame.return_lent_bounds(memory, &mut startup.definition_clips_free);
     cpu.gpr = frame.gpr;
     cpu.fpr = frame.fpr;
     cpu.cr = frame.cr;

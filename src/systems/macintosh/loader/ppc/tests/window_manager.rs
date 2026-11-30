@@ -12214,6 +12214,27 @@ const LOGGING_WDEF_LOG: u32 = LOGGING_WDEF_VECTOR + 0x80;
 /// Installs application WDEF 128 as native code that logs every message and
 /// param and returns the word at `LOGGING_WDEF_LOG`.
 fn install_logging_wdef(loaded: &mut PpcLoadedApp) {
+    install_native_wdef(
+        loaded,
+        &[
+            0x3d80_0180u32, // lis r12, LOG@h
+            0x618c_0080,    // ori r12, r12, 0x80
+            0x816c_0010,    // lwz r11, 16(r12)
+            0x556a_1838,    // slwi r10, r11, 3
+            0x7d4a_6214,    // add r10, r10, r12
+            0x90aa_0020,    // stw r5, 32(r10): message
+            0x90ca_0024,    // stw r6, 36(r10): param
+            0x396b_0001,    // addi r11, r11, 1
+            0x916c_0010,    // stw r11, 16(r12)
+            0x806c_0000,    // lwz r3, 0(r12): the answer
+            0x4e80_0020,    // blr
+        ],
+    );
+}
+
+/// Installs application WDEF 128 as native code at
+/// `LOGGING_WDEF_VECTOR + 8`, behind a routine descriptor.
+fn install_native_wdef(loaded: &mut PpcLoadedApp, code: &[u32]) {
     loaded
         .memory
         .add_region(LOGGING_WDEF_VECTOR, vec![0; 0x400]);
@@ -12225,22 +12246,7 @@ fn install_logging_wdef(loaded: &mut PpcLoadedApp) {
         .memory
         .write_u32_be(LOGGING_WDEF_VECTOR + 4, PPC_DATA_BASE)
         .unwrap();
-    for (index, word) in [
-        0x3d80_0180u32, // lis r12, LOG@h
-        0x618c_0080,    // ori r12, r12, 0x80
-        0x816c_0010,    // lwz r11, 16(r12)
-        0x556a_1838,    // slwi r10, r11, 3
-        0x7d4a_6214,    // add r10, r10, r12
-        0x90aa_0020,    // stw r5, 32(r10): message
-        0x90ca_0024,    // stw r6, 36(r10): param
-        0x396b_0001,    // addi r11, r11, 1
-        0x916c_0010,    // stw r11, 16(r12)
-        0x806c_0000,    // lwz r3, 0(r12): the answer
-        0x4e80_0020,    // blr
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (index, &word) in code.iter().enumerate() {
         loaded
             .memory
             .write_u32_be(LOGGING_WDEF_VECTOR + 8 + index as u32 * 4, word)
@@ -12292,6 +12298,16 @@ fn logging_wdef_calls(loaded: &mut PpcLoadedApp, skip: u32) -> Vec<(u32, u32)> {
 /// creation messages as NewCWindow returns.
 fn new_logging_wdef_window(loaded: &mut PpcLoadedApp, rect: (i16, i16, i16, i16)) -> u32 {
     install_logging_wdef(loaded);
+    let window = new_wdef_window(loaded, rect);
+    assert!(
+        logging_wdef_call_count(loaded) > 0,
+        "creation messages reach the WDEF"
+    );
+    window
+}
+
+/// Creates a visible window drawn by the installed WDEF 128.
+fn new_wdef_window(loaded: &mut PpcLoadedApp, rect: (i16, i16, i16, i16)) -> u32 {
     let bounds_ptr = PPC_DATA_BASE + 0x1000;
     loaded.memory.add_region(bounds_ptr, vec![0; 32]);
     ppc_write_rect(
@@ -12316,10 +12332,6 @@ fn new_logging_wdef_window(loaded: &mut PpcLoadedApp, rect: (i16, i16, i16, i16)
     loaded.cpu.gpr[10] = 0;
     let probe = loaded.run_with_hle_imports(512);
     assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
-    assert!(
-        logging_wdef_call_count(loaded) > 0,
-        "creation messages reach the WDEF"
-    );
     let window = loaded.cpu.gpr[3];
     assert_ne!(window, 0);
     window
@@ -12513,7 +12525,7 @@ fn hiding_a_window_has_an_uncovered_application_definition_redraw_its_frame_thro
         u32::MAX,
     );
     // Creation draws the frame as before, without a lent clip.
-    assert_eq!(loaded.toolbox_startup.definition_clip, 0);
+    assert!(loaded.toolbox_startup.definition_clips_free.is_empty());
     let before = logging_wdef_call_count(&mut loaded);
 
     loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::HideWindow;
@@ -12537,14 +12549,214 @@ fn hiding_a_window_has_an_uncovered_application_definition_redraw_its_frame_thro
     let expected =
         ppc_region_storage_boolean(&gray, &front_structure, PpcRegionBooleanOp::Difference)
             .unwrap();
-    let lent = loaded.toolbox_startup.definition_clip;
-    assert_ne!(lent, 0);
+    let lent = *loaded
+        .toolbox_startup
+        .definition_clips_free
+        .last()
+        .expect("the lent clip region is back in the pool");
     assert_eq!(ppc_region_storage(&mut loaded.memory, lent), Some(expected));
     // The port has its own clip region back.
     assert_eq!(
         loaded
             .memory
             .read_u32_be(PPC_MAIN_GWORLD + PPC_CGRAF_PORT_CLIP_RGN_OFFSET),
+        Some(PPC_MAIN_CLIP_RGN_HANDLE)
+    );
+    let _ = behind;
+}
+
+/// Minimal PowerPC encoders for hand-written test definitions.
+mod ppc_asm {
+    pub(super) fn lis(rt: u32, imm: u16) -> u32 {
+        (15 << 26) | (rt << 21) | u32::from(imm)
+    }
+    pub(super) fn ori(ra: u32, rs: u32, imm: u16) -> u32 {
+        (24 << 26) | (rs << 21) | (ra << 16) | u32::from(imm)
+    }
+    pub(super) fn li(rt: u32, imm: i16) -> u32 {
+        (14 << 26) | (rt << 21) | u32::from(imm as u16)
+    }
+    pub(super) fn addi(rt: u32, ra: u32, imm: i16) -> u32 {
+        (14 << 26) | (rt << 21) | (ra << 16) | u32::from(imm as u16)
+    }
+    pub(super) fn lwz(rt: u32, d: i16, ra: u32) -> u32 {
+        (32 << 26) | (rt << 21) | (ra << 16) | u32::from(d as u16)
+    }
+    pub(super) fn stw(rs: u32, d: i16, ra: u32) -> u32 {
+        (36 << 26) | (rs << 21) | (ra << 16) | u32::from(d as u16)
+    }
+    pub(super) fn stwu(rs: u32, d: i16, ra: u32) -> u32 {
+        (37 << 26) | (rs << 21) | (ra << 16) | u32::from(d as u16)
+    }
+    pub(super) fn lhz(rt: u32, d: i16, ra: u32) -> u32 {
+        (40 << 26) | (rt << 21) | (ra << 16) | u32::from(d as u16)
+    }
+    pub(super) fn sth(rs: u32, d: i16, ra: u32) -> u32 {
+        (44 << 26) | (rs << 21) | (ra << 16) | u32::from(d as u16)
+    }
+    pub(super) fn cmpwi(ra: u32, imm: i16) -> u32 {
+        (11 << 26) | (ra << 16) | u32::from(imm as u16)
+    }
+    /// slwi ra, rs, 4 (rlwinm ra, rs, 4, 0, 27).
+    pub(super) fn slwi4(ra: u32, rs: u32) -> u32 {
+        (21 << 26) | (rs << 21) | (ra << 16) | (4 << 11) | (27 << 1)
+    }
+    pub(super) fn add(rt: u32, ra: u32, rb: u32) -> u32 {
+        (31 << 26) | (rt << 21) | (ra << 16) | (rb << 11) | (266 << 1)
+    }
+    pub(super) fn mflr(rt: u32) -> u32 {
+        0x7C08_02A6 | (rt << 21)
+    }
+    pub(super) fn mtlr(rs: u32) -> u32 {
+        0x7C08_03A6 | (rs << 21)
+    }
+    pub(super) fn mtctr(rs: u32) -> u32 {
+        0x7C09_03A6 | (rs << 21)
+    }
+    pub(super) const BCTRL: u32 = 0x4E80_0421;
+    pub(super) const BLR: u32 = 0x4E80_0020;
+    /// bne/beq on cr0 to a byte offset from this instruction.
+    pub(super) fn bne(offset: i32) -> u32 {
+        (16 << 26) | (4 << 21) | (2 << 16) | (offset as u32 & 0xFFFC)
+    }
+    pub(super) fn beq(offset: i32) -> u32 {
+        (16 << 26) | (12 << 21) | (2 << 16) | (offset as u32 & 0xFFFC)
+    }
+    pub(super) fn bl(offset: i32) -> u32 {
+        (18 << 26) | (offset as u32 & 0x03FF_FFFC) | 1
+    }
+}
+
+#[test]
+fn nested_uncovered_frame_redraws_each_keep_their_own_clip() {
+    // A definition's wDraw may call the Window Manager. Hiding a second
+    // window from inside the outer redraw exposes the same window again;
+    // the inner wDraw draws through its own ClipAbove region, and the outer
+    // draw's clip is unchanged when the inner one returns (ClipAbove,
+    // Inside Macintosh Volume I, p. I-296).
+    use ppc_asm::*;
+    let pef = synthetic_pef_with_import(b"NewCWindow");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    // Log: +0 one-shot trigger, +4 window to hide, +8 entry count, then
+    // 16-byte entries from +16: the port's clip handle and its bounds.
+    let log = LOGGING_WDEF_VECTOR + 0x200;
+    let (log_hi, log_lo) = ((log >> 16) as u16, log as u16);
+    let clip_field = PPC_MAIN_GWORLD + PPC_CGRAF_PORT_CLIP_RGN_OFFSET;
+    let import = loaded.import_trap_base;
+    let mut code = vec![
+        cmpwi(5, 0),     // 0: wDraw?
+        0,               // 1: bne ret
+        mflr(0),         // 2
+        stw(0, 8, 1),    // 3
+        stwu(1, -64, 1), // 4
+        0,               // 5: bl record
+        lis(11, log_hi), // 6
+        ori(11, 11, log_lo),
+        lwz(10, 0, 11), // 8: trigger
+        cmpwi(10, 0),
+        0, // 10: beq out
+        li(10, 0),
+        stw(10, 0, 11), // 12: one-shot
+        lwz(3, 4, 11),  // 13: HideWindow(window)
+        lis(12, (import >> 16) as u16),
+        ori(12, 12, import as u16),
+        mtctr(12),
+        BCTRL,          // 17
+        0,              // 18: bl record (outer clip after the inner draw)
+        addi(1, 1, 64), // 19: out
+        lwz(0, 8, 1),
+        mtlr(0),
+        li(3, 0), // 22: ret
+        BLR,
+        // 24: record
+        lis(11, log_hi),
+        ori(11, 11, log_lo),
+        lwz(10, 8, 11),
+        slwi4(9, 10),
+        add(9, 9, 11),
+        addi(10, 10, 1),
+        stw(10, 8, 11),
+        lis(12, (clip_field >> 16) as u16),
+        ori(12, 12, clip_field as u16),
+        lwz(12, 0, 12),
+        stw(12, 16, 9),
+        lwz(12, 0, 12),
+    ];
+    for field in 0..4i16 {
+        code.push(lhz(8, 2 + field * 2, 12));
+        code.push(sth(8, 20 + field * 2, 9));
+    }
+    code.push(BLR);
+    let at = |index: usize, target: usize| (target as i32 - index as i32) * 4;
+    code[1] = bne(at(1, 22));
+    code[5] = bl(at(5, 24));
+    code[10] = beq(at(10, 19));
+    code[18] = bl(at(18, 24));
+    install_native_wdef(&mut loaded, &code);
+
+    let behind = new_wdef_window(&mut loaded, (60, 100, 300, 400));
+    let bounds_ptr = PPC_DATA_BASE + 0x1000;
+    // Spans the top of the desktop, so the clip that excludes it has
+    // different bounds from the one that doesn't.
+    let top = create_test_cwindow(&mut loaded, bounds_ptr, (30, 0, 80, 800), 0, true, u32::MAX);
+    let covering = create_test_cwindow(
+        &mut loaded,
+        bounds_ptr,
+        (150, 150, 200, 250),
+        0,
+        true,
+        u32::MAX,
+    );
+    // A first, unnested redraw leaves a clip region in the pool.
+    let warm_up = create_test_cwindow(
+        &mut loaded,
+        bounds_ptr,
+        (220, 150, 260, 250),
+        0,
+        true,
+        u32::MAX,
+    );
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::HideWindow;
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = warm_up;
+    let probe = loaded.run_with_hle_imports(4096);
+    assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+    assert_eq!(loaded.toolbox_startup.definition_clips_free.len(), 1);
+    loaded.memory.write_u32_be(log, 1).unwrap();
+    loaded.memory.write_u32_be(log + 4, top).unwrap();
+    loaded.memory.write_u32_be(log + 8, 0).unwrap();
+
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::HideWindow;
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = covering;
+    let probe = loaded.run_with_hle_imports(4096);
+    assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+
+    let entry = |loaded: &mut PpcLoadedApp, index: u32| {
+        let at = log + 16 + index * 16;
+        let bounds: Vec<i16> = (0..4)
+            .map(|field| loaded.memory.read_u16_be(at + 4 + field * 2).unwrap() as i16)
+            .collect();
+        (loaded.memory.read_u32_be(at).unwrap(), bounds)
+    };
+    assert_eq!(
+        loaded.memory.read_u32_be(log + 8),
+        Some(3),
+        "outer, inner, outer again"
+    );
+    let (outer_clip, outer_bounds) = entry(&mut loaded, 0);
+    let (inner_clip, inner_bounds) = entry(&mut loaded, 1);
+    let (after_clip, after_bounds) = entry(&mut loaded, 2);
+    assert_ne!(inner_clip, outer_clip, "each draw has its own clip region");
+    assert!(
+        inner_bounds[0] < outer_bounds[0],
+        "the inner clip includes the area the hidden top window uncovered: {inner_bounds:?} vs {outer_bounds:?}"
+    );
+    assert_eq!((after_clip, after_bounds), (outer_clip, outer_bounds));
+    assert_eq!(
+        loaded.memory.read_u32_be(clip_field),
         Some(PPC_MAIN_CLIP_RGN_HANDLE)
     );
     let _ = behind;

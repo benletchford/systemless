@@ -35,9 +35,10 @@ pub struct PpcToolboxStartupState {
     pub(super) system_allocations: PpcSystemAllocationPool,
     pub(super) definition_stack: Vec<PpcDefinitionFrame>,
     pub(super) definition_globals: u32,
-    /// The clip region a window definition draws its frame through, lent to
-    /// the Window Manager port for each wDraw.
-    pub(super) definition_clip: u32,
+    /// Clip region handles not lent to a window definition's wDraw. Each
+    /// active draw has its own, because a definition may cause another
+    /// exposure before it returns.
+    pub(super) definition_clips_free: Vec<u32>,
     /// Application window definition messages queued by the import being
     /// dispatched: window, message, param.
     pub(super) window_definition_messages: VecDeque<(u32, i16, u32)>,
@@ -191,7 +192,7 @@ impl Default for PpcToolboxStartupState {
             system_allocations: PpcSystemAllocationPool::default(),
             definition_stack: Vec::new(),
             definition_globals: 0,
-            definition_clip: 0,
+            definition_clips_free: Vec::new(),
             window_definition_messages: VecDeque::new(),
             clip_above_frames: Vec::new(),
             kchr_cache_ptr: 0,
