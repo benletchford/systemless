@@ -5343,8 +5343,17 @@ fn front_window_returns_active_document_behind_custom_utility_layer() {
     bus.write_word(find_sp + 6, 10);
     bus.write_word(find_sp + 8, 0);
 
-    let result = dispatch(&mut disp, 0x12C, &mut cpu, &mut bus);
-    assert!(result.unwrap().is_ok());
+    // The utility layer's application definition is asked first; it
+    // answers wInContent.
+    enter_trap(&mut disp, &mut cpu, &mut bus, 0x12C, find_sp);
+    let pending = disp
+        .find_window_hits
+        .last()
+        .copied()
+        .expect("FindWindow asks the utility's WDEF");
+    assert_eq!(pending.window_ptr, utility);
+    bus.write_long(pending.answer, 1);
+    enter_trap(&mut disp, &mut cpu, &mut bus, 0x12C, find_sp);
     assert_eq!(
         bus.read_word(TEST_SP - 2),
         3,
@@ -11259,4 +11268,209 @@ fn movewindow_custom_wdef_arms_wcalcrgns_then_wdraw_trampoline() {
         bus.read_word(draw_tramp + 22),
         crate::systems::macintosh::window_definition::WDRAW as u16
     );
+}
+
+/// A visible window drawn by application WDEF 128 (procID 2048) whose
+/// definition calculated `structure` as its structure region.
+fn application_wdef_window(
+    disp: &mut super::super::TrapDispatcher,
+    cpu: &mut super::super::test_helpers::MockCpu,
+    bus: &mut crate::memory::MacMemoryBus,
+    structure: (i16, i16, i16, i16),
+) -> (u32, u32) {
+    let proc_addr = install_wdef_resource(disp, bus, 128);
+    let window = bus.alloc(256);
+    disp.init_cgraf_window(
+        bus,
+        cpu,
+        window,
+        disp.screen_mode.0,
+        structure.0 + 10,
+        structure.1,
+        structure.2,
+        structure.3,
+        "",
+        128 << 4,
+        true,
+        false,
+        true,
+        0,
+    );
+    let region = bus.read_long(window + super::super::TrapDispatcher::WINDOW_STRUC_RGN_OFFSET);
+    let region_ptr = bus.read_long(region);
+    bus.write_word(region_ptr, 10);
+    bus.write_word(region_ptr + 2, structure.0 as u16);
+    bus.write_word(region_ptr + 4, structure.1 as u16);
+    bus.write_word(region_ptr + 6, structure.2 as u16);
+    bus.write_word(region_ptr + 8, structure.3 as u16);
+    (window, proc_addr)
+}
+
+const DEFINITION_TRAP_PC: u32 = 0x0001_2000;
+
+/// Enter a trap as the CPU does after fetching the A-line word at
+/// `DEFINITION_TRAP_PC`.
+fn enter_trap(
+    disp: &mut super::super::TrapDispatcher,
+    cpu: &mut super::super::test_helpers::MockCpu,
+    bus: &mut crate::memory::MacMemoryBus,
+    trap_num: u16,
+    sp: u32,
+) {
+    cpu.write_reg(Register::PC, DEFINITION_TRAP_PC + 2);
+    cpu.write_reg(Register::A7, sp);
+    dispatch(disp, trap_num, cpu, bus).unwrap().unwrap();
+}
+
+/// The definition call just armed: its message and param, after checking
+/// that it returns to the trap with the trap's frame intact.
+fn armed_definition_call(
+    cpu: &super::super::test_helpers::MockCpu,
+    bus: &crate::memory::MacMemoryBus,
+    sp: u32,
+    proc_addr: u32,
+) -> (u16, u32) {
+    let tramp = cpu.read_reg(Register::PC);
+    assert_eq!(cpu.read_reg(Register::A7), sp - 4);
+    assert_eq!(bus.read_long(sp - 4), DEFINITION_TRAP_PC);
+    assert_eq!(bus.read_long(tramp + 32), proc_addr);
+    (bus.read_word(tramp + 22), bus.read_long(tramp + 26))
+}
+
+#[test]
+fn findwindow_asks_an_application_definition_with_whit_and_reports_its_part() {
+    use crate::systems::macintosh::window_definition::{hit_parameter, WHIT};
+    let (mut disp, mut cpu, mut bus) = setup();
+    bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+    let behind = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus,
+        &mut cpu,
+        behind,
+        disp.screen_mode.0,
+        30,
+        0,
+        300,
+        400,
+        "Behind",
+        0,
+        true,
+        false,
+        true,
+        0,
+    );
+    let (windoid, proc_addr) =
+        application_wdef_window(&mut disp, &mut cpu, &mut bus, (40, 40, 120, 200));
+    disp.window_list.replace(vec![windoid, behind]);
+    disp.front_window = windoid;
+    let caller_port = disp.current_port.get();
+
+    let which_window = bus.alloc(4);
+    let sp = TEST_SP - 10;
+    // wInGoAway (4) is inGoAway (6); wNoHit (0) searches on behind.
+    for (answer, part, window) in [(4u32, 6u16, windoid), (2, 4, windoid), (0, 3, behind)] {
+        bus.write_long(sp, which_window);
+        bus.write_word(sp + 4, 44);
+        bus.write_word(sp + 6, 48);
+        enter_trap(&mut disp, &mut cpu, &mut bus, 0x12C, sp);
+        assert_eq!(
+            armed_definition_call(&cpu, &bus, sp, proc_addr),
+            (WHIT as u16, hit_parameter(44, 48))
+        );
+        let pending = *disp
+            .find_window_hits
+            .last()
+            .expect("FindWindow waits for wHit");
+        bus.write_long(pending.answer, answer);
+
+        // The definition returns to the trap, which runs again.
+        enter_trap(&mut disp, &mut cpu, &mut bus, 0x12C, sp);
+        assert_eq!(cpu.read_reg(Register::PC), DEFINITION_TRAP_PC + 2);
+        assert_eq!(cpu.read_reg(Register::A7), sp + 8);
+        assert_eq!(
+            (bus.read_word(sp + 8), bus.read_long(which_window)),
+            (part, window)
+        );
+        assert_eq!(disp.current_port.get(), caller_port);
+        assert!(disp.find_window_hits.is_empty());
+    }
+
+    // A point outside the structure region never reaches the definition.
+    bus.write_word(sp + 4, 200);
+    bus.write_word(sp + 6, 300);
+    enter_trap(&mut disp, &mut cpu, &mut bus, 0x12C, sp);
+    assert_eq!(cpu.read_reg(Register::A7), sp + 8);
+    assert_eq!(
+        (bus.read_word(sp + 8), bus.read_long(which_window)),
+        (3, behind)
+    );
+}
+
+#[test]
+fn trackgoaway_lets_an_application_definition_test_and_highlight_its_close_box() {
+    use crate::systems::macintosh::window_definition::{hit_parameter, WDRAW, WHIT, W_IN_GO_AWAY};
+    let (mut disp, mut cpu, mut bus) = setup();
+    bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+    let (windoid, proc_addr) =
+        application_wdef_window(&mut disp, &mut cpu, &mut bus, (40, 40, 120, 200));
+    disp.window_list.replace(vec![windoid]);
+    disp.front_window = windoid;
+    let sp = TEST_SP - 8;
+    let frame = |bus: &mut crate::memory::MacMemoryBus| {
+        bus.write_word(sp, 44);
+        bus.write_word(sp + 2, 48);
+        bus.write_long(sp + 4, windoid);
+    };
+
+    for release_inside in [false, true] {
+        frame(&mut bus);
+        disp.push_mouse_down(44, 48);
+        disp.event_queue.pop_front(); // the application received mouseDown
+        let draw = (WDRAW as u16, W_IN_GO_AWAY);
+
+        // The definition highlights the close box.
+        enter_trap(&mut disp, &mut cpu, &mut bus, 0x11E, sp);
+        assert_eq!(armed_definition_call(&cpu, &bus, sp, proc_addr), draw);
+        // Unmoved and held: TrackGoAway keeps its frame and refires.
+        enter_trap(&mut disp, &mut cpu, &mut bus, 0x11E, sp);
+        assert_eq!(cpu.read_reg(Register::A7), sp);
+        assert_eq!(cpu.read_reg(Register::PC), DEFINITION_TRAP_PC + 2);
+        assert!(disp.is_tracking_refire(0xA91E));
+
+        if !release_inside {
+            // A moved pointer is tested; outside, the highlight comes off.
+            disp.input_state.set_mouse_state((100, 100), true);
+            enter_trap(&mut disp, &mut cpu, &mut bus, 0x11E, sp);
+            assert_eq!(
+                armed_definition_call(&cpu, &bus, sp, proc_addr),
+                (WHIT as u16, hit_parameter(100, 100))
+            );
+            let answer = disp
+                .go_away_tracking
+                .as_ref()
+                .unwrap()
+                .definition
+                .unwrap()
+                .answer
+                .unwrap();
+            bus.write_long(answer, 1); // wInContent
+            enter_trap(&mut disp, &mut cpu, &mut bus, 0x11E, sp);
+            assert_eq!(armed_definition_call(&cpu, &bus, sp, proc_addr), draw);
+            disp.push_mouse_up(100, 100);
+            enter_trap(&mut disp, &mut cpu, &mut bus, 0x11E, sp);
+        } else {
+            // Released inside: the highlight comes off, then TRUE.
+            disp.push_mouse_up(44, 48);
+            enter_trap(&mut disp, &mut cpu, &mut bus, 0x11E, sp);
+            assert_eq!(armed_definition_call(&cpu, &bus, sp, proc_addr), draw);
+            enter_trap(&mut disp, &mut cpu, &mut bus, 0x11E, sp);
+        }
+        assert_eq!(cpu.read_reg(Register::A7), sp + 8);
+        assert_eq!(
+            bus.read_word(sp + 8),
+            if release_inside { 0x0100 } else { 0 }
+        );
+        assert!(disp.go_away_tracking.is_none());
+        assert!(disp.event_queue.iter().all(|event| event.what != 2));
+    }
 }

@@ -30,6 +30,8 @@ pub(super) struct PpcDefinitionFrame {
     /// The color window whose classic port fields hold its pixel map's
     /// bounds while its definition runs, with the fields to write back.
     lent_bounds: Option<(u32, [u32; 2])>,
+    /// The definition and message running while this frame waits for it.
+    in_flight: Option<(PpcDefinitionTarget, u16)>,
 }
 
 impl PpcDefinitionFrame {
@@ -177,7 +179,20 @@ pub(super) fn ppc_definition_continuation(
 ) -> Option<PpcImportAction> {
     let resumed = ppc_definition_resume_pending(startup, cpu);
     let mut frame = if resumed && completion.is_none() {
-        startup.definition_stack.pop().unwrap()
+        let mut frame = startup.definition_stack.pop().unwrap();
+        // A window definition returns its wHit answer in r3.
+        if let Some((PpcDefinitionTarget::Window(window), message)) = frame.in_flight.take() {
+            if message == window_definition::WHIT as u16 {
+                if let Some(hit) = startup
+                    .window_hits
+                    .last_mut()
+                    .filter(|hit| hit.window == window && hit.answer.is_none())
+                {
+                    hit.answer = Some(cpu.gpr[3]);
+                }
+            }
+        }
+        frame
     } else if let Some(completion) = completion {
         if startup.window_definition_messages.is_empty()
             && !controls.iter().any(|control| {
@@ -254,6 +269,7 @@ pub(super) fn ppc_definition_continuation(
             completion: Some(completion),
             pending,
             lent_bounds: None,
+            in_flight: None,
         }
     } else {
         if !matches!(
@@ -306,6 +322,7 @@ pub(super) fn ppc_definition_continuation(
             completion: None,
             pending,
             lent_bounds: None,
+            in_flight: None,
         }
     };
 
@@ -461,6 +478,7 @@ pub(super) fn ppc_definition_continuation(
             }
         };
         if let Some(action) = action {
+            frame.in_flight = Some((definition, message));
             startup.definition_stack.push(frame);
             return Some(action);
         }

@@ -17,6 +17,16 @@ static TRACE_DRAGWINDOW: OnceLock<bool> = OnceLock::new();
 
 type WindowRect = (i16, i16, i16, i16);
 
+/// One step of FindWindow's search.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FindWindowStep {
+    /// The part code and window (inDesk and NIL when no window is hit).
+    Found(i16, u32),
+    /// The point is in this window's structure region, and its application
+    /// definition must say which part with wHit.
+    Ask(u32),
+}
+
 struct PreservedWindowSpan {
     address: u32,
     pixels: Vec<u8>,
@@ -76,6 +86,9 @@ impl super::TrapDispatcher {
     const LOWMEM_DRAG_PATTERN: u32 = 0x0A34;
     pub(super) const GRAY_DRAG_PATTERN: [u8; 8] = [0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55];
     const WDEF_TRAMPOLINE_SIZE: u32 = 68;
+    /// The wHit trampoline, followed by the four-byte answer slot.
+    const WDEF_HIT_TRAMPOLINE_SIZE: u32 = 80;
+    const WDEF_HIT_ANSWER_OFFSET: u32 = 76;
     const AUX_WIN_NEXT_OFFSET: u32 = 0;
     const AUX_WIN_OWNER_OFFSET: u32 = 4;
     pub(crate) const AUX_WIN_CTABLE_OFFSET: u32 = 8;
@@ -1015,6 +1028,215 @@ impl super::TrapDispatcher {
         cpu.write_reg(Register::A7, return_slot);
         cpu.write_reg(Register::PC, trampolines[0]);
         true
+    }
+
+    /// Call `window_ptr`'s application definition with wHit for a global
+    /// point. The definition returns to the PC and stack pointer the caller
+    /// arranged and stores its answer at the returned address. It runs in
+    /// the Window Manager port; the caller restores its own port afterwards.
+    fn arm_window_def_hit<C: CpuOps>(
+        &mut self,
+        cpu: &mut C,
+        bus: &mut MacMemoryBus,
+        window_ptr: u32,
+        point: (i16, i16),
+    ) -> Option<u32> {
+        let proc_id = self.window_proc_ids.get(&window_ptr).copied().unwrap_or(0);
+        if !window_definition::is_application_definition(proc_id) {
+            return None;
+        }
+        let def_handle = bus.read_long(window_ptr + Self::WINDOW_DEF_PROC_OFFSET);
+        let proc_addr = Self::window_def_proc_addr(bus, def_handle);
+        if proc_addr == 0
+            || !crate::guest_procedure::m68k_definition_entry_is_callable(bus.read_word(proc_addr))
+        {
+            return None;
+        }
+        let wmgr_port = self.ensure_color_window_manager_port(bus);
+        self.set_current_port_state(bus, cpu, wmgr_port, None);
+        let restore_cgraf_fields =
+            window_definition::legacy_port_bounds(bus, window_ptr).map(|bounds| {
+                bus.write_long(window_ptr + 8, bounds.lent[0]);
+                bus.write_long(window_ptr + 12, bounds.lent[1]);
+                (bounds.saved[0], bounds.saved[1])
+            });
+        let tramp = self
+            .window_def_hit_free
+            .pop()
+            .unwrap_or_else(|| bus.alloc(Self::WDEF_HIT_TRAMPOLINE_SIZE));
+        let answer = tramp + Self::WDEF_HIT_ANSWER_OFFSET;
+        let return_slot = cpu.read_reg(Register::A7).wrapping_sub(4);
+        bus.write_word(tramp, 0x48E7); // MOVEM.L D0-D3/A0-A3,-(SP)
+        bus.write_word(tramp + 2, 0xF0F0);
+        bus.write_word(tramp + 4, 0x2F3C); // MOVE.L #0,-(SP): the result
+        bus.write_long(tramp + 6, 0);
+        bus.write_word(tramp + 10, 0x3F3C); // MOVE.W #varCode,-(SP)
+        bus.write_word(tramp + 12, window_definition::variation(proc_id) as u16);
+        bus.write_word(tramp + 14, 0x2F3C); // MOVE.L #theWindow,-(SP)
+        bus.write_long(tramp + 16, window_ptr);
+        bus.write_word(tramp + 20, 0x3F3C); // MOVE.W #wHit,-(SP)
+        bus.write_word(tramp + 22, window_definition::WHIT as u16);
+        bus.write_word(tramp + 24, 0x2F3C); // MOVE.L #point,-(SP)
+        bus.write_long(
+            tramp + 26,
+            window_definition::hit_parameter(point.0, point.1),
+        );
+        bus.write_word(tramp + 30, 0x4EB9); // JSR abs.L
+        bus.write_long(tramp + 32, proc_addr);
+        bus.write_word(tramp + 36, 0x23D7); // MOVE.L (SP),abs.L: keep the result
+        bus.write_long(tramp + 38, answer);
+        bus.write_word(tramp + 42, 0x2E7C); // MOVEA.L #savedRegsSP,A7
+        bus.write_long(tramp + 44, return_slot.wrapping_sub(32));
+        bus.write_word(tramp + 48, 0x4CDF); // MOVEM.L (SP)+,D0-D3/A0-A3
+        bus.write_word(tramp + 50, 0x0F0F);
+        if let Some((graf_vars, color_fields)) = restore_cgraf_fields {
+            bus.write_word(tramp + 52, 0x23FC); // MOVE.L #grafVars,window+8
+            bus.write_long(tramp + 54, graf_vars);
+            bus.write_long(tramp + 58, window_ptr + 8);
+            bus.write_word(tramp + 62, 0x23FC); // MOVE.L #colorFields,window+12
+            bus.write_long(tramp + 64, color_fields);
+            bus.write_long(tramp + 68, window_ptr + 12);
+            bus.write_word(tramp + 72, 0x4E75); // RTS
+        } else {
+            bus.write_word(tramp + 52, 0x4E75); // RTS
+        }
+        bus.write_long(answer, 0);
+        bus.write_long(return_slot, cpu.read_reg(Register::PC));
+        cpu.write_reg(Register::A7, return_slot);
+        cpu.write_reg(Register::PC, tramp);
+        Some(answer)
+    }
+
+    /// TrackGoAway for an application definition's close box, which the
+    /// caller's FindWindow reported through wHit. The definition highlights
+    /// it (wDraw with wInGoAway, Macintosh Toolbox Essentials (1992),
+    /// p. 4-121), and each definition call returns to the TrackGoAway trap,
+    /// whose frame stays on the stack until mouse-up (p. 4-103).
+    fn start_definition_go_away<C: CpuOps>(
+        &mut self,
+        cpu: &mut C,
+        bus: &mut MacMemoryBus,
+        window_ptr: u32,
+        point: (i16, i16),
+    ) -> Result<()> {
+        let sp = cpu.read_reg(Register::A7);
+        let return_pc = cpu.read_reg(Register::PC);
+        let definition = super::dispatch::DefinitionGoAway {
+            tested: point,
+            answer: None,
+            finished: None,
+            port: *self.current_port,
+            device: *self.current_gdevice,
+        };
+        let proc_id = self.window_proc_ids.get(&window_ptr).copied().unwrap_or(0);
+        cpu.write_reg(Register::PC, return_pc.wrapping_sub(2));
+        if self.arm_window_def_messages(
+            cpu,
+            bus,
+            window_ptr,
+            proc_id,
+            &[(window_definition::WDRAW, window_definition::W_IN_GO_AWAY)],
+        ) {
+            self.go_away_tracking = Some(super::dispatch::GoAwayTrackingState {
+                window_ptr,
+                stack_ptr: sp,
+                hit_rect: (0, 0, 0, 0),
+                highlight_rect: (0, 0, 0, 0),
+                highlighted: true,
+                definition: Some(definition),
+            });
+            return Ok(());
+        }
+        cpu.write_reg(Register::PC, return_pc);
+        bus.write_word(sp + 8, 0);
+        cpu.write_reg(Register::A7, sp + 8);
+        Ok(())
+    }
+
+    /// One pass of TrackGoAway for an application definition's close box:
+    /// read a pending wHit answer, toggle the highlighting when the pointer
+    /// has crossed the close box, test a moved pointer, or finish at
+    /// mouse-up after removing the highlighting.
+    fn continue_definition_go_away<C: CpuOps>(
+        &mut self,
+        cpu: &mut C,
+        bus: &mut MacMemoryBus,
+        mut tracking: super::dispatch::GoAwayTrackingState,
+    ) -> Result<()> {
+        let mut definition = tracking.definition.take().expect("definition tracking");
+        let window_ptr = tracking.window_ptr;
+        let proc_id = self.window_proc_ids.get(&window_ptr).copied().unwrap_or(0);
+        let trap_pc = cpu.read_reg(Register::PC).wrapping_sub(2);
+        // Each definition call ran in the Window Manager port.
+        self.set_current_port_state(bus, cpu, definition.port, Some(definition.device));
+        cpu.write_reg(Register::A7, tracking.stack_ptr);
+
+        if let Some(inside) = definition.finished {
+            // Mac Pascal BOOLEAN occupies the high byte of its two-byte
+            // result slot (TRUE = $0100).
+            bus.write_word(tracking.stack_ptr + 8, if inside { 0x0100 } else { 0 });
+            cpu.write_reg(Register::A7, tracking.stack_ptr + 8);
+            return Ok(());
+        }
+
+        let mut toggle = false;
+        if let Some(answer) = definition.answer.take() {
+            let answer = self.take_window_def_hit_answer(bus, answer);
+            let inside = window_definition::hit_is_go_away(answer);
+            toggle = inside != tracking.highlighted;
+            tracking.highlighted = inside;
+        }
+        let window_valid =
+            self.window_list.contains(&window_ptr) && self.window_visible(bus, window_ptr);
+        let mouse = self.window_tracking_mouse_pos(bus);
+        let down = self.window_tracking_button_down(bus) && window_valid;
+        let ask = window_valid && !toggle && mouse != definition.tested;
+        if !down && !toggle && !ask {
+            // Mouse-up belongs to TrackGoAway's private loop rather than the
+            // application's next Event Manager call.
+            if let Some(index) = self.event_queue.iter().position(|event| event.what == 2) {
+                self.event_queue.remove(index);
+            }
+            definition.finished = Some(tracking.highlighted && window_valid);
+            toggle = tracking.highlighted && window_valid;
+            tracking.highlighted = false;
+        }
+
+        cpu.write_reg(Register::PC, trap_pc);
+        let armed = if toggle {
+            self.arm_window_def_messages(
+                cpu,
+                bus,
+                window_ptr,
+                proc_id,
+                &[(window_definition::WDRAW, window_definition::W_IN_GO_AWAY)],
+            )
+        } else if ask {
+            definition.tested = mouse;
+            definition.answer = self.arm_window_def_hit(cpu, bus, window_ptr, mouse);
+            definition.answer.is_some()
+        } else {
+            false
+        };
+        if !armed {
+            cpu.write_reg(Register::PC, trap_pc.wrapping_add(2));
+            if definition.finished.is_some() || !down {
+                let inside = definition.finished.unwrap_or(false);
+                bus.write_word(tracking.stack_ptr + 8, if inside { 0x0100 } else { 0 });
+                cpu.write_reg(Register::A7, tracking.stack_ptr + 8);
+                return Ok(());
+            }
+        }
+        tracking.definition = Some(definition);
+        self.go_away_tracking = Some(tracking);
+        Ok(())
+    }
+
+    /// Read a wHit answer and return its trampoline for reuse.
+    fn take_window_def_hit_answer(&mut self, bus: &MacMemoryBus, answer: u32) -> u32 {
+        self.window_def_hit_free
+            .push(answer - Self::WDEF_HIT_ANSWER_OFFSET);
+        bus.read_long(answer)
     }
 
     fn arm_window_def_on_create<C: CpuOps>(
@@ -2635,73 +2857,108 @@ impl super::TrapDispatcher {
         );
     }
 
+    /// FindWindow's search, front to back, starting after `after` when the
+    /// window definition asked about it answered wNoHit. A visible window
+    /// with an application definition and a calculated structure region is
+    /// asked through wHit when the point is in that region; other windows
+    /// use the standard definitions' geometry.
     fn find_window_at_point(
         &self,
         bus: &MacMemoryBus,
         pt_v: i16,
         pt_h: i16,
         mbar_h: i16,
-    ) -> (i16, u32) {
-        for window_ptr in self.window_list.windows() {
+        after: Option<u32>,
+    ) -> FindWindowStep {
+        let windows = self.window_list.windows();
+        let start = after
+            .and_then(|asked| windows.iter().position(|&window| window == asked))
+            .map_or(0, |index| index + 1);
+        for &window_ptr in &windows[start..] {
             if !self.window_visible(bus, window_ptr) {
                 continue;
             }
-            if self
-                .standard_grow_rect(bus, window_ptr)
-                .is_some_and(|hit_rect| Self::point_in_rect(pt_v, pt_h, hit_rect))
-            {
-                return (5, window_ptr);
-            }
-
-            let (top, left, bottom, right) = self.window_global_port_rect(bus, window_ptr);
-            if Self::point_in_rect(pt_v, pt_h, (top, left, bottom, right)) {
-                return (3, window_ptr);
-            }
-
-            // Only the active window exposes an operable go-away region.
-            // FindWindow returns inGoAway (6) for that region; applications
-            // then call TrackGoAway to own the click through mouse-up.
-            // Inside Macintosh Volume I (1985), pp. I-287 to I-288;
-            // Macintosh Toolbox Essentials (1992), pp. 4-43 to 4-46.
-            if self
-                .standard_go_away_rects(bus, window_ptr)
-                .is_some_and(|(hit_rect, _)| Self::point_in_rect(pt_v, pt_h, hit_rect))
-            {
-                return (6, window_ptr);
-            }
-
-            if self
-                .standard_zoom_rect(bus, window_ptr)
-                .is_some_and(|hit_rect| Self::point_in_rect(pt_v, pt_h, hit_rect))
-            {
-                let data_handle = bus.read_long(window_ptr + Self::WINDOW_DATA_HANDLE_OFFSET);
-                let is_zoomed_out = if data_handle != 0 {
-                    let data_ptr = bus.read_long(data_handle);
-                    if data_ptr != 0 {
-                        let std_t = bus.read_word(data_ptr + 8) as i16;
-                        let std_l = bus.read_word(data_ptr + 10) as i16;
-                        let std_b = bus.read_word(data_ptr + 12) as i16;
-                        let std_r = bus.read_word(data_ptr + 14) as i16;
-                        (top, left, bottom, right) == (std_t, std_l, std_b, std_r)
-                    } else {
-                        false
+            if self.window_uses_custom_def_proc(bus, window_ptr) {
+                let structure = bus.read_long(window_ptr + Self::WINDOW_STRUC_RGN_OFFSET);
+                if Self::region_handle_rect(bus, structure).is_some() {
+                    if Self::region_contains_point(bus, structure, pt_v, pt_h) {
+                        return FindWindowStep::Ask(window_ptr);
                     }
-                } else {
-                    false
-                };
-                return (if is_zoomed_out { 7 } else { 8 }, window_ptr);
+                    continue;
+                }
             }
-
-            // The title/drag region sits above the content rect for ordinary
-            // titled windows. FindWindow receives a global point and reports
-            // a WindowPtr without activating it. Inside Macintosh Volume I,
-            // I-287; MTE 1992 p. 4-91.
-            let title_top = top.saturating_sub(20).max(mbar_h);
-            if pt_v >= title_top && pt_v < top && pt_h >= left && pt_h <= right {
-                return (4, window_ptr);
+            if let Some(part) = self.standard_window_part(bus, window_ptr, pt_v, pt_h, mbar_h) {
+                return FindWindowStep::Found(part, window_ptr);
             }
         }
-        (0, 0)
+        FindWindowStep::Found(0, 0)
+    }
+
+    /// The part of `window_ptr` a standard definition reports for a global
+    /// point, or `None` when the point is outside the window.
+    fn standard_window_part(
+        &self,
+        bus: &MacMemoryBus,
+        window_ptr: u32,
+        pt_v: i16,
+        pt_h: i16,
+        mbar_h: i16,
+    ) -> Option<i16> {
+        if self
+            .standard_grow_rect(bus, window_ptr)
+            .is_some_and(|hit_rect| Self::point_in_rect(pt_v, pt_h, hit_rect))
+        {
+            return Some(5);
+        }
+
+        let (top, left, bottom, right) = self.window_global_port_rect(bus, window_ptr);
+        if Self::point_in_rect(pt_v, pt_h, (top, left, bottom, right)) {
+            return Some(3);
+        }
+
+        // Only the active window exposes an operable go-away region.
+        // FindWindow returns inGoAway (6) for that region; applications
+        // then call TrackGoAway to own the click through mouse-up.
+        // Inside Macintosh Volume I (1985), pp. I-287 to I-288;
+        // Macintosh Toolbox Essentials (1992), pp. 4-43 to 4-46.
+        if self
+            .standard_go_away_rects(bus, window_ptr)
+            .is_some_and(|(hit_rect, _)| Self::point_in_rect(pt_v, pt_h, hit_rect))
+        {
+            return Some(6);
+        }
+
+        if self
+            .standard_zoom_rect(bus, window_ptr)
+            .is_some_and(|hit_rect| Self::point_in_rect(pt_v, pt_h, hit_rect))
+        {
+            let data_handle = bus.read_long(window_ptr + Self::WINDOW_DATA_HANDLE_OFFSET);
+            let is_zoomed_out = if data_handle != 0 {
+                let data_ptr = bus.read_long(data_handle);
+                if data_ptr != 0 {
+                    let std_t = bus.read_word(data_ptr + 8) as i16;
+                    let std_l = bus.read_word(data_ptr + 10) as i16;
+                    let std_b = bus.read_word(data_ptr + 12) as i16;
+                    let std_r = bus.read_word(data_ptr + 14) as i16;
+                    (top, left, bottom, right) == (std_t, std_l, std_b, std_r)
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            return Some(if is_zoomed_out { 7 } else { 8 });
+        }
+
+        // The title/drag region sits above the content rect for ordinary
+        // titled windows. FindWindow receives a global point and reports
+        // a WindowPtr without activating it. Inside Macintosh Volume I,
+        // I-287; MTE 1992 p. 4-91.
+        let title_top = top.saturating_sub(20).max(mbar_h);
+        if pt_v >= title_top && pt_v < top && pt_h >= left && pt_h <= right {
+            return Some(4);
+        }
+        None
     }
 
     fn window_update_rect(
@@ -5219,10 +5476,64 @@ impl super::TrapDispatcher {
                 // Inside Macintosh Volume I, I-287; Inside Macintosh Volume V, V-245
                 let mbar_h = bus.read_word(crate::memory::globals::addr::MBAR_HEIGHT) as i16;
                 let native_menu_click = self.pending_native_menu_selection.is_some();
-                let (part, window_ptr) = if native_menu_click || (mbar_h > 0 && pt_v < mbar_h) {
+
+                // An application window definition asked with wHit returns
+                // here, to this trap with its arguments still on the stack.
+                let mut answered = None;
+                let mut asked = None;
+                if let Some(index) = self
+                    .find_window_hits
+                    .iter()
+                    .rposition(|hit| hit.stack_ptr == sp && hit.point == (pt_v, pt_h))
+                {
+                    let hit = self.find_window_hits.remove(index);
+                    self.set_current_port_state(bus, cpu, hit.port, Some(hit.device));
+                    let answer = self.take_window_def_hit_answer(bus, hit.answer);
+                    match window_definition::find_window_part(answer) {
+                        Some(part) => answered = Some((part, hit.window_ptr)),
+                        None => asked = Some(hit.window_ptr),
+                    }
+                }
+
+                let (part, window_ptr) = if let Some(found) = answered {
+                    found
+                } else if native_menu_click || (mbar_h > 0 && pt_v < mbar_h) {
                     (1, 0) // inMenuBar
                 } else {
-                    self.find_window_at_point(bus, pt_v, pt_h, mbar_h)
+                    match self.find_window_at_point(bus, pt_v, pt_h, mbar_h, asked) {
+                        FindWindowStep::Found(part, window_ptr) => (part, window_ptr),
+                        FindWindowStep::Ask(window_ptr) => {
+                            // FindWindow asks an application definition which
+                            // part of its window the point is in (wHit,
+                            // Macintosh Toolbox Essentials (1992), p. 4-122).
+                            // An auto-pop call has no trap to return to.
+                            let port = *self.current_port;
+                            let device = *self.current_gdevice;
+                            let return_pc = cpu.read_reg(Register::PC);
+                            if self.current_trap_caller.is_none() {
+                                cpu.write_reg(Register::PC, return_pc.wrapping_sub(2));
+                                if let Some(answer) =
+                                    self.arm_window_def_hit(cpu, bus, window_ptr, (pt_v, pt_h))
+                                {
+                                    self.find_window_hits.push(super::dispatch::FindWindowHit {
+                                        stack_ptr: sp,
+                                        point: (pt_v, pt_h),
+                                        window_ptr,
+                                        answer,
+                                        port,
+                                        device,
+                                    });
+                                    return Some(Ok(()));
+                                }
+                                cpu.write_reg(Register::PC, return_pc);
+                            }
+                            (
+                                self.standard_window_part(bus, window_ptr, pt_v, pt_h, mbar_h)
+                                    .unwrap_or(3),
+                                window_ptr,
+                            )
+                        }
+                    }
                 };
 
                 // MTE 1992 p. 4-91: `theWindow` must be NIL when the point
@@ -5717,6 +6028,12 @@ impl super::TrapDispatcher {
             // Inside Macintosh Volume I (1985), pp. I-288 and I-294;
             // Macintosh Toolbox Essentials (1992), pp. 4-103 to 4-104.
             (true, 0x11E) => {
+                if let Some(tracking) = self
+                    .go_away_tracking
+                    .take_if(|tracking| tracking.definition.is_some())
+                {
+                    return Some(self.continue_definition_go_away(cpu, bus, tracking));
+                }
                 if let Some(mut tracking) = self.go_away_tracking.take() {
                     let mouse = self.window_tracking_mouse_pos(bus);
                     let inside = Self::point_in_rect(mouse.0, mouse.1, tracking.hit_rect);
@@ -5748,6 +6065,18 @@ impl super::TrapDispatcher {
                 let sp = cpu.read_reg(Register::A7);
                 let the_window = bus.read_long(sp + 4);
                 let initial_point = (bus.read_word(sp) as i16, bus.read_word(sp + 2) as i16);
+                if self.window_uses_custom_def_proc(bus, the_window)
+                    && self.current_trap_caller.is_none()
+                    && self.window_visible(bus, the_window)
+                    && self.window_tracking_button_down(bus)
+                {
+                    return Some(self.start_definition_go_away(
+                        cpu,
+                        bus,
+                        the_window,
+                        initial_point,
+                    ));
+                }
                 let Some((hit_rect, highlight_rect)) = self.standard_go_away_rects(bus, the_window)
                 else {
                     bus.write_word(sp + 8, 0);
@@ -5774,6 +6103,7 @@ impl super::TrapDispatcher {
                     hit_rect,
                     highlight_rect,
                     highlighted,
+                    definition: None,
                 });
                 cpu.write_reg(Register::A7, sp);
                 Ok(())
@@ -6843,6 +7173,9 @@ impl super::TrapDispatcher {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod definition_tests;
 
 /// Offset (vertical, horizontal) that centres `structure` over `main`, both
 /// (top, left, bottom, right), or `None` when `structure` already lies inside
