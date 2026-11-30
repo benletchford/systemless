@@ -797,6 +797,7 @@ pub(super) fn dispatch_window_import(
                         event_queue,
                         tick_count,
                         input,
+                        Some(toolbox_startup.uncovered_frames()),
                     );
                 }
             }
@@ -848,6 +849,7 @@ pub(super) fn dispatch_window_import(
                         event_queue,
                         tick_count,
                         input,
+                        Some(toolbox_startup.uncovered_frames()),
                     );
                     ppc_transition_front_window_chrome(
                         memory,
@@ -1001,6 +1003,7 @@ pub(super) fn dispatch_window_import(
                     event_queue,
                     tick_count,
                     input,
+                    Some(toolbox_startup.uncovered_frames()),
                 );
                 if next_front != previous_front {
                     let _ = ppc_activate_front_window_palette(
@@ -1070,6 +1073,7 @@ pub(super) fn dispatch_window_import(
                     event_queue,
                     tick_count,
                     input,
+                    Some(toolbox_startup.uncovered_frames()),
                 );
                 if visible && !was_visible {
                     ppc_queue_window_definition(
@@ -2996,6 +3000,7 @@ pub(super) fn ppc_repaint_window_geometry_transition(
     event_queue: &mut VecDeque<PpcQueuedEvent>,
     when: u32,
     input: PpcInputSnapshot,
+    uncovered_frames: Option<toolbox_startup::PpcUncoveredFrames<'_>>,
 ) {
     if !was_visible {
         return;
@@ -3013,6 +3018,7 @@ pub(super) fn ppc_repaint_window_geometry_transition(
         event_queue,
         when,
         input,
+        uncovered_frames,
     );
     // Keep the moved/resized window's update region explicit even if its new
     // structure only touches the transition's edge. EndUpdate clears it
@@ -3031,6 +3037,7 @@ pub(super) fn ppc_restore_window_removal_exposure(
     event_queue: &mut VecDeque<PpcQueuedEvent>,
     when: u32,
     input: PpcInputSnapshot,
+    mut uncovered_frames: Option<toolbox_startup::PpcUncoveredFrames<'_>>,
 ) {
     let Some(exposed) = exposed.filter(|rect| rect.0 < rect.2 && rect.1 < rect.3) else {
         return;
@@ -3105,6 +3112,14 @@ pub(super) fn ppc_restore_window_removal_exposure(
             continue;
         }
         ppc_redraw_visible_window_frame(memory, gworlds, window_list, window, host_menu_bar_hidden);
+        // An application definition draws its own frame (wDraw, Macintosh
+        // Toolbox Essentials (1992), p. 4-121), clipped to the window's part
+        // of the screen that no window in front of it covers.
+        if let Some(frames) = uncovered_frames.as_mut() {
+            if window_definition::is_application_definition(ppc_window_proc_id(memory, window)) {
+                frames.queue(window);
+            }
+        }
         if let Some(handles) = handles {
             ppc_erase_exposed_window_content(memory, gworlds, window_list, handles, window, exposed);
         }
@@ -3183,6 +3198,7 @@ pub(super) fn ppc_redraw_screen_after_mode_change(
         event_queue,
         when,
         input,
+        Some(toolbox_startup.uncovered_frames()),
     );
     if crate::menu_manager::evaluate_draw_menu_bar(host_menu_bar_hidden) {
         let menu_color_bytes = ppc_menu_color_table_bytes(memory, handles);
@@ -5005,6 +5021,7 @@ pub(super) fn ppc_dispatch_legacy_window(
                 event_queue,
                 when,
                 input,
+                Some(toolbox_startup.uncovered_frames()),
             );
             Some(PpcImportAction::Return(ppc_i16_result(PPC_NO_ERR)))
         }
@@ -5236,6 +5253,7 @@ pub(super) fn ppc_dispatch_legacy_window(
                 event_queue,
                 when,
                 input,
+                Some(toolbox_startup.uncovered_frames()),
             );
             if let Some(pixmap_handle) = disposed_pixmap_handle {
                 toolbox_startup
@@ -5481,6 +5499,7 @@ pub(super) fn ppc_dispatch_legacy_window(
                         event_queue,
                         when,
                         input,
+                        Some(toolbox_startup.uncovered_frames()),
                     );
                     ppc_transition_front_window_chrome(
                         memory,
@@ -6206,6 +6225,7 @@ pub(super) fn ppc_dispatch_legacy_window(
                     event_queue,
                     when,
                     input,
+                    Some(toolbox_startup.uncovered_frames()),
                 );
             }
             if output != 0 {
@@ -6292,6 +6312,7 @@ pub(super) fn ppc_dispatch_legacy_window(
                             event_queue,
                             when,
                             input,
+                            Some(toolbox_startup.uncovered_frames()),
                         );
                         PPC_NO_ERR
                     } else {
@@ -7389,6 +7410,7 @@ pub(super) fn ppc_close_window(
             event_queue,
             tick_count,
             input,
+            Some(toolbox_startup.uncovered_frames()),
         );
         if let Some(pixmap_handle) = closed_pixmap_handle {
             toolbox_startup
@@ -7847,6 +7869,7 @@ pub(super) fn ppc_dispatch_drag_window(
                     event_queue,
                     when,
                     input,
+                    Some(startup.uncovered_frames()),
                 );
                 ppc_transition_front_window_chrome(
                     memory,

@@ -2412,7 +2412,7 @@ impl PpcLoadedApp {
                                             };
                                             let resumed_control = ppc_definition_continuation(
                                                 binding, cpu, memory, &mut *process_memory_manager, &mut heap_cursor,
-                                                heap_limit, &mut last_mem_error, controls, &gworlds,
+                                                heap_limit, &mut last_mem_error, controls, &gworlds, window_list,
                                                 vfs_resources, *current_resource_refnum, &mut last_resource_error,
                                                 &mut toolbox_startup, current_gworld, current_gdevice, None,
                                             );
@@ -2549,7 +2549,7 @@ impl PpcLoadedApp {
                                             });
                                             action.and_then(|action| ppc_definition_continuation(
                                                 binding, cpu, memory, &mut *process_memory_manager, &mut heap_cursor,
-                                                heap_limit, &mut last_mem_error, controls, &gworlds,
+                                                heap_limit, &mut last_mem_error, controls, &gworlds, window_list,
                                                 vfs_resources, *current_resource_refnum, &mut last_resource_error,
                                                 &mut toolbox_startup, current_gworld, current_gdevice, Some(action),
                                             ))
