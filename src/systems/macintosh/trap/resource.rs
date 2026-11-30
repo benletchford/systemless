@@ -6216,7 +6216,14 @@ impl super::TrapDispatcher {
                 self.current_selector_operation = operation.map(|route| route.operation_id);
                 let d0_sel = cpu.read_reg(Register::D0) & 0xFFFF;
                 let (selector, sp, selector_from_stack) = match stack_sel {
-                    0x0015 | 0x0016 | 0x0018 | 0x001D..=0x0020 | 0x0033..=0x003D | 0x0043 | 0x0045 => {
+                    0x0001
+                    | 0x0015
+                    | 0x0016
+                    | 0x0018
+                    | 0x001D..=0x0020
+                    | 0x0033..=0x003D
+                    | 0x0043
+                    | 0x0045 => {
                         // Pop the selector word pushed by MOVE.W #sel,-(SP).
                         cpu.write_reg(Register::A7, sp_entry + 2);
                         (stack_sel, sp_entry + 2, true)
@@ -6224,6 +6231,34 @@ impl super::TrapDispatcher {
                     _ => (d0_sel, sp_entry, false),
                 };
                 match selector {
+                    0x0001 => {
+                        // GetActiveTaskInfo (0xA88F selector $0001), a private
+                        // Process Manager routine:
+                        // FUNCTION GetActiveTaskInfo(VAR taskInfo: ARRAY OF
+                        //   TaskInfoRec; maxSlot: INTEGER): INTEGER;
+                        // It returns how many processes are running other
+                        // than desk accessories and background-only ones,
+                        // filling up to maxSlot 10-byte records: the process
+                        // ID (INTEGER), the signature, and the first long of
+                        // the application's 'VERS' 0 resource, or 0 (boot3
+                        // ProcessMgr Puppet.h, Puppet.c DoGetActiveTaskInfo,
+                        // Processes.c). Frame: maxSlot(2), taskInfo(4),
+                        // INTEGER result.
+                        let max_slot = bus.read_word(sp) as i16;
+                        let task_info = bus.read_long(sp + 2);
+                        if max_slot > 0 && task_info != 0 {
+                            let signature = self.current_process_application_metadata().creator;
+                            let version = self
+                                .find_or_load_resource_any(bus, *b"VERS", 0)
+                                .map_or(0, |(_, data)| bus.read_long(data));
+                            bus.write_word(task_info, ProcessSerialNumber::CURRENT.low as u16);
+                            bus.write_long(task_info + 2, signature);
+                            bus.write_long(task_info + 6, version);
+                        }
+                        bus.write_word(sp + 6, 1);
+                        cpu.write_reg(Register::A7, sp + 6);
+                        Ok(())
+                    }
                     0x0043 => {
                         // Private System 7 process-service selector. Its
                         // observed Pascal frame is (Ptr, LongInt) -> OSErr.
