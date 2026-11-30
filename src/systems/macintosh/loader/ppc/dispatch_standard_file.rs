@@ -46,6 +46,8 @@ pub(super) struct PpcStandardFileGetTrackingState {
     /// Current folder first, then each enclosing folder up to the volume.
     pub(super) folder_chain: Vec<(u32, Vec<u8>)>,
     pub(super) folder_popup_open: bool,
+    /// Folder menu row last drawn highlighted under the pointer.
+    folder_menu_hover: Option<usize>,
     last_list_click: Option<(u32, usize)>,
     pub(super) bounds: (i16, i16, i16, i16),
     pub(super) front_buffer: PpcFrontBuffer,
@@ -583,6 +585,7 @@ fn ppc_standard_file_draw_folder_menu(
     folder_chain: &[(u32, Vec<u8>)],
 ) {
     let menu_rect = ppc_standard_file_folder_menu_rect(popup);
+    let hover = ppc_standard_file_folder_menu_hover(memory, bounds, folder_chain, popup);
     // Rows past the dialog's bottom edge are not shown; the menu does not scroll.
     let rows = (menu_rect.2 - menu_rect.0) / PPC_STANDARD_FILE_GET_FOLDER_MENU_ROW_HEIGHT;
     let rows = folder_chain.len().min(rows as usize) as i16;
@@ -594,6 +597,22 @@ fn ppc_standard_file_draw_folder_menu(
     let _ = ppc_frame_front_rect(memory, front, menu, PPC_RGB_BLACK, 1);
     for row in 0..rows {
         let top = menu.0 + row * PPC_STANDARD_FILE_GET_FOLDER_MENU_ROW_HEIGHT;
+        // The row under the pointer is inverted while the menu tracks, as
+        // the Menu Manager's standard MDEF highlights the chosen item.
+        let highlighted = hover == Some(row as usize);
+        if highlighted {
+            let _ = ppc_fill_front_rect(
+                memory,
+                front,
+                (
+                    top.saturating_add(1),
+                    menu.1.saturating_add(1),
+                    (top + PPC_STANDARD_FILE_GET_FOLDER_MENU_ROW_HEIGHT).min(menu.2 - 1),
+                    menu.3.saturating_sub(1),
+                ),
+                PPC_RGB_BLACK,
+            );
+        }
         ppc_draw_dialog_text(
             memory,
             gworlds,
@@ -604,9 +623,31 @@ fn ppc_standard_file_draw_folder_menu(
                 menu.3.saturating_sub(3),
             ),
             &folder_chain[row as usize].1,
-            PPC_RGB_BLACK,
+            if highlighted {
+                PPC_RGB_WHITE
+            } else {
+                PPC_RGB_BLACK
+            },
         );
     }
+}
+
+/// The folder menu row under the current pointer (low-memory `Mouse`), if any.
+fn ppc_standard_file_folder_menu_hover(
+    memory: &mut PpcSectionMem,
+    bounds: (i16, i16, i16, i16),
+    folder_chain: &[(u32, Vec<u8>)],
+    popup: (i16, i16, i16, i16),
+) -> Option<usize> {
+    let mouse_v = memory.read_u16_be(crate::memory::globals::addr::MOUSE_LOC2)? as i16;
+    let mouse_h = memory.read_u16_be(crate::memory::globals::addr::MOUSE_LOC2 + 2)? as i16;
+    let local = (
+        mouse_v.saturating_sub(bounds.0),
+        mouse_h.saturating_sub(bounds.1),
+    );
+    let menu = ppc_standard_file_folder_menu_rect(popup);
+    let rows = ((menu.2 - menu.0) / PPC_STANDARD_FILE_GET_FOLDER_MENU_ROW_HEIGHT) as usize;
+    ppc_standard_file_folder_menu_row(folder_chain, popup, local).filter(|row| *row < rows)
 }
 
 pub(super) fn ppc_capture_saved_detail<T>(
@@ -2280,9 +2321,23 @@ fn ppc_standard_file_get_service(
             Err(tracking) => tracking,
         };
     }
+    let hover = tracking
+        .folder_popup_open
+        .then(|| {
+            ppc_standard_file_folder_menu_hover(
+                memory,
+                tracking.bounds,
+                &tracking.folder_chain,
+                ppc_standard_file_get_popup_rect(&tracking),
+            )
+        })
+        .flatten();
+    let hover_changed = hover != tracking.folder_menu_hover;
+    tracking.folder_menu_hover = hover;
     if tracking.current_dir_id != previous_dir_id
         || tracking.selected != previous_selection
         || tracking.folder_popup_open != previous_popup_open
+        || hover_changed
     {
         ppc_standard_file_draw_get_dialog(memory, gworlds, &tracking);
     }
@@ -2441,6 +2496,7 @@ fn ppc_standard_file_get_start(
         selected: 0,
         folder_chain: ppc_standard_file_folder_chain(vfs_directories, current_dir_id),
         folder_popup_open: false,
+        folder_menu_hover: None,
         last_list_click: None,
         bounds,
         front_buffer,
