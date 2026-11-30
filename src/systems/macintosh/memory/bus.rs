@@ -3943,7 +3943,7 @@ impl MemoryBus for MacMemoryBus {
         }
         let guest_address = address;
         let address = self.translate_guest_address(address);
-        // An ordinary sparse mapping, the common case for a native process's
+        // An ordinary sparse mapping, the common case for a PowerPC process's
         // memory, needs one lookup instead of a route and a routed read.
         if let Some(value) = self
             .foreign_address_space
