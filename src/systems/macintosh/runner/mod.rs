@@ -9002,6 +9002,13 @@ impl FixtureRunner {
             let (mixed_steps, running) = self
                 .run_pending_m68k_guest_call(&mut ppc_app, ppc_max_steps)
                 .unwrap_or((0, false));
+            // Interrupt-time PowerPC tasks below may call 68K code while
+            // this routine is paused; they need its live stack pointer.
+            ppc_app
+                .toolbox_startup
+                .execution
+                .calls()
+                .note_m68k_pause(self.m68k.cpu.read_reg(Register::A7));
             let mixed_cycles = mixed_steps as u64;
             self.total_instructions = self.total_instructions.saturating_add(mixed_cycles);
             self.dispatcher.instruction_count = self.total_instructions;
@@ -9192,6 +9199,11 @@ impl FixtureRunner {
             self.run_pending_m68k_guest_call(&mut ppc_app, mixed_mode_budget)
         };
         let mixed_mode_cycles = mixed_mode.map_or(0, |(cycles, _)| cycles as u64);
+        ppc_app
+            .toolbox_startup
+            .execution
+            .calls()
+            .note_m68k_pause(self.m68k.cpu.read_reg(Register::A7));
         let cycles = ppc_cycles
             .saturating_add(thread_switcher_cycles)
             .saturating_add(file_completion_cycles)
