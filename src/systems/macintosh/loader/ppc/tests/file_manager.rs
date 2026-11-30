@@ -3387,6 +3387,67 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     }
 
     #[test]
+    fn standard_get_file_folder_menu_inverts_the_row_under_the_pointer() {
+        let (mut loaded, bounds) = standard_get_file_in_nested_folders();
+        let list_v = bounds.0 + PPC_STANDARD_FILE_GET_LIST_RECT.0 + 5;
+        let list_h = bounds.1 + PPC_STANDARD_FILE_GET_LIST_RECT.1 + 10;
+        for when in [100, 105, 200, 205] {
+            standard_get_file_mouse(&mut loaded, 1, when, list_v, list_h);
+        }
+        assert_eq!(standard_get_file_dir(&loaded), 43);
+        let button_v = bounds.0 + PPC_STANDARD_FILE_GET_VOLUME_RECT.0 + 5;
+        let button_h = bounds.1 + PPC_STANDARD_FILE_GET_VOLUME_RECT.1 + 5;
+        let menu_left = bounds.1 + PPC_STANDARD_FILE_GET_FOLDER_MENU_RECT.1;
+        let row_top = |row: i16| {
+            bounds.0
+                + PPC_STANDARD_FILE_GET_FOLDER_MENU_RECT.0
+                + row * PPC_STANDARD_FILE_GET_FOLDER_MENU_ROW_HEIGHT
+        };
+        // The pointer reaches the dialog through low-memory Mouse, which the
+        // input snapshot mirrors.
+        let set_mouse = |loaded: &mut PpcLoadedApp, mouse_v: i16, mouse_h: i16| {
+            loaded.set_input_snapshot(PpcInputSnapshot {
+                mouse_button: true,
+                mouse_v,
+                mouse_h,
+                ..PpcInputSnapshot::default()
+            });
+        };
+        // Press the popup button and keep the button down.
+        set_mouse(&mut loaded, button_v, button_h);
+        standard_get_file_mouse(&mut loaded, 1, 300, button_v, button_h);
+        let tracking = loaded.toolbox_startup.standard_file_get_tracking.clone().unwrap();
+        assert!(tracking.folder_popup_open);
+        let front = tracking.front_buffer;
+        let white = ppc_front_rgb_pixel(&mut loaded.memory, front, PPC_RGB_WHITE).unwrap();
+        let black = ppc_front_rgb_pixel(&mut loaded.memory, front, PPC_RGB_BLACK).unwrap();
+        // Each row's top scan line, just under the row edge and above its
+        // label: black across the row when highlighted, white otherwise.
+        let row_fill = |loaded: &mut PpcLoadedApp, row: i16| {
+            let y = i32::from(row_top(row)) + 1;
+            let pixels: Vec<_> = (i32::from(menu_left) + 8..i32::from(menu_left) + 40)
+                .map(|x| ppc_quickdraw_read_pixel(&mut loaded.memory, front, (x, y)).unwrap())
+                .collect();
+            assert!(pixels.iter().all(|pixel| *pixel == pixels[0]), "{pixels:?}");
+            pixels[0]
+        };
+        assert_eq!(row_fill(&mut loaded, 0), white, "no row is under the pointer yet");
+        assert_eq!(row_fill(&mut loaded, 1), white);
+
+        // Drag down onto the second row: only it is inverted.
+        set_mouse(&mut loaded, row_top(1) + 4, menu_left + 10);
+        loaded.run_with_hle_imports(64);
+        assert_eq!(row_fill(&mut loaded, 0), white);
+        assert_eq!(row_fill(&mut loaded, 1), black, "the row under the pointer is inverted");
+
+        // Moving to the first row moves the highlight with it.
+        set_mouse(&mut loaded, row_top(0) + 4, menu_left + 10);
+        loaded.run_with_hle_imports(64);
+        assert_eq!(row_fill(&mut loaded, 0), black);
+        assert_eq!(row_fill(&mut loaded, 1), white);
+    }
+
+    #[test]
     fn hle_import_runner_sf_get_file_gui_cancel_uses_legacy_reply_abi() {
         let pef = synthetic_pef_with_import(b"SFGetFile");
         let mut loaded = load_pef_application(&pef).unwrap();
