@@ -9105,6 +9105,19 @@ fn pb_delete_accepts_partial_and_full_pathnames() {
 }
 
 #[test]
+fn pbhdelete_does_not_remove_a_flattened_sibling() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let parent = disp.ensure_vfs_directory("Parent");
+    disp.vfs.insert("Parent/Save".to_owned(), vec![42]);
+    let pb = 0x300000;
+    setup_param_block(&mut bus, &mut cpu, pb, b":Missing:Save");
+    bus.write_long(pb + 48, parent);
+    call_trap_word(&mut disp, 0xA209, &mut cpu, &mut bus).unwrap();
+    assert_eq!(bus.read_word(pb + 16) as i16, -43);
+    assert_eq!(disp.vfs.get("Parent/Save"), Some(&[42][..]));
+}
+
+#[test]
 fn pbhdelete_removes_empty_directory_and_refuses_busy_one() {
     // PBHDelete deletes an empty directory and returns fBsyErr for one that
     // still holds entries. Inside Macintosh: Files (1992), 2-189.
