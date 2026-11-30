@@ -110,10 +110,10 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
             Some(PpcImportAction::Return(ppc_i16_result(result)))
         }
         PpcImportDispatcherTarget::FSWrite => Some(PpcImportAction::Return(ppc_i16_result(
-            ppc_fs_write(cpu, memory, files, writable_refnums, vfs_files),
+            ppc_fs_write(cpu, memory, files, writable_refnums, vfs_files, vfs_directories, vfs_volumes),
         ))),
         PpcImportDispatcherTarget::PBWrite => Some(PpcImportAction::Return(ppc_i16_result(
-            ppc_pb_write(cpu, memory, files, writable_refnums, vfs_files),
+            ppc_pb_write(cpu, memory, files, writable_refnums, vfs_files, vfs_directories, vfs_volumes),
         ))),
         PpcImportDispatcherTarget::GetEOF => Some(PpcImportAction::Return(ppc_i16_result(
             ppc_get_eof(cpu, memory, files, vfs_files),
@@ -122,13 +122,13 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
             ppc_pb_get_eof(cpu, memory, files, vfs_files),
         ))),
         PpcImportDispatcherTarget::SetEOF => Some(PpcImportAction::Return(ppc_i16_result(
-            ppc_set_eof(cpu, files, writable_refnums, vfs_files),
+            ppc_set_eof(cpu, files, writable_refnums, vfs_files, vfs_directories, vfs_volumes),
         ))),
         PpcImportDispatcherTarget::AllocContig => Some(PpcImportAction::Return(ppc_i16_result(
-            ppc_alloc_contig(cpu, memory, files, writable_refnums),
+            ppc_alloc_contig(cpu, memory, files, writable_refnums, vfs_directories, vfs_volumes),
         ))),
         PpcImportDispatcherTarget::PBSetEOF => Some(PpcImportAction::Return(ppc_i16_result(
-            ppc_pb_set_eof(cpu, memory, files, writable_refnums, vfs_files),
+            ppc_pb_set_eof(cpu, memory, files, writable_refnums, vfs_files, vfs_directories, vfs_volumes),
         ))),
         PpcImportDispatcherTarget::GetFPos => Some(PpcImportAction::Return(ppc_i16_result(
             ppc_get_fpos(cpu, memory, files),

@@ -10006,35 +10006,212 @@ fn pbhopendf_resolves_a_file_from_a_mounted_volume_root() {
         disp.open_files.get(&ref_num).map(String::as_str),
         Some("Lookup Disk/Data File")
     );
-    assert!(disp.write_refnums.contains(&ref_num));
+    // fsCurPerm asks only for what is allowed: read-only on a locked volume.
+    assert!(!disp.write_refnums.contains(&ref_num));
 }
 
 #[test]
-fn extracted_volume_rejects_write_open_and_fswrite() {
-    let (mut disp, mut cpu, mut bus) = setup();
-    let volume_ref =
-        disp.mount_vfs_volume("Legend CD", 0x0080, 1, 1024, 512, 512, 900, 0, 0, 0, 0, 0, 0);
-    let file_name = "Legend CD/Legend";
-    disp.vfs.insert(file_name.to_string(), vec![1, 2, 3]);
+fn extracted_volume_fsspec_paths_open_for_writing_read_and_refuse_writes() {
+    // FSpOpenDF and FSpOpenRF follow PBOpen: a path opens for writing on a
+    // locked volume and the write fails, with wPrErr for a hardware lock and
+    // vLckdErr for a software lock (Inside Macintosh Volume II (1985),
+    // pp. II-108, II-110 and II-126).
+    for (attributes, lock_error) in [(0x0080u16, -44i16), (0x8000, -46)] {
+        for (selector, fork) in [(2u32, &b"data"[..]), (3, &b"rsrc"[..])] {
+            let case = format!("selector {selector} attributes {attributes:#x}");
+            let (mut disp, mut cpu, mut bus) = setup();
+            let volume_ref = disp.mount_vfs_volume(
+                "Legend CD", attributes, 1, 1024, 512, 512, 900, 0, 0, 0, 0, 0, 0,
+            );
+            let root_dir_id = disp.vfs_volume_for_ref_num(volume_ref).unwrap().root_dir_id;
+            let file_name = "Legend CD/Legend";
+            disp.vfs.insert(file_name.to_string(), b"data".to_vec());
+            disp.vfs_rsrc.insert(file_name.to_string(), b"rsrc".to_vec());
 
-    let pb = 0x300000u32;
-    setup_param_block(&mut bus, &mut cpu, pb, b"Legend CD/Legend");
-    bus.write_word(pb + 22, volume_ref as u16);
-    bus.write_byte(pb + 27, 3); // fsRdWrPerm
-    call(&mut disp, false, 0x00, &mut cpu, &mut bus).unwrap();
-    assert_eq!(cpu.read_reg(Register::D0) as i32, -44, "wPrErr");
+            let spec_ptr = 0x300000u32;
+            let ref_num_ptr = 0x300200u32;
+            write_fsspec(&mut bus, spec_ptr, volume_ref as u16, root_dir_id, b"Legend");
+            bus.write_long(TEST_SP, ref_num_ptr);
+            bus.write_word(TEST_SP + 4, 3); // fsRdWrPerm
+            bus.write_long(TEST_SP + 6, spec_ptr);
+            cpu.write_reg(Register::D0, selector);
+            call(&mut disp, true, 0x252, &mut cpu, &mut bus).unwrap();
+            assert_eq!(bus.read_word(TEST_SP + 10), 0, "{case} open");
+            let ref_num = bus.read_word(ref_num_ptr);
+            assert!(disp.write_refnums.contains(&ref_num), "{case} writable");
 
-    bus.write_byte(pb + 27, 1); // fsRdPerm
-    call(&mut disp, false, 0x00, &mut cpu, &mut bus).unwrap();
-    assert_eq!(cpu.read_reg(Register::D0), 0);
-    let ref_num = bus.read_word(pb + 24);
-    bus.write_word(pb + 24, ref_num);
-    bus.write_long(pb + 32, 0x310000);
-    bus.write_long(pb + 36, 1);
-    bus.write_byte(0x310000, 9);
-    call(&mut disp, false, 0x03, &mut cpu, &mut bus).unwrap();
-    assert_eq!(cpu.read_reg(Register::D0) as i32, -44, "wPrErr");
-    assert_eq!(disp.vfs.get(file_name), Some(&vec![1, 2, 3][..]));
+            // Reading works.
+            let pb = 0x300400u32;
+            bus.fill_bytes(pb, 0x80, 0);
+            bus.write_word(pb + 24, ref_num);
+            bus.write_long(pb + 32, 0x310000);
+            bus.write_long(pb + 36, 2);
+            bus.write_word(pb + 44, 1); // fsFromStart
+            cpu.write_reg(Register::A0, pb);
+            call(&mut disp, false, 0x02, &mut cpu, &mut bus).unwrap();
+            assert_eq!(cpu.read_reg(Register::D0), 0, "{case} read");
+            assert_eq!(bus.read_byte(0x310000), fork[0], "{case}");
+
+            // Writing reports the lock and writes nothing.
+            bus.write_word(pb + 24, ref_num);
+            bus.write_long(pb + 32, 0x310100);
+            bus.write_long(pb + 36, 2);
+            bus.write_word(pb + 44, 1);
+            bus.write_long(pb + 46, 0);
+            bus.write_byte(0x310100, b'X');
+            bus.write_byte(0x310101, b'X');
+            cpu.write_reg(Register::A0, pb);
+            call(&mut disp, false, 0x03, &mut cpu, &mut bus).unwrap();
+            assert_eq!(cpu.read_reg(Register::D0) as i16, lock_error, "{case} write");
+            assert_eq!(bus.read_long(pb + 40), 0, "{case} ioActCount");
+            assert_eq!(disp.vfs.get(file_name), Some(&b"data"[..]), "{case}");
+            assert_eq!(disp.vfs_rsrc.get(file_name), Some(&b"rsrc"[..]), "{case}");
+        }
+    }
+}
+
+#[test]
+fn locked_volume_deletes_and_current_permission_opens_report_the_lock_type() {
+    // FSpDelete reports wPrErr for a hardware lock and vLckdErr for a software
+    // lock and leaves the file; FSDispatch PBHOpenDF with fsCurPerm opens
+    // read-only on locked media (Volume II, pp. II-108 and II-126).
+    for (attributes, lock_error) in [(0x0080u16, -44i16), (0x8000, -46)] {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let volume_ref =
+            disp.mount_vfs_volume("Locked", attributes, 1, 1024, 512, 512, 900, 0, 0, 0, 0, 0, 0);
+        let root_dir_id = disp.vfs_volume_for_ref_num(volume_ref).unwrap().root_dir_id;
+        disp.vfs.insert("Locked/Cache".to_string(), vec![1, 2, 3]);
+
+        let spec_ptr = 0x300000u32;
+        write_fsspec(&mut bus, spec_ptr, volume_ref as u16, root_dir_id, b"Cache");
+        bus.write_long(TEST_SP, spec_ptr);
+        cpu.write_reg(Register::D0, 6); // FSpDelete
+        call(&mut disp, true, 0x252, &mut cpu, &mut bus).unwrap();
+        assert_eq!(bus.read_word(TEST_SP + 4) as i16, lock_error, "FSpDelete {attributes:#x}");
+        assert!(disp.vfs.contains_key("Locked/Cache"));
+
+        let pb = 0x300400u32;
+        cpu.write_reg(Register::A7, TEST_SP);
+        setup_param_block(&mut bus, &mut cpu, pb, b"Cache");
+        bus.write_word(pb + 22, volume_ref as u16);
+        bus.write_byte(pb + 27, 0); // fsCurPerm
+        bus.write_long(pb + 48, root_dir_id);
+        cpu.write_reg(Register::D0, 26); // PBHOpenDF
+        call_trap_word(&mut disp, 0xA260, &mut cpu, &mut bus).unwrap();
+        assert_eq!(cpu.read_reg(Register::D0), 0, "PBHOpenDF {attributes:#x}");
+        let ref_num = bus.read_word(pb + 24);
+        assert!(!disp.write_refnums.contains(&ref_num), "PBHOpenDF {attributes:#x}");
+    }
+}
+
+#[test]
+fn fsspec_current_permission_writes_only_without_another_access_path() {
+    // fsCurPerm grants read/write access when no other access path to the
+    // file is open, and read-only access otherwise (Inside Macintosh: Files
+    // (1992), pp. 1-10--1-11).
+    for selector in [2u32, 3] {
+        let (mut disp, mut cpu, mut bus) = setup();
+        disp.vfs.insert("Prefs".to_string(), b"data".to_vec());
+        disp.vfs_rsrc.insert("Prefs".to_string(), b"rsrc".to_vec());
+        let spec_ptr = 0x300000u32;
+        let ref_num_ptr = 0x300200u32;
+        write_fsspec(&mut bus, spec_ptr, (-1i16) as u16, 2, b"Prefs");
+        let mut open = |disp: &mut super::super::TrapDispatcher| {
+            cpu.write_reg(Register::A7, TEST_SP);
+            bus.write_long(TEST_SP, ref_num_ptr);
+            bus.write_word(TEST_SP + 4, 0); // fsCurPerm
+            bus.write_long(TEST_SP + 6, spec_ptr);
+            cpu.write_reg(Register::D0, selector);
+            call(disp, true, 0x252, &mut cpu, &mut bus).unwrap();
+            assert_eq!(bus.read_word(TEST_SP + 10), 0, "selector {selector}");
+            bus.read_word(ref_num_ptr)
+        };
+        let first = open(&mut disp);
+        let second = open(&mut disp);
+        assert!(disp.write_refnums.contains(&first), "selector {selector}");
+        assert!(!disp.write_refnums.contains(&second), "selector {selector}");
+    }
+}
+
+#[test]
+fn extracted_volume_paths_open_for_writing_read_and_refuse_every_mutation() {
+    // A path can be opened for writing on a locked volume; the error waits
+    // for PBWrite, PBSetEOF or PBAllocate: wPrErr for a hardware lock (vcbAtrb
+    // bit 7), vLckdErr for a software lock (bit 15). Inside Macintosh Volume
+    // II (1985), pp. II-108--II-113 and II-126. Data and resource fork access
+    // paths behave alike.
+    for (attributes, lock_error) in [(0x0080u16, -44i32), (0x8000, -46)] {
+        for (open_trap, fork) in [(0xA000u16, &b"data"[..]), (0xA00A, &b"rsrc"[..])] {
+            let case = format!("open ${open_trap:04X} attributes {attributes:#x}");
+            let (mut disp, mut cpu, mut bus) = setup();
+            let volume_ref = disp.mount_vfs_volume(
+                "Legend CD",
+                attributes,
+                1,
+                1024,
+                512,
+                512,
+                900,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            );
+            let file_name = "Legend CD/Legend";
+            disp.vfs.insert(file_name.to_string(), b"data".to_vec());
+            disp.vfs_rsrc.insert(file_name.to_string(), b"rsrc".to_vec());
+
+            let pb = 0x300000u32;
+            setup_param_block(&mut bus, &mut cpu, pb, b"Legend CD/Legend");
+            bus.write_word(pb + 22, volume_ref as u16);
+            bus.write_byte(pb + 27, 3); // fsRdWrPerm
+            call_trap_word(&mut disp, open_trap, &mut cpu, &mut bus).unwrap();
+            assert_eq!(cpu.read_reg(Register::D0), 0, "{case} open");
+            let ref_num = bus.read_word(pb + 24);
+
+            // Reading works.
+            bus.write_long(pb + 32, 0x310000);
+            bus.write_long(pb + 36, 2);
+            bus.write_word(pb + 44, 1); // fsFromStart
+            bus.write_long(pb + 46, 0);
+            call(&mut disp, false, 0x02, &mut cpu, &mut bus).unwrap();
+            assert_eq!(cpu.read_reg(Register::D0), 0, "{case} read");
+            assert_eq!(bus.read_byte(0x310000), fork[0], "{case}");
+
+            // Writing reports the lock and writes nothing.
+            bus.write_word(pb + 24, ref_num);
+            bus.write_long(pb + 32, 0x310100);
+            bus.write_long(pb + 36, 2);
+            bus.write_word(pb + 44, 1);
+            bus.write_long(pb + 46, 0);
+            bus.write_byte(0x310100, b'X');
+            bus.write_byte(0x310101, b'X');
+            call(&mut disp, false, 0x03, &mut cpu, &mut bus).unwrap();
+            assert_eq!(cpu.read_reg(Register::D0) as i32, lock_error, "{case} write");
+            assert_eq!(bus.read_word(pb + 16) as i16 as i32, lock_error, "{case}");
+            assert_eq!(bus.read_long(pb + 40), 0, "{case} ioActCount");
+
+            // PBSetEOF and PBAllocate report the lock too.
+            bus.write_word(pb + 24, ref_num);
+            bus.write_long(pb + 28, 0);
+            call(&mut disp, false, 0x12, &mut cpu, &mut bus).unwrap();
+            assert_eq!(cpu.read_reg(Register::D0) as i32, lock_error, "{case} SetEOF");
+            bus.write_word(pb + 24, ref_num);
+            bus.write_long(pb + 36, 512);
+            call(&mut disp, false, 0x10, &mut cpu, &mut bus).unwrap();
+            assert_eq!(cpu.read_reg(Register::D0) as i32, lock_error, "{case} Allocate");
+            assert_eq!(bus.read_long(pb + 40), 0, "{case} allocated");
+
+            // Both forks' bytes and lengths are unchanged.
+            assert_eq!(disp.vfs.get(file_name), Some(&b"data"[..]), "{case}");
+            assert_eq!(disp.vfs_rsrc.get(file_name), Some(&b"rsrc"[..]), "{case}");
+            if let Some(stream) = disp.open_files.get(&ref_num) {
+                assert_eq!(disp.vfs.get(stream).map(<[u8]>::len), Some(4), "{case}");
+            }
+        }
+    }
 }
 
 #[test]

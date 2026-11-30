@@ -371,8 +371,9 @@ fn mounted_cd_volume_is_enumerated_locked_and_rejects_file_manager_writes() {
     );
     assert_ne!(disc.ref_num, -1);
 
-    // A full pathname reaches the file on the second volume; read access
-    // succeeds and write access fails with the hardware-lock wPrErr.
+    // A full pathname reaches the file on the second volume. A path can be
+    // opened for writing on a locked volume; the write then fails with the
+    // hardware-lock wPrErr (Inside Macintosh Volume II (1985), p. II-108).
     let open = |runner: &mut FixtureRunner, cpu: &mut MockCpu, permission: u8| {
         runner.bus.fill_bytes(pb, 0x100, 0);
         runner.bus.write_long(pb + 18, name);
@@ -380,7 +381,16 @@ fn mounted_cd_volume_is_enumerated_locked_and_rejects_file_manager_writes() {
         runner.bus.write_byte(pb + 27, permission);
         call(runner, cpu, 0xA200)
     };
-    assert_eq!(open(&mut runner, &mut cpu, 3), -44, "fsRdWrPerm is wPrErr");
+    assert_eq!(open(&mut runner, &mut cpu, 3), 0, "fsRdWrPerm opens");
+    let write_ref_num = runner.bus.read_word(pb + 24);
+    let buffer = pb + 0x80;
+    let _ = runner.bus.write_bytes(buffer, b"XX");
+    runner.bus.write_word(pb + 24, write_ref_num);
+    runner.bus.write_long(pb + 32, buffer);
+    runner.bus.write_long(pb + 36, 2);
+    runner.bus.write_word(pb + 44, 0);
+    assert_eq!(call(&mut runner, &mut cpu, 0xA003), -44, "PBWrite is wPrErr");
+    assert_eq!(runner.bus.read_long(pb + 40), 0, "nothing written");
     assert_eq!(open(&mut runner, &mut cpu, 1), 0, "fsRdPerm opens");
     let ref_num = runner.bus.read_word(pb + 24);
     assert_eq!(

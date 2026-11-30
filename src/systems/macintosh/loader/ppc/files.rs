@@ -3582,6 +3582,14 @@ pub(super) fn ppc_fsp_open_df(
         Ok(path) => path,
         Err(err) => return err,
     };
+    // A path can be opened for writing on a locked volume; the error waits
+    // for PBWrite, PBSetEOF or PBAllocate (Inside Macintosh Volume II (1985),
+    // p. II-108).
+    let writable = crate::systems::macintosh::file_manager::open_grants_write(
+        i16::from(permission),
+        ppc_vfs_path_is_on_locked_volume(vfs_directories, vfs_volumes, &path),
+        files.iter().any(|file| file.path.eq_ignore_ascii_case(&path)),
+    );
     let ref_num = *next_file_ref_num;
     let Some(next_ref_num) = next_file_ref_num.checked_add(1) else {
         return PPC_PARAM_ERR;
@@ -3602,8 +3610,7 @@ pub(super) fn ppc_fsp_open_df(
         path,
         position: 0,
     });
-    if crate::systems::macintosh::file_manager::permission_grants_write(i16::from(permission), true)
-    {
+    if writable {
         writable_refnums.insert(ref_num as u16);
     }
     *next_file_ref_num = next_ref_num;
@@ -3637,6 +3644,7 @@ pub(super) fn ppc_fsp_open_rf(
         memory,
         &path,
         permission,
+        ppc_vfs_path_is_on_locked_volume(vfs_directories, vfs_volumes, &path),
         ref_num_out_ptr,
         vfs_files,
         vfs_resource_files,
@@ -3655,6 +3663,7 @@ pub(super) fn ppc_open_resource_fork_path(
     memory: &mut PpcSectionMem,
     path: &str,
     permission: u8,
+    volume_locked: bool,
     ref_num_out_ptr: u32,
     vfs_files: &mut ProcessVfsFileRecords,
     vfs_resource_files: &mut ProcessVfsResourceFileRecords,
@@ -3669,6 +3678,7 @@ pub(super) fn ppc_open_resource_fork_path(
     match ppc_open_resource_fork_access(
         path,
         permission,
+        volume_locked,
         vfs_files,
         vfs_resource_files,
         vfs_resources,
@@ -3690,6 +3700,7 @@ pub(super) fn ppc_open_resource_fork_path(
 pub(super) fn ppc_open_resource_fork_access(
     path: &str,
     permission: u8,
+    volume_locked: bool,
     vfs_files: &mut ProcessVfsFileRecords,
     vfs_resource_files: &mut ProcessVfsResourceFileRecords,
     vfs_resources: &[PpcVfsResourceRecord],
@@ -3697,6 +3708,12 @@ pub(super) fn ppc_open_resource_fork_access(
     writable_refnums: &mut HashSet<u16>,
     next_file_ref_num: &mut i16,
 ) -> Result<i16, i16> {
+    let open_path = format!("{PPC_OPEN_RESOURCE_FORK_PREFIX}{path}");
+    let writable = crate::systems::macintosh::file_manager::open_grants_write(
+        i16::from(permission),
+        volume_locked,
+        files.iter().any(|file| file.path.eq_ignore_ascii_case(&open_path)),
+    );
     let ref_num = *next_file_ref_num;
     let next_ref_num = next_file_ref_num.checked_add(1).ok_or(PPC_PARAM_ERR)?;
     let Some(resource_index) = ppc_vfs_resource_file_index(vfs_resource_files, path) else {
@@ -3724,8 +3741,7 @@ pub(super) fn ppc_open_resource_fork_access(
         path: open_path,
         position: 0,
     });
-    if crate::systems::macintosh::file_manager::permission_grants_write(i16::from(permission), true)
-    {
+    if writable {
         writable_refnums.insert(ref_num as u16);
     }
     *next_file_ref_num = next_ref_num;
@@ -3771,6 +3787,32 @@ pub(super) fn ppc_h_open(
         cpu.gpr[6] as u8,
         cpu.gpr[7],
     )
+}
+
+/// The error a write, SetEOF or Allocate through an access path returns when
+/// its file's volume is locked (Inside Macintosh Volume II (1985),
+/// pp. II-110--II-113).
+pub(super) fn ppc_access_path_lock_error(
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
+    path: &str,
+) -> Option<i16> {
+    let path = path.strip_prefix(PPC_OPEN_RESOURCE_FORK_PREFIX).unwrap_or(path);
+    process_volume_for_vfs_path(vfs_volumes, vfs_directories, path).and_then(|volume| {
+        crate::systems::macintosh::file_manager::volume_lock_error(volume.attributes)
+    })
+}
+
+/// Whether a VFS path lies on a mounted volume that is locked by hardware or
+/// software.
+pub(super) fn ppc_vfs_path_is_on_locked_volume(
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
+    path: &str,
+) -> bool {
+    process_volume_for_vfs_path(vfs_volumes, vfs_directories, path).is_some_and(|volume| {
+        crate::systems::macintosh::file_manager::volume_is_locked(volume.attributes)
+    })
 }
 
 pub(super) fn ppc_fs_open(
@@ -3868,12 +3910,14 @@ pub(super) fn ppc_open_data_fork_by_name(
     let Some(path) = path else {
         return PPC_FNF_ERR;
     };
-    let locked = process_volume_for_vfs_path(vfs_volumes, vfs_directories, &path)
-        .is_some_and(|volume| volume.attributes & 0x8080 != 0);
-    let permission = i16::from(permission);
-    if locked && crate::systems::macintosh::file_manager::permission_requests_write(permission) {
-        return -44; // wPrErr
-    }
+    // A path can be opened for writing on a locked volume; the error waits
+    // for PBWrite, PBSetEOF or PBAllocate (Inside Macintosh Volume II (1985),
+    // p. II-108).
+    let writable = crate::systems::macintosh::file_manager::open_grants_write(
+        i16::from(permission),
+        ppc_vfs_path_is_on_locked_volume(vfs_directories, vfs_volumes, &path),
+        files.iter().any(|file| file.path.eq_ignore_ascii_case(&path)),
+    );
     let ref_num = *next_file_ref_num;
     let Some(next_ref_num) = next_file_ref_num.checked_add(1) else {
         return PPC_PARAM_ERR;
@@ -3889,7 +3933,7 @@ pub(super) fn ppc_open_data_fork_by_name(
         path,
         position: 0,
     });
-    if crate::systems::macintosh::file_manager::permission_grants_write(permission, !locked) {
+    if writable {
         writable_refnums.insert(ref_num as u16);
     }
     *next_file_ref_num = next_ref_num;
@@ -3962,6 +4006,14 @@ pub(super) fn ppc_pbh_open_df(
     let Some(path) = path else {
         return ppc_complete_pb(memory, pb, PPC_FNF_ERR);
     };
+    // A path can be opened for writing on a locked volume; the error waits
+    // for PBWrite, PBSetEOF or PBAllocate (Inside Macintosh Volume II (1985),
+    // p. II-108).
+    let writable = crate::systems::macintosh::file_manager::open_grants_write(
+        i16::from(permission),
+        ppc_vfs_path_is_on_locked_volume(vfs_directories, vfs_volumes, &path),
+        files.iter().any(|file| file.path.eq_ignore_ascii_case(&path)),
+    );
     let ref_num = *next_file_ref_num;
     let Some(next_ref_num) = next_file_ref_num.checked_add(1) else {
         return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
@@ -3978,8 +4030,7 @@ pub(super) fn ppc_pbh_open_df(
         path,
         position: 0,
     });
-    if crate::systems::macintosh::file_manager::permission_grants_write(i16::from(permission), true)
-    {
+    if writable {
         writable_refnums.insert(ref_num as u16);
     }
     *next_file_ref_num = next_ref_num;
@@ -4235,6 +4286,8 @@ pub(super) fn ppc_pb_write(
     files: &mut [PpcFileRecord],
     writable_refnums: &HashSet<u16>,
     vfs_files: &mut [PpcVfsFileRecord],
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     let pb = cpu.gpr[3];
     if pb == 0 || !ppc_memory_can_write_bytes(memory, pb, 50) {
@@ -4265,6 +4318,12 @@ pub(super) fn ppc_pb_write(
     };
     if !writable_refnums.contains(&(ref_num as u16)) {
         return ppc_complete_pb(memory, pb, PPC_WR_PERM_ERR);
+    }
+    if let Some(lock_error) =
+        ppc_access_path_lock_error(vfs_directories, vfs_volumes, &files[file_index].path)
+    {
+        let _ = memory.write_u32_be(pb + 40, 0); // ioActCount
+        return ppc_complete_pb(memory, pb, lock_error);
     }
     let Some(vfs_file_index) = vfs_files
         .iter()
@@ -4341,6 +4400,8 @@ pub(super) fn ppc_pb_set_eof(
     files: &mut [PpcFileRecord],
     writable_refnums: &HashSet<u16>,
     vfs_files: &mut [PpcVfsFileRecord],
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     let pb = cpu.gpr[3];
     let Some(ref_num) = memory.read_u16_be(pb + 24).map(|value| value as i16) else {
@@ -4354,6 +4415,11 @@ pub(super) fn ppc_pb_set_eof(
     };
     if !writable_refnums.contains(&(ref_num as u16)) {
         return ppc_complete_pb(memory, pb, PPC_WR_PERM_ERR);
+    }
+    if let Some(lock_error) =
+        ppc_access_path_lock_error(vfs_directories, vfs_volumes, &files[file_index].path)
+    {
+        return ppc_complete_pb(memory, pb, lock_error);
     }
     let Some(vfs_file) = vfs_files
         .iter_mut()
@@ -5098,17 +5164,25 @@ pub(super) fn ppc_alloc_contig(
     memory: &mut PpcSectionMem,
     files: &[PpcFileRecord],
     writable_refnums: &HashSet<u16>,
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     // Files (1992), pp. 2-119--2-120: AllocContig reserves physical file
     // blocks without changing logical EOF. The virtual filesystem has no
     // physical allocation map, so a valid open fork can satisfy the request.
     let ref_num = ppc_ref_num_from_gpr(cpu.gpr[3]);
     let count_ptr = cpu.gpr[4];
-    if !files.iter().any(|file| file.ref_num == ref_num) {
+    let Some(file) = files.iter().find(|file| file.ref_num == ref_num) else {
         return PPC_RF_NUM_ERR;
-    }
+    };
     if !writable_refnums.contains(&(ref_num as u16)) {
         return PPC_WR_PERM_ERR;
+    }
+    if let Some(lock_error) = ppc_access_path_lock_error(vfs_directories, vfs_volumes, &file.path) {
+        if count_ptr != 0 && ppc_memory_can_write_bytes(memory, count_ptr, 4) {
+            let _ = memory.write_u32_be(count_ptr, 0);
+        }
+        return lock_error;
     }
     if count_ptr == 0 || !ppc_memory_can_write_bytes(memory, count_ptr, 4) {
         return PPC_PARAM_ERR;
@@ -5121,6 +5195,8 @@ pub(super) fn ppc_set_eof(
     files: &mut [PpcFileRecord],
     writable_refnums: &HashSet<u16>,
     vfs_files: &mut [PpcVfsFileRecord],
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     let ref_num = ppc_ref_num_from_gpr(cpu.gpr[3]);
     let new_eof = cpu.gpr[4];
@@ -5133,6 +5209,9 @@ pub(super) fn ppc_set_eof(
     };
     if !writable_refnums.contains(&(ref_num as u16)) {
         return PPC_WR_PERM_ERR;
+    }
+    if let Some(lock_error) = ppc_access_path_lock_error(vfs_directories, vfs_volumes, &path) {
+        return lock_error;
     }
     let Some(vfs_file) = vfs_files
         .iter_mut()
@@ -5275,6 +5354,8 @@ pub(super) fn ppc_fs_write(
     files: &mut [PpcFileRecord],
     writable_refnums: &HashSet<u16>,
     vfs_files: &mut Vec<PpcVfsFileRecord>,
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     let ref_num = ppc_ref_num_from_gpr(cpu.gpr[3]);
     let count_ptr = cpu.gpr[4];
@@ -5296,6 +5377,10 @@ pub(super) fn ppc_fs_write(
     }
     if !writable_refnums.contains(&(ref_num as u16)) {
         return PPC_WR_PERM_ERR;
+    }
+    if let Some(lock_error) = ppc_access_path_lock_error(vfs_directories, vfs_volumes, &file.path) {
+        let _ = memory.write_u32_be(count_ptr, 0);
+        return lock_error;
     }
     let Some(vfs_file) = ppc_vfs_file_mut(vfs_files, &file.path) else {
         return PPC_FNF_ERR;
