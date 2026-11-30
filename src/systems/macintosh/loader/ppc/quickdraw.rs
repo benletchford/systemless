@@ -283,6 +283,39 @@ pub(crate) fn ppc_line_to(
     color: PpcRgbColor,
     explicit_index: Option<u8>,
 ) -> bool {
+    ppc_line_to_with_mode(
+        memory,
+        gworlds,
+        current_gworld,
+        from,
+        to,
+        color,
+        explicit_index,
+        color,
+        PPC_QD_PEN_MODE_PAT_COPY as u16,
+    )
+}
+
+/// Draws a line with a pattern transfer mode (patCopy..notPatBic, 8..15)
+/// and the solid pen pattern. Imaging With QuickDraw (1994), pp. 3-5 and
+/// 3-21: LineTo draws with the port's pnMode. Where the pattern is set,
+/// patOr paints the foreground, patXor inverts the destination and patBic
+/// paints the background; the notPat modes act where it is clear. So a
+/// patXor caret drawn twice restores the destination, as on the 68K path
+/// (`apply_boolean_row_8`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ppc_line_to_with_mode(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    current_gworld: u32,
+    from: (i16, i16),
+    to: (i16, i16),
+    color: PpcRgbColor,
+    explicit_index: Option<u8>,
+    back_color: PpcRgbColor,
+    pen_mode: u16,
+) -> bool {
+    let boolean_mode = pen_mode & 7;
     let Some(surface) = ppc_live_quickdraw_surface(memory, gworlds, current_gworld) else {
         return false;
     };
@@ -320,6 +353,49 @@ pub(crate) fn ppc_line_to(
             .read_u16_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_PN_SIZE_OFFSET + 2))
             .unwrap_or(1),
     );
+    if boolean_mode != 0 {
+        if boolean_mode > 4 {
+            // notPatOr, notPatXor and notPatBic leave the destination alone
+            // under a solid pen.
+            return false;
+        }
+        let back_pixel = ppc_quickdraw_surface_color_pixel(memory, surface, back_color);
+        // The pen covers some pixels more than once; collect them so each
+        // destination pixel is combined with the pen exactly once.
+        let mut pixels = std::collections::BTreeSet::new();
+        ppc_visit_line_centers((x0, y0), (x1, y1), |x: i32, y: i32| {
+            for py in y..y.saturating_add(pen_height) {
+                for px in x..x.saturating_add(pen_width) {
+                    pixels.insert((py, px));
+                }
+            }
+        });
+        let mut wrote = false;
+        for (py, px) in pixels {
+            if !ppc_local_point_in_port_regions(
+                surface,
+                (px, py),
+                vis_storage.as_deref(),
+                clip_storage.as_deref(),
+            ) {
+                continue;
+            }
+            let Some(destination) = ppc_quickdraw_read_pixel(memory, front_buffer, (px, py))
+            else {
+                continue;
+            };
+            let pixel = match boolean_mode {
+                1 => color_pixel,
+                2 => !destination & ppc_pen_pixel_value_mask(front_buffer.depth),
+                _ => match back_pixel {
+                    Some(pixel) => pixel,
+                    None => continue,
+                },
+            };
+            wrote |= ppc_quickdraw_write_raw_pixel(memory, front_buffer, (px, py), pixel);
+        }
+        return wrote;
+    }
     if let Some(wrote) = ppc_gpu_line(
         memory,
         surface,
@@ -351,6 +427,13 @@ pub(crate) fn ppc_line_to(
     ppc_visit_line_centers((x0, y0), (x1, y1), paint_pen);
 
     wrote
+}
+
+fn ppc_pen_pixel_value_mask(depth: u32) -> u16 {
+    match depth {
+        1 | 2 | 4 | 8 => (1u16 << depth) - 1,
+        _ => u16::MAX,
+    }
 }
 
 fn ppc_visit_line_centers(from: (i32, i32), to: (i32, i32), mut paint_pen: impl FnMut(i32, i32)) {
