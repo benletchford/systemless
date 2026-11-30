@@ -1277,14 +1277,12 @@ pub(super) fn dispatch_window_import(
                         previous_front,
                         toolbox_startup.host_menu_bar_hidden,
                     );
-                    // Application definitions draw their own frames. Both
-                    // windows change highlighting, and the window brought to
-                    // the front is redrawn in front of all others (Macintosh
-                    // Toolbox Essentials (1992), p. 4-87, SelectWindow;
-                    // p. 4-90, BringToFront; p. 4-121, wDraw).
-                    ppc_queue_application_frame(memory, toolbox_startup, window);
-                    if let Some(previous) = previous_front {
-                        ppc_queue_application_frame(memory, toolbox_startup, previous);
+                    for redrawn in window_definition::frames_redrawn_bringing_forward(
+                        window_definition::BringForward::Select,
+                        window,
+                        previous_front,
+                    ) {
+                        ppc_queue_application_frame(memory, toolbox_startup, redrawn);
                     }
                 }
                 ppc_expose_window_brought_forward(
@@ -3282,8 +3280,9 @@ pub(super) fn ppc_window_content_covered_by_front_windows(
 }
 
 /// Queue wDraw for a visible window with an application definition, clipped
-/// to where no window in front of it covers it. Standard frames are drawn by
-/// `ppc_redraw_visible_window_frame`.
+/// to where no window in front of it covers it (see
+/// `window_definition::frames_redrawn_bringing_forward`). Standard frames are
+/// drawn by `ppc_redraw_visible_window_frame`.
 fn ppc_queue_application_frame(
     memory: &mut PpcSectionMem,
     startup: &mut PpcToolboxStartupState,
@@ -5380,11 +5379,13 @@ pub(super) fn ppc_dispatch_legacy_window(
                     window,
                     toolbox_startup.host_menu_bar_hidden,
                 );
-                // BringToFront redraws the window in front of all others; an
-                // application definition draws its own frame (Macintosh
-                // Toolbox Essentials (1992), p. 4-90, BringToFront; p. 4-121,
-                // wDraw).
-                ppc_queue_application_frame(memory, toolbox_startup, window);
+                for redrawn in window_definition::frames_redrawn_bringing_forward(
+                    window_definition::BringForward::BringToFront,
+                    window,
+                    previous_front,
+                ) {
+                    ppc_queue_application_frame(memory, toolbox_startup, redrawn);
+                }
                 ppc_expose_window_brought_forward(
                     memory,
                     gworlds,

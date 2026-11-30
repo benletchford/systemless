@@ -186,3 +186,99 @@ fn findwindow_inside_a_definitions_whit_keeps_the_outer_search() {
     assert_eq!(f.bus.read_long(NESTED_WINDOW), inner);
     assert_eq!(f.dispatcher.current_port.get(), CALLER_PORT);
 }
+
+/// Where the logging WDEF records each call: the next free entry's address,
+/// then (message word, window long, clip handle long) entries.
+const DRAW_LOG: u32 = 0x191000;
+
+impl Fixture {
+    /// Installs WDEF 128 that records every message, its window and the
+    /// clipRgn of the port it is called in, then returns 0.
+    fn install_logging_wdef(&mut self) {
+        let long = |value: u32| [(value >> 16) as u16, value as u16];
+        let mut words: Vec<u16> = vec![0x4E56, 0x0000]; // LINK A6,#0
+        words.push(0x2079); // MOVEA.L DRAW_LOG,A0
+        words.extend(long(DRAW_LOG));
+        words.extend([0x30EE, 0x000C]); // MOVE.W 12(A6),(A0)+: message
+        words.extend([0x20EE, 0x000E]); // MOVE.L 14(A6),(A0)+: theWindow
+        words.extend([0x2255, 0x2251]); // MOVEA.L (A5),A1; MOVEA.L (A1),A1: thePort
+        words.extend([0x20E9, 0x001C]); // MOVE.L 28(A1),(A0)+: clipRgn
+        words.push(0x23C8); // MOVE.L A0,DRAW_LOG
+        words.extend(long(DRAW_LOG));
+        words.extend([0x42AE, 0x0014]); // CLR.L 20(A6)
+        words.extend([0x4E5E, 0x205F, 0x4FEF, 0x000C, 0x4ED0]); // UNLK; return
+        let code: Vec<u8> = words.into_iter().flat_map(u16::to_be_bytes).collect();
+        self.dispatcher
+            .install_test_resource(&mut self.bus, *b"WDEF", 128, &code);
+    }
+
+    fn clear_draw_log(&mut self) {
+        self.bus.write_long(DRAW_LOG, DRAW_LOG + 4);
+    }
+
+    /// The (message, window, clip handle) entries recorded since the log was
+    /// cleared.
+    fn draw_log(&self) -> Vec<(u16, u32, u32)> {
+        let end = self.bus.read_long(DRAW_LOG);
+        (DRAW_LOG + 4..end)
+            .step_by(10)
+            .map(|entry| {
+                (
+                    self.bus.read_word(entry),
+                    self.bus.read_long(entry + 2),
+                    self.bus.read_long(entry + 6),
+                )
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn select_window_has_application_definitions_redraw_both_frames_through_clip_above() {
+    // SelectWindow removes the previous window's highlighting and highlights
+    // the window it brings forward (Macintosh Toolbox Essentials (1992),
+    // p. 4-87). Each definition draws its frame with wDraw (p. 4-121) in the
+    // Window Manager port, clipped to the desktop less the windows in front
+    // (ClipAbove, Inside Macintosh Volume I, p. I-296).
+    let mut f = Fixture::new();
+    f.install_logging_wdef();
+    f.clear_draw_log();
+    let back = f.new_window((40, 40, 140, 240));
+    let front = f.new_window((100, 100, 200, 300));
+    f.bus.write_long(SP, CALLER_PORT);
+    f.call(0xA873); // SetPort
+    let wmgr_port = f.dispatcher.ensure_color_window_manager_port(&mut f.bus);
+    let own_clip = f.bus.read_long(wmgr_port + 28);
+    f.bus.write_word(RETURN_PC - 2, 0xA91F);
+
+    f.clear_draw_log();
+    f.bus.write_long(SP, back);
+    f.call(0xA91F); // SelectWindow
+
+    let draws = f.draw_log();
+    assert_eq!(
+        draws
+            .iter()
+            .map(|&(message, window, _)| (message, window))
+            .collect::<Vec<_>>(),
+        vec![(0, front), (0, back)],
+        "the deactivated frame, then the frame brought forward"
+    );
+    let contains =
+        |clip: u32, v: i16, h: i16| TrapDispatcher::region_contains_point(&f.bus, clip, v, h);
+    // The deactivated window draws only where the selected window doesn't
+    // cover it; the selected window draws everywhere on the desktop.
+    assert!(!contains(draws[0].2, 120, 120));
+    assert!(contains(draws[0].2, 180, 280));
+    assert!(contains(draws[1].2, 120, 120));
+    assert_eq!(f.bus.read_long(wmgr_port + 28), own_clip);
+    assert_eq!(f.cpu.read_reg(Register::A7), SP + 4);
+    assert_eq!(f.dispatcher.current_port.get(), CALLER_PORT);
+    assert!(f.dispatcher.frame_redraws.is_empty());
+
+    // Selecting the active window again has no effect.
+    f.clear_draw_log();
+    f.bus.write_long(SP, back);
+    f.call(0xA91F);
+    assert!(f.draw_log().is_empty());
+}
