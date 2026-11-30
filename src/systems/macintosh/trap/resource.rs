@@ -8242,6 +8242,25 @@ impl super::TrapDispatcher {
                 // noErr / nsvErr / ioErr / bdNamErr / tmfoErr / fnfErr (-43) /
                 // opWrErr / permErr / dirNFErr / afpAccessDenied; the impl
                 // below writes -43 fnfErr on lookup miss.
+                if selector == 0x30 {
+                    // PBHGetVolParms ($A260, selector $30) copies the volume
+                    // attributes buffer and returns its length in ioActCount.
+                    // Inside Macintosh: Files (1992), pp. 2-147 and following.
+                    if vref != 0 && self.working_directory_info(vref).is_none() {
+                        bus.write_word(pb + 16, (-35i16) as u16); // nsvErr
+                        cpu.write_reg(Register::D0, (-35i32) as u32);
+                        return Some(Ok(()));
+                    }
+                    let buffer = bus.read_long(pb + 32);
+                    let reply = crate::systems::macintosh::file_manager::vol_parms_reply(
+                        bus.read_long(pb + 36),
+                    );
+                    bus.write_bytes(buffer, &reply);
+                    bus.write_long(pb + 40, reply.len() as u32);
+                    bus.write_word(pb + 16, 0);
+                    cpu.write_reg(Register::D0, 0);
+                    return Some(Ok(()));
+                }
                 if selector == 26 {
                     let routine_name = if open_df_uses_hfs_pb {
                         "PBHOpenDF"

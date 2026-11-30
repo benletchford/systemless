@@ -11253,6 +11253,39 @@ fn fsdispatch_pbhopendf_explicit_parent_does_not_open_same_basename_elsewhere() 
     assert_eq!(bus.read_word(pb + 24), 0);
 }
 
+// PBHGetVolParms ($A260 selector $30): Inside Macintosh: Files (1992),
+// pp. 2-147 and following.
+#[test]
+fn pbhgetvolparms_copies_the_shared_attributes_buffer() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let pb = 0x300000u32;
+    let buffer = 0x300200u32;
+    let info = crate::systems::macintosh::file_manager::vol_parms_info();
+    for (vref, req_count, result, copied) in [
+        (0i16, 64u32, 0i16, 20usize),
+        (super::super::dispatch::BOOT_VOLUME_REF_NUM, 6, 0, 6),
+        (0x7fff, 64, -35, 0),
+    ] {
+        bus.write_bytes(buffer, &[0xEE; 32]);
+        setup_param_block(&mut bus, &mut cpu, pb, b"");
+        bus.write_long(pb + 18, 0);
+        bus.write_word(pb + 22, vref as u16);
+        bus.write_long(pb + 32, buffer);
+        bus.write_long(pb + 36, req_count);
+        bus.write_long(pb + 40, 0xDEAD_BEEF);
+        cpu.write_reg(Register::D0, 0x30);
+        call_trap_word(&mut disp, 0xA260, &mut cpu, &mut bus).unwrap();
+        assert_eq!(cpu.read_reg(Register::D0) as i16, result);
+        assert_eq!(bus.read_word(pb + 16) as i16, result);
+        let bytes = bus.read_bytes(buffer, 32);
+        assert_eq!(&bytes[..copied], &info[..copied]);
+        assert!(bytes[copied..].iter().all(|&byte| byte == 0xEE));
+        if result == 0 {
+            assert_eq!(bus.read_long(pb + 40), copied as u32);
+        }
+    }
+}
+
 // OSDispatch ($A88F) selector contracts.
 #[test]
 fn osdispatch_private_process_service_reports_unavailable_with_pascal_frame() {
