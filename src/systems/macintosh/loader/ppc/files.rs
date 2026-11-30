@@ -4134,6 +4134,18 @@ pub(super) fn ppc_sync_open_resource_fork(
             resource_file.raw_data = Some(data.clone().into());
             resource_file.resource_len = u32::try_from(data.len()).unwrap_or(u32::MAX);
             resource_file.dirty = true;
+        } else if let Some(index) = ppc_vfs_file_index(vfs_files, path) {
+            let file = &vfs_files[index];
+            vfs_resource_files.push(PpcVfsResourceFileRecord {
+                path: file.path.clone(),
+                creator: file.creator,
+                file_type: file.file_type,
+                finder_flags: file.finder_flags,
+                resource_len: u32::try_from(data.len()).unwrap_or(u32::MAX),
+                raw_data: Some(data.into()),
+                map_attrs: 0,
+                dirty: true,
+            });
         }
         vfs_resources.retain(|resource| !resource.path.eq_ignore_ascii_case(path));
     }
