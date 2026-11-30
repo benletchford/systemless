@@ -6249,7 +6249,7 @@ impl super::TrapDispatcher {
                         if max_slot > 0 && task_info != 0 {
                             let signature = self.current_process_application_metadata().creator;
                             let version = self
-                                .find_or_load_resource_any(bus, *b"VERS", 0)
+                                .find_or_load_resource_in_file(bus, 0, *b"VERS", 0)
                                 .map_or(0, |(_, data)| bus.read_long(data));
                             bus.write_word(task_info, ProcessSerialNumber::CURRENT.low as u16);
                             bus.write_long(task_info + 2, signature);

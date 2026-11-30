@@ -11072,22 +11072,20 @@ fn osdispatch_get_active_task_info_reports_the_one_running_application() {
         if let Some(version) = version {
             let data = bus.alloc(4);
             bus.write_long(data, version);
-            let mut loaded = HashMap::new();
-            loaded.insert((*b"VERS", 0i16), data);
+            let other_data = bus.alloc(4);
+            bus.write_long(other_data, 0xDEAD_BEEF);
+            let version_file = |ptr| ResourceFileMap {
+                loaded: HashMap::from([((*b"VERS", 0i16), ptr)]),
+                named: HashMap::new(),
+                names_by_id: HashMap::new(),
+                attrs: HashMap::new(),
+                map_attrs: 0,
+            };
             disp.set_loaded_resources_for_test(LoadedResources {
-                files: HashMap::from([(
-                    0,
-                    ResourceFileMap {
-                        loaded,
-                        named: HashMap::new(),
-                        names_by_id: HashMap::new(),
-                        attrs: HashMap::new(),
-                        map_attrs: 0,
-                    },
-                )]),
+                files: HashMap::from([(0, version_file(data)), (7, version_file(other_data))]),
                 names: HashMap::new(),
-                search_order: vec![0],
-                current_file: 0,
+                search_order: vec![0, 7],
+                current_file: 7,
             });
         }
         bus.write_bytes(table, &[0xEE; 20]);
