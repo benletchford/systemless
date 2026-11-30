@@ -749,6 +749,8 @@ fn is_user_save_path(path: &str) -> bool {
         || lower.starts_with("system folder/temporary items/")
         || lower.starts_with("temporary items/")
         || lower.starts_with("trash/")
+        // The runner publishes an empty System file at launch for SysMap.
+        || lower == "system folder/system"
     {
         return false;
     }
@@ -981,6 +983,7 @@ mod tests {
         assert!(!is_user_save_path("Desktop DF"));
         assert!(!is_user_save_path("TheVolume"));
         assert!(!is_user_save_path("__rsrc__/Pilots/Rick Hardslab"));
+        assert!(!is_user_save_path("System Folder/System"));
     }
     fn write_snapshot(root: &Path, file: &VfsFileSnapshot) {
         DesktopSaveStore::at_root(root.to_path_buf(), HashMap::new())

@@ -8135,6 +8135,12 @@ impl super::TrapDispatcher {
                     let lookup = self
                         .lookup_catalog_entry_for_hfs_lookup(vref, dir_id, &filename, fdir_index);
 
+                    // A file entry without catalog metadata would leave the
+                    // parameter block holding the previous call's record
+                    // (often its parent directory), so report it missing.
+                    let lookup = lookup.filter(|entry| {
+                        entry.is_directory || self.vfs_file_metadata(&entry.path).is_some()
+                    });
                     if let Some(entry) = lookup {
                         // Directory IDs are scoped by volume, so the entry's IDs
                         // are reported on, and ioVRefNum names, the volume that

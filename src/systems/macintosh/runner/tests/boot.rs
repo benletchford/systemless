@@ -157,6 +157,15 @@ fn init_app_seeds_current_application_fcb_low_memory_state() {
     assert!(system_ref >= 2 && system_ref + HFS_FCB_SIZE <= HFS_FCB_BUFFER_SIZE);
     let system_fcb = fcb_buffer + u32::from(system_ref);
     assert_ne!(runner.bus.read_long(system_fcb), 0);
+    // The published System file is an ordinary catalog file (empty data
+    // fork, 'zsys'/'MACS'), so catalog walks get a complete file record.
+    let system_file = runner
+        .dispatcher_mut()
+        .vfs_file_metadata("System Folder/System")
+        .expect("System file should have catalog metadata");
+    assert_eq!(system_file.file_type, u32::from_be_bytes(*b"zsys"));
+    assert_eq!(system_file.creator, u32::from_be_bytes(*b"MACS"));
+    assert_eq!(runner.bus.read_long(system_fcb), system_file.file_id);
     let system_vcb = runner.bus.read_long(system_fcb + 20);
     assert_eq!(runner.bus.read_word(system_vcb + 78) as i16, crate::trap::dispatch::BOOT_VOLUME_REF_NUM);
     assert_eq!(crate::trap::TrapDispatcher::internal_resource_refnum(&runner.bus, 0), system_ref);
