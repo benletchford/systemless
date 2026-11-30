@@ -4194,7 +4194,18 @@ impl FixtureRunner {
         // The System file stays on the boot volume when the application
         // launches from another disk.
         let system_path = "System Folder/System";
-        self.dispatcher.ensure_vfs_file_metadata(system_path);
+        // The System file is a real catalog entry. Its data fork is empty,
+        // as on a Mac OS 8 boot volume, and its Finder info names it
+        // 'zsys'/'MACS', so a catalog walk sees an ordinary file.
+        if !self.dispatcher.vfs.contains_key(system_path)
+            && !self.dispatcher.vfs_rsrc.contains_key(system_path)
+        {
+            self.dispatcher
+                .vfs
+                .insert(system_path.to_string(), Vec::new());
+        }
+        self.dispatcher
+            .set_vfs_entry_metadata(system_path, *b"zsys", *b"MACS", 0);
         let system_metadata = self.dispatcher.vfs_metadata[system_path];
         let system_fcb = fcb_buffer + u32::from(SYSTEM_RESOURCE_REFNUM);
         self.bus.write_long(system_fcb, system_metadata.file_id);

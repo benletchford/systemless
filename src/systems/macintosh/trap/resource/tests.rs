@@ -8752,6 +8752,31 @@ fn fsdispatch_pbgetcatinfo_prefers_exact_directory_over_file_fallback() {
 }
 
 #[test]
+fn fsdispatch_pbgetcatinfo_indexed_metadata_only_file_is_not_found() {
+    // Step On It! walks the System Folder by index. A catalog entry that has
+    // metadata but no fork data used to answer noErr without filling the
+    // record, so the previous call's directory fields (System Folder itself)
+    // survived and the walk recursed into the same folder until it crashed.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let folder_id = disp.ensure_vfs_directory("Walk");
+    disp.ensure_vfs_file_metadata("Walk/Ghost");
+
+    let pb = 0x300000u32;
+    let name_ptr = setup_param_block(&mut bus, &mut cpu, pb, b"");
+    bus.write_word(pb + 22, super::super::dispatch::BOOT_VOLUME_REF_NUM as u16);
+    bus.write_word(pb + 28, 1); // ioFDirIndex
+    bus.write_byte(pb + 30, 0x10); // stale directory attribute
+    bus.write_long(pb + 48, folder_id);
+    cpu.write_reg(Register::D0, 9); // HFSDispatch selector: PBGetCatInfo
+
+    call(&mut disp, false, 0x60, &mut cpu, &mut bus).unwrap();
+
+    assert_eq!(bus.read_word(pb + 16) as i16, -43, "fnfErr ends the walk");
+    assert_eq!(cpu.read_reg(Register::D0) as i32, -43);
+    assert_ne!(bus.read_pstring(name_ptr), b"Ghost".to_vec());
+}
+
+#[test]
 fn fsdispatch_pbgetcatinfo_single_colon_names_selected_directory() {
     let (mut disp, mut cpu, mut bus) = setup();
     let app_dir_id = disp.ensure_vfs_directory("Game Folder");
