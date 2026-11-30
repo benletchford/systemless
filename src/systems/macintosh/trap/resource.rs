@@ -5767,7 +5767,20 @@ impl super::TrapDispatcher {
                 );
                 let vref = bus.read_word(pb + 22) as i16;
                 let dir_id = bus.read_long(pb + 48);
-                let target = if is_hfs && dir_id > 1 {
+                let parent = self.resolve_directory_id(vref, if is_hfs { dir_id } else { 0 });
+                self.ensure_vfs_catalog();
+                // Qualified deletes must never use archive lookup fallbacks. Those
+                // may open a flattened sibling or a file inside a matching folder.
+                let qualified = filename.contains(':');
+                let requested = self.qualified_delete_path(parent, &filename);
+                let matches_requested = |path: &str| {
+                    requested.as_deref().is_some_and(|key| key.eq_ignore_ascii_case(path))
+                };
+                let target = if qualified {
+                    self.vfs.keys().chain(self.vfs_rsrc.keys())
+                        .filter(|path| matches_requested(path) && !filename.ends_with(':'))
+                        .min().cloned()
+                } else if is_hfs && dir_id > 1 {
                     let directory = self.resolve_directory_id(vref, dir_id);
                     self.find_vfs_file_in_directory(directory, &filename)
                 } else {
@@ -5775,13 +5788,14 @@ impl super::TrapDispatcher {
                 }
                 // Delete only the named entry itself: lookup fallbacks that
                 // resolve a name to a file inside a similarly named folder
-                // must never make PBDelete remove that file.
+                // must never make PBDelete remove that file. A partial or full
+                // pathname names the item in its last component.
                 .filter(|name| {
                     (self.vfs.contains_key(name) || self.vfs_rsrc.contains_key(name))
                         && super::TrapDispatcher::hfs_name_from_vfs_component(
                             super::TrapDispatcher::vfs_basename(name),
                         )
-                        .eq_ignore_ascii_case(&filename)
+                        .eq_ignore_ascii_case(file_manager::pathname_leaf(&filename))
                 });
                 if let Some(vfs_name) = target {
                     if let Some(lock_error) = self.vfs_path_lock_error(&vfs_name) {
@@ -5825,13 +5839,17 @@ impl super::TrapDispatcher {
                     // PBDelete and PBHDelete also remove an empty directory,
                     // and refuse one that still has entries with fBsyErr
                     // (Files 1992, 2-102 and 2-189).
-                    let parent = if is_hfs && dir_id > 1 {
-                        self.resolve_directory_id(vref, dir_id)
+                    let directory = if qualified {
+                        self.vfs_directories.iter()
+                            .filter(|dir| matches_requested(&dir.path))
+                            .map(|dir| dir.path.clone()).min()
                     } else {
-                        self.resolve_directory_id(vref, 0)
+                        self.find_vfs_directory_in_directory(parent, &filename)
                     };
-                    let result: i16 = match self.find_vfs_directory_in_directory(parent, &filename) {
-                        Some(path) if path.is_empty() => -47, // fBsyErr: volume root
+                    let result: i16 = match directory {
+                        Some(path) if path.is_empty() || self.vfs_volumes.iter().any(|volume|
+                            self.directory_path_for_id(volume.root_dir_id) == Some(path.as_str())
+                        ) => -47, // fBsyErr: volume root
                         Some(path) => {
                             let prefix = format!("{}/", path.to_ascii_lowercase());
                             let has_entries = self
@@ -9450,6 +9468,44 @@ impl super::TrapDispatcher {
             }
         }
         None
+    }
+
+    /// Resolve a qualified HFS delete within its volume, including parent
+    /// components. No archive search-path fallbacks are appropriate here.
+    fn qualified_delete_path(&self, parent: u32, name: &str) -> Option<String> {
+        let (volume, tail) = name.split_once(':')?;
+        let (start, root) = if volume.is_empty() {
+            let start = self.directory_path_for_id(parent)?;
+            let vref = self.volume_ref_num_for_vfs_path(start);
+            let root = self.vfs_volume_for_ref_num(vref)
+                .and_then(|record| self.directory_path_for_id(record.root_dir_id))
+                .unwrap_or("");
+            (start, root)
+        } else if volume.eq_ignore_ascii_case(Self::boot_volume_name()) {
+            ("", "")
+        } else {
+            let record = self.vfs_volume_by_name(volume)?;
+            let root = self.directory_path_for_id(record.root_dir_id)?;
+            (root, root)
+        };
+        let mut path = start.to_owned();
+        for part in tail.split_terminator(':') {
+            if part.is_empty() {
+                if path.eq_ignore_ascii_case(root) {
+                    return None;
+                }
+                path.truncate(path.rfind('/').unwrap_or(0));
+            } else {
+                if part == "." || part == ".." {
+                    return None;
+                }
+                if !path.is_empty() {
+                    path.push('/');
+                }
+                path.push_str(&Self::encode_hfs_component_for_vfs(part));
+            }
+        }
+        Some(path)
     }
 
     fn directory_id_for_vfs_path(&mut self, path: &str) -> Option<u32> {

@@ -8,6 +8,13 @@
 /// held in the high byte of `ioPosMode`.
 pub(crate) const NEWLINE_MODE: u16 = 0x0080;
 
+/// The name a partial or full pathname ends in: the text after its last
+/// colon, ignoring one trailing colon that marks a directory.
+pub(crate) fn pathname_leaf(pathname: &str) -> &str {
+    let pathname = pathname.strip_suffix(':').unwrap_or(pathname);
+    pathname.rsplit(':').next().unwrap_or(pathname)
+}
+
 /// How many bytes a `PBRead` transfers and whether it completes with `eofErr`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ReadExtent {
@@ -110,6 +117,20 @@ mod tests {
         assert_eq!(
             read_extent(b"last\r", 500, RETURN_NEWLINE_MODE),
             ReadExtent { len: 5, eof: false }
+        );
+    }
+
+    #[test]
+    fn a_pathname_ends_in_its_last_component() {
+        assert_eq!(pathname_leaf("PlayRoom"), "PlayRoom");
+        assert_eq!(pathname_leaf(":Color Playroom:PlayRoom"), "PlayRoom");
+        assert_eq!(
+            pathname_leaf("MacintoshHD:Color Playroom:PlayRoom"),
+            "PlayRoom"
+        );
+        assert_eq!(
+            pathname_leaf("MacintoshHD:Color Playroom:"),
+            "Color Playroom"
         );
     }
 
