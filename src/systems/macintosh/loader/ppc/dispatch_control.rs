@@ -3439,6 +3439,49 @@ pub(super) fn ppc_control_title_style(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ppc_draw_control_inner(
     memory: &mut PpcSectionMem,
+    handles: &[PpcHandleRecord],
+    controls: &[PpcControlRecord],
+    gworlds: &[PpcGWorldRecord],
+    vfs_resources: &[PpcVfsResourceRecord],
+    current_resource_refnum: i16,
+    handle: u32,
+    draw_dialog_popup: bool,
+) -> bool {
+    // The Control Manager saves the owner's pen state around a CDEF draw and
+    // the standard CDEFs draw with PenNormal, so an application's thick pen
+    // (a PenSize(3,3) default-button ring, say) never leaks into controls.
+    // Inside Macintosh Volume I (1985), I-328: "the control definition
+    // function ... should call PenNormal"; I-170 PenNormal.
+    let owner = ppc_control_ptr(memory, handle)
+        .and_then(|control| memory.read_u32_be(control + PPC_CONTROL_OWNER_OFFSET))
+        .filter(|&owner| owner != 0);
+    let saved = owner.and_then(|owner| {
+        let size = memory.read_u32_be(owner + PPC_CGRAF_PORT_PN_SIZE_OFFSET)?;
+        let mode = memory.read_u16_be(owner + PPC_CGRAF_PORT_PN_MODE_OFFSET)?;
+        let _ = memory.write_u32_be(owner + PPC_CGRAF_PORT_PN_SIZE_OFFSET, 0x0001_0001);
+        let _ = memory.write_u16_be(owner + PPC_CGRAF_PORT_PN_MODE_OFFSET, 8); // patCopy
+        Some((owner, size, mode))
+    });
+    let drew = ppc_draw_control_with_pen_normal(
+        memory,
+        handles,
+        controls,
+        gworlds,
+        vfs_resources,
+        current_resource_refnum,
+        handle,
+        draw_dialog_popup,
+    );
+    if let Some((owner, size, mode)) = saved {
+        let _ = memory.write_u32_be(owner + PPC_CGRAF_PORT_PN_SIZE_OFFSET, size);
+        let _ = memory.write_u16_be(owner + PPC_CGRAF_PORT_PN_MODE_OFFSET, mode);
+    }
+    drew
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ppc_draw_control_with_pen_normal(
+    memory: &mut PpcSectionMem,
     _handles: &[PpcHandleRecord],
     controls: &[PpcControlRecord],
     gworlds: &[PpcGWorldRecord],
