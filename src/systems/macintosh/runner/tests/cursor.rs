@@ -84,7 +84,10 @@ fn ppc_cursor_device_warp_preserves_motion_at_coordinate_limit() {
             input,
             &mut app.input_sprocket,
         ),
-        Some(32968i32.wrapping_shl(16) as u32)
+        Some(
+            32968i32.wrapping_mul(crate::loader::ppc::sprockets::PPC_ISP_MOUSE_DELTA_PER_PIXEL)
+                as u32
+        )
     );
 }
 
