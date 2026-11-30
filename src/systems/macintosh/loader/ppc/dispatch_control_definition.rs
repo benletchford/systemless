@@ -184,8 +184,8 @@ pub(super) fn ppc_definition_continuation(
         if let Some((PpcDefinitionTarget::Window(window), message)) = frame.in_flight.take() {
             if message == window_definition::WHIT as u16 {
                 if let Some(hit) = startup
-                    .window_hit
-                    .as_mut()
+                    .window_hits
+                    .last_mut()
                     .filter(|hit| hit.window == window && hit.answer.is_none())
                 {
                     hit.answer = Some(cpu.gpr[3]);

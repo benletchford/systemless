@@ -42,8 +42,8 @@ pub(crate) struct PpcGoAwayCall {
 /// or TrackGoAway, with the definition's answer once it returns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PpcWindowHit {
-    /// The asking import's arguments (r3 and r4), to recognise its re-entry.
-    pub(crate) call: (u32, u32),
+    /// The asking import’s arguments, stack pointer and link register on entry.
+    pub(crate) call: (u32, u32, u32, u32),
     pub(crate) window: u32,
     pub(crate) answer: Option<u32>,
 }
@@ -1433,10 +1433,11 @@ pub(super) fn dispatch_window_import(
             );
             // An application window definition asked with wHit returns to
             // this import, which runs again with the same arguments.
-            let call = (cpu.gpr[3], cpu.gpr[4]);
+            let call = (cpu.gpr[3], cpu.gpr[4], cpu.gpr[1], cpu.lr);
             let mut answered = None;
             let mut asked = None;
-            if let Some(hit) = toolbox_startup.window_hit.take_if(|hit| hit.call == call) {
+            if let Some(index) = toolbox_startup.window_hits.iter().rposition(|hit| hit.call == call) {
+                let hit = toolbox_startup.window_hits.remove(index);
                 match hit.answer {
                     Some(answer) => match window_definition::find_window_part(answer) {
                         Some(part) => answered = Some((part, hit.window)),
@@ -1477,7 +1478,7 @@ pub(super) fn dispatch_window_import(
                         // FindWindow asks an application definition which
                         // part of its window the point is in (wHit, Macintosh
                         // Toolbox Essentials (1992), p. 4-122).
-                        toolbox_startup.window_hit = Some(PpcWindowHit {
+                        toolbox_startup.window_hits.push(PpcWindowHit {
                             call,
                             window,
                             answer: None,
@@ -8120,9 +8121,9 @@ fn ppc_continue_definition_go_away(
     }
     let window = state.call.window;
     let mut toggle = false;
-    if let Some(answer) = startup
-        .window_hit
-        .take_if(|hit| hit.window == window)
+    let call = (window, state.call.start_point, state.call.stack_pointer, state.call.return_address);
+    if let Some(answer) = startup.window_hits.iter().rposition(|hit| hit.call == call)
+        .map(|index| startup.window_hits.remove(index))
         .and_then(|hit| hit.answer)
     {
         let inside = window_definition::hit_is_go_away(answer);
@@ -8160,8 +8161,8 @@ fn ppc_continue_definition_go_away(
         }
     } else if ask {
         state.tested = mouse;
-        startup.window_hit = Some(PpcWindowHit {
-            call: (state.call.window, state.call.start_point),
+        startup.window_hits.push(PpcWindowHit {
+            call,
             window,
             answer: None,
         });
