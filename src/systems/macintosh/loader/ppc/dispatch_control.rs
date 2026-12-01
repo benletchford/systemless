@@ -182,6 +182,8 @@ pub(super) fn dispatch_control_import(
         PpcImportDispatcherTarget::LegacyControl(operation) => ppc_dispatch_legacy_control(
             operation,
             cpu,
+            window_list,
+            param_text,
             process_memory_manager,
             memory,
             heap_cursor,
@@ -444,6 +446,8 @@ pub enum PpcLegacyControlOperation {
 pub(super) fn ppc_dispatch_legacy_control(
     operation: PpcLegacyControlOperation,
     cpu: &mut PpcCpu,
+    window_list: &SharedProcessWindowList,
+    param_text: &SharedProcessDialogText,
     process_memory_manager: &mut ProcessNativeMemoryManager,
     memory: &mut PpcSectionMem,
     heap_cursor: &mut u32,
@@ -1253,7 +1257,9 @@ pub(super) fn ppc_dispatch_legacy_control(
             let buffer_size = cpu.gpr[6] as usize;
             let buffer_ptr = cpu.gpr[7];
             let actual_size_ptr = cpu.gpr[8];
-            let result = if let Some(data) = ppc_get_control_data(controls, control, part, tag) {
+            let result = if let Some(data) =
+                ppc_live_control_data(memory, handles, controls, control, part, tag)
+            {
                 if actual_size_ptr != 0 {
                     let _ = memory.write_u32_be(actual_size_ptr, data.len() as u32);
                 }
@@ -1281,7 +1287,34 @@ pub(super) fn ppc_dispatch_legacy_control(
             } else {
                 Vec::new()
             };
+            let text = (tag == PPC_CONTROL_STATIC_TEXT_TEXT_TAG).then(|| data.clone());
             let result = ppc_set_control_data(controls, control, part, tag, data);
+            if let Some(text) = text.filter(|_| result == PPC_NO_ERR) {
+                // kControlStaticTextTextTag replaces a static text control's
+                // text and redraws it. For a dialog statText item's control
+                // the text lives in the item's handle, as SetDialogItemText.
+                if let Some(item_handle) =
+                    ppc_static_text_control_item_handle(memory, handles, controls, control)
+                {
+                    super::dispatch_dialog::ppc_replace_dialog_item_text(
+                        window_list,
+                        param_text,
+                        process_memory_manager,
+                        memory,
+                        heap_cursor,
+                        heap_limit,
+                        last_mem_error,
+                        handles,
+                        controls,
+                        gworlds,
+                        screen_clut,
+                        vfs_resources,
+                        current_resource_refnum,
+                        item_handle,
+                        crate::dialog_manager::prepare_set_dialog_item_text(&text).0,
+                    );
+                }
+            }
             Some(PpcImportAction::Return(ppc_i16_result(result)))
         }
         PpcLegacyControlOperation::GetControlDataSize => {
@@ -1289,7 +1322,9 @@ pub(super) fn ppc_dispatch_legacy_control(
             let part = cpu.gpr[4] as u16 as i16;
             let tag = cpu.gpr[5];
             let actual_size_ptr = cpu.gpr[6];
-            let result = if let Some(data) = ppc_get_control_data(controls, control, part, tag) {
+            let result = if let Some(data) =
+                ppc_live_control_data(memory, handles, controls, control, part, tag)
+            {
                 if actual_size_ptr != 0 {
                     let _ = memory.write_u32_be(actual_size_ptr, data.len() as u32);
                 }
@@ -2481,6 +2516,57 @@ pub(super) fn ppc_set_control_enabled(
     PPC_NO_ERR
 }
 
+/// Appearance Manager 1.0, ControlDefinitions.h: kControlStaticTextProc and
+/// its kControlStaticTextTextTag ('text') data tag.
+pub(super) const PPC_CONTROL_STATIC_TEXT_PROC: i16 = 288;
+pub(super) const PPC_CONTROL_STATIC_TEXT_TEXT_TAG: u32 = u32::from_be_bytes(*b"text");
+
+/// A control's data for `tag`. A dialog statText item's control reports the
+/// item's current text for kControlStaticTextTextTag, so text set through
+/// SetDialogItemText (or the DITL) reads back as the control's text.
+fn ppc_live_control_data(
+    memory: &mut PpcSectionMem,
+    handles: &[PpcHandleRecord],
+    controls: &[PpcControlRecord],
+    control: u32,
+    part: i16,
+    tag: u32,
+) -> Option<Vec<u8>> {
+    if tag == PPC_CONTROL_STATIC_TEXT_TEXT_TAG {
+        if let Some(item_handle) =
+            ppc_static_text_control_item_handle(memory, handles, controls, control)
+        {
+            return ppc_handle_bytes(memory, handles, item_handle);
+        }
+    }
+    ppc_get_control_data(controls, control, part, tag).map(<[u8]>::to_vec)
+}
+
+/// The statText item handle behind a dialog's static text control: the
+/// owner dialog's statText item whose rectangle the control occupies.
+fn ppc_static_text_control_item_handle(
+    memory: &mut PpcSectionMem,
+    handles: &[PpcHandleRecord],
+    controls: &[PpcControlRecord],
+    control: u32,
+) -> Option<u32> {
+    controls
+        .iter()
+        .find(|record| record.handle == control)
+        .filter(|record| record.proc_id == PPC_CONTROL_STATIC_TEXT_PROC)?;
+    let control_ptr = ppc_control_ptr(memory, control)?;
+    let owner = memory.read_u32_be(control_ptr + PPC_CONTROL_OWNER_OFFSET)?;
+    let rect = ppc_read_rect(memory, control_ptr + PPC_CONTROL_RECT_OFFSET)?;
+    super::dispatch_dialog::ppc_dialog_items_for_dialog(memory, handles, owner)?
+        .into_iter()
+        .find(|item| {
+            item.item_type & 0x7f == crate::dialog_manager::DIALOG_ITEM_STATIC_TEXT
+                && item.rect == rect
+                && item.handle != 0
+        })
+        .map(|item| item.handle)
+}
+
 pub(super) fn ppc_set_control_data(
     controls: &mut Vec<PpcControlRecord>,
     control: u32,
@@ -2772,6 +2858,9 @@ pub(super) fn ppc_control_part_at_point(
         // kControlGroupBoxSecondaryPopupButtonProc (166). Unverified: the
         // Mac OS 8 Control Manager Reference does not say which part a group
         // box reports for a click in its body.
+        // kControlStaticTextProc displays text only and has no parts.
+        // Appearance Manager 1.0, ControlDefinitions.h.
+        PPC_CONTROL_STATIC_TEXT_PROC => Some(0),
         160..=166 => {
             let title_bottom = top.saturating_add(10);
             if matches!(proc_id, 161 | 162 | 165 | 166)
@@ -3972,6 +4061,10 @@ fn ppc_draw_control_with_pen_normal(
                 }
                 wrote
             }
+            // A dialog statText item's control (GetDialogItemAsControl in a
+            // control-hierarchy dialog) is drawn by the Dialog Manager from
+            // the item's text handle.
+            PPC_CONTROL_STATIC_TEXT_PROC => true,
             _ => ppc_frame_rect(
                 &frame_cpu,
                 memory,
