@@ -3522,17 +3522,19 @@ fn is_apple_installer(file: &PayloadFile) -> bool {
     file.file_type == *b"APPL" && file.creator == *b"bbkr"
 }
 
-/// When the requested executable is Apple's Installer, it reads its media
-/// itself, so every file the load expanded goes back to its packed original,
-/// including files no complete manifest staged (for example, one floppy of a
-/// set). Otherwise the expanded files stay for direct launches.
-fn keep_media_packed_for_installer(payload: &mut Payload, executable_override: Option<&str>) {
+/// When the executable that will launch is Apple's Installer, it reads its
+/// media itself, so every file the load expanded goes back to its packed
+/// original, including files no complete manifest staged (for example, one
+/// floppy of a set). Otherwise the expanded files stay for direct launches.
+/// `launching` is the payload file the executable selection chose.
+fn keep_media_packed_for_installer(payload: &mut Payload, launching: Option<&str>) {
     let packed_originals = std::mem::take(&mut payload.packed_originals);
-    let launches_installer = executable_override.is_some()
-        && payload.files.iter().any(|file| {
-            is_apple_installer(file)
-                && executable_override_match_rank(&file.name, executable_override) > 0
-        });
+    let launches_installer = launching.is_some_and(|launching| {
+        payload
+            .files
+            .iter()
+            .any(|file| file.name == launching && is_apple_installer(file))
+    });
     if !launches_installer {
         return;
     }
@@ -3729,6 +3731,28 @@ fn stage_bbkr_installer_files(payload: &mut Payload, output_directory: &str) {
     payload.files.extend(staged_files);
 }
 
+/// The payload file the executable selection below will choose, with the
+/// same preferences (the runner's preferred path first, then
+/// `SYSTEMLESS_LOAD_EXECUTABLE`).
+fn selected_payload_executable(runner: &FixtureRunner, payload: &Payload) -> Option<String> {
+    let mut selected = None;
+    for file in &payload.files {
+        maybe_select_executable_with_preference(
+            &mut selected,
+            &file.name,
+            &file.data,
+            &file.rsrc,
+            file.file_type == *b"APPL",
+            file.data.len(),
+            file.creator,
+            file.executable_priority,
+            runner.prefers_powerpc_executables() || prefer_powerpc(),
+            runner.preferred_executable_path(),
+        );
+    }
+    selected.map(|candidate: ExecutableCandidate| candidate.name)
+}
+
 fn insert_payload_into_vfs(
     runner: &mut FixtureRunner,
     mut payload: Payload,
@@ -3737,7 +3761,8 @@ fn insert_payload_into_vfs(
     let output_directory = installer_output_directory(&payload);
     stage_bbkr_installer_files(&mut payload, &output_directory);
     place_installer_outputs_on_boot_volume(&mut payload, &output_directory);
-    keep_media_packed_for_installer(&mut payload, executable_name_override().as_deref());
+    let launching = selected_payload_executable(runner, &payload);
+    keep_media_packed_for_installer(&mut payload, launching.as_deref());
     for dir in payload.dirs {
         let normalized = crate::trap::dispatch::TrapDispatcher::normalize_vfs_path(&dir);
         runner.dispatcher_mut().ensure_vfs_directory(&normalized);
@@ -5668,6 +5693,50 @@ mod tests {
             assert_eq!(source.file_type == *b"SQUZ", packed, "{requested:?}");
             assert_eq!(&source.data[..] == b"packed PlayRoom", packed);
             assert!(payload.packed_originals.is_empty());
+        }
+    }
+
+    #[test]
+    fn vfs_insertion_keeps_media_packed_only_for_the_selected_installer() {
+        // The executable that launches decides, as the selection picks it:
+        // the runner's preferred path wins, and an exact request for the game
+        // is not an Installer launch because the Installer's name contains it.
+        const GAME: &str = "Install Disk/Color Playroom/PlayRoom";
+        for (installer_name, preferred, launched, packed) in [
+            ("Install Disk/Installer", Some("Install Disk/Installer"), "Install Disk/Installer", true),
+            (
+                "Install Disk/Color Playroom/PlayRoom Installer",
+                Some(GAME),
+                GAME,
+                false,
+            ),
+            ("Install Disk/Installer", None, GAME, false),
+        ] {
+            let mut payload = multidisk_install_payload(true);
+            // Both applications carry real CODE so either can be selected.
+            let code = make_versioned_code_resource_fork([0x01, 0x00, 0x80, 0x00]);
+            for file in &mut payload.files {
+                if file.file_type == *b"APPL" {
+                    file.rsrc = code.clone();
+                    if file.creator == *b"bbkr" {
+                        file.name = installer_name.into();
+                    }
+                }
+            }
+            let mut runner = new_runner();
+            runner.set_preferred_executable_path(preferred);
+            let mut selected = None;
+
+            insert_payload_into_vfs(&mut runner, payload, &mut selected);
+
+            let selected = selected.expect("an executable is selected");
+            assert_eq!(selected.name, launched, "{preferred:?}");
+            let source = runner.vfs_file_snapshot(GAME).expect("the game's source file");
+            assert_eq!(
+                source.file_type == u32::from_be_bytes(*b"SQUZ"),
+                packed,
+                "{preferred:?}"
+            );
         }
     }
 
