@@ -220,11 +220,15 @@ pub(crate) fn register_resource_font_strike_for_family(
     }
     let mut macroman = Vec::new();
     // Some application icon fonts use DEL as an ordinary glyph.
-    for code in std::iter::once(0x10usize).chain(0x7F..=0xFF) {
-        if code < first_char || code > last_char {
+    for code in [4usize, 0x10].into_iter().chain(0x7F..=0xFF) {
+        let index = if (first_char..=last_char).contains(&code) {
+            code - first_char
+        } else if matches!(code, 4 | 0x10) {
+            missing_index
+        } else {
             continue;
-        }
-        if let Some(glyph) = decode_index(code - first_char) {
+        };
+        if let Some(glyph) = decode_index(index) {
             macroman.push(MacRomanGlyph {
                 mac_code: code as u8,
                 glyph,
