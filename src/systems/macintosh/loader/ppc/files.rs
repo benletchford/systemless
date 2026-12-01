@@ -5324,6 +5324,7 @@ pub(super) fn ppc_h_rename(
     resource_files: &mut Vec<PpcResourceFileRecord>,
     vfs_resources: &mut Vec<PpcVfsResourceRecord>,
     default_dir_id: u32,
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
     vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     ppc_rename_by_name(
@@ -5336,6 +5337,7 @@ pub(super) fn ppc_h_rename(
         resource_files,
         vfs_resources,
         default_dir_id,
+        working_directories,
         cpu.gpr[3] as u16 as i16,
         cpu.gpr[4],
         cpu.gpr[5],
@@ -5359,6 +5361,7 @@ pub(super) fn ppc_rename(
     resource_files: &mut Vec<PpcResourceFileRecord>,
     vfs_resources: &mut Vec<PpcVfsResourceRecord>,
     default_dir_id: u32,
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
     vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     ppc_rename_by_name(
@@ -5371,6 +5374,7 @@ pub(super) fn ppc_rename(
         resource_files,
         vfs_resources,
         default_dir_id,
+        working_directories,
         cpu.gpr[4] as u16 as i16,
         0,
         cpu.gpr[3],
@@ -5393,6 +5397,7 @@ pub(super) fn ppc_pb_rename_sync(
     resource_files: &mut Vec<PpcResourceFileRecord>,
     vfs_resources: &mut Vec<PpcVfsResourceRecord>,
     default_dir_id: u32,
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
     vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     // Inside Macintosh Volume IV (1986), p. IV-154; Files (1992),
@@ -5429,6 +5434,7 @@ pub(super) fn ppc_pb_rename_sync(
         resource_files,
         vfs_resources,
         default_dir_id,
+        working_directories,
         vref as i16,
         dir_id,
         old_ptr,
@@ -5450,6 +5456,7 @@ fn ppc_rename_by_name(
     resource_files: &mut Vec<PpcResourceFileRecord>,
     vfs_resources: &mut Vec<PpcVfsResourceRecord>,
     default_dir_id: u32,
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
     vref: i16,
     requested_dir_id: u32,
     old_ptr: u32,
@@ -5457,77 +5464,49 @@ fn ppc_rename_by_name(
     basic_pathnames: bool,
     vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
-    // Basic and hierarchical file renames share fork and open-path updates.
-    if !matches!(vref, 0 | PPC_BOOT_VOLUME_REF_NUM) {
-        return PPC_NSV_ERR;
-    }
+    use crate::systems::macintosh::file_manager::{rename_target, Catalog, NameRequest};
+    // Basic and hierarchical renames share fork and open-path updates.
     let (Some(old_bytes), Some(new_bytes)) = (
         ppc_read_pstring_bytes(memory, old_ptr),
         ppc_read_pstring_bytes(memory, new_ptr),
     ) else {
         return PPC_PARAM_ERR;
     };
-    let old_raw_name = decode_mac_roman(&old_bytes);
-    let old_name = ppc_normalize_vfs_path(&old_raw_name);
-    let mut new_name = decode_mac_roman(&new_bytes);
-    // PBRename requires both names to be pathnames when either uses colons.
-    // The parent must remain unchanged: this operation cannot move a file.
-    // Inside Macintosh Volume IV (1986), p. IV-154.
-    if basic_pathnames && (old_raw_name.ends_with(':') || new_name.ends_with(':')) {
-        return PPC_BD_NAM_ERR;
-    }
-    if basic_pathnames && (old_raw_name.contains(':') || new_name.contains(':')) {
-        if !old_raw_name.contains(':') || !new_name.contains(':') {
-            return PPC_BD_NAM_ERR;
-        }
-        let normalized_new = ppc_normalize_vfs_path(&new_name);
-        let old_parent = old_name.rsplit_once('/').map(|(parent, _)| parent);
-        let Some((new_parent, leaf)) = normalized_new.rsplit_once('/') else {
-            return PPC_BD_NAM_ERR;
-        };
-        if !old_parent.is_some_and(|parent| parent.eq_ignore_ascii_case(new_parent))
-            || leaf.is_empty()
-        {
-            return PPC_BD_NAM_ERR;
-        }
-        new_name = leaf.to_string();
-    }
+    let old_name = decode_mac_roman(&old_bytes);
+    let new_name = decode_mac_roman(&new_bytes);
     if old_name.is_empty() || new_name.is_empty() {
         return PPC_PARAM_ERR;
     }
-    if new_name.contains([':', '/']) || matches!(new_name.as_str(), "." | "..") {
-        return PPC_BD_NAM_ERR;
-    }
-    let dir_id =
-        ppc_resolve_volume_directory_id(vfs_volumes, None, vref, requested_dir_id, default_dir_id);
-    let Some(parent_path) = ppc_directory_path_for_id(vfs_directories, dir_id) else {
-        return PPC_DIR_NF_ERR;
-    };
-    let requested_path = ppc_join_vfs_path(parent_path, &old_name);
-    let old_path = ppc_vfs_file_or_resource_path(vfs_files, vfs_resource_files, &requested_path)
-        .or_else(|| {
-            if basic_pathnames {
-                return None;
-            }
-            vfs_directories
+    // The rule both CPU sides share.
+    let target = {
+        let catalog = Catalog {
+            files: vfs_files.iter().map(|file| file.path.as_str()).collect(),
+            resource_files: vfs_resource_files
                 .iter()
-                .find(|directory| directory.path.eq_ignore_ascii_case(&requested_path))
-                .map(|directory| directory.path.clone())
-        });
-    let Some(old_path) = old_path else {
-        return PPC_FNF_ERR;
+                .map(|file| file.path.as_str())
+                .collect(),
+            directories: vfs_directories,
+            volumes: vfs_volumes,
+            working_directories,
+            default_dir_id,
+        };
+        rename_target(
+            &catalog,
+            &NameRequest {
+                vref,
+                dir_id: requested_dir_id,
+                name: &old_name,
+            },
+            &new_name,
+            basic_pathnames,
+        )
     };
-    let parent = old_path.rsplit_once('/').map_or("", |(parent, _)| parent);
-    let new_path = ppc_join_vfs_path(parent, &new_name);
+    let (old_path, new_path) = match target {
+        Ok(target) => (target.old, target.new),
+        Err(error) => return error,
+    };
     if old_path.eq_ignore_ascii_case(&new_path) {
         return PPC_NO_ERR;
-    }
-    if ppc_vfs_file_or_resource_path(vfs_files, vfs_resource_files, &new_path).is_some()
-        || vfs_directories
-            .iter()
-            .any(|directory| directory.path.eq_ignore_ascii_case(&new_path))
-    {
-        return PPC_DUP_FN_ERR;
     }
     ppc_move_vfs_path(
         &old_path,

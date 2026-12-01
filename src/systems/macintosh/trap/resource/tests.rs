@@ -10836,6 +10836,38 @@ fn pb_rename_existing_file_succeeds() {
 }
 
 #[test]
+fn pbhrename_renames_the_file_in_its_directory_not_a_namesake_elsewhere() {
+    // PBHRename names the file with ioVRefNum, ioDirID and ioNamePtr
+    // (Inside Macintosh: Files (1992), pp. 2-198--2-199). With two files of
+    // that name, only the one in ioDirID is renamed.
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.ensure_vfs_directory("Alpha");
+    let beta = disp.ensure_vfs_directory("Beta");
+    disp.vfs.insert("Alpha/Prefs".to_string(), vec![1]);
+    disp.vfs.insert("Beta/Prefs".to_string(), vec![2]);
+
+    let pb = 0x271400u32;
+    let old_name_addr = pb + 0x100;
+    let new_name_addr = pb + 0x200;
+    write_pstring(&mut bus, old_name_addr, b"Prefs");
+    write_pstring(&mut bus, new_name_addr, b"Prefs Old");
+    for i in 0u32..64 {
+        bus.write_byte(pb + i, 0);
+    }
+    bus.write_long(pb + 18, old_name_addr);
+    bus.write_word(pb + 22, super::super::dispatch::BOOT_VOLUME_REF_NUM as u16);
+    bus.write_long(pb + 28, new_name_addr);
+    bus.write_long(pb + 48, beta);
+    cpu.write_reg(Register::A0, pb);
+    call_trap_word(&mut disp, 0xA20B, &mut cpu, &mut bus).unwrap();
+
+    assert_eq!(cpu.read_reg(Register::D0) as i32, 0);
+    assert_eq!(disp.vfs.get("Alpha/Prefs"), Some(&vec![1u8][..]));
+    assert_eq!(disp.vfs.get("Beta/Prefs Old"), Some(&vec![2u8][..]));
+    assert!(!disp.vfs.contains_key("Beta/Prefs"));
+}
+
+#[test]
 fn pbhrename_path_new_name_stays_in_source_directory() {
     let (mut disp, mut cpu, mut bus) = setup();
 
@@ -10858,7 +10890,9 @@ fn pbhrename_path_new_name_stays_in_source_directory() {
     bus.write_long(pb + 18, old_name_addr);
     bus.write_word(pb + 22, super::super::dispatch::BOOT_VOLUME_REF_NUM as u16);
     bus.write_long(pb + 28, new_name_addr);
-    bus.write_long(pb + 48, dir_id);
+    // Both partial pathnames start at the root directory, so they name
+    // App Folder's file (Inside Macintosh: Files (1992), p. 2-29).
+    bus.write_long(pb + 48, 2); // fsRtDirID
 
     cpu.write_reg(Register::A0, pb);
     call_trap_word(&mut disp, 0xA20B, &mut cpu, &mut bus).unwrap();

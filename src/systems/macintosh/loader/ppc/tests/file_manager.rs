@@ -14167,6 +14167,51 @@ fn hcreate_on_a_mounted_volume_follows_the_shared_create_rule() {
 }
 
 #[test]
+fn hrename_on_a_mounted_volume_follows_the_shared_rename_rule() {
+    // HRename names the file with a volume reference, a directory ID and a
+    // name, as 68K PBHRename does: it renames on that volume unless the
+    // volume is locked (wPrErr, vLckdErr). Inside Macintosh: Files (1992),
+    // pp. 2-198--2-199.
+    const DISC_VREF: i16 = -2;
+    let disc_root = PPC_FIRST_DYNAMIC_DIR_ID + 1;
+    for (attributes, expected) in [(0u16, PPC_NO_ERR), (0x0080, -44), (0x8000, -46)] {
+        let mut loaded = load_folder_named_like_a_file(b"HRename");
+        loaded.seed_vfs_volumes(vec![PpcVfsVolumeRecord {
+            ref_num: DISC_VREF,
+            name: "Disc".into(),
+            root_dir_id: disc_root,
+            attributes,
+            file_count: 1,
+            allocation_block_count: 1,
+            allocation_block_size: 512,
+            clump_size: 512,
+            free_blocks: 0,
+            bitmap_start: 0,
+            allocation_pointer: 0,
+            allocation_start: 0,
+            next_catalog_id: 100,
+            created_date: 0,
+            modified_date: 0,
+        }]);
+        let old_name = PPC_DATA_BASE + 0x1000;
+        let new_name = old_name + 64;
+        write_ppc_pstring(&mut loaded.memory, old_name, b"Game");
+        write_ppc_pstring(&mut loaded.memory, new_name, b"Renamed");
+        loaded.cpu.gpr[3] = DISC_VREF as u16 as u32;
+        loaded.cpu.gpr[4] = 0;
+        loaded.cpu.gpr[5] = old_name;
+        loaded.cpu.gpr[6] = new_name;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::HRename);
+        let case = format!("attributes {attributes:#x}");
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(expected), "{case}");
+        let renamed = loaded.vfs_files.iter().any(|file| file.path == "Disc/Renamed");
+        let original = loaded.vfs_files.iter().any(|file| file.path == "Disc/Game");
+        assert_eq!(renamed, expected == PPC_NO_ERR, "{case}");
+        assert_eq!(original, expected != PPC_NO_ERR, "{case}");
+    }
+}
+
+#[test]
 fn locked_volume_paths_open_for_writing_read_and_refuse_every_mutation() {
     // A path can be opened for writing on a locked volume; the error waits
     // for PBWrite, PBSetEOF or PBAllocate: wPrErr for a hardware lock (vcbAtrb

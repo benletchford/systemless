@@ -5796,6 +5796,30 @@ impl TrapDispatcher {
         create_target(&catalog, &NameRequest { vref, dir_id, name })
     }
 
+    /// The rename a by-name PBRename or PBHRename performs, or its error.
+    pub(crate) fn rename_target_by_name(
+        &mut self,
+        vref: i16,
+        dir_id: u32,
+        old_name: &str,
+        new_name: &str,
+        basic: bool,
+    ) -> std::result::Result<crate::systems::macintosh::file_manager::RenameTarget, i16> {
+        use crate::systems::macintosh::file_manager::{rename_target, NameRequest};
+        self.ensure_vfs_catalog();
+        let catalog = self.file_manager_catalog();
+        rename_target(
+            &catalog,
+            &NameRequest {
+                vref,
+                dir_id,
+                name: old_name,
+            },
+            new_name,
+            basic,
+        )
+    }
+
     fn file_manager_catalog(&self) -> crate::systems::macintosh::file_manager::Catalog<'_> {
         crate::systems::macintosh::file_manager::Catalog {
             files: self.vfs.keys().map(String::as_str).collect(),

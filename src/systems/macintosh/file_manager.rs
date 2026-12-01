@@ -683,6 +683,98 @@ pub(crate) fn create_target(catalog: &Catalog<'_>, request: &NameRequest<'_>) ->
     Ok(path)
 }
 
+/// What a by-name rename changes: the item at `old` becomes `new`, in the
+/// same directory. `old == new` (ignoring case) is a no-op that succeeds.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct RenameTarget {
+    pub(crate) old: String,
+    pub(crate) new: String,
+    pub(crate) is_directory: bool,
+}
+
+/// The rename PBRename, PBHRename, Rename and HRename perform, or its error.
+/// `request.name` is the old name; `new_name` the new one. A rename can't
+/// move the item to another directory (Inside Macintosh: Files (1992),
+/// pp. 2-198--2-199), so a new name with colons must resolve into the old
+/// item's directory, and only its last component is used (bdNamErr
+/// otherwise). The basic calls (PBRename, Rename) rename files only and
+/// take a pathname for both names or neither. The volume must not be
+/// locked (wPrErr, vLckdErr), and the new name must be free (dupFNErr).
+pub(crate) fn rename_target(
+    catalog: &Catalog<'_>,
+    request: &NameRequest<'_>,
+    new_name: &str,
+    basic: bool,
+) -> Result<RenameTarget, i16> {
+    let old_name = request.name;
+    if basic {
+        if old_name.ends_with(':') || new_name.ends_with(':') {
+            return Err(BD_NAM_ERR);
+        }
+        if old_name.contains(':') != new_name.contains(':') {
+            return Err(BD_NAM_ERR);
+        }
+    }
+    let old = resolve(
+        catalog,
+        request,
+        if basic { Lookup::DataFork } else { Lookup::Item },
+    )
+    .or_else(|error| {
+        // A basic rename of a file with only a resource fork.
+        if basic && error == FNF_ERR {
+            resolve(catalog, request, Lookup::ResourceFork)
+        } else {
+            Err(error)
+        }
+    })?;
+    if old.is_empty() {
+        return Err(BD_NAM_ERR);
+    }
+    let parent = old.rsplit_once('/').map_or("", |(parent, _)| parent);
+    let leaf = if new_name.contains(':') {
+        let resolved = resolve_location(
+            catalog,
+            &NameRequest {
+                vref: request.vref,
+                dir_id: request.dir_id,
+                name: new_name,
+            },
+        )
+        .map_err(|_| BD_NAM_ERR)?;
+        let (new_parent, leaf) = resolved.rsplit_once('/').unwrap_or(("", resolved.as_str()));
+        if !new_parent.eq_ignore_ascii_case(parent) {
+            return Err(BD_NAM_ERR);
+        }
+        leaf.to_string()
+    } else {
+        encode_hfs_component_for_vfs(new_name)
+    };
+    if leaf.is_empty() || leaf == "." || leaf == ".." {
+        return Err(BD_NAM_ERR);
+    }
+    let new = join(parent, &[leaf]);
+    if let Some(error) =
+        crate::process_context::process_volume_for_vfs_path(catalog.volumes, catalog.directories, &old)
+            .and_then(|volume| volume_lock_error(volume.attributes))
+    {
+        return Err(error);
+    }
+    let is_directory = catalog.is_directory(&old);
+    if !old.eq_ignore_ascii_case(&new)
+        && (catalog.is_directory(&new)
+            || catalog.file(&new).is_some()
+            || catalog.resource_file(&new).is_some())
+    {
+        return Err(DUP_FN_ERR);
+    }
+    Ok(RenameTarget {
+        old,
+        new,
+        is_directory,
+    })
+}
+
 /// The VFS key a by-name request names, whether or not anything is there.
 /// The order follows Inside Macintosh: Files (1992), pp. 2-27--2-30: a full
 /// pathname names its volume and nothing else; otherwise the name is

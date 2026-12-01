@@ -5429,8 +5429,7 @@ impl super::TrapDispatcher {
             // Systemless HLE: maintains VFS state in self.vfs / self.vfs_rsrc /
             // self.vfs_metadata / self.locked_files / self.open_files /
             // self.output_dir; the same (false, 0x0B) arm services both
-            // $A00B and $A20B since the HFS variant differs only in the
-            // ioDirID field which Systemless does not branch on.
+            // $A00B and $A20B; only PBHRename reads ioDirID.
             //
             // Regression coverage:
             //   pbhrename_writes_same_oserr_to_d0_and_ioresult_preserving_stack
@@ -5449,46 +5448,35 @@ impl super::TrapDispatcher {
                     return Some(Ok(()));
                 }
 
-                let Some(old_key) = self.find_vfs_file(&old_name) else {
-                    bus.write_word(pb + 16, (-43i16) as u16); // fnfErr
-                    cpu.write_reg(Register::D0, (-43i32) as u32);
-                    return Some(Ok(()));
+                // The rule both CPU sides share: the old name resolves in
+                // ioVRefNum and, for PBHRename, ioDirID.
+                let is_hfs = matches!(
+                    raw_trap_route(self.current_trap_word).os_routine_variant,
+                    OsRoutineVariant::FileHfsSynchronous | OsRoutineVariant::FileHfsAsynchronous
+                );
+                let vref = bus.read_word(pb + 22) as i16;
+                let dir_id = if is_hfs { bus.read_long(pb + 48) } else { 0 };
+                let target = self.rename_target_by_name(vref, dir_id, &old_name, &new_name, !is_hfs);
+                let (old_key, new_key) = match target {
+                    // Renaming a directory isn't supported on this side yet.
+                    Ok(target) if target.is_directory => {
+                        bus.write_word(pb + 16, (-43i16) as u16); // fnfErr
+                        cpu.write_reg(Register::D0, (-43i32) as u32);
+                        return Some(Ok(()));
+                    }
+                    Ok(target) => (target.old, target.new),
+                    Err(error) => {
+                        bus.write_word(pb + 16, error as u16);
+                        cpu.write_reg(Register::D0, error as i32 as u32);
+                        return Some(Ok(()));
+                    }
                 };
 
-                if let Some(lock_error) = self.vfs_path_lock_error(&old_key) {
-                    bus.write_word(pb + 16, lock_error as u16);
-                    cpu.write_reg(Register::D0, lock_error as i32 as u32);
-                    return Some(Ok(()));
-                }
-
-                // Compute new key by replacing the basename of old_key.
-                // PBHRename cannot move a file to another directory
-                // (Inside Macintosh: Files, 1992, p. 2-199), so even if a
-                // caller passes a colon pathname in ioMisc, only its final
-                // name participates in the rename.
-                let normalized_new = super::TrapDispatcher::normalize_hfs_path(&new_name);
-                let new_leaf = super::TrapDispatcher::vfs_basename(&normalized_new);
-                if new_leaf.is_empty() {
-                    bus.write_word(pb + 16, (-50i16) as u16); // paramErr
-                    cpu.write_reg(Register::D0, (-50i32) as u32);
-                    return Some(Ok(()));
-                }
-                let new_key = match old_key.rsplit_once('/') {
-                    Some((parent, _)) => format!("{parent}/{new_leaf}"),
-                    None => new_leaf.to_string(),
-                };
-
-                if new_key == old_key {
+                if new_key.eq_ignore_ascii_case(&old_key) {
                     // Rename to the same name is a noErr no-op per Files
                     // 1992, 2-118 (the file is unaffected).
                     bus.write_word(pb + 16, 0);
                     cpu.write_reg(Register::D0, 0);
-                    return Some(Ok(()));
-                }
-
-                if self.vfs.contains_key(&new_key) || self.vfs_rsrc.contains_key(&new_key) {
-                    bus.write_word(pb + 16, (-48i16) as u16); // dupFNErr
-                    cpu.write_reg(Register::D0, (-48i32) as u32);
                     return Some(Ok(()));
                 }
 
