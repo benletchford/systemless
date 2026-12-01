@@ -1777,11 +1777,29 @@ pub(super) fn ppc_window_structure_bounds(
     }
 }
 
-// Built-in WDEF chrome is drawn by the Window Manager. A PowerPC window's
-// windowDefProc holds a handle to this 68K Pascal shim, as in the classic
-// adapter, so direct guest calls through it return without drawing. The
-// window's procID is kept in the process window list.
+// Built-in WDEF chrome is drawn by the Window Manager. A PowerPC window
+// with a standard procID holds a handle to this 68K Pascal shim in
+// windowDefProc, as in the classic adapter, so direct guest calls through
+// it return without drawing. The window's procID is kept in the process
+// window list.
 const PPC_SYSTEM_WDEF_SHIM: [u8; 10] = [0x20, 0x5F, 0xDE, 0xFC, 0, 12, 0x42, 0x97, 0x4E, 0xD0];
+
+/// Whether `handle` is a standard definition's shim, the only windowDefProc
+/// handle the Window Manager allocates itself. A WDEF resource handle, or a
+/// handle the application installed, is not the Window Manager's to free.
+fn ppc_window_def_proc_is_shim(memory: &mut PpcSectionMem, handle: u32) -> bool {
+    let Some(data) = (handle != 0)
+        .then(|| memory.read_u32_be(handle))
+        .flatten()
+        .filter(|data| *data != 0)
+    else {
+        return false;
+    };
+    PPC_SYSTEM_WDEF_SHIM
+        .iter()
+        .enumerate()
+        .all(|(index, byte)| memory.read_u8(data + index as u32) == Some(*byte))
+}
 
 /// The procID `window` was created with, by either adapter. Macintosh
 /// Toolbox Essentials (1992), p. 4-120.
@@ -2276,15 +2294,23 @@ pub(super) fn ppc_new_cwindow_with_storage(
         last_mem_error,
         handles,
     );
-    let def_proc = ppc_allocator_view_allocate_handle_with_bytes(
-        allocator.as_deref_mut(),
-        memory,
-        heap_cursor,
-        heap_limit,
-        last_mem_error,
-        handles,
-        &PPC_SYSTEM_WDEF_SHIM,
-    );
+    // An application definition's handle is the WDEF resource's own,
+    // installed when the definition is first called (wNew); the Window
+    // Manager allocates only the standard definitions' shim.
+    let application_definition = window_definition::is_application_definition(proc_id);
+    let def_proc = if application_definition {
+        0
+    } else {
+        ppc_allocator_view_allocate_handle_with_bytes(
+            allocator.as_deref_mut(),
+            memory,
+            heap_cursor,
+            heap_limit,
+            last_mem_error,
+            handles,
+            &PPC_SYSTEM_WDEF_SHIM,
+        )
+    };
     if pixmap == 0
         || pixmap_handle == 0
         || port == 0
@@ -2293,7 +2319,7 @@ pub(super) fn ppc_new_cwindow_with_storage(
         || structure_rgn == 0
         || content_rgn == 0
         || update_rgn == 0
-        || def_proc == 0
+        || (def_proc == 0 && !application_definition)
     {
         *last_mem_error = PPC_MEM_FULL_ERR;
         return 0;
@@ -7737,14 +7763,16 @@ pub(super) fn ppc_dispose_window(
         PPC_CWINDOW_STATE_HANDLE_OFFSET,
     ] {
         let handle = memory.read_u32_be(window.wrapping_add(offset)).unwrap_or(0);
-        let _ = allocator.dispose_handle(
-            memory,
-            heap_cursor,
-            heap_limit,
-            last_mem_error,
-            handles,
-            handle,
-        );
+        if offset != PPC_CWINDOW_DEF_PROC_OFFSET || ppc_window_def_proc_is_shim(memory, handle) {
+            let _ = allocator.dispose_handle(
+                memory,
+                heap_cursor,
+                heap_limit,
+                last_mem_error,
+                handles,
+                handle,
+            );
+        }
         let _ = memory.write_u32_be(window.wrapping_add(offset), 0);
     }
     gworlds.retain(|record| {
