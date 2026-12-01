@@ -519,6 +519,23 @@ fn normalize_centered_compact_mac_viewport_margins_rgba(
         content_bottom,
     );
 
+    // A centred viewport fills its rect edge to edge, so trimming stops on
+    // real content. When an edge is still flood after the trim budget, the
+    // flood is a flat desktop around a smaller window or dialog (Geneforge's
+    // first-run resolution dialog), not a letterbox; blacking it out would
+    // leave a stray desktop-coloured box around the window.
+    let edges = [
+        (content_left, content_top, content_right, content_top + 1),
+        (content_left, content_bottom - 1, content_right, content_bottom),
+        (content_left, content_top, content_left + 1, content_bottom),
+        (content_right - 1, content_top, content_right, content_bottom),
+    ];
+    if edges.iter().any(|&(left, top, right, bottom)| {
+        row_or_column_is_mostly_flood(pixels, width, flood, left, top, right, bottom)
+    }) {
+        return false;
+    }
+
     black_outside_rect_rgba(
         pixels,
         width,
@@ -2418,6 +2435,35 @@ mod tests {
         }
         let outside_idx = (300 * width + (left - 1)) * 4;
         assert_eq!(&pixels[outside_idx..outside_idx + 4], &[0, 0, 0, 0xFF]);
+    }
+
+    #[test]
+    fn compact_viewport_normalizer_keeps_flat_desktop_around_a_smaller_dialog() {
+        // Geneforge (PowerPC) opens a 404x294 resolution dialog at global
+        // (163,198)-(457,602) over the flat ClassicSystem7 desktop. The
+        // dialog does not fill the compact-Mac seed rect, so the trim stops
+        // at its budget on desktop pixels and nothing may be blacked out.
+        let width = 800usize;
+        let height = 600usize;
+        let desktop = [223u8, 246, 255, 0xFF];
+        let mut pixels = desktop.repeat(width * height);
+        let (left, top, right, bottom) = (198usize, 163usize, 602usize, 457usize);
+        for y in top..bottom {
+            for x in left..right {
+                let idx = (y * width + x) * 4;
+                let edge = x == left || x == right - 1 || y == top || y == bottom - 1;
+                let value = if edge { 0 } else { 255 };
+                pixels[idx..idx + 4].copy_from_slice(&[value, value, value, 0xFF]);
+            }
+        }
+        let before = pixels.clone();
+
+        assert!(!normalize_centered_compact_mac_viewport_margins_rgba(
+            &mut pixels,
+            width,
+            height
+        ));
+        assert_eq!(pixels, before);
     }
 
     #[test]

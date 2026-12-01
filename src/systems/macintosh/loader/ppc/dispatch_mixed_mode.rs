@@ -1738,6 +1738,21 @@ fn ppc_begin_m68k_universal_proc_inner(
         None
     })?;
     let return_pc = gateway.checked_add(PPC_MIXED_MODE_M68K_RETURN_OFFSET)?;
+    // Every call from PowerPC shares one 68K stack. A routine on it that is
+    // waiting for PowerPC, because it called back into PowerPC or because an
+    // interrupt-time PowerPC task runs between its scheduler slices, has a
+    // live frame from its A7 up; build this call's frame below it, as Mixed
+    // Mode links nested switch frames (Inside Macintosh: PowerPC System
+    // Software (1994), pp. 2-9--2-13).
+    let stack_top = match startup.execution.calls().live_m68k_stack_floor() {
+        Some(caller_sp)
+            if caller_sp <= stack_top
+                && caller_sp > stack_top.saturating_sub(PPC_MIXED_MODE_M68K_STACK_SIZE) =>
+        {
+            caller_sp & !1
+        }
+        _ => stack_top,
+    };
     if stack_top < 4 {
         return None;
     }
