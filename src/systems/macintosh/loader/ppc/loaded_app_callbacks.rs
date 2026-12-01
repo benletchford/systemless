@@ -79,6 +79,80 @@ impl PpcLoadedApp {
         )
     }
 
+    /// Call a 68K doubleback procedure (Sound (1994), p. 2-72: a Pascal
+    /// procedure taking the channel and the exhausted buffer) at interrupt
+    /// level for a PowerPC application, as a Mixed Mode call: the interrupt
+    /// task enters the application's own CallUniversalProc import with the
+    /// procedure, so the 68K code can call back into PowerPC code like any
+    /// other Mixed Mode call. The task parks while its 68K call runs and
+    /// returns to the halt address when that call completes. `None` when the
+    /// application has no CallUniversalProc import or no room for the
+    /// interrupt frame.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn run_m68k_sound_doubleback_with_process_services(
+        &mut self,
+        procedure: u32,
+        channel: u32,
+        exhausted_buffer: u32,
+        max_cycles: u64,
+        trace_imports: bool,
+        trace_fetches: bool,
+        memory_manager: &mut ProcessMemoryManager,
+        cfm: &mut PpcCfmState,
+    ) -> Option<PpcHleRunProbe> {
+        use crate::systems::macintosh::mixed_mode::proc_info;
+        const DOUBLEBACK_PROC_INFO: u32 = proc_info::PASCAL_STACK_BASED
+            | (proc_info::SIZE_FOUR << proc_info::STACK_PARAMETER_PHASE)
+            | (proc_info::SIZE_FOUR
+                << (proc_info::STACK_PARAMETER_PHASE + proc_info::STACK_PARAMETER_WIDTH));
+        let call_universal_proc = self
+            .imports
+            .iter()
+            .find(|binding| {
+                binding.dispatcher_target == PpcImportDispatcherTarget::CallUniversalProc
+            })?
+            .trap_pc;
+        self.assert_cfm_execution_owner(Some(&*cfm));
+        let saved_context = self.cpu.capture_execution_context();
+        let default_rtoc = if saved_context.architectural().gpr[2] != 0 {
+            saved_context.architectural().gpr[2]
+        } else {
+            self.rtoc
+        };
+        let interrupt = self.interrupt_entry();
+        let callback_sp = self.prepare_interrupt_callback_frame(default_rtoc)?;
+        self.cpu.invalidate_reservation();
+        self.cpu.pc = call_universal_proc;
+        self.cpu.lr = self.halt_pc;
+        self.cpu.gpr[1] = callback_sp;
+        self.cpu.gpr[2] = default_rtoc;
+        self.cpu.gpr[3] = procedure;
+        self.cpu.gpr[4] = DOUBLEBACK_PROC_INFO;
+        self.cpu.gpr[5] = channel;
+        self.cpu.gpr[6] = exhausted_buffer;
+        let probe = self.run_with_hle_imports_with_trace(
+            max_cycles,
+            trace_imports,
+            trace_fetches,
+            Some(memory_manager),
+            Some(cfm),
+        );
+        let parked = self.park_unfinished_interrupt_callback(
+            PpcCallbackLevel::Interrupt,
+            interrupt,
+            Some(callback_sp),
+            &probe,
+            &saved_context,
+            None,
+            PpcInterruptReturnWork::None,
+            true,
+        );
+        if !parked {
+            self.cpu.install_execution_context(saved_context);
+        }
+        Some(probe)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn run_sound_doubleback_callback_with_process_services(
         &mut self,
