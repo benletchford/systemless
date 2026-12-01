@@ -1359,7 +1359,6 @@ impl SharedGuestAddressSpace {
         self.with_state_mut(|state| read_routed_u8_state(state, address, flat_limit))
     }
 
-    #[inline]
     /// A scalar read from an ordinary sparse mapping in one ledger lookup and
     /// one region-map read. `route` followed by `read_routed_*` reaches the
     /// same value for this case after resolving the range twice and reading
@@ -1446,6 +1445,7 @@ impl SharedGuestAddressSpace {
         })
     }
 
+    #[inline]
     pub(crate) fn read_routed_u16(&self, address: u32, flat_limit: Option<u32>) -> Option<u16> {
         self.with_state_mut(|state| read_routed_u16_state(state, address, flat_limit))
     }

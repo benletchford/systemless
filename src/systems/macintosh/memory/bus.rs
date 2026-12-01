@@ -2040,7 +2040,7 @@ impl MacMemoryBus {
 
     /// A scalar write into a writable ordinary sparse mapping of the attached
     /// address space, in one lookup. False when there is no attached space or
-    /// the routed path must decide; see [`GuestAddressSpace::write_sparse`].
+    /// the routed path must decide; see [`SharedGuestAddressSpace::write_sparse`].
     #[inline]
     fn write_sparse_scalar(&self, address: u32, translated: u32, bytes: &[u8]) -> bool {
         self.foreign_address_space.as_ref().is_some_and(|memory| {
