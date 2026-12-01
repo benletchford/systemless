@@ -183,6 +183,70 @@ fn window_visibility_recalculation_keeps_set_origin_coordinates() {
 }
 
 #[test]
+fn size_window_erases_newly_added_content_before_the_update() {
+    // Incredible Machine 3 grows its 350x250 plainDBox splash window to
+    // cover the screen; PaintOne must erase the added content so the old
+    // desktop and the smaller window's frame do not show through.
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"SizeWindow")).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1400;
+    loaded.memory.add_region(scratch, vec![0; 0x100]);
+    let window = create_test_cwindow(&mut loaded, scratch, (100, 100, 200, 300), 2, true, u32::MAX);
+    let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    // Application drawing inside the old content, and stale pixels where the
+    // content will grow.
+    ppc_quickdraw_write_pixel(&mut loaded.memory, front, (150, 150), PPC_RGB_BLACK);
+    ppc_quickdraw_write_pixel(&mut loaded.memory, front, (350, 250), PPC_RGB_BLACK);
+    ppc_quickdraw_write_pixel(&mut loaded.memory, front, (150, 250), PPC_RGB_BLACK);
+    let kept = ppc_quickdraw_read_pixel(&mut loaded.memory, front, (150, 150));
+    loaded.set_event_queue(std::iter::empty());
+
+    loaded.cpu.gpr[3] = window;
+    loaded.cpu.gpr[4] = 400;
+    loaded.cpu.gpr[5] = 300;
+    loaded.cpu.gpr[6] = 1;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SizeWindow);
+
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (150, 150)),
+        kept,
+        "SizeWindow must not erase content the window already had",
+    );
+    for point in [(350, 250), (150, 250)] {
+        assert_ne!(
+            ppc_quickdraw_read_pixel(&mut loaded.memory, front, point),
+            kept,
+            "newly added content at {point:?} must be erased to the content color",
+        );
+    }
+}
+
+#[test]
+fn move_window_carries_visible_content_bits_to_the_new_location() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"MoveWindow")).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1400;
+    loaded.memory.add_region(scratch, vec![0; 0x100]);
+    let window = create_test_cwindow(&mut loaded, scratch, (100, 100, 200, 300), 2, true, u32::MAX);
+    let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    ppc_quickdraw_write_pixel(&mut loaded.memory, front, (150, 150), PPC_RGB_BLACK);
+    let drawn = ppc_quickdraw_read_pixel(&mut loaded.memory, front, (150, 150));
+    ppc_quickdraw_write_pixel(&mut loaded.memory, front, (151, 150), PPC_RGB_WHITE);
+    let plain = ppc_quickdraw_read_pixel(&mut loaded.memory, front, (151, 150));
+    assert_ne!(drawn, plain);
+    // Stale screen pixel where the moved content will land.
+    ppc_quickdraw_write_pixel(&mut loaded.memory, front, (251, 200), PPC_RGB_BLACK);
+    loaded.set_event_queue(std::iter::empty());
+
+    loaded.cpu.gpr[3] = window;
+    loaded.cpu.gpr[4] = 200;
+    loaded.cpu.gpr[5] = 150;
+    loaded.cpu.gpr[6] = 0;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::MoveWindow);
+
+    assert_eq!(ppc_quickdraw_read_pixel(&mut loaded.memory, front, (250, 200)), drawn);
+    assert_eq!(ppc_quickdraw_read_pixel(&mut loaded.memory, front, (251, 200)), plain);
+}
+
+#[test]
 fn carbon_get_port_bounds_copies_window_local_rect() {
     let pef = synthetic_pef_with_library_import(b"CarbonLib", b"GetPortBounds");
     let mut loaded = load_pef_application(&pef).unwrap();
