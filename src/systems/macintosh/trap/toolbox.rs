@@ -7363,15 +7363,10 @@ impl super::TrapDispatcher {
                             if !filename.is_empty() {
                                 let vref = bus.read_word(app_spec_ptr) as i16;
                                 let dir_id = bus.read_long(app_spec_ptr + 2);
-                                let app_path = self
-                                    .vfs_key_for_fsspec(vref, dir_id, &filename)
-                                    .unwrap_or(filename);
-                                let target_exists = self.find_vfs_file(&app_path).is_some()
-                                    || self.find_vfs_rsrc_file(&app_path).is_some();
-                                if target_exists {
-                                    launch_target = Some(app_path);
-                                } else {
-                                    launch_result = (-43i32) as u32; // fnfErr
+                                // The file the FSSpec names, and no other.
+                                match self.resolve_file_by_name(vref, dir_id, &filename) {
+                                    Ok(app_path) => launch_target = Some(app_path),
+                                    Err(_) => launch_result = (-43i32) as u32, // fnfErr
                                 }
                             }
                         } else {
@@ -7391,18 +7386,10 @@ impl super::TrapDispatcher {
                         if app_name.is_empty() {
                             launch_result = (-43i32) as u32; // fnfErr
                         } else {
-                            let app_path = match self.directory_path_for_id(*self.default_dir_id) {
-                                Some(dir_path) if !dir_path.is_empty() => {
-                                    format!("{dir_path}/{app_name}")
-                                }
-                                _ => app_name,
-                            };
-                            let target_exists = self.find_vfs_file(&app_path).is_some()
-                                || self.find_vfs_rsrc_file(&app_path).is_some();
-                            if target_exists {
-                                launch_target = Some(app_path);
-                            } else {
-                                launch_result = (-43i32) as u32; // fnfErr
+                            // The name is relative to the default directory.
+                            match self.resolve_file_by_name(0, 0, &app_name) {
+                                Ok(app_path) => launch_target = Some(app_path),
+                                Err(_) => launch_result = (-43i32) as u32, // fnfErr
                             }
                         }
                     }
@@ -7943,38 +7930,12 @@ impl super::TrapDispatcher {
                     cpu.write_reg(Register::D0, (-35i32) as u32);
                     return Some(Ok(()));
                 }
-                let scoped_vfs_key = if is_hfs_variant && dir_id > 1 {
-                    let directory = self.resolve_directory_id(vref, dir_id);
-                    self.find_vfs_rsrc_file_in_directory(directory, &filename)
-                } else if is_hfs_variant {
-                    self.hfs_lookup_directory_ids(vref, dir_id)
-                        .into_iter()
-                        .find_map(|dir_id| self.find_vfs_rsrc_file_in_directory(dir_id, &filename))
-                } else {
-                    None
-                };
-
-                // Try to find resource fork in vfs_rsrc. PBHOpenRF first uses
-                // the HFS parent directory fields, then preserves the legacy
-                // broad lookup as a compatibility fallback for flattened archives.
-                let mounted_volume_selected = is_hfs_variant
-                    && self
-                        .vfs_volume_for_ref_num(self.resolve_volume_ref_num(vref))
-                        .is_some();
-                let vfs_key = if mounted_volume_selected || (is_hfs_variant && dir_id != 0) {
-                    scoped_vfs_key
-                } else {
-                    scoped_vfs_key.or_else(|| self.find_vfs_rsrc_file(&filename))
-                };
-                // A file without resource data still has an empty resource
-                // fork, found by the same lookup as its data fork.
-                let vfs_key = vfs_key.or_else(|| {
-                    if is_hfs_variant {
-                        self.find_vfs_file_for_hfs_lookup(vref, dir_id, &filename)
-                    } else {
-                        self.find_vfs_file(&filename)
-                    }
-                });
+                // The resolver both CPU sides share: the file the name
+                // reaches in ioVRefNum and, for PBHOpenRF, ioDirID. A file
+                // without resource data still has an empty resource fork.
+                let vfs_key = self
+                    .resolve_file_by_name(vref, if is_hfs_variant { dir_id } else { 0 }, &filename)
+                    .ok();
                 if let Some(vfs_key) = vfs_key {
                     let rsrc_data = file_manager::resource_fork_to_open(
                         self.vfs_rsrc.get(&vfs_key),
@@ -10971,43 +10932,20 @@ impl super::TrapDispatcher {
                 } else if name.is_empty() {
                     bus.write_word(0x0A60, (-37i16) as u16); // bdNamErr
                 } else {
-                    let scoped_lookup = dir_id > 1
-                        || self.working_directory_info(v_ref).is_some_and(|working| {
-                            self.vfs_volume_for_ref_num(working.volume_ref_num)
-                                .is_some()
-                        });
-                    let existing_resource = if dir_id > 1 {
-                        let directory = self.resolve_directory_id(v_ref, dir_id);
-                        self.find_vfs_rsrc_file_in_directory(directory, &name)
-                    } else if scoped_lookup {
-                        self.find_vfs_rsrc_file_for_hfs_lookup(v_ref, dir_id, &name)
-                    } else {
-                        self.find_vfs_rsrc_file(&name)
-                    };
-                    let has_resource_map = existing_resource
+                    // The rule both CPU sides share: the file the vRefNum,
+                    // dirID and name point to, existing or new.
+                    let target = self.create_res_file_target_by_name(v_ref, dir_id, &name, false);
+                    let has_resource_map = target
                         .as_ref()
+                        .ok()
                         .and_then(|key| self.vfs_rsrc.get(key))
                         .is_some_and(|fork| !fork.is_empty());
-                    if has_resource_map {
+                    if let Err(error) = target {
+                        bus.write_word(0x0A60, error as u16);
+                    } else if has_resource_map {
                         bus.write_word(0x0A60, (-48i16) as u16); // dupFNErr
                     } else {
-                        let vfs_key = if let Some(existing_key) = existing_resource {
-                            existing_key
-                        } else if scoped_lookup {
-                            let Some(vfs_key) = self.vfs_key_for_fsspec(v_ref, dir_id, &name)
-                            else {
-                                bus.write_word(0x0A60, (-120i16) as u16); // dirNFErr
-                                cpu.write_reg(Register::A7, sp + 10);
-                                return Some(Ok(()));
-                            };
-                            vfs_key
-                        } else {
-                            // vRefNum 0 with dirID 0 names the default
-                            // directory (Files 1992, 2-151..2-153).
-                            self.find_vfs_file(&name)
-                                .or_else(|| self.vfs_key_for_fsspec(0, 0, &name))
-                                .unwrap_or_else(|| Self::normalize_vfs_path(&name))
-                        };
+                        let vfs_key = target.unwrap_or_default();
                         if self.vfs_path_is_read_only(&vfs_key) {
                             bus.write_word(0x0A60, (-44i16) as u16); // wPrErr
                         } else {

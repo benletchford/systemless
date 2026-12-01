@@ -3807,8 +3807,7 @@ impl super::TrapDispatcher {
             // - Pop 4 bytes (fileName pointer), no function result.
             //
             // Systemless HLE models this with `vfs` (data fork) and `vfs_rsrc`
-            // (resource fork). Search-path edge cases (root/System folder)
-            // are collapsed to the normalized VFS namespace.
+            // (resource fork).
             (true, 0x1B1) => {
                 let sp = cpu.read_reg(Register::A7);
                 let name_ptr = bus.read_long(sp);
@@ -3818,43 +3817,45 @@ impl super::TrapDispatcher {
                     String::new()
                 };
 
-                let res_err: i16 = if name.is_empty() {
-                    -37 // bdNamErr
+                let target = if name.is_empty() {
+                    Err(-37) // bdNamErr
                 } else {
-                    // A new file goes in the default directory, which
-                    // SetVol/HSetVol select (Files 1992, 2-151..2-153).
-                    let vfs_key = self
-                        .find_vfs_rsrc_file(&name)
-                        .or_else(|| self.find_vfs_file(&name))
-                        .or_else(|| self.vfs_key_for_fsspec(0, 0, &name))
-                        .unwrap_or_else(|| super::TrapDispatcher::normalize_vfs_path(&name));
-                    let existing_rsrc_has_map = self
-                        .vfs_rsrc
-                        .get(&vfs_key)
-                        .map(|fork| !fork.is_empty())
-                        .unwrap_or(false);
-                    if let Some(lock_error) = self.vfs_path_lock_error(&vfs_key) {
-                        lock_error
-                    } else if existing_rsrc_has_map {
-                        // MTb 1993 p. 1-57: existing resource fork with a
-                        // resource map -> no-op + dupFNErr.
-                        -48 // dupFNErr
-                    } else {
-                        // If a data fork already exists, add or initialise its
-                        // zero-length resource fork map. Otherwise create both
-                        // forks.
-                        self.vfs.ensure_empty(vfs_key.clone());
-                        self.vfs_rsrc
-                            .insert(vfs_key.clone(), Self::empty_resource_fork_bytes());
-                        self.touch_vfs_entry(&vfs_key);
-                        if let Some(ref dir) = self.output_dir {
-                            let host_path = dir.join(&vfs_key);
-                            if let Some(parent) = host_path.parent() {
-                                let _ = std::fs::create_dir_all(parent);
+                    // The rule both CPU sides share: an existing file on
+                    // PBOpenRF's search path, else a new one in the default
+                    // directory.
+                    self.create_res_file_target_by_name(0, 0, &name, true)
+                };
+                let res_err: i16 = match target {
+                    Err(error) => error,
+                    Ok(vfs_key) => {
+                        let existing_rsrc_has_map = self
+                            .vfs_rsrc
+                            .get(&vfs_key)
+                            .map(|fork| !fork.is_empty())
+                            .unwrap_or(false);
+                        if let Some(lock_error) = self.vfs_path_lock_error(&vfs_key) {
+                            lock_error
+                        } else if existing_rsrc_has_map {
+                            // MTb 1993 p. 1-57: existing resource fork with a
+                            // resource map -> no-op + dupFNErr.
+                            -48 // dupFNErr
+                        } else {
+                            // If a data fork already exists, add or initialise its
+                            // zero-length resource fork map. Otherwise create both
+                            // forks.
+                            self.vfs.ensure_empty(vfs_key.clone());
+                            self.vfs_rsrc
+                                .insert(vfs_key.clone(), Self::empty_resource_fork_bytes());
+                            self.touch_vfs_entry(&vfs_key);
+                            if let Some(ref dir) = self.output_dir {
+                                let host_path = dir.join(&vfs_key);
+                                if let Some(parent) = host_path.parent() {
+                                    let _ = std::fs::create_dir_all(parent);
+                                }
+                                let _ = std::fs::write(host_path, []);
                             }
-                            let _ = std::fs::write(host_path, []);
+                            0 // noErr
                         }
-                        0 // noErr
                     }
                 };
 
@@ -5586,7 +5587,15 @@ impl super::TrapDispatcher {
                 let filename = Self::read_pb_filename(bus, name_ptr);
                 eprintln!("[TRAP] PBSetFLock(\"{}\")", filename);
 
-                if let Some(vfs_name) = self.find_vfs_file(&filename) {
+                // The file is named relative to ioVRefNum and, for the HFS
+                // call, ioDirID (Files 1992, pp. 2-28--2-29).
+                let vref = bus.read_word(pb + 22) as i16;
+                let dir_id = if self.current_trap_word & 0x0200 != 0 {
+                    bus.read_long(pb + 48)
+                } else {
+                    0
+                };
+                if let Ok(vfs_name) = self.resolve_file_by_name(vref, dir_id, &filename) {
                     if let Some(lock_error) = self.vfs_path_lock_error(&vfs_name) {
                         bus.write_word(pb + 16, lock_error as u16);
                         cpu.write_reg(Register::D0, lock_error as i32 as u32);
@@ -5622,7 +5631,15 @@ impl super::TrapDispatcher {
                 let filename = Self::read_pb_filename(bus, name_ptr);
                 eprintln!("[TRAP] PBRstFLock(\"{}\")", filename);
 
-                if let Some(vfs_name) = self.find_vfs_file(&filename) {
+                // The file is named relative to ioVRefNum and, for the HFS
+                // call, ioDirID (Files 1992, pp. 2-28--2-29).
+                let vref = bus.read_word(pb + 22) as i16;
+                let dir_id = if self.current_trap_word & 0x0200 != 0 {
+                    bus.read_long(pb + 48)
+                } else {
+                    0
+                };
+                if let Ok(vfs_name) = self.resolve_file_by_name(vref, dir_id, &filename) {
                     if let Some(lock_error) = self.vfs_path_lock_error(&vfs_name) {
                         bus.write_word(pb + 16, lock_error as u16);
                         cpu.write_reg(Register::D0, lock_error as i32 as u32);
@@ -5764,11 +5781,9 @@ impl super::TrapDispatcher {
                     self.vfs.keys().chain(self.vfs_rsrc.keys())
                         .filter(|path| matches_requested(path) && !filename.ends_with(':'))
                         .min().cloned()
-                } else if is_hfs && dir_id > 1 {
-                    let directory = self.resolve_directory_id(vref, dir_id);
-                    self.find_vfs_file_in_directory(directory, &filename)
                 } else {
-                    self.find_vfs_file(&filename)
+                    self.resolve_file_by_name(vref, if is_hfs { dir_id } else { 0 }, &filename)
+                        .ok()
                 }
                 // Delete only the named entry itself: lookup fallbacks that
                 // resolve a name to a file inside a similarly named folder
@@ -5881,7 +5896,13 @@ impl super::TrapDispatcher {
                 let filename = Self::read_pb_filename(bus, name_ptr);
                 let vref = bus.read_word(pb + 22) as i16;
                 let fdir_index = bus.read_word(pb + 28) as i16;
-                let dir_id = bus.read_long(pb + 48);
+                // Only PBHGetFInfo's HParamBlockRec has ioDirID; in
+                // PBGetFInfo's ParamBlockRec byte 48 is ioFlNum, an output.
+                let dir_id = if self.current_trap_word & 0x0200 != 0 {
+                    bus.read_long(pb + 48)
+                } else {
+                    0
+                };
                 eprintln!(
                     "[TRAP] PBGetFInfo(\"{}\", vRefNum={}, dirID={}, fDirIndex={})",
                     filename, vref, dir_id, fdir_index
@@ -5891,15 +5912,7 @@ impl super::TrapDispatcher {
                     self.lookup_file_entry_for_get_finfo(vref, dir_id, &filename, fdir_index)
                         .map(|entry| entry.path)
                 } else {
-                    self.find_vfs_file_for_hfs_lookup(vref, dir_id, &filename)
-                        .or_else(|| {
-                            // HFS by-name requests stay within the specified
-                            // directory. A global basename match can report a
-                            // file that a subsequent HOpen cannot open.
-                            (self.current_trap_word & 0x0200 == 0)
-                                .then(|| self.find_vfs_file(&filename))
-                                .flatten()
-                        })
+                    self.resolve_file_by_name(vref, dir_id, &filename).ok()
                 };
 
                 if let Some(vfs_name) = lookup {
@@ -5957,12 +5970,15 @@ impl super::TrapDispatcher {
                 let name_ptr = bus.read_long(pb + 18);
                 let filename = Self::read_pb_filename(bus, name_ptr);
                 let vref = bus.read_word(pb + 22) as i16;
-                let dir_id = bus.read_long(pb + 48);
+                // Only PBHSetFInfo's HParamBlockRec has ioDirID; in
+                // PBSetFInfo's ParamBlockRec byte 48 is ioFlNum.
+                let dir_id = if self.current_trap_word & 0x0200 != 0 {
+                    bus.read_long(pb + 48)
+                } else {
+                    0
+                };
                 eprintln!("[TRAP] PBSetFInfo(\"{}\")", filename);
-                if let Some(vfs_name) = self
-                    .find_vfs_file_for_hfs_lookup(vref, dir_id, &filename)
-                    .or_else(|| self.find_vfs_file(&filename))
-                {
+                if let Ok(vfs_name) = self.resolve_file_by_name(vref, dir_id, &filename) {
                     if let Some(lock_error) = self.vfs_path_lock_error(&vfs_name) {
                         bus.write_word(pb + 16, lock_error as u16);
                         cpu.write_reg(Register::D0, lock_error as i32 as u32);
@@ -7138,22 +7154,10 @@ impl super::TrapDispatcher {
                         let vref = bus.read_word(spec_ptr) as i16;
                         let dir_id = bus.read_long(spec_ptr + 2);
                         let mut lock_error = None;
-                        let found_in_vfs = if let Some(vfs_name) =
-                            self.find_vfs_file_for_hfs_lookup(vref, dir_id, &filename)
+                        // Only the file the FSSpec names is deleted.
+                        let found_in_vfs = if let Ok(vfs_name) =
+                            self.resolve_file_by_name(vref, dir_id, &filename)
                         {
-                            lock_error = self.vfs_path_lock_error(&vfs_name);
-                            if lock_error.is_some() {
-                                false
-                            } else {
-                                self.vfs.remove(&vfs_name);
-                                self.vfs_rsrc.remove(&vfs_name);
-                                // Drop the open-fork backing too, or a file recreated under this
-                                // name would reopen with the deleted resource fork's bytes.
-                                self.vfs.remove(&format!("__rsrc__{vfs_name}"));
-                                self.remove_vfs_entry_metadata(&vfs_name);
-                                true
-                            }
-                        } else if let Some(vfs_name) = self.find_vfs_file(&filename) {
                             lock_error = self.vfs_path_lock_error(&vfs_name);
                             if lock_error.is_some() {
                                 false
@@ -7304,16 +7308,9 @@ impl super::TrapDispatcher {
                         let filename = read_fsspec_name(bus, spec_ptr);
                         let vref = bus.read_word(spec_ptr) as i16;
                         let dir_id = bus.read_long(spec_ptr + 2);
-                        let err: i16 = if let Some(vfs_name) =
-                            self.find_vfs_file_for_hfs_lookup(vref, dir_id, &filename)
+                        let err: i16 = if let Ok(vfs_name) =
+                            self.resolve_file_by_name(vref, dir_id, &filename)
                         {
-                            if let Some(lock_error) = self.vfs_path_lock_error(&vfs_name) {
-                                lock_error
-                            } else {
-                                self.locked_files.insert(vfs_name);
-                                0
-                            }
-                        } else if let Some(vfs_name) = self.find_vfs_file(&filename) {
                             if let Some(lock_error) = self.vfs_path_lock_error(&vfs_name) {
                                 lock_error
                             } else {
@@ -7338,16 +7335,9 @@ impl super::TrapDispatcher {
                         let filename = read_fsspec_name(bus, spec_ptr);
                         let vref = bus.read_word(spec_ptr) as i16;
                         let dir_id = bus.read_long(spec_ptr + 2);
-                        let err: i16 = if let Some(vfs_name) =
-                            self.find_vfs_file_for_hfs_lookup(vref, dir_id, &filename)
+                        let err: i16 = if let Ok(vfs_name) =
+                            self.resolve_file_by_name(vref, dir_id, &filename)
                         {
-                            if let Some(lock_error) = self.vfs_path_lock_error(&vfs_name) {
-                                lock_error
-                            } else {
-                                self.locked_files.remove(&vfs_name);
-                                0
-                            }
-                        } else if let Some(vfs_name) = self.find_vfs_file(&filename) {
                             if let Some(lock_error) = self.vfs_path_lock_error(&vfs_name) {
                                 lock_error
                             } else {

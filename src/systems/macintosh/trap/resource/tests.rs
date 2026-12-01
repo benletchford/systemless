@@ -13422,3 +13422,158 @@ fn createresfile_creates_a_new_file_in_the_default_directory() {
     assert!(disp.vfs_rsrc.contains_key("Game/Saves/Slot 1"));
     assert!(!disp.vfs_rsrc.contains_key("Slot 1"));
 }
+
+#[test]
+fn file_calls_by_name_act_on_the_default_directory_file_not_a_namesake() {
+    // A name without colons is relative to ioVRefNum, and vRefNum 0 is the
+    // default directory (Inside Macintosh: Files (1992), pp. 2-28--2-29).
+    // With a file of the same name in another folder, each call acts on the
+    // default directory's file.
+    #[derive(Debug, Clone, Copy)]
+    enum Call {
+        GetFInfo,
+        SetFInfo,
+        SetFLock,
+        Delete,
+        OpenRF,
+    }
+    for call in [
+        Call::GetFInfo,
+        Call::SetFInfo,
+        Call::SetFLock,
+        Call::Delete,
+        Call::OpenRF,
+    ] {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let alpha = disp.ensure_vfs_directory("Alpha");
+        let beta = disp.ensure_vfs_directory("Beta");
+        disp.vfs.insert("Alpha/Prefs".to_string(), vec![1]);
+        disp.vfs.insert("Beta/Prefs".to_string(), vec![2]);
+        disp.set_vfs_entry_metadata("Alpha/Prefs", *b"ALFA", *b"TEST", 0);
+        disp.set_vfs_entry_metadata("Beta/Prefs", *b"BETA", *b"TEST", 0);
+        disp.default_dir_id.with_mut(|dir_id| *dir_id = beta);
+
+        let pb = 0x300000u32;
+        setup_param_block(&mut bus, &mut cpu, pb, b"Prefs");
+        bus.write_word(pb + 22, 0);
+        // These are the basic calls: their ParamBlockRec has no ioDirID, and
+        // byte 48 is ioFlNum. Another folder's ID there must not be read.
+        bus.write_long(pb + 48, alpha);
+        let trap = match call {
+            Call::GetFInfo => 0xA00C,
+            Call::SetFInfo => {
+                bus.write_bytes(pb + 32, b"NEW TEST");
+                0xA00D
+            }
+            Call::SetFLock => 0xA041,
+            Call::Delete => 0xA009,
+            Call::OpenRF => 0xA00A,
+        };
+        call_trap_word(&mut disp, trap, &mut cpu, &mut bus).unwrap();
+        assert_eq!(cpu.read_reg(Register::D0), 0, "{call:?}");
+        match call {
+            Call::GetFInfo => assert_eq!(bus.read_bytes(pb + 32, 4), b"BETA", "{call:?}"),
+            Call::SetFInfo => {
+                assert_eq!(
+                    disp.vfs_file_metadata("Beta/Prefs").unwrap().file_type,
+                    u32::from_be_bytes(*b"NEW ")
+                );
+                assert_eq!(
+                    disp.vfs_file_metadata("Alpha/Prefs").unwrap().file_type,
+                    u32::from_be_bytes(*b"ALFA")
+                );
+            }
+            Call::SetFLock => {
+                assert!(disp.locked_files.contains("Beta/Prefs"), "{call:?}");
+                assert!(!disp.locked_files.contains("Alpha/Prefs"), "{call:?}");
+            }
+            Call::Delete => {
+                assert!(!disp.vfs.contains_key("Beta/Prefs"), "{call:?}");
+                assert!(disp.vfs.contains_key("Alpha/Prefs"), "{call:?}");
+            }
+            Call::OpenRF => {
+                let ref_num = bus.read_word(pb + 24);
+                assert!(
+                    disp.open_files
+                        .get(&ref_num)
+                        .is_some_and(|path| path.ends_with("Beta/Prefs")),
+                    "{call:?}: {:?}",
+                    disp.open_files.get(&ref_num)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn create_res_file_searches_like_pbopenrf_and_creates_in_the_default_directory() {
+    // CreateResFile creates the file in the default directory, but first
+    // looks for an existing one as PBOpenRF does: in the default directory,
+    // the boot volume's root, then the System Folder (Inside Macintosh: More
+    // Macintosh Toolbox (1993), p. 1-57). A file of that name in some other
+    // folder is not on that path.
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.ensure_vfs_directory("Alpha");
+    let beta = disp.ensure_vfs_directory("Beta");
+    disp.ensure_vfs_directory("System Folder");
+    disp.vfs.insert("Alpha/Prefs".to_string(), vec![1]);
+    disp.vfs
+        .insert("System Folder/Shared".to_string(), Vec::new());
+    disp.vfs_rsrc.insert(
+        "System Folder/Shared".to_string(),
+        super::super::TrapDispatcher::empty_resource_fork_bytes(),
+    );
+    disp.default_dir_id.with_mut(|dir_id| *dir_id = beta);
+
+    let name = 0x300100u32;
+    let sp = cpu.read_reg(Register::A7);
+    for (file, expected) in [(&b"Prefs"[..], 0i16), (b"Shared", -48)] {
+        write_pstring(&mut bus, name, file);
+        bus.write_long(sp, name);
+        cpu.write_reg(Register::A7, sp);
+        call(&mut disp, true, 0x1B1, &mut cpu, &mut bus).unwrap();
+        assert_eq!(
+            bus.read_word(0x0A60) as i16,
+            expected,
+            "{}",
+            String::from_utf8_lossy(file)
+        );
+    }
+    assert!(
+        disp.vfs_rsrc.contains_key("Beta/Prefs"),
+        "new file in the default directory"
+    );
+    assert!(
+        !disp.vfs_rsrc.contains_key("Alpha/Prefs"),
+        "the other folder's file is untouched"
+    );
+    assert!(
+        !disp.vfs.contains_key("Beta/Shared"),
+        "the System Folder's file was found"
+    );
+}
+
+#[test]
+fn fsp_delete_of_a_missing_file_leaves_a_namesake_elsewhere() {
+    // FSpDelete deletes the file its FSSpec names (Inside Macintosh: Files
+    // (1992), p. 2-159). When that file isn't there, the result is fnfErr and
+    // a file of the same name in another folder is untouched.
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.ensure_vfs_directory("Alpha");
+    let beta = disp.ensure_vfs_directory("Beta");
+    disp.vfs.insert("Alpha/Gone".to_string(), vec![1]);
+    let spec_ptr = 0x300000u32;
+    write_fsspec(
+        &mut bus,
+        spec_ptr,
+        super::super::dispatch::BOOT_VOLUME_REF_NUM as u16,
+        beta,
+        b"Gone",
+    );
+    let sp = cpu.read_reg(Register::A7);
+    bus.write_long(sp, spec_ptr);
+    cpu.write_reg(Register::D0, 6); // FSpDelete
+    call(&mut disp, true, 0x252, &mut cpu, &mut bus).unwrap();
+    assert_eq!(bus.read_word(sp + 4) as i16, -43);
+    assert!(disp.vfs.contains_key("Alpha/Gone"));
+}
