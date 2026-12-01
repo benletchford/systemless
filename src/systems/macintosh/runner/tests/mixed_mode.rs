@@ -3181,6 +3181,275 @@ fn cursor_device_enumeration_and_warps_share_records_across_mixed_mode() {
 }
 
 #[test]
+fn nested_calls_from_powerpc_keep_the_outer_68k_frame_on_the_shared_stack() {
+    // Every PowerPC-to-68K call shares one 68K stack. Here PowerPC calls an
+    // outer 68K routine, which calls back into PowerPC, which calls an inner
+    // 68K routine. The inner call must build its frame below the outer
+    // routine's live stack: the outer routine reads its own argument after
+    // the callback returns, so an inner frame laid over the outer one would
+    // replace that argument with the inner call's.
+    use crate::guest_procedure::{
+        ROUTINE_DESCRIPTOR_HEADER_SIZE, ROUTINE_DESCRIPTOR_MIXED_MODE_TRAP,
+        ROUTINE_DESCRIPTOR_VERSION, ROUTINE_FLAG_USE_NATIVE_ISA, ROUTINE_RECORD_FLAGS_OFFSET,
+        ROUTINE_RECORD_ISA_OFFSET, ROUTINE_RECORD_M68K_ISA, ROUTINE_RECORD_POWERPC_ISA,
+        ROUTINE_RECORD_PROC_DESCRIPTOR_OFFSET,
+    };
+    use crate::mixed_mode::proc_info;
+
+    const OUTER_DESCRIPTOR: u32 = 0x0301_0000;
+    const CALLBACK_DESCRIPTOR: u32 = 0x0301_0100;
+    const TVECTOR: u32 = 0x0301_0200;
+    const CALLBACK_RTOC: u32 = 0x0301_0300;
+    const M68K_INNER: u32 = 0x0301_0400;
+    const INNER_DESCRIPTOR: u32 = 0x0301_0600;
+    const M68K_OUTER: u32 = 0x0301_0800;
+    const PPC_CALLBACK: u32 = PPC_CODE_BASE + 0x1000;
+    const OUTER_ARGUMENT: u32 = 0x100;
+    const INNER_ARGUMENT: u32 = 0x10;
+    const CANARY: u32 = 0x5a5a_0000;
+
+    let proc_info = proc_info::PASCAL_STACK_BASED
+        | (proc_info::SIZE_FOUR << proc_info::RESULT_SIZE_PHASE)
+        | (proc_info::SIZE_FOUR << proc_info::STACK_PARAMETER_PHASE);
+    let words16 =
+        |words: &[u16]| -> Vec<u8> { words.iter().flat_map(|w| w.to_be_bytes()).collect() };
+    let words32 =
+        |words: &[u32]| -> Vec<u8> { words.iter().flat_map(|w| w.to_be_bytes()).collect() };
+
+    let mut app = halted_ppc_app_with_sound(PpcSoundState::default());
+    let ppc_app = app.ppc.as_mut().expect("PPC app");
+
+    // PowerPC: r3 = CallUniversalProc(outer, procInfo, OUTER_ARGUMENT), then
+    // return to the halt address.
+    let main_branch_pc = PPC_CODE_BASE + 6 * 4;
+    ppc_app.memory.add_region(
+        PPC_CODE_BASE,
+        words32(&[
+            0x7fc8_02a6, // MFLR R30
+            0x3c60_0000 | (OUTER_DESCRIPTOR >> 16),
+            0x6063_0000 | (OUTER_DESCRIPTOR & 0xffff),
+            0x3c80_0000 | (proc_info >> 16),
+            0x6084_0000 | (proc_info & 0xffff),
+            0x38a0_0000 | OUTER_ARGUMENT, // LI R5,OUTER_ARGUMENT
+            ppc_test_relative_branch(main_branch_pc, PPC_IMPORT_TRAP_BASE) | 1,
+            0x7fc8_03a6, // MTLR R30
+            0x4e80_0020, // BLR
+        ]),
+    );
+    // Outer 68K routine, FUNCTION Outer(argument: LONGINT): LONGINT.
+    ppc_app.memory.add_region(
+        M68K_OUTER,
+        words16(&[
+            0x2f3c,
+            (CANARY >> 16) as u16,
+            CANARY as u16, // MOVE.L #CANARY,-(SP)
+            0x42a7,        // CLR.L -(SP): callback result
+            0x2f3c,
+            0x0000,
+            0x0020, // MOVE.L #$20,-(SP): callback argument
+            0x4eb9,
+            (CALLBACK_DESCRIPTOR >> 16) as u16,
+            CALLBACK_DESCRIPTOR as u16, // JSR the PowerPC callback
+            0x201f,                     // MOVE.L (SP)+,D0
+            0x221f,                     // MOVE.L (SP)+,D1: the canary
+            0x242f,
+            0x0004, // MOVE.L 4(SP),D2: this routine's own argument
+            0xd481, // ADD.L D1,D2
+            0x2f42,
+            0x0008, // MOVE.L D2,8(SP)
+            0x4e74,
+            0x0004, // RTD #4
+        ]),
+    );
+    // PowerPC callback: CallUniversalProc(inner, procInfo, INNER_ARGUMENT).
+    let callback_branch_pc = PPC_CALLBACK + 6 * 4;
+    ppc_app.memory.add_region(
+        PPC_CALLBACK,
+        words32(&[
+            0x7fe8_02a6, // MFLR R31
+            0x3c60_0000 | (INNER_DESCRIPTOR >> 16),
+            0x6063_0000 | (INNER_DESCRIPTOR & 0xffff),
+            0x3c80_0000 | (proc_info >> 16),
+            0x6084_0000 | (proc_info & 0xffff),
+            0x38a0_0000 | INNER_ARGUMENT, // LI R5,INNER_ARGUMENT
+            ppc_test_relative_branch(callback_branch_pc, PPC_IMPORT_TRAP_BASE) | 1,
+            0x7fe8_03a6, // MTLR R31
+            0x4e80_0020, // BLR
+        ]),
+    );
+    // Inner 68K routine: returns its argument plus 7.
+    ppc_app.memory.add_region(
+        M68K_INNER,
+        words16(&[
+            0x202f, 0x0004, // MOVE.L 4(SP),D0
+            0x5e80, // ADDQ.L #7,D0
+            0x2f40, 0x0008, // MOVE.L D0,8(SP)
+            0x4e74, 0x0004, // RTD #4
+        ]),
+    );
+    let mut descriptor = |address: u32, isa: u8, flags: u16, target: u32| {
+        ppc_app.memory.add_region(address, vec![0; 0x100]);
+        let memory = &mut ppc_app.memory;
+        memory
+            .write_u16_be(address, ROUTINE_DESCRIPTOR_MIXED_MODE_TRAP)
+            .unwrap();
+        memory
+            .write_u8(address + 2, ROUTINE_DESCRIPTOR_VERSION)
+            .unwrap();
+        memory.write_u16_be(address + 10, 0).unwrap();
+        let record = address + ROUTINE_DESCRIPTOR_HEADER_SIZE;
+        memory.write_u32_be(record, proc_info).unwrap();
+        memory
+            .write_u8(record + ROUTINE_RECORD_ISA_OFFSET, isa)
+            .unwrap();
+        memory
+            .write_u16_be(record + ROUTINE_RECORD_FLAGS_OFFSET, flags)
+            .unwrap();
+        memory
+            .write_u32_be(record + ROUTINE_RECORD_PROC_DESCRIPTOR_OFFSET, target)
+            .unwrap();
+    };
+    descriptor(OUTER_DESCRIPTOR, ROUTINE_RECORD_M68K_ISA, 0, M68K_OUTER);
+    descriptor(
+        CALLBACK_DESCRIPTOR,
+        ROUTINE_RECORD_POWERPC_ISA,
+        ROUTINE_FLAG_USE_NATIVE_ISA,
+        TVECTOR,
+    );
+    descriptor(INNER_DESCRIPTOR, ROUTINE_RECORD_M68K_ISA, 0, M68K_INNER);
+    ppc_app.memory.add_region(TVECTOR, vec![0; 8]);
+    ppc_app.memory.write_u32_be(TVECTOR, PPC_CALLBACK).unwrap();
+    ppc_app
+        .memory
+        .write_u32_be(TVECTOR + 4, CALLBACK_RTOC)
+        .unwrap();
+
+    let mut call_universal_proc = test_ppc_import_binding(0, "InterfaceLib", "CallUniversalProc");
+    call_universal_proc.trap_pc = PPC_IMPORT_TRAP_BASE;
+    call_universal_proc.dispatcher_target = PpcImportDispatcherTarget::CallUniversalProc;
+    ppc_app.import_count = 1;
+    ppc_app.imports = vec![call_universal_proc];
+
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.init_app(&app);
+    for iteration in 0..256 {
+        let (steps, running) = runner.run_steps(1, None);
+        assert!(
+            running && !runner.is_halted(),
+            "stopped at iteration {iteration} after {steps} steps: pc=${:08x} sp=${:08x}",
+            runner.m68k.cpu.read_reg(Register::PC),
+            runner.m68k.cpu.read_reg(Register::A7),
+        );
+        let ppc_pc = runner
+            .native
+            .application()
+            .map_or(0, |ppc_app| ppc_app.cpu.pc);
+        if ppc_pc == PPC_HALT_PC {
+            break;
+        }
+    }
+    let ppc_app = runner.native.application().expect("PPC app retained");
+    assert_eq!(
+        ppc_app.cpu.pc, PPC_HALT_PC,
+        "the PowerPC main code returned"
+    );
+    assert_eq!(ppc_app.cpu.gpr[3], CANARY + OUTER_ARGUMENT);
+    assert!(runner.dispatcher.guest_calls.is_empty());
+}
+
+#[test]
+fn interrupt_calls_from_powerpc_keep_a_paused_68k_frame_on_the_shared_stack() {
+    // PowerPC calls a long 68K routine. The scheduler runs it in slices and,
+    // between slices, fires the application's PowerPC VBL task, which calls a
+    // second 68K routine through CallUniversalProc. Both calls share one 68K
+    // stack, so the second must build its frame below the paused routine's
+    // A7. The outer routine reads its own argument after the pause; an inner
+    // frame laid over it would replace that argument with the inner call's.
+    use crate::guest_procedure::{
+        ROUTINE_DESCRIPTOR_HEADER_SIZE, ROUTINE_DESCRIPTOR_MIXED_MODE_TRAP,
+        ROUTINE_DESCRIPTOR_VERSION, ROUTINE_RECORD_ISA_OFFSET, ROUTINE_RECORD_M68K_ISA,
+        ROUTINE_RECORD_PROC_DESCRIPTOR_OFFSET,
+    };
+
+    const MAIN: u32 = PPC_CODE_BASE + 0x600;
+    const OUTER_ROUTINE: u32 = 0x0301_0800;
+    const OUTER_DESCRIPTOR: u32 = 0x0301_0a00;
+    const OUTER_ARGUMENT: u32 = 0x100;
+    const OUTER_RESULT: u32 = IRQ_DATA + 0x40;
+    const CANARY: u32 = 0x5a5a_0000;
+
+    let mut runner = irq_runner(irq_mixed_mode_callback(1, Some(IRQ_TASK)));
+    let proc_info = irq_proc_info();
+    let ppc_app = runner.native.application_mut().expect("PPC app");
+    // r3 = CallUniversalProc(outer, procInfo, OUTER_ARGUMENT); store it; spin.
+    let branch_pc = MAIN + 5 * 4;
+    let main = [
+        0x3c60_0000 | (OUTER_DESCRIPTOR >> 16),
+        0x6063_0000 | (OUTER_DESCRIPTOR & 0xffff),
+        0x3c80_0000 | (proc_info >> 16),
+        0x6084_0000 | (proc_info & 0xffff),
+        0x38a0_0000 | OUTER_ARGUMENT, // li r5,OUTER_ARGUMENT
+        ppc_test_relative_branch(branch_pc, PPC_IMPORT_TRAP_BASE) | 1,
+        0x3cc0_0000 | (OUTER_RESULT >> 16),
+        0x9066_0000 | (OUTER_RESULT & 0xffff), // stw r3,OUTER_RESULT(r6)
+        0x3a94_0001,                           // addi r20,r20,1
+        0x4bff_fffc,                           // b .-4
+    ];
+    ppc_app.memory.add_region(MAIN, irq_words(main.to_vec()));
+    // FUNCTION Outer(argument: LONGINT): LONGINT, spanning many ticks.
+    let outer = [
+        0x2f3c,
+        (CANARY >> 16) as u16,
+        CANARY as u16, // MOVE.L #CANARY,-(SP)
+        0x323c,
+        0x0bb8, // MOVE.W #3000,D1
+        0x51c9,
+        0xfffe, // DBRA D1,*
+        0x221f, // MOVE.L (SP)+,D1: the canary
+        0x242f,
+        0x0004, // MOVE.L 4(SP),D2: this routine's own argument
+        0xd481, // ADD.L D1,D2
+        0x2f42,
+        0x0008, // MOVE.L D2,8(SP)
+        0x4e74,
+        0x0004, // RTD #4
+    ];
+    ppc_app.memory.add_region(
+        OUTER_ROUTINE,
+        outer.into_iter().flat_map(u16::to_be_bytes).collect(),
+    );
+    ppc_app.memory.add_region(OUTER_DESCRIPTOR, vec![0; 0x100]);
+    let memory = &mut ppc_app.memory;
+    memory
+        .write_u16_be(OUTER_DESCRIPTOR, ROUTINE_DESCRIPTOR_MIXED_MODE_TRAP)
+        .unwrap();
+    memory
+        .write_u8(OUTER_DESCRIPTOR + 2, ROUTINE_DESCRIPTOR_VERSION)
+        .unwrap();
+    let record = OUTER_DESCRIPTOR + ROUTINE_DESCRIPTOR_HEADER_SIZE;
+    memory.write_u32_be(record, proc_info).unwrap();
+    memory
+        .write_u8(record + ROUTINE_RECORD_ISA_OFFSET, ROUTINE_RECORD_M68K_ISA)
+        .unwrap();
+    memory
+        .write_u32_be(
+            record + ROUTINE_RECORD_PROC_DESCRIPTOR_OFFSET,
+            OUTER_ROUTINE,
+        )
+        .unwrap();
+    ppc_app.cpu.pc = MAIN;
+    irq_install_vbl(&mut runner, IRQ_TASK, IRQ_TVECTOR);
+
+    irq_run_until(&mut runner, |runner| irq_read(runner, OUTER_RESULT) != 0);
+    assert!(
+        irq_read(&runner, IRQ_COUNTER) >= 2,
+        "the VBL task called 68K code while the outer routine was paused"
+    );
+    assert_eq!(irq_read(&runner, IRQ_RESULT), IRQ_ARGUMENT + 7);
+    assert_eq!(irq_read(&runner, OUTER_RESULT), CANARY + OUTER_ARGUMENT);
+}
+
+#[test]
 fn m68k_code_called_from_powerpc_finds_resources_in_the_application_file() {
     // A PowerPC application's own resource file (refnum 0 in the PowerPC
     // process's Resource Manager) is part of the chain 68K code it calls

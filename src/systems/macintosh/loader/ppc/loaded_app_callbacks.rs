@@ -220,13 +220,16 @@ impl PpcLoadedApp {
         PpcInterruptEntry {
             task: calls.current_task(),
             top_call: calls.top_call_id(),
-            // A callback that interrupts code already inside, or waiting on,
-            // a 68K call keeps the old restore path: its own 68K call would
-            // share that call's 68K registers and stack. Only one callback
+            // A callback that interrupts code inside, or waiting on, a 68K
+            // call keeps the old restore path, unless that call is a routine
+            // from PowerPC paused between scheduler slices: its registers are
+            // parked while the callback's own 68K call runs, and that call's
+            // frame goes below the paused routine's stack. Only one callback
             // is parked at a time.
             may_park: self.parked_interrupt_callback.is_none()
                 && calls.current_native_task_owns_cpu()
-                && !calls.current_task_has_m68k_frames(),
+                && (!calls.current_task_has_m68k_frames()
+                    || calls.current_task_m68k_frames_are_paused_calls()),
         }
     }
 

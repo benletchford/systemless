@@ -774,6 +774,7 @@ pub(super) fn dispatch_window_import(
                 let window = params.window_ptr();
                 let was_visible = ppc_window_is_visible(memory, window);
                 let previous_structure = ppc_window_global_structure_bounds(memory, gworlds, window);
+                let previous_content = ppc_window_global_content_bounds(memory, gworlds, window);
                 if ppc_size_window(cpu, memory, gworlds).is_some() {
                     ppc_recalculate_window_vis_regions(
                         process_memory_manager,
@@ -785,6 +786,31 @@ pub(super) fn dispatch_window_import(
                         handles,
                     );
                     let next_structure = ppc_window_global_structure_bounds(memory, gworlds, window);
+                    // SizeWindow ends with PaintOne on the grown window,
+                    // which erases the newly added part of its content
+                    // region with the content color before the update
+                    // event. Without it a window grown to fill the screen
+                    // keeps the desktop and the frame of its smaller self
+                    // (Incredible Machine 3's title backdrop). Inside
+                    // Macintosh Volume I (1985), I-290 and I-296.
+                    if was_visible {
+                        if let (Some(previous), Some(next)) = (
+                            previous_content,
+                            ppc_window_global_content_bounds(memory, gworlds, window),
+                        ) {
+                            for exposed in crate::window_manager::rect_difference_parts(next, previous)
+                            {
+                                ppc_erase_exposed_window_content(
+                                    memory,
+                                    gworlds,
+                                    window_list,
+                                    handles,
+                                    window,
+                                    exposed,
+                                );
+                            }
+                        }
+                    }
                     ppc_repaint_window_geometry_transition(
                         memory,
                         gworlds,
@@ -815,8 +841,19 @@ pub(super) fn dispatch_window_import(
                 let previous_front = ppc_front_visible_process_window(memory, window_list);
                 let bring_to_front = params.bring_to_front();
                 let previous_structure = ppc_window_global_structure_bounds(memory, gworlds, window);
+                let previous_content = ppc_window_global_content_bounds(memory, gworlds, window);
                 if ppc_move_window(cpu, memory, gworlds).is_some() {
                     if was_visible {
+                        if let Some(previous) = previous_content {
+                            ppc_move_window_content_bits(
+                                memory,
+                                gworlds,
+                                window_list,
+                                handles,
+                                window,
+                                previous,
+                            );
+                        }
                         ppc_queue_window_definition(
                             memory,
                             toolbox_startup,
@@ -4581,6 +4618,94 @@ fn ppc_erase_exposed_window_content(
     // The Window Manager port's clipping applies: the window's visRgn, not
     // the application's clipRgn.
     let _ = ppc_paint_window_background_bounds(memory, gworlds, window, local, color);
+}
+
+/// MoveWindow copies the visible bits of the window's content to the new
+/// location and then PaintOne erases whatever part of the moved content was
+/// not visible before (Inside Macintosh Volume I (1985), I-289; Macintosh
+/// Toolbox Essentials (1992), p. 4-115). Window ports share the screen
+/// PixMap, so without this the moved window showed whatever was underneath
+/// its new position until the application redrew (Incredible Machine 3
+/// grows its splash window and moves it to the screen's corner).
+fn ppc_move_window_content_bits(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    window_list: &SharedProcessWindowList,
+    handles: &[PpcHandleRecord],
+    window: u32,
+    previous: (i16, i16, i16, i16),
+) {
+    let Some(next) = ppc_window_global_content_bounds(memory, gworlds, window) else {
+        return;
+    };
+    let dv = i32::from(next.0) - i32::from(previous.0);
+    let dh = i32::from(next.1) - i32::from(previous.1);
+    if dv == 0 && dh == 0 {
+        return;
+    }
+    let Some(front_buffer) = ppc_front_buffer_for_gworld(gworlds, PPC_MAIN_GWORLD) else {
+        return;
+    };
+    // Bits the window owned on the screen before the move. Another window in
+    // front covering them means they are not the window's; copy nothing
+    // then and let PaintOne erase the whole new content.
+    let screen = (
+        0i32,
+        0i32,
+        i32::try_from(front_buffer.height).unwrap_or(0),
+        i32::try_from(front_buffer.width).unwrap_or(0),
+    );
+    let source = (
+        i32::from(previous.0).max(screen.0),
+        i32::from(previous.1).max(screen.1),
+        i32::from(previous.2).min(screen.2),
+        i32::from(previous.3).min(screen.3),
+    );
+    let occluded = window_list
+        .windows()
+        .into_iter()
+        .take_while(|&other| other != window)
+        .filter_map(|other| {
+            ppc_window_is_visible(memory, other)
+                .then(|| ppc_window_global_structure_bounds(memory, gworlds, other))
+                .flatten()
+        })
+        .any(|other| {
+            i32::from(other.0) < previous.2.into()
+                && i32::from(previous.0) < other.2.into()
+                && i32::from(other.1) < previous.3.into()
+                && i32::from(previous.1) < other.3.into()
+        });
+    let mut copied = None;
+    if !occluded && source.0 < source.2 && source.1 < source.3 {
+        let mut pixels = Vec::new();
+        for v in source.0..source.2 {
+            for h in source.1..source.3 {
+                pixels.push(ppc_quickdraw_read_pixel(memory, front_buffer, (h, v)));
+            }
+        }
+        let mut pixels = pixels.into_iter();
+        for v in source.0..source.2 {
+            for h in source.1..source.3 {
+                if let Some(Some(pixel)) = pixels.next() {
+                    let _ = ppc_quickdraw_write_raw_pixel(memory, front_buffer, (h + dh, v + dv), pixel);
+                }
+            }
+        }
+        copied = Some((
+            ppc_i32_to_i16_saturating(source.0 + dv),
+            ppc_i32_to_i16_saturating(source.1 + dh),
+            ppc_i32_to_i16_saturating(source.2 + dv),
+            ppc_i32_to_i16_saturating(source.3 + dh),
+        ));
+    }
+    let exposed = match copied {
+        Some(copied) => crate::window_manager::rect_difference_parts(next, copied),
+        None => vec![next],
+    };
+    for exposed in exposed {
+        ppc_erase_exposed_window_content(memory, gworlds, window_list, handles, window, exposed);
+    }
 }
 
 /// The WCTab SetWinColor installed for `window`. Dialogs keep theirs in the
