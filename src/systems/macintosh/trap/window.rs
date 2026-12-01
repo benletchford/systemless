@@ -1279,6 +1279,18 @@ impl super::TrapDispatcher {
         bus: &mut MacMemoryBus,
         window_ptr: u32,
     ) -> bool {
+        self.arm_window_def_geometry(cpu, bus, window_ptr, WindowDefinitionEvent::Move)
+    }
+
+    /// After a geometry change (`Move` or `Resize`) to a visible window, its
+    /// application definition recalculates its regions and draws its frame.
+    fn arm_window_def_geometry<C: CpuOps>(
+        &mut self,
+        cpu: &mut C,
+        bus: &mut MacMemoryBus,
+        window_ptr: u32,
+        event: WindowDefinitionEvent,
+    ) -> bool {
         if !self.window_visible(bus, window_ptr)
             || !self.window_uses_custom_def_proc(bus, window_ptr)
         {
@@ -1290,7 +1302,7 @@ impl super::TrapDispatcher {
             bus,
             window_ptr,
             proc_id,
-            window_definition::messages(WindowDefinitionEvent::Move),
+            window_definition::messages(event),
         )
     }
 
@@ -5778,6 +5790,14 @@ impl super::TrapDispatcher {
                 }
 
                 cpu.write_reg(Register::A7, sp + 10);
+                if the_window != 0 {
+                    self.arm_window_def_geometry(
+                        cpu,
+                        bus,
+                        the_window,
+                        WindowDefinitionEvent::Resize,
+                    );
+                }
                 Ok(())
             }
 
