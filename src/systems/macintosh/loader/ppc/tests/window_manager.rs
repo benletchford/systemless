@@ -12894,3 +12894,26 @@ fn size_window_has_an_application_definition_recalculate_and_redraw_its_frame() 
         vec![(WCALC_RGNS as u32, 0), (WDRAW as u32, 0)]
     );
 }
+
+#[test]
+fn draw_grow_icon_has_an_application_definition_draw_the_size_box() {
+    // DrawGrowIcon asks the window's definition to draw the size box with
+    // wDrawGIcon (Macintosh Toolbox Essentials (1992), pp. 4-86 and 4-123).
+    use window_definition::WDRAW_GICON;
+    let pef = synthetic_pef_with_import(b"NewCWindow");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let window = new_logging_wdef_window(&mut loaded, (60, 60, 100, 160));
+    let before = logging_wdef_call_count(&mut loaded);
+
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::DrawGrowIcon;
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = window;
+    let probe = loaded.run_with_hle_imports(512);
+
+    assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+    assert_eq!(
+        logging_wdef_calls(&mut loaded, before),
+        vec![(WDRAW_GICON as u32, 0)]
+    );
+}

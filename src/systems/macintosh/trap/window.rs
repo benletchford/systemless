@@ -1292,6 +1292,28 @@ impl super::TrapDispatcher {
         self.arm_window_def_geometry(cpu, bus, window_ptr, WindowDefinitionEvent::Move)
     }
 
+    /// DrawGrowIcon on a window with an application definition: the
+    /// definition draws the size box with wDrawGIcon. False for any other
+    /// window, which gets the standard size box.
+    pub(super) fn arm_window_def_grow_icon<C: CpuOps>(
+        &mut self,
+        cpu: &mut C,
+        bus: &mut MacMemoryBus,
+        window_ptr: u32,
+    ) -> bool {
+        if window_ptr == 0 || !self.window_uses_custom_def_proc(bus, window_ptr) {
+            return false;
+        }
+        let proc_id = self.window_proc_ids.get(&window_ptr).copied().unwrap_or(0);
+        self.arm_window_def_messages(
+            cpu,
+            bus,
+            window_ptr,
+            proc_id,
+            window_definition::messages(WindowDefinitionEvent::DrawGrowIcon),
+        )
+    }
+
     /// After a geometry change (`Move` or `Resize`) to a visible window, its
     /// application definition recalculates its regions and draws its frame.
     fn arm_window_def_geometry<C: CpuOps>(

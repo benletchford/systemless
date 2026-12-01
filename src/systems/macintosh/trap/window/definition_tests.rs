@@ -263,3 +263,25 @@ fn size_window_has_an_application_definition_recalculate_and_redraw_its_frame() 
     size(&mut f);
     assert_eq!(f.message_log(), vec![]);
 }
+
+#[test]
+fn draw_grow_icon_has_an_application_definition_draw_the_size_box() {
+    // DrawGrowIcon asks the window's definition to draw the size box with
+    // wDrawGIcon (Macintosh Toolbox Essentials (1992), pp. 4-86 and 4-123;
+    // System 7 WindowMgr.a DrawGrowIcon), in the Window Manager port, and
+    // returns to the caller's port.
+    use crate::systems::macintosh::window_definition::WDRAW_GICON;
+    let mut f = Fixture::new();
+    f.install_message_logging_wdef();
+    let window = f.new_window((40, 40, 140, 240));
+    f.bus.write_long(SP, CALLER_PORT);
+    f.call(0xA873); // SetPort
+    f.clear_message_log();
+
+    f.bus.write_long(SP, window);
+    f.call(0xA904); // DrawGrowIcon
+
+    assert_eq!(f.message_log(), vec![(WDRAW_GICON, window)]);
+    assert_eq!(f.cpu.read_reg(Register::A7), SP + 4);
+    assert_eq!(f.dispatcher.current_port.get(), CALLER_PORT);
+}
