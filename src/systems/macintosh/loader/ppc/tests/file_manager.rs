@@ -12995,6 +12995,50 @@ fn pbdircreatesync_creates_nested_directory_and_returns_catalog_id() {
 }
 
 #[test]
+fn pbdircreatesync_resolves_a_full_pathname_from_its_volume_as_68k_does() {
+    // A name that starts with a character other than a colon and contains
+    // one is a full pathname: its volume name overrides ioVRefNum and
+    // ioDirID (Inside Macintosh: Files (1992), p. 2-29).
+    let boot = crate::systems::macintosh::file_manager::BOOT_VOLUME_NAME;
+    let full = format!("{boot}:System Folder:Full");
+    for (path, expected) in [
+        (full.as_bytes(), "System Folder/Full"),
+        (&b":Partial"[..], "System Folder/Preferences/Partial"),
+    ] {
+        let mut loaded =
+            load_pef_application(&synthetic_pef_with_import(b"PBDirCreateSync")).unwrap();
+        let pb = PPC_DATA_BASE + 0x1000;
+        let name = pb + 80;
+        loaded.memory.add_region(pb, vec![0; 512]);
+        write_ppc_pstring(&mut loaded.memory, name, path);
+        loaded.memory.write_u32_be(pb + 18, name).unwrap();
+        loaded
+            .memory
+            .write_u16_be(pb + 22, PPC_BOOT_VOLUME_REF_NUM as u16)
+            .unwrap();
+        loaded
+            .memory
+            .write_u32_be(pb + 48, PPC_PREFERENCES_DIR_ID)
+            .unwrap();
+        loaded.cpu.gpr[3] = pb;
+        run_test_import(
+            &mut loaded,
+            PpcImportDispatcherTarget::FileCompatibility(
+                PpcFileCompatibilityOperation::PbDirCreateSync,
+            ),
+        );
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR), "{expected}");
+        let created = loaded.memory.read_u32_be(pb + 48).unwrap();
+        let directory = loaded
+            .vfs_directories
+            .iter()
+            .find(|dir| dir.dir_id == created)
+            .unwrap();
+        assert_eq!(directory.path, expected);
+    }
+}
+
+#[test]
 fn pbdircreatesync_reports_missing_parent_bad_volume_and_bad_parameter() {
     let mut loaded = load_pef_application(&synthetic_pef_with_import(b"PBDirCreateSync")).unwrap();
     let pb = PPC_DATA_BASE + 0x1000;
