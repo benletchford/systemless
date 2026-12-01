@@ -2038,6 +2038,18 @@ impl MacMemoryBus {
         self.route_through_foreign_space(translated, len)
     }
 
+    /// A scalar write into a writable ordinary sparse mapping of the attached
+    /// address space, in one lookup. False when there is no attached space or
+    /// the routed path must decide; see [`SharedGuestAddressSpace::write_sparse`].
+    #[inline]
+    fn write_sparse_scalar(&self, address: u32, translated: u32, bytes: &[u8]) -> bool {
+        self.foreign_address_space.as_ref().is_some_and(|memory| {
+            self.range_translates_contiguously(address, bytes.len())
+                .is_some()
+                && memory.write_sparse(translated, bytes)
+        })
+    }
+
     #[inline(never)]
     fn route_through_foreign_space(&self, translated: u32, len: usize) -> GuestMemoryRoute {
         let Some(memory) = self.foreign_address_space.as_ref() else {
@@ -3931,6 +3943,20 @@ impl MemoryBus for MacMemoryBus {
         }
         let guest_address = address;
         let address = self.translate_guest_address(address);
+        // An ordinary sparse mapping, the common case for a PowerPC process's
+        // memory, needs one lookup instead of a route and a routed read.
+        if let Some(value) = self
+            .foreign_address_space
+            .as_ref()
+            .filter(|_| {
+                self.range_translates_contiguously(guest_address, 1)
+                    .is_some()
+            })
+            .and_then(|memory| memory.read_sparse_u8(address))
+        {
+            read_hooks(guest_address, 1, u32::from(value));
+            return value;
+        }
         let v = match self.route(guest_address, 1) {
             GuestMemoryRoute::Flat => self.ram.get_in_bounds(address as usize),
             GuestMemoryRoute::Shared
@@ -3973,6 +3999,15 @@ impl MemoryBus for MacMemoryBus {
             return value;
         }
         let foreign_address = self.translate_guest_address(address);
+        if let Some(value) = self
+            .foreign_address_space
+            .as_ref()
+            .filter(|_| self.range_translates_contiguously(address, 2).is_some())
+            .and_then(|memory| memory.read_sparse_u16(foreign_address))
+        {
+            read_hooks(address, 2, u32::from(value));
+            return value;
+        }
         let v = match self.route(address, 2) {
             GuestMemoryRoute::Flat => self.ram.read_word_in_bounds(foreign_address as usize),
             GuestMemoryRoute::Shared
@@ -4012,6 +4047,15 @@ impl MemoryBus for MacMemoryBus {
             return value;
         }
         let foreign_address = self.translate_guest_address(address);
+        if let Some(value) = self
+            .foreign_address_space
+            .as_ref()
+            .filter(|_| self.range_translates_contiguously(address, 4).is_some())
+            .and_then(|memory| memory.read_sparse_u32(foreign_address))
+        {
+            read_hooks(address, 4, value);
+            return value;
+        }
         let v = match self.route(address, 4) {
             GuestMemoryRoute::Flat => self.ram.read_long_in_bounds(foreign_address as usize),
             GuestMemoryRoute::Shared
@@ -4037,6 +4081,10 @@ impl MemoryBus for MacMemoryBus {
     fn write_byte(&mut self, address: u32, value: u8) {
         let guest_address = address;
         let address = self.translate_guest_address(address);
+        if self.write_sparse_scalar(guest_address, address, &[value]) {
+            maybe_log_mem_write(address, 1, value as u32);
+            return;
+        }
         match self.route(guest_address, 1) {
             GuestMemoryRoute::Shared
             | GuestMemoryRoute::SharedReadOnly
@@ -4128,6 +4176,10 @@ impl MemoryBus for MacMemoryBus {
     #[inline]
     fn write_word(&mut self, address: u32, value: u16) {
         let foreign_address = self.translate_guest_address(address);
+        if self.write_sparse_scalar(address, foreign_address, &value.to_be_bytes()) {
+            maybe_log_mem_write(address, 2, value as u32);
+            return;
+        }
         let route = self.route(address, 2);
         if route != GuestMemoryRoute::Flat {
             self.write_word_routed(address, foreign_address, value, route);
@@ -4168,6 +4220,10 @@ impl MemoryBus for MacMemoryBus {
     #[inline]
     fn write_long(&mut self, address: u32, value: u32) {
         let foreign_address = self.translate_guest_address(address);
+        if self.write_sparse_scalar(address, foreign_address, &value.to_be_bytes()) {
+            maybe_log_mem_write(address, 4, value);
+            return;
+        }
         let route = self.route(address, 4);
         if route != GuestMemoryRoute::Flat {
             self.write_long_routed(address, foreign_address, value, route);

@@ -1359,6 +1359,92 @@ impl SharedGuestAddressSpace {
         self.with_state_mut(|state| read_routed_u8_state(state, address, flat_limit))
     }
 
+    /// A scalar read from an ordinary sparse mapping in one ledger lookup and
+    /// one region-map read. `route` followed by `read_routed_*` reaches the
+    /// same value for this case after resolving the range twice and reading
+    /// the region map twice. `None` when a shared mapping may touch the range
+    /// or no sparse mapping holds it; the caller then takes the routed path.
+    #[inline]
+    pub(crate) fn read_sparse_u8(&self, address: u32) -> Option<u8> {
+        self.with_state_mut(|state| {
+            let end = range_end(address, 1)?;
+            matches!(
+                state.resolve_range_span(address, u64::from(address), end),
+                RangeSpan::NoMapping
+            )
+            .then(|| PpcMemory::read_u8(&mut state.regions, address))
+            .flatten()
+        })
+    }
+
+    /// A scalar write into a writable ordinary sparse mapping in one ledger
+    /// lookup, the writability check and one region-map write, noting the
+    /// write as `write_routed_*` does. `false` when a shared mapping may touch
+    /// the range or the bytes aren't one writable sparse span; the caller then
+    /// takes the routed path, which decides those cases as before.
+    #[inline]
+    pub(crate) fn write_sparse(&self, address: u32, bytes: &[u8]) -> bool {
+        self.with_state_mut(|state| {
+            let Some(end) = range_end(address, bytes.len()) else {
+                return false;
+            };
+            if !matches!(
+                state.resolve_range_span(address, u64::from(address), end),
+                RangeSpan::NoMapping
+            ) || state.regions.writable_span(address, bytes.len()).is_none()
+            {
+                return false;
+            }
+            let written = match *bytes {
+                [b0] => PpcMemory::write_u8(&mut state.regions, address, b0),
+                [b0, b1] => PpcMemory::write_u16_be(
+                    &mut state.regions,
+                    address,
+                    u16::from_be_bytes([b0, b1]),
+                ),
+                [b0, b1, b2, b3] => PpcMemory::write_u32_be(
+                    &mut state.regions,
+                    address,
+                    u32::from_be_bytes([b0, b1, b2, b3]),
+                ),
+                _ => None,
+            };
+            if written.is_none() {
+                return false;
+            }
+            state.note_write(address, bytes);
+            true
+        })
+    }
+
+    /// As [`Self::read_sparse_u8`], for a big-endian word.
+    #[inline]
+    pub(crate) fn read_sparse_u16(&self, address: u32) -> Option<u16> {
+        self.with_state_mut(|state| {
+            let end = range_end(address, 2)?;
+            matches!(
+                state.resolve_range_span(address, u64::from(address), end),
+                RangeSpan::NoMapping
+            )
+            .then(|| PpcMemory::read_u16_be(&mut state.regions, address))
+            .flatten()
+        })
+    }
+
+    /// As [`Self::read_sparse_u8`], for a big-endian long.
+    #[inline]
+    pub(crate) fn read_sparse_u32(&self, address: u32) -> Option<u32> {
+        self.with_state_mut(|state| {
+            let end = range_end(address, 4)?;
+            matches!(
+                state.resolve_range_span(address, u64::from(address), end),
+                RangeSpan::NoMapping
+            )
+            .then(|| PpcMemory::read_u32_be(&mut state.regions, address))
+            .flatten()
+        })
+    }
+
     #[inline]
     pub(crate) fn read_routed_u16(&self, address: u32, flat_limit: Option<u32>) -> Option<u16> {
         self.with_state_mut(|state| read_routed_u16_state(state, address, flat_limit))
@@ -2855,6 +2941,63 @@ mod tests {
         unsafe { memory.add_shared_region(BASE + 4096, shared) };
         assert_eq!(memory.read_u32_be(BASE + 4096), Some(0x1122_3344));
         assert_eq!(memory.read_u32_be(BASE + 8192), Some(0x5555_5555));
+    }
+
+    /// The one-lookup sparse scalar accesses agree with the routed path,
+    /// decline wherever it must decide, and keep its write bookkeeping.
+    #[test]
+    fn sparse_scalar_accesses_match_the_routed_path() {
+        const BASE: u32 = 0x0100_0000;
+        let mut memory = GuestAddressSpace::new();
+        let bytes: Vec<u8> = (0..0x4000u32).map(|i| i as u8).collect();
+        memory.add_region(BASE, bytes);
+        memory.add_readonly_region(BASE + 0x8000, vec![0x77; 0x1000]);
+        let view = memory.shared_view();
+        for address in [BASE, BASE + 0x123, BASE + 0x3ffc, BASE + 0x8010] {
+            assert_eq!(
+                view.read_sparse_u8(address),
+                view.read_routed_u8(address, None)
+            );
+            assert_eq!(
+                view.read_sparse_u16(address),
+                view.read_routed_u16(address, None)
+            );
+            assert_eq!(
+                view.read_sparse_u32(address),
+                view.read_routed_u32(address, None)
+            );
+            assert!(view.read_sparse_u32(address).is_some());
+        }
+        // Unmapped, and a long crossing the end of a region: the routed path
+        // decides.
+        assert_eq!(view.read_sparse_u16(BASE + 0x5000), None);
+        assert_eq!(view.read_sparse_u32(BASE + 0x3ffe), None);
+
+        assert!(view.write_sparse(BASE + 0x100, &[1, 2, 3, 4]));
+        assert_eq!(view.read_routed_u32(BASE + 0x100, None), Some(0x0102_0304));
+        assert!(view.write_sparse(BASE + 0x104, &[9]));
+        assert_eq!(view.read_routed_u8(BASE + 0x104, None), Some(9));
+        // Read-only and unmapped bytes are left to the routed path.
+        assert!(!view.write_sparse(BASE + 0x8010, &[0, 0]));
+        assert_eq!(view.read_routed_u16(BASE + 0x8010, None), Some(0x7777));
+        assert!(!view.write_sparse(BASE + 0x5000, &[0]));
+
+        // A store into a page code executed from retires its tokens, as a
+        // routed store does.
+        let token = memory.instruction_cache_token(BASE + 0x1000).unwrap();
+        assert!(view.write_sparse(BASE + 0x1000, &[0x4e, 0x71]));
+        assert_ne!(memory.instruction_cache_token(BASE + 0x1000), Some(token));
+
+        // A shared mapping takes precedence: the sparse paths decline it.
+        unsafe {
+            memory.add_shared_region(
+                BASE + 0x2800,
+                SharedRamRegion::from_owned_bytes(vec![0xaa; 0x100]),
+            )
+        };
+        assert_eq!(view.read_sparse_u16(BASE + 0x2800), None);
+        assert_eq!(view.read_routed_u16(BASE + 0x2800, None), Some(0xaaaa));
+        assert!(!view.write_sparse(BASE + 0x2800, &[0]));
     }
 
     /// Generated code reads and writes a page directly only while nothing
