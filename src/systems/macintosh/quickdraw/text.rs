@@ -143,6 +143,10 @@ pub fn get_unicode_glyph(
 }
 
 pub fn get_glyph(font_id: i16, size: i16, ch: char) -> Option<(&'static Glyph, &'static [u8])> {
+    if ch == '\u{10}' {
+        return get_macroman_glyph(font_id, size, 0x10)
+            .or_else(|| crate::quickdraw::fonts::outline::unicode_glyph(font_id, size, '↓'));
+    }
     let face = get_font_face_or_default(font_id, size);
     let glyphs = face.glyphs;
     let data = face.data;
