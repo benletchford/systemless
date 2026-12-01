@@ -315,10 +315,6 @@ pub(super) fn ppc_dispatch_stdio_compatibility_with_manager(
             let Some(path) = path else {
                 return PpcImportAction::Return(0);
             };
-            let ref_num = *next_file_ref_num;
-            let Some(next_ref_num) = next_file_ref_num.checked_add(1) else {
-                return PpcImportAction::Return(0);
-            };
             let stream_ptr = if let Some(memory_manager) = process_memory_manager.as_deref_mut() {
                 ppc_process_heap_alloc(
                     memory_manager,
@@ -363,6 +359,22 @@ pub(super) fn ppc_dispatch_stdio_compatibility_with_manager(
                     }
                 })
                 .unwrap_or(0);
+            // StdCLib opens the file through the File Manager. No catalogue
+            // is in scope here, so its FCB names the root directory of the
+            // boot volume.
+            let eof = vfs_files
+                .iter()
+                .find(|file| file.path.eq_ignore_ascii_case(&path))
+                .map_or(0, |file| file.data.len());
+            let fcb = PpcFcbOpen::new(&path, false, writable, eof, 0, &[], &[]);
+            let Ok(ref_num) = ppc_allocate_file_ref_num(
+                memory,
+                next_file_ref_num,
+                |ref_num| files.iter().any(|file| file.ref_num == ref_num),
+                &fcb,
+            ) else {
+                return PpcImportAction::Return(0);
+            };
             files.push(PpcFileRecord {
                 ref_num,
                 path: path.clone(),
@@ -387,7 +399,6 @@ pub(super) fn ppc_dispatch_stdio_compatibility_with_manager(
                     error: false,
                 },
             );
-            *next_file_ref_num = next_ref_num;
             PpcImportAction::Return(stream_ptr)
         }
         PpcStdIoOperation::FileClose => {
@@ -400,7 +411,7 @@ pub(super) fn ppc_dispatch_stdio_compatibility_with_manager(
             record.closed = true;
             if !record.standard {
                 if let Some(ref_num) = record.ref_num {
-                    files.retain(|file| file.ref_num != ref_num);
+                    ppc_close_access_path(memory, files, ref_num);
                     writable_refnums.remove(&(ref_num as u16));
                 }
             }

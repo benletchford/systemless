@@ -827,6 +827,7 @@ fn ppc_fs_close_fork(ctx: &mut PpcFsRefContext) -> Result<i16, i16> {
     }
     Ok(ppc_fs_close(
         ctx.cpu,
+        ctx.memory,
         ctx.files,
         ctx.writable_refnums,
         ctx.vfs_files,

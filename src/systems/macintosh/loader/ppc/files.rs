@@ -1942,6 +1942,181 @@ pub(super) fn ppc_pb_resolve_file_id_ref(
     ppc_complete_pb(memory, pb, PPC_NO_ERR)
 }
 
+/// What an open puts in the file control block of its access path.
+pub(super) struct PpcFcbOpen<'a> {
+    pub(super) path: &'a str,
+    pub(super) resource_fork: bool,
+    pub(super) writable: bool,
+    pub(super) eof: u32,
+    pub(super) file_type: u32,
+    pub(super) dir_id: u32,
+    pub(super) volume_ref: i16,
+}
+
+impl<'a> PpcFcbOpen<'a> {
+    /// The FCB fields for an access path to `path`, with its parent
+    /// directory and volume found in the catalogue.
+    pub(super) fn new(
+        path: &'a str,
+        resource_fork: bool,
+        writable: bool,
+        eof: usize,
+        file_type: u32,
+        vfs_directories: &[PpcVfsDirectory],
+        vfs_volumes: &[PpcVfsVolumeRecord],
+    ) -> Self {
+        Self {
+            path,
+            resource_fork,
+            writable,
+            eof: u32::try_from(eof).unwrap_or(u32::MAX),
+            file_type,
+            dir_id: ppc_parent_dir_id_for_path(vfs_directories, path),
+            volume_ref: crate::process_context::process_volume_for_vfs_path(
+                vfs_volumes,
+                vfs_directories,
+                path,
+            )
+            .map_or(PPC_BOOT_VOLUME_REF_NUM, |volume| volume.ref_num),
+        }
+    }
+}
+
+/// The volume control block for `volume_ref`: the VCB queue's entry with
+/// that vcbVRefNum (byte 78), or the default volume's.
+fn ppc_volume_control_block(memory: &mut PpcSectionMem, volume_ref: i16) -> u32 {
+    use crate::memory::globals::addr;
+    let mut vcb = memory.read_u32_be(addr::VCB_Q_HDR + 2).unwrap_or(0);
+    let mut steps = 0;
+    while vcb != 0 && steps < 64 {
+        if memory.read_u16_be(vcb + 78) == Some(volume_ref as u16) {
+            return vcb;
+        }
+        vcb = memory.read_u32_be(vcb).unwrap_or(0);
+        steps += 1;
+    }
+    memory.read_u32_be(addr::DEF_VCB_PTR).unwrap_or(0)
+}
+
+/// A file reference number for a new access path. In a process with an FCB
+/// buffer, it is the offset of a free FCB, which is filled in for the path
+/// (Inside Macintosh: Files (1992), pp. 2-81--2-82); a full buffer is
+/// tmfoErr. Without an FCB buffer, the next unused number is returned.
+pub(super) fn ppc_allocate_file_ref_num(
+    memory: &mut PpcSectionMem,
+    next_file_ref_num: &mut i16,
+    in_use: impl Fn(i16) -> bool,
+    open: &PpcFcbOpen<'_>,
+) -> Result<i16, i16> {
+    use crate::systems::macintosh::file_manager::{fcb_ref_nums, FileControlBlock};
+    const TMFO_ERR: i16 = -42;
+    let buffer = memory
+        .read_u32_be(crate::memory::globals::addr::FCB_S_PTR)
+        .unwrap_or(0);
+    if buffer != 0 {
+        let len = memory.read_u16_be(buffer).unwrap_or(0);
+        let ref_num = fcb_ref_nums(len)
+            .find(|ref_num| {
+                !in_use(*ref_num as i16)
+                    && memory.read_u32_be(buffer + u32::from(*ref_num)) == Some(0)
+            })
+            .ok_or(TMFO_ERR)?;
+        let name = crate::trap::TrapDispatcher::hfs_name_from_vfs_component(
+            open.path.rsplit('/').next().unwrap_or(open.path),
+        );
+        let fcb = FileControlBlock {
+            file_id: ppc_synthetic_file_id(open.path),
+            resource_fork: open.resource_fork,
+            writable: open.writable,
+            eof: open.eof,
+            vcb: ppc_volume_control_block(memory, open.volume_ref),
+            file_type: open.file_type,
+            dir_id: open.dir_id,
+            name: &name,
+        };
+        if memory
+            .write_bytes(buffer + u32::from(ref_num), &fcb.to_bytes())
+            .is_none()
+        {
+            return Err(PPC_PARAM_ERR);
+        }
+        return Ok(ref_num as i16);
+    }
+    let mut ref_num = *next_file_ref_num;
+    while in_use(ref_num) {
+        ref_num = ref_num.checked_add(1).ok_or(TMFO_ERR)?;
+    }
+    *next_file_ref_num = ref_num.checked_add(1).ok_or(TMFO_ERR)?;
+    Ok(ref_num)
+}
+
+/// A reference number for a resource file the Resource Manager opens, with
+/// its resource fork's FCB.
+#[allow(clippy::too_many_arguments)]
+fn ppc_allocate_resource_file_ref_num(
+    memory: &mut PpcSectionMem,
+    next_file_ref_num: &mut i16,
+    resource_files: &[PpcResourceFileRecord],
+    vfs_files: &[PpcVfsFileRecord],
+    vfs_resource_files: &[PpcVfsResourceFileRecord],
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
+    path: &str,
+) -> Result<i16, i16> {
+    let record = ppc_vfs_resource_file_index(vfs_resource_files, path)
+        .map(|index| &vfs_resource_files[index]);
+    let file_type = record
+        .map(|record| record.file_type)
+        .or_else(|| ppc_vfs_file_index(vfs_files, path).map(|index| vfs_files[index].file_type))
+        .unwrap_or(0);
+    let fcb = PpcFcbOpen::new(
+        path,
+        true,
+        false,
+        record.map_or(0, |record| record.resource_len as usize),
+        file_type,
+        vfs_directories,
+        vfs_volumes,
+    );
+    ppc_allocate_file_ref_num(
+        memory,
+        next_file_ref_num,
+        |ref_num| resource_files.iter().any(|file| file.ref_num == ref_num),
+        &fcb,
+    )
+}
+
+/// Removes the open access path `ref_num`, clearing its FCB. Only a path
+/// this side opened is released, so closing an unknown reference number
+/// leaves other FCBs alone.
+pub(super) fn ppc_close_access_path(
+    memory: &mut PpcSectionMem,
+    files: &mut Vec<PpcFileRecord>,
+    ref_num: i16,
+) {
+    let before = files.len();
+    files.retain(|file| file.ref_num != ref_num);
+    if files.len() != before {
+        ppc_release_file_ref_num(memory, ref_num);
+    }
+}
+
+/// Clears the FCB of a closed access path: "When you close a file ... the
+/// FCB for that file is cleared" (Files, p. 2-82).
+pub(super) fn ppc_release_file_ref_num(memory: &mut PpcSectionMem, ref_num: i16) {
+    use crate::systems::macintosh::file_manager::{fcb_ref_nums, FCB_SIZE};
+    let buffer = memory
+        .read_u32_be(crate::memory::globals::addr::FCB_S_PTR)
+        .unwrap_or(0);
+    if buffer == 0 || ref_num <= 0 {
+        return;
+    }
+    let len = memory.read_u16_be(buffer).unwrap_or(0);
+    if fcb_ref_nums(len).any(|slot| slot == ref_num as u16) {
+        let _ = memory.write_bytes(buffer + ref_num as u32, &[0u8; FCB_SIZE as usize]);
+    }
+}
+
 pub(super) fn ppc_synthetic_file_id(path: &str) -> u32 {
     let mut hash = 0x811c_9dc5u32;
     for byte in path.bytes().map(|byte| byte.to_ascii_lowercase()) {
@@ -3587,14 +3762,28 @@ pub(super) fn ppc_fsp_open_df(
         ppc_vfs_path_is_on_locked_volume(vfs_directories, vfs_volumes, &path),
         files.iter().any(|file| file.path.eq_ignore_ascii_case(&path)),
     );
-    let ref_num = *next_file_ref_num;
-    let Some(next_ref_num) = next_file_ref_num.checked_add(1) else {
-        return PPC_PARAM_ERR;
-    };
     let Some(existing_index) = ppc_vfs_file_index(vfs_files, &path) else {
         return PPC_FNF_ERR;
     };
     let opened_data_len = vfs_files[existing_index].data.len();
+    let fcb = PpcFcbOpen::new(
+        &path,
+        false,
+        writable,
+        opened_data_len,
+        vfs_files[existing_index].file_type,
+        vfs_directories,
+        vfs_volumes,
+    );
+    let ref_num = match ppc_allocate_file_ref_num(
+        memory,
+        next_file_ref_num,
+        |ref_num| files.iter().any(|file| file.ref_num == ref_num),
+        &fcb,
+    ) {
+        Ok(ref_num) => ref_num,
+        Err(error) => return error,
+    };
     if ppc_hle_trace_enabled() {
         eprintln!(
             "[PPC-TRACE] FSpOpenDF path=\"{}\" permission={} data_len={} result={}",
@@ -3610,7 +3799,6 @@ pub(super) fn ppc_fsp_open_df(
     if writable {
         writable_refnums.insert(ref_num as u16);
     }
-    *next_file_ref_num = next_ref_num;
     PPC_NO_ERR
 }
 
@@ -3643,6 +3831,8 @@ pub(super) fn ppc_fsp_open_rf(
         permission,
         ppc_vfs_path_is_on_locked_volume(vfs_directories, vfs_volumes, &path),
         ref_num_out_ptr,
+        vfs_directories,
+        vfs_volumes,
         vfs_files,
         vfs_resource_files,
         vfs_resources,
@@ -3662,6 +3852,8 @@ pub(super) fn ppc_open_resource_fork_path(
     permission: u8,
     volume_locked: bool,
     ref_num_out_ptr: u32,
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
     vfs_files: &mut ProcessVfsFileRecords,
     vfs_resource_files: &mut ProcessVfsResourceFileRecords,
     vfs_resources: &[PpcVfsResourceRecord],
@@ -3673,6 +3865,7 @@ pub(super) fn ppc_open_resource_fork_path(
         return PPC_PARAM_ERR;
     }
     match ppc_open_resource_fork_access(
+        Some((&mut *memory, vfs_directories, vfs_volumes)),
         path,
         permission,
         volume_locked,
@@ -3694,7 +3887,16 @@ pub(super) fn ppc_open_resource_fork_path(
 /// Opens the canonical resource-fork byte stream without requiring guest
 /// scratch memory. Toolbox calls and StdCLib descriptors share this access path.
 #[allow(clippy::too_many_arguments)]
+/// The process memory and catalogue an open uses to fill in its FCB.
+pub(super) type PpcFcbTarget<'m> = (
+    &'m mut PpcSectionMem,
+    &'m [PpcVfsDirectory],
+    &'m [PpcVfsVolumeRecord],
+);
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn ppc_open_resource_fork_access(
+    fcb_target: Option<PpcFcbTarget<'_>>,
     path: &str,
     permission: u8,
     volume_locked: bool,
@@ -3711,8 +3913,6 @@ pub(super) fn ppc_open_resource_fork_access(
         volume_locked,
         files.iter().any(|file| file.path.eq_ignore_ascii_case(&open_path)),
     );
-    let ref_num = *next_file_ref_num;
-    let next_ref_num = next_file_ref_num.checked_add(1).ok_or(PPC_PARAM_ERR)?;
     let resource_index = ppc_vfs_resource_file_index(vfs_resource_files, path);
     let data_index = ppc_vfs_file_index(vfs_files, path);
     let path = match (resource_index, data_index) {
@@ -3744,6 +3944,39 @@ pub(super) fn ppc_open_resource_fork_access(
             dirty: false,
         });
     }
+    let ref_num = match fcb_target {
+        Some((memory, vfs_directories, vfs_volumes)) => {
+            let eof = ppc_vfs_file_index(vfs_files, &open_path)
+                .map_or(0, |index| vfs_files[index].data.len());
+            let file_type = match (resource_index, data_index) {
+                (Some(index), _) => vfs_resource_files[index].file_type,
+                (None, Some(index)) => vfs_files[index].file_type,
+                (None, None) => 0,
+            };
+            let fcb = PpcFcbOpen::new(
+                &path,
+                true,
+                writable,
+                eof,
+                file_type,
+                vfs_directories,
+                vfs_volumes,
+            );
+            ppc_allocate_file_ref_num(
+                memory,
+                next_file_ref_num,
+                |ref_num| files.iter().any(|file| file.ref_num == ref_num),
+                &fcb,
+            )?
+        }
+        // The application's own resource fork keeps the reference number
+        // the runner gave it.
+        None => {
+            let ref_num = *next_file_ref_num;
+            *next_file_ref_num = ref_num.checked_add(1).ok_or(PPC_PARAM_ERR)?;
+            ref_num
+        }
+    };
     files.push(PpcFileRecord {
         ref_num,
         path: open_path,
@@ -3752,7 +3985,6 @@ pub(super) fn ppc_open_resource_fork_access(
     if writable {
         writable_refnums.insert(ref_num as u16);
     }
-    *next_file_ref_num = next_ref_num;
     if ppc_hle_trace_enabled() {
         eprintln!(
             "[PPC-TRACE] OpenRF path=\"{}\" permission={} -> ref={}",
@@ -3926,14 +4158,30 @@ pub(super) fn ppc_open_data_fork_by_name(
         ppc_vfs_path_is_on_locked_volume(vfs_directories, vfs_volumes, &path),
         files.iter().any(|file| file.path.eq_ignore_ascii_case(&path)),
     );
-    let ref_num = *next_file_ref_num;
-    let Some(next_ref_num) = next_file_ref_num.checked_add(1) else {
-        return PPC_PARAM_ERR;
+    let fcb_file = ppc_vfs_file_index(vfs_files, &path).map(|index| &vfs_files[index]);
+    let fcb = PpcFcbOpen::new(
+        &path,
+        false,
+        writable,
+        fcb_file.map_or(0, |file| file.data.len()),
+        fcb_file.map_or(0, |file| file.file_type),
+        vfs_directories,
+        vfs_volumes,
+    );
+    let ref_num = match ppc_allocate_file_ref_num(
+        memory,
+        next_file_ref_num,
+        |ref_num| files.iter().any(|file| file.ref_num == ref_num),
+        &fcb,
+    ) {
+        Ok(ref_num) => ref_num,
+        Err(error) => return error,
     };
     if memory
         .write_u16_be(ref_num_out_ptr, ref_num as u16)
         .is_none()
     {
+        ppc_release_file_ref_num(memory, ref_num);
         return PPC_PARAM_ERR;
     }
     files.push(PpcFileRecord {
@@ -3944,7 +4192,6 @@ pub(super) fn ppc_open_data_fork_by_name(
     if writable {
         writable_refnums.insert(ref_num as u16);
     }
-    *next_file_ref_num = next_ref_num;
     PPC_NO_ERR
 }
 
@@ -4022,15 +4269,31 @@ pub(super) fn ppc_pbh_open_df(
         ppc_vfs_path_is_on_locked_volume(vfs_directories, vfs_volumes, &path),
         files.iter().any(|file| file.path.eq_ignore_ascii_case(&path)),
     );
-    let ref_num = *next_file_ref_num;
-    let Some(next_ref_num) = next_file_ref_num.checked_add(1) else {
-        return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
+    let fcb_file = ppc_vfs_file_index(vfs_files, &path).map(|index| &vfs_files[index]);
+    let fcb = PpcFcbOpen::new(
+        &path,
+        false,
+        writable,
+        fcb_file.map_or(0, |file| file.data.len()),
+        fcb_file.map_or(0, |file| file.file_type),
+        vfs_directories,
+        vfs_volumes,
+    );
+    let ref_num = match ppc_allocate_file_ref_num(
+        memory,
+        next_file_ref_num,
+        |ref_num| files.iter().any(|file| file.ref_num == ref_num),
+        &fcb,
+    ) {
+        Ok(ref_num) => ref_num,
+        Err(error) => return ppc_complete_pb(memory, pb, error),
     };
 
     // Inside Macintosh: Files (1992), 2-183 through 2-184: PBHOpenDF uses
     // ioNamePtr/ioVRefNum/ioDirID to open a data fork and returns the access
     // path's file reference number in ioRefNum at offset 24.
     if memory.write_u16_be(pb + 24, ref_num as u16).is_none() {
+        ppc_release_file_ref_num(memory, ref_num);
         return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
     }
     files.push(PpcFileRecord {
@@ -4041,7 +4304,6 @@ pub(super) fn ppc_pbh_open_df(
     if writable {
         writable_refnums.insert(ref_num as u16);
     }
-    *next_file_ref_num = next_ref_num;
     ppc_complete_pb(memory, pb, PPC_NO_ERR)
 }
 
@@ -4154,6 +4416,7 @@ pub(super) fn ppc_sync_open_resource_fork(
 
 pub(super) fn ppc_fs_close(
     cpu: &mut PpcCpu,
+    memory: &mut PpcSectionMem,
     files: &mut Vec<PpcFileRecord>,
     writable_refnums: &mut HashSet<u16>,
     vfs_files: &mut ProcessVfsFileRecords,
@@ -4165,7 +4428,7 @@ pub(super) fn ppc_fs_close(
         eprintln!("[PPC-FILE-TRACE] FSClose ref={} path={:?}", ref_num, files.iter().find(|file| file.ref_num == ref_num).map(|file| &file.path));
     }
     ppc_sync_open_resource_fork(ref_num, files, vfs_files, vfs_resource_files, vfs_resources);
-    files.retain(|file| file.ref_num != ref_num);
+    ppc_close_access_path(memory, files, ref_num);
     writable_refnums.remove(&(ref_num as u16));
     PPC_NO_ERR
 }
@@ -4190,7 +4453,7 @@ pub(super) fn ppc_pb_close(
         eprintln!("[PPC-FILE-TRACE] PBClose ref={} path={:?}", ref_num, files.iter().find(|file| file.ref_num == ref_num).map(|file| &file.path));
     }
     ppc_sync_open_resource_fork(ref_num, files, vfs_files, vfs_resource_files, vfs_resources);
-    files.retain(|file| file.ref_num != ref_num);
+    ppc_close_access_path(memory, files, ref_num);
     writable_refnums.remove(&(ref_num as u16));
     ppc_complete_pb(memory, pb, PPC_NO_ERR)
 }
@@ -4706,10 +4969,21 @@ pub(super) fn ppc_fsp_open_res_file(
         vfs_resources,
         &path,
     );
-    let ref_num = *next_file_ref_num;
-    let Some(next_ref_num) = next_file_ref_num.checked_add(1) else {
-        *last_resource_error = PPC_PARAM_ERR;
-        return -1;
+    let ref_num = match ppc_allocate_resource_file_ref_num(
+        memory,
+        next_file_ref_num,
+        resource_files,
+        vfs_files,
+        vfs_resource_files,
+        vfs_directories,
+        vfs_volumes,
+        &path,
+    ) {
+        Ok(ref_num) => ref_num,
+        Err(error) => {
+            *last_resource_error = error;
+            return -1;
+        }
     };
     resource_files.push(PpcResourceFileRecord {
         writable: (read_only_reopen
@@ -4721,7 +4995,6 @@ pub(super) fn ppc_fsp_open_res_file(
         path: path.clone(),
     });
     ppc_rebind_resources_for_path(vfs_resources, &path, ref_num);
-    *next_file_ref_num = next_ref_num;
     ppc_set_current_resource_refnum(memory, current_resource_refnum, ref_num);
     *last_resource_error = PPC_NO_ERR;
     if ppc_hle_trace_enabled() {
@@ -4753,6 +5026,8 @@ pub(super) fn ppc_fsp_open_res_file(
 pub(super) fn ppc_open_res_file(
     cpu: &mut PpcCpu,
     memory: &mut PpcSectionMem,
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
     vfs_files: &mut ProcessVfsFileRecords,
     vfs_resource_files: &mut ProcessVfsResourceFileRecords,
     resource_files: &mut Vec<PpcResourceFileRecord>,
@@ -4802,6 +5077,8 @@ pub(super) fn ppc_open_res_file(
     // file returns its reference without changing the current resource file.
     ppc_open_resource_path(
         memory,
+        vfs_directories,
+        vfs_volumes,
         vfs_files,
         vfs_resource_files,
         resource_files,
@@ -4901,6 +5178,8 @@ pub(super) fn ppc_open_rf_perm(
     }
     let reference = ppc_open_resource_path(
         memory,
+        vfs_directories,
+        vfs_volumes,
         vfs_files,
         vfs_resource_files,
         resource_files,
@@ -4979,6 +5258,8 @@ pub(super) fn ppc_h_open_res_file(
         .unwrap_or(requested_path);
     ppc_open_resource_path(
         memory,
+        vfs_directories,
+        vfs_volumes,
         vfs_files,
         vfs_resource_files,
         resource_files,
@@ -4995,6 +5276,8 @@ pub(super) fn ppc_h_open_res_file(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ppc_open_resource_path(
     memory: &mut PpcSectionMem,
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
     vfs_files: &mut ProcessVfsFileRecords,
     vfs_resource_files: &mut ProcessVfsResourceFileRecords,
     resource_files: &mut Vec<PpcResourceFileRecord>,
@@ -5070,10 +5353,21 @@ pub(super) fn ppc_open_resource_path(
         vfs_resources,
         &path,
     );
-    let ref_num = *next_file_ref_num;
-    let Some(next_ref_num) = next_file_ref_num.checked_add(1) else {
-        *last_resource_error = PPC_PARAM_ERR;
-        return -1;
+    let ref_num = match ppc_allocate_resource_file_ref_num(
+        memory,
+        next_file_ref_num,
+        resource_files,
+        vfs_files,
+        vfs_resource_files,
+        vfs_directories,
+        vfs_volumes,
+        &path,
+    ) {
+        Ok(ref_num) => ref_num,
+        Err(error) => {
+            *last_resource_error = error;
+            return -1;
+        }
     };
     resource_files.push(PpcResourceFileRecord {
         writable: None,
@@ -5081,7 +5375,6 @@ pub(super) fn ppc_open_resource_path(
         path: path.clone(),
     });
     ppc_rebind_resources_for_path(vfs_resources, &path, ref_num);
-    *next_file_ref_num = next_ref_num;
     ppc_set_current_resource_refnum(memory, current_resource_refnum, ref_num);
     *last_resource_error = PPC_NO_ERR;
     if ppc_hle_trace_enabled() {
@@ -5136,7 +5429,11 @@ pub(super) fn ppc_close_res_file(
         .iter()
         .find(|file| file.ref_num == ref_num)
         .map(|file| file.path.clone());
+    let before = resource_files.len();
     resource_files.retain(|file| file.ref_num != ref_num);
+    if resource_files.len() != before {
+        ppc_release_file_ref_num(memory, ref_num);
+    }
     // Closing a second read-only map of a fork (Technote 1120, FSpOpenResFile
     // Explained) leaves the other map open. Resource records are shared per
     // fork, so hand them back to the surviving map with their handles intact.
@@ -5998,6 +6295,7 @@ pub(super) fn ppc_fsp_delete(
         Err(err) => return err,
     };
     ppc_delete_vfs_path(
+        memory,
         &path,
         vfs_files,
         deleted_vfs_file_paths,
@@ -6084,6 +6382,7 @@ pub(super) fn ppc_delete_by_name(
                         });
                 if let Some(path) = path {
                     ppc_delete_vfs_path(
+                        memory,
                         &path,
                         vfs_files,
                         deleted_vfs_file_paths,
@@ -6105,7 +6404,9 @@ pub(super) fn ppc_delete_by_name(
     pb.map_or(result, |pb| ppc_complete_pb(memory, pb, result))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn ppc_delete_vfs_path(
+    memory: &mut PpcSectionMem,
     path: &str,
     vfs_files: &mut ProcessVfsFileRecords,
     deleted_vfs_file_paths: &mut Vec<String>,
@@ -6140,9 +6441,24 @@ pub(super) fn ppc_delete_vfs_path(
     {
         deleted_vfs_file_paths.push(path.to_string());
     }
-    files.retain(|file| !file.path.eq_ignore_ascii_case(&path));
+    let closed: Vec<i16> = files
+        .iter()
+        .filter(|file| file.path.eq_ignore_ascii_case(&path))
+        .map(|file| file.ref_num)
+        .collect();
+    for ref_num in closed {
+        ppc_close_access_path(memory, files, ref_num);
+    }
     vfs_resource_files.retain(|file| !file.path.eq_ignore_ascii_case(&path));
+    let closed: Vec<i16> = resource_files
+        .iter()
+        .filter(|file| file.path.eq_ignore_ascii_case(&path))
+        .map(|file| file.ref_num)
+        .collect();
     resource_files.retain(|file| !file.path.eq_ignore_ascii_case(&path));
+    for ref_num in closed {
+        ppc_release_file_ref_num(memory, ref_num);
+    }
     vfs_resources.retain(|resource| !resource.path.eq_ignore_ascii_case(&path));
     PPC_NO_ERR
 }

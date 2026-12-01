@@ -265,9 +265,13 @@ const APP_LOADER_CLEAR_RESERVE: u32 = 0x40000;
 const APP_HIGH_MEMORY_RESERVE: u32 = 2 * 1024 * 1024;
 const CLASSIC_24_BIT_ADDRESS_SPACE_END: u32 = 0x0100_0000;
 const APPLICATION_RESOURCE_REFNUM: u16 = 2;
-const HFS_FCB_SIZE: u16 = 94;
+const HFS_FCB_SIZE: u16 = crate::systems::macintosh::file_manager::FCB_SIZE;
 const SYSTEM_RESOURCE_REFNUM: u16 = APPLICATION_RESOURCE_REFNUM + HFS_FCB_SIZE;
-const HFS_FCB_BUFFER_SIZE: u16 = SYSTEM_RESOURCE_REFNUM + HFS_FCB_SIZE;
+/// FCBs the buffer starts with. The 68K File Manager grows the buffer when
+/// it fills (Inside Macintosh: Files (1992), p. 2-82); PowerPC opens can't
+/// move a system-heap block, so they use the room the buffer starts with.
+const HFS_INITIAL_FCB_COUNT: u16 = 48;
+const HFS_FCB_BUFFER_SIZE: u16 = 2 + HFS_FCB_SIZE * HFS_INITIAL_FCB_COUNT;
 const HFS_VCB_SIZE: u32 = 178;
 const PPC_SOUND_COMPLETION_CALLBACK_MAX_CYCLES: u64 = 250_000;
 // Doubleback routines may transform and refill a whole buffer, unlike a
