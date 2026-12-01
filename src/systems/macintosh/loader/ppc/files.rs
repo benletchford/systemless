@@ -2435,7 +2435,9 @@ fn ppc_resolve_name_from(
     location: &NameLocation<'_>,
     lookup: Option<crate::systems::macintosh::file_manager::Lookup>,
 ) -> Result<String, i16> {
-    use crate::systems::macintosh::file_manager::{resolve, resolve_location, Catalog, NameRequest};
+    use crate::systems::macintosh::file_manager::{
+        resolve, resolve_location, Catalog, NameRequest,
+    };
     let NameLocation { vref, dir_id, name } = *location;
     let catalog = Catalog {
         files: vfs_files.iter().map(|file| file.path.as_str()).collect(),
@@ -4537,7 +4539,9 @@ pub(super) fn ppc_open_res_file(
             lookup,
         )
     };
-    let path = match resolve(Some(crate::systems::macintosh::file_manager::Lookup::ResourceFork)) {
+    let path = match resolve(Some(
+        crate::systems::macintosh::file_manager::Lookup::ResourceFork,
+    )) {
         Ok(path) => path,
         // Where the file would be; the open below reports what is missing.
         Err(PPC_FNF_ERR) => match resolve(None) {

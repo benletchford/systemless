@@ -64,7 +64,6 @@ pub use crate::event_queue::{
 pub(crate) use crate::systems::macintosh::file_manager::BOOT_VOLUME_NAME;
 pub(crate) const BOOT_VOLUME_REF_NUM: i16 = -1;
 
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct SelectorOperationRoute {
     pub(crate) selector: u32,
@@ -5735,7 +5734,12 @@ impl TrapDispatcher {
         dir_id: u32,
         name: &str,
     ) -> std::result::Result<String, i16> {
-        self.resolve_by_name(vref, dir_id, name, crate::systems::macintosh::file_manager::Lookup::DataFork)
+        self.resolve_by_name(
+            vref,
+            dir_id,
+            name,
+            crate::systems::macintosh::file_manager::Lookup::DataFork,
+        )
     }
 
     /// The resource-fork VFS key a by-name open reaches. A quilt archive can
@@ -5747,7 +5751,7 @@ impl TrapDispatcher {
         dir_id: u32,
         name: &str,
     ) -> std::result::Result<String, i16> {
-        use crate::systems::macintosh::file_manager::{FNF_ERR, Lookup};
+        use crate::systems::macintosh::file_manager::{Lookup, FNF_ERR};
         match self.resolve_by_name(vref, dir_id, name, Lookup::ResourceFork) {
             Err(FNF_ERR) => {
                 let location = self.resolve_location_by_name(vref, dir_id, name)?;
@@ -5963,7 +5967,12 @@ impl TrapDispatcher {
     pub(crate) fn find_vfs_file_in_directory(&mut self, dir_id: u32, name: &str) -> Option<String> {
         // `dir_id` is an internal directory ID; the boot vRefNum keeps it as
         // given.
-        self.resolve_data_fork_by_name(crate::systems::macintosh::file_manager::BOOT_VOLUME_REF_NUM, dir_id, name).ok()
+        self.resolve_data_fork_by_name(
+            crate::systems::macintosh::file_manager::BOOT_VOLUME_REF_NUM,
+            dir_id,
+            name,
+        )
+        .ok()
     }
 
     pub(crate) fn find_vfs_rsrc_file_in_directory(
@@ -5971,7 +5980,12 @@ impl TrapDispatcher {
         dir_id: u32,
         name: &str,
     ) -> Option<String> {
-        self.resolve_resource_fork_by_name(crate::systems::macintosh::file_manager::BOOT_VOLUME_REF_NUM, dir_id, name).ok()
+        self.resolve_resource_fork_by_name(
+            crate::systems::macintosh::file_manager::BOOT_VOLUME_REF_NUM,
+            dir_id,
+            name,
+        )
+        .ok()
     }
 
     pub(crate) fn find_vfs_directory_in_directory(

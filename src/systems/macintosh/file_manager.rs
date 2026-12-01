@@ -649,9 +649,7 @@ pub(crate) fn resolve(
     let found = match lookup {
         Lookup::DataFork => catalog.file(&path),
         Lookup::ResourceFork => catalog.resource_file(&path),
-        Lookup::Item => catalog
-            .file(&path)
-            .or_else(|| catalog.resource_file(&path)),
+        Lookup::Item => catalog.file(&path).or_else(|| catalog.resource_file(&path)),
     };
     found.map(str::to_string).ok_or(FNF_ERR)
 }
@@ -662,15 +660,21 @@ pub(crate) fn resolve(
 /// may already have the name (dupFNErr). Inside Macintosh: Files (1992),
 /// pp. 2-186--2-187. A stale dirID is not retried elsewhere, so the file is
 /// never made in a directory the caller didn't name.
-pub(crate) fn create_target(catalog: &Catalog<'_>, request: &NameRequest<'_>) -> Result<String, i16> {
+pub(crate) fn create_target(
+    catalog: &Catalog<'_>,
+    request: &NameRequest<'_>,
+) -> Result<String, i16> {
     let path = resolve_location_in(catalog, request, false)?;
     let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
     if path.is_empty() || !catalog.is_directory(parent) {
         return Err(DIR_NF_ERR);
     }
-    if let Some(error) =
-        crate::process_context::process_volume_for_vfs_path(catalog.volumes, catalog.directories, &path)
-            .and_then(|volume| volume_lock_error(volume.attributes))
+    if let Some(error) = crate::process_context::process_volume_for_vfs_path(
+        catalog.volumes,
+        catalog.directories,
+        &path,
+    )
+    .and_then(|volume| volume_lock_error(volume.attributes))
     {
         return Err(error);
     }
@@ -718,7 +722,11 @@ pub(crate) fn rename_target(
     let old = resolve(
         catalog,
         request,
-        if basic { Lookup::DataFork } else { Lookup::Item },
+        if basic {
+            Lookup::DataFork
+        } else {
+            Lookup::Item
+        },
     )
     .or_else(|error| {
         // A basic rename of a file with only a resource fork.
@@ -754,9 +762,12 @@ pub(crate) fn rename_target(
         return Err(BD_NAM_ERR);
     }
     let new = join(parent, &[leaf]);
-    if let Some(error) =
-        crate::process_context::process_volume_for_vfs_path(catalog.volumes, catalog.directories, &old)
-            .and_then(|volume| volume_lock_error(volume.attributes))
+    if let Some(error) = crate::process_context::process_volume_for_vfs_path(
+        catalog.volumes,
+        catalog.directories,
+        &old,
+    )
+    .and_then(|volume| volume_lock_error(volume.attributes))
     {
         return Err(error);
     }

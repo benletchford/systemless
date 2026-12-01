@@ -5456,7 +5456,8 @@ impl super::TrapDispatcher {
                 );
                 let vref = bus.read_word(pb + 22) as i16;
                 let dir_id = if is_hfs { bus.read_long(pb + 48) } else { 0 };
-                let target = self.rename_target_by_name(vref, dir_id, &old_name, &new_name, !is_hfs);
+                let target =
+                    self.rename_target_by_name(vref, dir_id, &old_name, &new_name, !is_hfs);
                 let (old_key, new_key) = match target {
                     // Renaming a directory isn't supported on this side yet.
                     Ok(target) if target.is_directory => {
@@ -9297,7 +9298,8 @@ impl super::TrapDispatcher {
         dir_id: u32,
         filename: &str,
     ) -> Option<String> {
-        self.resolve_resource_fork_by_name(vref, dir_id, filename).ok()
+        self.resolve_resource_fork_by_name(vref, dir_id, filename)
+            .ok()
     }
 
     /// Moves one catalogue entry (a file with both forks, or a directory with

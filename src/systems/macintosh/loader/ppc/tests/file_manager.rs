@@ -13130,7 +13130,10 @@ fn pb_get_finfo_reports_the_open_fork_reference_number_or_zero() {
     // CurDirStore is the default directory every call reads back.
     loaded
         .memory
-        .write_u32_be(crate::memory::globals::addr::CUR_DIR_STORE, PPC_PREFERENCES_DIR_ID)
+        .write_u32_be(
+            crate::memory::globals::addr::CUR_DIR_STORE,
+            PPC_PREFERENCES_DIR_ID,
+        )
         .unwrap();
     loaded
         .default_dir_id
@@ -14162,7 +14165,11 @@ fn hcreate_on_a_mounted_volume_follows_the_shared_create_rule() {
         assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(expected), "{case}");
         let created = loaded.vfs_files.iter().any(|file| file.path == "Disc/Save");
         assert_eq!(created, expected == PPC_NO_ERR, "{case}");
-        assert_eq!(loaded.vfs_files.len(), count + usize::from(created), "{case}");
+        assert_eq!(
+            loaded.vfs_files.len(),
+            count + usize::from(created),
+            "{case}"
+        );
     }
 }
 
@@ -14204,7 +14211,10 @@ fn hrename_on_a_mounted_volume_follows_the_shared_rename_rule() {
         run_test_import(&mut loaded, PpcImportDispatcherTarget::HRename);
         let case = format!("attributes {attributes:#x}");
         assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(expected), "{case}");
-        let renamed = loaded.vfs_files.iter().any(|file| file.path == "Disc/Renamed");
+        let renamed = loaded
+            .vfs_files
+            .iter()
+            .any(|file| file.path == "Disc/Renamed");
         let original = loaded.vfs_files.iter().any(|file| file.path == "Disc/Game");
         assert_eq!(renamed, expected == PPC_NO_ERR, "{case}");
         assert_eq!(original, expected != PPC_NO_ERR, "{case}");

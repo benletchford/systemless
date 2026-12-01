@@ -5733,8 +5733,14 @@ fn open_res_file_canonical_read_reopen_creates_a_new_current_map() {
 
     // Both files sit in the default directory, as an application's data
     // files sit in its own folder.
-    disp.vfs_rsrc.insert("Folder/Shapes".to_string(), TrapDispatcher::empty_resource_fork_bytes());
-    disp.vfs_rsrc.insert("Folder/Sounds".to_string(), TrapDispatcher::empty_resource_fork_bytes());
+    disp.vfs_rsrc.insert(
+        "Folder/Shapes".to_string(),
+        TrapDispatcher::empty_resource_fork_bytes(),
+    );
+    disp.vfs_rsrc.insert(
+        "Folder/Sounds".to_string(),
+        TrapDispatcher::empty_resource_fork_bytes(),
+    );
     disp.ensure_vfs_catalog();
     let folder = disp.directory_id_for_vfs_path("Folder").unwrap();
     disp.default_dir_id.with_mut(|dir_id| *dir_id = folder);
@@ -5919,8 +5925,14 @@ fn hopenresfile_canonical_read_reopen_creates_a_new_current_map() {
 
     // Both files sit in the default directory, as an application's data
     // files sit in its own folder.
-    disp.vfs_rsrc.insert("Folder/Shapes".to_string(), TrapDispatcher::empty_resource_fork_bytes());
-    disp.vfs_rsrc.insert("Folder/Sounds".to_string(), TrapDispatcher::empty_resource_fork_bytes());
+    disp.vfs_rsrc.insert(
+        "Folder/Shapes".to_string(),
+        TrapDispatcher::empty_resource_fork_bytes(),
+    );
+    disp.vfs_rsrc.insert(
+        "Folder/Sounds".to_string(),
+        TrapDispatcher::empty_resource_fork_bytes(),
+    );
     disp.ensure_vfs_catalog();
     let folder = disp.directory_id_for_vfs_path("Folder").unwrap();
     disp.default_dir_id.with_mut(|dir_id| *dir_id = folder);
