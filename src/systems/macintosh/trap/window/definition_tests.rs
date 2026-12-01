@@ -243,8 +243,15 @@ fn size_window_has_an_application_definition_recalculate_and_redraw_its_frame() 
         assert_eq!(f.cpu.read_reg(Register::A7), SP + 10);
     };
 
+    f.bus.write_long(SP, CALLER_PORT);
+    f.call(0xA873); // SetPort
     size(&mut f);
     assert_eq!(f.message_log(), vec![(WCALC_RGNS, window), (WDRAW, window)]);
+    assert_eq!(
+        f.dispatcher.current_port.get(),
+        CALLER_PORT,
+        "the definition runs in the Window Manager port, then the caller's port returns"
+    );
     assert_eq!(
         [16, 18, 20, 22].map(|offset| f.bus.read_word(window + offset)),
         [0, 0, 70, 150]

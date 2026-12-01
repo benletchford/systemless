@@ -1033,6 +1033,7 @@ fn getnewcwindow_visible_custom_wdef_arms_wnew_wcalcrgns_then_wdraw_trampoline()
     bus.write_word(sp + 8, 600); // windowID
     bus.write_long(sp + 10, 0);
 
+    let caller_port = *disp.current_port;
     let result = dispatch(&mut disp, 0x246, &mut cpu, &mut bus);
     assert!(result.is_some());
     assert!(result.unwrap().is_ok());
@@ -1121,7 +1122,15 @@ fn getnewcwindow_visible_custom_wdef_arms_wnew_wcalcrgns_then_wdraw_trampoline()
         "final callback should restore chExtra and pnLocHFrac"
     );
     assert_eq!(bus.read_long(draw_tramp + 62), window_ptr + 12);
-    assert_eq!(bus.read_word(draw_tramp + 66), 0x4E75);
+    // Then the port current before the definition returns (WindowMgr.a
+    // SetWPort/RestorePort).
+    assert_eq!(bus.read_word(draw_tramp + 66), 0x2F3C);
+    // NewWindow opened the window's port, so that is the port to return
+    // to, not the one current before the call.
+    assert_ne!(caller_port, window_ptr);
+    assert_eq!(bus.read_long(draw_tramp + 68), window_ptr);
+    assert_eq!(bus.read_word(draw_tramp + 72), 0xA873);
+    assert_eq!(bus.read_word(draw_tramp + 74), 0x4E75);
     assert_eq!(
         *disp.current_port, disp.window_manager_cport,
         "wDraw should run in the color Window Manager port"
