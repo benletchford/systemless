@@ -282,3 +282,80 @@ fn select_window_has_application_definitions_redraw_both_frames_through_clip_abo
     f.call(0xA91F);
     assert!(f.draw_log().is_empty());
 }
+
+/// A routine's address as GetTrapAddress returns it: the auto-pop form of its
+/// trap word, which returns straight to whoever called the address.
+const SAVED_TRAP_ADDRESS: u32 = 0x1E0000;
+
+impl Fixture {
+    /// Call a Window Manager routine through its saved trap address: the
+    /// caller's JSR leaves its return address above the parameters, and the
+    /// auto-pop trap returns there.
+    #[track_caller]
+    fn call_through_trap_address(&mut self, trap: u16) {
+        let auto_pop = trap | 0x0400;
+        self.bus.write_word(SAVED_TRAP_ADDRESS, auto_pop);
+        self.bus.write_long(SP - 4, RETURN_PC);
+        self.cpu.write_reg(Register::A7, SP - 4);
+        self.cpu.write_reg(Register::PC, SAVED_TRAP_ADDRESS + 2);
+        self.dispatcher
+            .dispatch(auto_pop, &mut self.cpu, &mut self.bus)
+            .unwrap();
+        for _ in 0..10_000 {
+            if self.cpu.read_reg(Register::PC) == RETURN_PC {
+                return;
+            }
+            match self.cpu.step(&mut self.bus) {
+                StepResult::Ok => (),
+                StepResult::Aline(trap) => self
+                    .dispatcher
+                    .dispatch(trap, &mut self.cpu, &mut self.bus)
+                    .unwrap(),
+                _ => panic!(
+                    "stopped before returning at {:08X}",
+                    self.cpu.read_reg(Register::PC)
+                ),
+            }
+        }
+        panic!("the call exceeded its instruction budget");
+    }
+}
+
+#[test]
+fn select_window_through_its_trap_address_redraws_definition_frames() {
+    // A program may call SelectWindow through the address GetTrapAddress
+    // returns. The definitions still draw both frames, and the call returns
+    // to its caller with the caller's stack, port and Window Manager clip.
+    let mut f = Fixture::new();
+    f.install_logging_wdef();
+    let back = f.new_window((40, 40, 140, 240));
+    let front = f.new_window((100, 100, 200, 300));
+    f.bus.write_long(SP, CALLER_PORT);
+    f.call(0xA873); // SetPort
+    let wmgr_port = f.dispatcher.ensure_color_window_manager_port(&mut f.bus);
+    let own_clip = f.bus.read_long(wmgr_port + 28);
+
+    f.clear_draw_log();
+    f.bus.write_long(SP, back);
+    f.call_through_trap_address(0xA91F); // SelectWindow
+
+    let draws = f.draw_log();
+    assert_eq!(
+        draws
+            .iter()
+            .map(|&(message, window, _)| (message, window))
+            .collect::<Vec<_>>(),
+        vec![(0, front), (0, back)],
+        "the deactivated frame, then the frame brought forward"
+    );
+    let contains =
+        |clip: u32, v: i16, h: i16| TrapDispatcher::region_contains_point(&f.bus, clip, v, h);
+    assert!(!contains(draws[0].2, 120, 120));
+    assert!(contains(draws[0].2, 180, 280));
+    assert!(contains(draws[1].2, 120, 120));
+    assert_eq!(f.cpu.read_reg(Register::PC), RETURN_PC);
+    assert_eq!(f.cpu.read_reg(Register::A7), SP + 4, "return address and window popped");
+    assert_eq!(f.bus.read_long(wmgr_port + 28), own_clip);
+    assert_eq!(f.dispatcher.current_port.get(), CALLER_PORT);
+    assert!(f.dispatcher.frame_redraws.is_empty());
+}

@@ -1318,10 +1318,11 @@ impl super::TrapDispatcher {
         previous_front: Option<u32>,
         stack_ptr: u32,
     ) -> bool {
-        // An auto-pop call has no trap to return to.
-        if self.current_trap_caller.is_some() {
-            return false;
-        }
+        // A call through the routine's saved trap address runs the auto-pop
+        // form of the trap, whose return address the dispatcher has already
+        // popped. The trap runs again after the definitions, so that address
+        // goes back into its slot above the parameters for it to pop then.
+        let auto_pop_return = self.current_trap_caller;
         let redrawn: Vec<u32> =
             window_definition::frames_redrawn_bringing_forward(how, window, previous_front)
                 .into_iter()
@@ -1340,7 +1341,15 @@ impl super::TrapDispatcher {
         let own_clip = bus.read_long(clip_field);
         let return_pc = cpu.read_reg(Register::PC);
         let saved_sp = cpu.read_reg(Register::A7);
-        cpu.write_reg(Register::A7, stack_ptr);
+        let entry_sp = match auto_pop_return {
+            Some(caller) => {
+                let slot = stack_ptr.wrapping_sub(4);
+                bus.write_long(slot, caller);
+                slot
+            }
+            None => stack_ptr,
+        };
+        cpu.write_reg(Register::A7, entry_sp);
         cpu.write_reg(Register::PC, return_pc.wrapping_sub(2));
         let (mut stubs, mut clips, mut trampolines) = (Vec::new(), Vec::new(), Vec::new());
         // Arm the last draw first: each draw continues with the one armed
@@ -1383,6 +1392,11 @@ impl super::TrapDispatcher {
             cpu.write_reg(Register::A7, saved_sp);
             self.set_current_port_state(bus, cpu, port, Some(device));
             return false;
+        }
+        // The definitions run first; the auto-pop return comes when the
+        // trap runs again.
+        if auto_pop_return.is_some() {
+            self.preserve_auto_pop_pc_once = true;
         }
         self.frame_redraws.push(super::dispatch::FrameRedraws {
             stack_ptr,
