@@ -2739,6 +2739,7 @@ fn ppc_dispatch_dialog_compatibility(
             );
             let _ = ppc_move_window_coordinates(
                 memory,
+                window_list,
                 gworlds,
                 params.dialog_ptr(),
                 new_bounds.1,
@@ -2815,6 +2816,7 @@ fn ppc_dispatch_dialog_compatibility(
                     let height = (target.2.saturating_sub(target.0).max(0)) as u32;
                     let _ = ppc_size_window_dimensions(
                         memory,
+                        window_list,
                         gworlds,
                         params.sheet_ptr(),
                         width,
@@ -2822,6 +2824,7 @@ fn ppc_dispatch_dialog_compatibility(
                     );
                     let _ = ppc_move_window_coordinates(
                         memory,
+                        window_list,
                         gworlds,
                         params.sheet_ptr(),
                         target.1,

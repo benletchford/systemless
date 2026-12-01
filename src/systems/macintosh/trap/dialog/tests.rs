@@ -2874,7 +2874,7 @@
         );
 
         assert_eq!(bus.read_word(dialog_ptr + 108) as i16, 2);
-        assert_eq!(disp.window_proc_ids.get(&dialog_ptr), Some(&4));
+        assert_eq!(disp.window_list.window_proc_id(dialog_ptr), Some(4));
     }
 
     #[test]
@@ -3020,8 +3020,8 @@
             "DialogRecord.window.windowKind must be dialogKind"
         );
         assert_eq!(
-            disp.window_proc_ids.get(&dlg_ptr),
-            Some(&1),
+            disp.window_list.window_proc_id(dlg_ptr),
+            Some(1),
             "dialog WDEF procID must be tracked separately from windowKind"
         );
         assert_eq!(
@@ -7605,10 +7605,7 @@
             new_goaway_byte: new_bus.read_byte(new_dialog_ptr + 112),
             new_refcon: new_bus.read_long(new_dialog_ptr + 152),
             new_window_kind: new_bus.read_word(new_dialog_ptr + 108) as i16,
-            new_proc_id: new_disp
-                .window_proc_ids
-                .get(&new_dialog_ptr)
-                .copied()
+            new_proc_id: new_disp.window_list.window_proc_id(new_dialog_ptr)
                 .unwrap_or_default(),
             new_port_rect: dialog_port_rect(&new_bus, new_dialog_ptr),
             new_items_handle: new_bus.read_long(new_dialog_ptr + 156),
@@ -7630,10 +7627,7 @@
             get_visible_byte: get_bus.read_byte(get_dialog_ptr + 110),
             get_refcon: get_bus.read_long(get_dialog_ptr + 152),
             get_window_kind: get_bus.read_word(get_dialog_ptr + 108) as i16,
-            get_proc_id: get_disp
-                .window_proc_ids
-                .get(&get_dialog_ptr)
-                .copied()
+            get_proc_id: get_disp.window_list.window_proc_id(get_dialog_ptr)
                 .unwrap_or_default(),
             get_port_rect: dialog_port_rect(&get_bus, get_dialog_ptr),
             get_items_handle,
@@ -9730,7 +9724,7 @@
         let title_handle = bus.alloc(4);
         bus.write_long(title_handle, title_ptr);
         bus.write_long(dialog_ptr + 134, title_handle);
-        disp.window_proc_ids.insert(dialog_ptr, 0);
+        disp.window_list.set_window_proc_id(dialog_ptr, 0);
         disp.dialog_items.insert(dialog_ptr, Vec::new());
 
         bus.write_long(TEST_SP, dialog_ptr);
@@ -12120,7 +12114,7 @@
         bus.write_word(dialog_ptr + 8, 0);
         bus.write_word(dialog_ptr + 10, 0);
         bus.write_word(dialog_ptr + 108, 2);
-        disp.window_proc_ids.insert(dialog_ptr, proc_id);
+        disp.window_list.set_window_proc_id(dialog_ptr, proc_id);
         disp.front_window = dialog_ptr;
         disp
             .current_port
@@ -16645,7 +16639,7 @@
         bus.write_word(dialog_ptr + 22, 20);
         bus.write_word(dialog_ptr + 108, 2);
         bus.write_byte(dialog_ptr + 110, 0xFF);
-        disp.window_proc_ids.insert(dialog_ptr, 2);
+        disp.window_list.set_window_proc_id(dialog_ptr, 2);
         disp.dialog_items.insert(
             dialog_ptr,
             vec![DialogItem {
@@ -16697,7 +16691,7 @@
         bus.write_word(dialog_ptr + 22, 20);
         bus.write_word(dialog_ptr + 108, 2);
         bus.write_byte(dialog_ptr + 110, 0xFF);
-        disp.window_proc_ids.insert(dialog_ptr, 2);
+        disp.window_list.set_window_proc_id(dialog_ptr, 2);
 
         let items = vec![DialogItem {
             item_type: 0x80,
@@ -16817,7 +16811,7 @@
         bus.write_long(dialog_ptr + 24, vis);
 
         disp.dialog_items.insert(dialog_ptr, Vec::new());
-        disp.window_proc_ids.insert(dialog_ptr, 2);
+        disp.window_list.set_window_proc_id(dialog_ptr, 2);
         disp.window_list.replace(vec![occluder, dialog_ptr]);
         disp.front_window = occluder;
 

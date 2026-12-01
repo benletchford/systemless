@@ -2809,6 +2809,103 @@ fn native_move_window_redraws_the_frame_through_its_classic_definition() {
     native_window_definition_case(WindowDefinitionCase::Moved);
 }
 
+#[test]
+fn m68k_code_reads_the_variation_code_of_a_powerpc_window() {
+    // A window has one procID, whichever processor's code asks for it: a
+    // 68K definition calling GetWVariant on the PowerPC window it serves
+    // gets the variation code that window was created with. Macintosh
+    // Toolbox Essentials (1992), pp. 4-112 and 4-120.
+    use crate::loader::ppc::tests::synthetic_pef_with_import;
+    use crate::process_context::ProcessVfsResourceRecord;
+
+    const SCRATCH: u32 = 0x0180_0000;
+    const VARIANT: u32 = SCRATCH + 0x60;
+    const RESULT: u32 = SCRATCH + 0x90;
+    let mut native = load_pef_application(&synthetic_pef_with_import(b"NewCWindow")).unwrap();
+    native.memory.add_region(SCRATCH, vec![0; 512]);
+    for (index, value) in [60u16, 60, 100, 160].into_iter().enumerate() {
+        native
+            .memory
+            .write_u16_be(SCRATCH + index as u32 * 2, value)
+            .unwrap();
+    }
+    native.memory.write_u16_be(VARIANT, 0xffff).unwrap();
+    // A Pascal WDEF (p. 4-120) that answers wNew by storing
+    // GetWVariant(theWindow).
+    let words = [
+        0x4e56u16, // LINK A6,#0
+        0x0000,
+        0x302e, // MOVE.W message(A6),D0
+        0x000c,
+        0x0c40, // CMPI.W #wNew,D0
+        0x0003,
+        0x660e, // BNE.S done
+        0x558f, // SUBQ.L #2,SP
+        0x2f2e, // MOVE.L theWindow(A6),-(SP)
+        0x000e,
+        0xa80a, // GetWVariant
+        0x33df, // MOVE.W (SP)+,VARIANT
+        (VARIANT >> 16) as u16,
+        VARIANT as u16,
+        0x42ae, // done: CLR.L result(A6)
+        0x0014,
+        0x4e5e, // UNLK A6
+        0x4e74, // RTD #12
+        0x000c,
+    ];
+    native
+        .process_file_system
+        .push_vfs_resource(ProcessVfsResourceRecord {
+            ref_num: *native.process_file_system.current_resource_file,
+            path: String::new(),
+            res_type: u32::from_be_bytes(*b"WDEF"),
+            res_id: 128,
+            name: Vec::new(),
+            data: words
+                .into_iter()
+                .flat_map(u16::to_be_bytes)
+                .collect::<Vec<_>>()
+                .into(),
+            raw_data: None,
+            raw_attrs: None,
+            attrs: 0,
+            handle: 0,
+        });
+    let program = SCRATCH + 0x100;
+    let words = [
+        ppc_test_relative_branch(program, native.imports[0].trap_pc) | 1,
+        0x3d80_0000 | (RESULT >> 16),
+        0x618c_0000 | (RESULT & 0xffff),
+        0x906c_0000, // stw r3,0(r12): retain the WindowPtr.
+        ppc_test_relative_branch(program + 16, native.halt_pc),
+    ];
+    for (index, word) in words.into_iter().enumerate() {
+        native
+            .memory
+            .write_u32_be(program + index as u32 * 4, word)
+            .unwrap();
+    }
+    native.entry_pc = program;
+    native.cpu.pc = program;
+    native.cpu.gpr[3] = 0;
+    native.cpu.gpr[4] = SCRATCH;
+    native.cpu.gpr[5] = SCRATCH + 8;
+    native.cpu.gpr[6] = 0; // invisible: wNew only
+    native.cpu.gpr[7] = 128 * 16 + 5;
+    native.cpu.gpr[8] = u32::MAX;
+    native.cpu.gpr[9] = 1;
+    native.cpu.gpr[10] = 0;
+    let mut runner = FixtureRunner::new(64 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.init_app(&LoadedApp::from_ppc(native));
+    let (_, running) = runner.run_steps(8192, None);
+    assert!(!running);
+    let native = runner.native.application_mut().unwrap();
+    assert_eq!(native.cpu.pc, native.halt_pc);
+    assert_ne!(native.memory.read_u32_be(RESULT), Some(0));
+    assert_eq!(native.memory.read_u16_be(VARIANT), Some(5));
+    assert!(native.guest_calls().is_empty());
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WindowDefinitionCase {
     Visible,
