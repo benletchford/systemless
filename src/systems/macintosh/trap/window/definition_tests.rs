@@ -263,3 +263,74 @@ fn size_window_has_an_application_definition_recalculate_and_redraw_its_frame() 
     size(&mut f);
     assert_eq!(f.message_log(), vec![]);
 }
+
+/// Where `call_via_trap_address_stub` places a routine's auto-pop trap word.
+const TRAP_ADDRESS_STUB: u32 = 0x1E0100;
+
+impl Fixture {
+    /// Call a routine the way a program does through the address
+    /// GetTrapAddress returns: JSR to its auto-pop trap word, which returns
+    /// straight to the caller.
+    #[track_caller]
+    fn call_via_trap_address_stub(&mut self, trap: u16) {
+        let auto_pop = trap | 0x0400;
+        self.bus.write_word(TRAP_ADDRESS_STUB, auto_pop);
+        self.bus.write_long(SP - 4, RETURN_PC);
+        self.cpu.write_reg(Register::A7, SP - 4);
+        self.cpu.write_reg(Register::PC, TRAP_ADDRESS_STUB + 2);
+        self.dispatcher
+            .dispatch(auto_pop, &mut self.cpu, &mut self.bus)
+            .unwrap();
+        for _ in 0..10_000 {
+            if self.cpu.read_reg(Register::PC) == RETURN_PC {
+                return;
+            }
+            match self.cpu.step(&mut self.bus) {
+                StepResult::Ok => (),
+                StepResult::Aline(trap) => self
+                    .dispatcher
+                    .dispatch(trap, &mut self.cpu, &mut self.bus)
+                    .unwrap(),
+                _ => panic!("stopped before returning at {:08X}", self.cpu.read_reg(Register::PC)),
+            }
+        }
+        panic!("the call exceeded its instruction budget");
+    }
+}
+
+#[test]
+fn closing_a_window_sends_its_application_definition_wdispose_first() {
+    // CloseWindow and DisposeWindow send the definition wDispose before the
+    // window is removed (Macintosh Toolbox Essentials (1992), p. 4-123;
+    // System 7 WindowMgr.a CloseWindow), then close it and return to the
+    // caller's port, whether called directly or through the trap address.
+    use crate::systems::macintosh::window_definition::WDISPOSE;
+    for (trap, through_trap_address) in [(0xA92D, false), (0xA914, true)] {
+        let mut f = Fixture::new();
+        f.install_message_logging_wdef();
+        let window = f.new_window((40, 40, 140, 240));
+        f.bus.write_long(SP, CALLER_PORT);
+        f.call(0xA873); // SetPort
+        f.clear_message_log();
+        // A definition that has returned comes back to the trap, which runs
+        // again.
+        f.bus.write_word(RETURN_PC - 2, trap);
+
+        f.bus.write_long(SP, window);
+        if through_trap_address {
+            f.call_via_trap_address_stub(trap);
+        } else {
+            f.call(trap);
+        }
+
+        assert_eq!(f.message_log(), vec![(WDISPOSE, window)], "{trap:04X}");
+        assert!(
+            !f.dispatcher.window_list.windows().contains(&window),
+            "{trap:04X} still closes the window"
+        );
+        assert_eq!(f.cpu.read_reg(Register::PC), RETURN_PC);
+        assert_eq!(f.cpu.read_reg(Register::A7), SP + 4, "{trap:04X}");
+        assert_eq!(f.dispatcher.current_port.get(), CALLER_PORT, "{trap:04X}");
+        assert!(f.dispatcher.pending_window_disposals.is_empty());
+    }
+}

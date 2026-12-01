@@ -28,6 +28,10 @@ pub(crate) const W_IN_GO_AWAY: u32 = 4;
 pub(crate) const WCALC_RGNS: i16 = 2;
 /// wNew: perform any additional initialization (p. 4-123).
 pub(crate) const WNEW: i16 = 3;
+/// wDispose: release the definition's private data for a window being
+/// closed (p. 4-123). System 7 WindowMgr.a CloseWindow sends it after hiding
+/// the window and disposing of its controls, before freeing anything else.
+pub(crate) const WDISPOSE: i16 = 4;
 
 /// The first window definition resource ID an application owns.
 pub(crate) const FIRST_APPLICATION_RESOURCE_ID: i16 = 128;

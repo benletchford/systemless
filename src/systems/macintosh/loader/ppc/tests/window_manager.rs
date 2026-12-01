@@ -12894,3 +12894,38 @@ fn size_window_has_an_application_definition_recalculate_and_redraw_its_frame() 
         vec![(WCALC_RGNS as u32, 0), (WDRAW as u32, 0)]
     );
 }
+
+#[test]
+fn closing_a_window_sends_its_application_definition_wdispose_first() {
+    // CloseWindow and DisposeWindow send the definition wDispose while the
+    // window record is still whole, so it can release its private data
+    // (Macintosh Toolbox Essentials (1992), p. 4-123; System 7 WindowMgr.a
+    // CloseWindow), then close the window.
+    use window_definition::WDISPOSE;
+    for target in [
+        PpcImportDispatcherTarget::CloseWindow,
+        PpcImportDispatcherTarget::LegacyWindow(PpcLegacyWindowOperation::DisposeWindow),
+    ] {
+        let pef = synthetic_pef_with_import(b"NewCWindow");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let window = new_logging_wdef_window(&mut loaded, (60, 60, 100, 160));
+        let before = logging_wdef_call_count(&mut loaded);
+
+        loaded.imports[0].dispatcher_target = target;
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = PPC_HALT_PC;
+        loaded.cpu.gpr[3] = window;
+        let probe = loaded.run_with_hle_imports(512);
+
+        assert!(matches!(probe.result, PpcRunResult::Halted { .. }), "{target:?}");
+        assert_eq!(
+            logging_wdef_calls(&mut loaded, before),
+            vec![(WDISPOSE as u32, 0)],
+            "{target:?}"
+        );
+        assert!(
+            !loaded.window_list.windows().contains(&window),
+            "{target:?} still closes the window"
+        );
+    }
+}

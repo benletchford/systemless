@@ -1280,6 +1280,65 @@ impl super::TrapDispatcher {
         )
     }
 
+    /// CloseWindow or DisposeWindow on a window with an application
+    /// definition: before anything is removed, the definition receives
+    /// wDispose, and the trap then runs again with its parameter still on
+    /// the stack (System 7 WindowMgr.a CloseWindow sends WDisposeMsg before
+    /// freeing the window's data). True when the definition was armed and
+    /// the trap must return now; false when the trap should close the window,
+    /// including on the run after the definition returned.
+    fn arm_window_def_dispose<C: CpuOps>(
+        &mut self,
+        cpu: &mut C,
+        bus: &mut MacMemoryBus,
+        window_ptr: u32,
+        stack_ptr: u32,
+    ) -> bool {
+        if let Some(index) = self
+            .pending_window_disposals
+            .iter()
+            .rposition(|&pending| pending == (stack_ptr, window_ptr))
+        {
+            self.pending_window_disposals.remove(index);
+            return false;
+        }
+        if window_ptr == 0 || !self.window_uses_custom_def_proc(bus, window_ptr) {
+            return false;
+        }
+        let proc_id = self.window_proc_ids.get(&window_ptr).copied().unwrap_or(0);
+        let return_pc = cpu.read_reg(Register::PC);
+        let saved_sp = cpu.read_reg(Register::A7);
+        // A call through the routine's saved trap address runs the auto-pop
+        // form, whose return address the dispatcher has already popped; it
+        // goes back above the parameter for the second run to pop.
+        let entry_sp = match self.current_trap_caller {
+            Some(caller) => {
+                let slot = stack_ptr.wrapping_sub(4);
+                bus.write_long(slot, caller);
+                slot
+            }
+            None => stack_ptr,
+        };
+        cpu.write_reg(Register::A7, entry_sp);
+        cpu.write_reg(Register::PC, return_pc.wrapping_sub(2));
+        if !self.arm_window_def_messages(
+            cpu,
+            bus,
+            window_ptr,
+            proc_id,
+            &[(window_definition::WDISPOSE, 0)],
+        ) {
+            cpu.write_reg(Register::PC, return_pc);
+            cpu.write_reg(Register::A7, saved_sp);
+            return false;
+        }
+        if self.current_trap_caller.is_some() {
+            self.preserve_auto_pop_pc_once = true;
+        }
+        self.pending_window_disposals.push((stack_ptr, window_ptr));
+        true
+    }
+
     /// After MoveWindow or DragWindow moves a visible window, its application
     /// definition recalculates its regions and draws its frame at the new
     /// position, as on PowerPC.
@@ -5078,6 +5137,9 @@ impl super::TrapDispatcher {
             (true, 0x12D) => {
                 let sp = cpu.read_reg(Register::A7);
                 let the_window = bus.read_long(sp);
+                if self.arm_window_def_dispose(cpu, bus, the_window, sp) {
+                    return Some(Ok(()));
+                }
                 let was_front = self.front_window == the_window;
                 let exposed_rect = self.window_structure_rect(bus, the_window);
                 let windows_behind = self.visible_windows_behind(bus, the_window);
@@ -5097,6 +5159,9 @@ impl super::TrapDispatcher {
             (true, 0x114) => {
                 let sp = cpu.read_reg(Register::A7);
                 let the_window = bus.read_long(sp);
+                if self.arm_window_def_dispose(cpu, bus, the_window, sp) {
+                    return Some(Ok(()));
+                }
                 let was_front = self.front_window == the_window;
                 let exposed_rect = self.window_structure_rect(bus, the_window);
                 let windows_behind = self.visible_windows_behind(bus, the_window);
