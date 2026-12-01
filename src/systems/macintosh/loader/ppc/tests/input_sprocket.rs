@@ -1910,7 +1910,7 @@ fn mouse_device_elements_report_movement_and_button_events() {
             PPC_ISP_MOUSE_X_ELEMENT,
             at(103, 40, false)
         ),
-        Some(3 << 16)
+        Some((3 * PPC_ISP_MOUSE_DELTA_PER_PIXEL) as u32)
     );
     assert_eq!(
         next(
@@ -1919,7 +1919,7 @@ fn mouse_device_elements_report_movement_and_button_events() {
             PPC_ISP_MOUSE_Y_ELEMENT,
             at(103, 40, false)
         ),
-        Some(10 << 16)
+        Some((10 * PPC_ISP_MOUSE_DELTA_PER_PIXEL) as u32)
     );
     assert_eq!(loaded.memory.read_u64_be(event), Some(16_625_000_000));
     assert_eq!(
@@ -2001,7 +2001,7 @@ fn mouse_device_simple_state_reports_button_and_movement() {
                 mouse_h: 5,
                 ..pressed
             },
-            5 << 16,
+            (5 * PPC_ISP_MOUSE_DELTA_PER_PIXEL) as u32,
         ),
         (
             PPC_ISP_MOUSE_X_ELEMENT,
@@ -2026,6 +2026,49 @@ fn mouse_device_simple_state_reports_button_and_movement() {
         );
         assert_eq!(loaded.memory.read_u32_be(state_ptr), Some(expected));
     }
+}
+
+#[test]
+fn mouse_device_deltas_use_the_scale_retail_titles_divide_out() {
+    // Retail Quake III Arena (mac_input.c) and Jedi Knight II poll the
+    // mouse device's X/Y deltas with ISpElement_GetSimpleState and divide
+    // by 163 (Q3's MAC_MOUSE_SCALE) to get cursor pixels. At 1.0 Fixed per
+    // pixel a 5-pixel move became ~2,000 pixels and pinned JK2's cursor.
+    let mut loaded = load_pef_application(&synthetic_pef_with_library_import(
+        b"InputSprocketLib",
+        b"ISpTickle",
+    ))
+    .unwrap();
+    let state_ptr = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(state_ptr, vec![0; 4]);
+    let mut state = PpcInputSprocketState::default();
+    let mut read = |loaded: &mut PpcLoadedApp, element, h: i16, v: i16| {
+        loaded.cpu.gpr[3] = element;
+        loaded.cpu.gpr[4] = state_ptr;
+        let input = PpcInputSnapshot {
+            mouse_h: h,
+            mouse_v: v,
+            ..PpcInputSnapshot::default()
+        };
+        assert_eq!(
+            ppc_isp_element_get_simple_state(
+                &mut loaded.cpu,
+                &mut loaded.memory,
+                input,
+                &mut state,
+                &[],
+            ),
+            PPC_NO_ERR
+        );
+        loaded.memory.read_u32_be(state_ptr).unwrap() as i32
+    };
+    // The first reads establish the position.
+    assert_eq!(read(&mut loaded, PPC_ISP_MOUSE_X_ELEMENT, 320, 240), 0);
+    assert_eq!(read(&mut loaded, PPC_ISP_MOUSE_Y_ELEMENT, 320, 240), 0);
+    // Five pixels right and four down: Q3's state / 163 and -state2 / 163.
+    let x = read(&mut loaded, PPC_ISP_MOUSE_X_ELEMENT, 325, 244);
+    let y = read(&mut loaded, PPC_ISP_MOUSE_Y_ELEMENT, 325, 244);
+    assert_eq!((x / 163, y / -163), (5, 4));
 }
 
 #[test]
@@ -2383,7 +2426,10 @@ fn inputsprocket_suspend_masks_raw_mouse_and_resume_drops_inactive_motion() {
         ),
         0
     );
-    assert_eq!(loaded.memory.read_u32_be(base), Some(3 << 16));
+    assert_eq!(
+        loaded.memory.read_u32_be(base),
+        Some((3 * PPC_ISP_MOUSE_DELTA_PER_PIXEL) as u32)
+    );
     assert_eq!(
         call(
             &mut loaded,
@@ -3035,7 +3081,10 @@ fn input_sprocket_complex_state_shares_mouse_delta_and_validates_output_first() 
         PpcImportDispatcherTarget::ISpElementGetSimpleState,
     );
     assert_eq!(loaded.cpu.gpr[3], 0);
-    assert_eq!(loaded.memory.read_u32_be(output), Some(3 << 16));
+    assert_eq!(
+        loaded.memory.read_u32_be(output),
+        Some((3 * PPC_ISP_MOUSE_DELTA_PER_PIXEL) as u32)
+    );
 
     input.mouse_h = 107;
     loaded.set_input_snapshot(input);
@@ -3049,7 +3098,10 @@ fn input_sprocket_complex_state_shares_mouse_delta_and_validates_output_first() 
         ),
     );
     assert_eq!(loaded.cpu.gpr[3], 0);
-    assert_eq!(loaded.memory.read_u16_be(output + 4), Some(4));
+    assert_eq!(
+        loaded.memory.read_u16_be(output + 4),
+        Some(((4 * PPC_ISP_MOUSE_DELTA_PER_PIXEL) >> 16) as u16)
+    );
     assert_eq!(loaded.memory.read_u16_be(output + 6), Some(0xaaaa));
 }
 

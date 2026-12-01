@@ -3543,8 +3543,12 @@ fn ppc_draw_control_with_pen_normal(
     // Appearance Manager DeactivateControl dims a control without touching
     // contrlHilite. Draw its frame and title with the same 50% blend the 68K
     // control manager uses for an inactive title, so a non-hittable control
-    // also looks non-hittable.
-    let active = record.is_none_or(|record| record.active);
+    // also looks non-hittable. HiliteControl(255) makes a standard button,
+    // checkbox or radio button inactive the same way (Macintosh Toolbox
+    // Essentials, p. 5-13: inactive controls are dimmed).
+    let active = record.is_none_or(|record| record.active)
+        && !(matches!(proc_id, 0..=2)
+            && memory.read_u8(control + PPC_CONTROL_HILITE_OFFSET) == Some(255));
     let palette = if active {
         palette
     } else {

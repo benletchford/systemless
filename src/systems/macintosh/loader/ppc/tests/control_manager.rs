@@ -5560,3 +5560,73 @@ fn checkbox_draws_with_pen_normal_and_restores_port_pen() {
         Some(10)
     );
 }
+
+#[test]
+fn hilite_255_push_button_draws_dimmed_frame() {
+    // RoboWar calls HiliteControl(255) on its "Battle" push button until a
+    // robot is selected. The Classic System 7 path ignored contrlHilite and
+    // drew the inactive button in full black, so it looked clickable.
+    // Macintosh Toolbox Essentials (1992), p. 5-13: inactive controls are dimmed.
+    let mut loaded = load_pef_application(&synthetic_pef()).unwrap();
+    let mut last_mem_error = loaded.last_mem_error();
+    let rect = (10, 20, 30, 100);
+    let handle = with_test_controls!(
+        loaded,
+        |controls| ppc_new_control_record_values(
+            None,
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            &mut last_mem_error,
+            test_handles!(loaded),
+            controls,
+            PPC_MAIN_GWORLD,
+            rect,
+            b"Battle",
+            true,
+            0,
+            0,
+            1,
+            0,
+            0,
+        )
+    );
+    assert_ne!(handle, 0);
+    let port = PPC_MAIN_GWORLD;
+    let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, port).unwrap();
+    let black =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_BLACK).unwrap();
+    let white =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_WHITE).unwrap();
+    let control = loaded.memory.read_u32_be(handle).unwrap();
+    let top_edge = (60, i32::from(rect.0));
+    let mut drawn = Vec::new();
+    for hilite in [0u8, 255] {
+        loaded
+            .memory
+            .write_u8(control + PPC_CONTROL_HILITE_OFFSET, hilite)
+            .unwrap();
+        assert!(ppc_paint_rect_bounds(
+            &mut loaded.memory,
+            &loaded.gworlds,
+            port,
+            (0, 0, 40, 200),
+            PPC_RGB_WHITE,
+            None,
+        ));
+        assert!(ppc_draw_control(
+            &mut loaded.memory,
+            &test_handle_records!(loaded),
+            &loaded.controls.records(),
+            &loaded.gworlds,
+            &loaded.process_file_system.vfs_resources,
+            *loaded.process_file_system.current_resource_file,
+            handle,
+        ));
+        drawn.push(ppc_quickdraw_read_pixel(&mut loaded.memory, surface.front_buffer, top_edge));
+    }
+
+    assert_eq!(drawn[0], Some(black));
+    assert_ne!(drawn[1], Some(black), "inactive button frame must be dimmed");
+    assert_ne!(drawn[1], Some(white), "inactive button frame must still be drawn");
+}

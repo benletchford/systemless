@@ -295,7 +295,7 @@ fn cursor_device_records_hold_settings_and_move_the_mouse_globals() {
             input,
             &mut loaded.input_sprocket,
         ),
-        Some(10 << 16)
+        Some((10 * crate::loader::ppc::sprockets::PPC_ISP_MOUSE_DELTA_PER_PIXEL) as u32)
     );
     assert_eq!(
         ppc_isp_device_element_next_event(
