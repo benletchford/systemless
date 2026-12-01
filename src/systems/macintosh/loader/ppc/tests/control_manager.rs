@@ -3115,13 +3115,14 @@ fn control_hit_testing_and_tracking_commands_dispatch_with_canonical_evaluation(
                 0,
                 0,
                 100,
-                0x0033,
+                0x0403,
                 0x9999_8888,
             )
         );
         assert_ne!(handle, 0);
 
-        // 1. GetControlVariant(handle) -> 3 (since proc_id 0x0033 & 0x0F == 3)
+        // 1. GetControlVariant(handle) -> 3 (since proc_id 0x0403 & 0x0F == 3;
+        // 0x0033 would be an Appearance slider with its own hit parts)
         loaded.imports[0].dispatcher_target = dispatcher_target_for_import(lib_str, "GetControlVariant");
         loaded.cpu.pc = loaded.entry_pc;
         loaded.cpu.lr = PPC_HALT_PC;
@@ -5772,4 +5773,121 @@ fn group_box_title_sits_inside_bounds_and_breaks_the_top_edge() {
             assert_eq!(pixel(&mut loaded, (x, y)), Some(white), "ink above control at {x},{y}");
         }
     }
+}
+
+#[test]
+fn slider_layout_places_thumb_by_value_and_ticks_below() {
+    let rect = (10, 20, 36, 148);
+    let low = ppc_slider_layout(50, rect, 0, 0, 10);
+    let high = ppc_slider_layout(50, rect, 10, 0, 10);
+    assert!(!low.vertical);
+    assert_eq!(low.thumb, (10, 20, 26, 31));
+    assert_eq!(high.thumb, (10, 137, 26, 148));
+    assert_eq!(low.points_forward, Some(true));
+    assert_eq!(low.ticks.len(), 11);
+    assert_eq!(low.ticks.first(), Some(&25));
+    assert_eq!(low.ticks.last(), Some(&142));
+    // The track runs under the thumb body, inset by half a thumb.
+    assert_eq!(low.track, (13, 25, 18, 143));
+    // Plain slider: no ticks, thumb centred, non-directional variant.
+    let plain = ppc_slider_layout(56, rect, 5, 0, 10);
+    assert!(plain.ticks.is_empty());
+    assert_eq!(plain.points_forward, None);
+    assert_eq!(plain.thumb.0, 15);
+    // Clicking maps back to the value whose thumb centre is nearest.
+    assert_eq!(ppc_slider_value_at_point(50, rect, 0, 10, 20, 20), 0);
+    assert_eq!(ppc_slider_value_at_point(50, rect, 0, 10, 20, 147), 10);
+    assert_eq!(ppc_slider_value_at_point(50, rect, 0, 10, 20, 84), 5);
+}
+
+#[test]
+fn slider_draws_track_and_thumb_instead_of_framed_box() {
+    // Diablo II's Options dialog has a System Volume slider (CNTL procID
+    // 50, kControlSliderProc with tick marks). The PPC fallback framed its
+    // rectangle, leaving an empty box, and a click did not move it.
+    let mut loaded = load_pef_application(&synthetic_pef()).unwrap();
+    let mut last_mem_error = loaded.last_mem_error();
+    let rect = (10, 20, 36, 148);
+    let handle = with_test_controls!(
+        loaded,
+        |controls| ppc_new_control_record_values(
+            None,
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            &mut last_mem_error,
+            test_handles!(loaded),
+            controls,
+            PPC_MAIN_GWORLD,
+            rect,
+            b"",
+            true,
+            10,
+            0,
+            10,
+            50,
+            0,
+        )
+    );
+    assert_ne!(handle, 0);
+    let port = PPC_MAIN_GWORLD;
+    let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, port).unwrap();
+    let white =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_WHITE).unwrap();
+    let black =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_BLACK).unwrap();
+    assert!(ppc_paint_rect_bounds(
+        &mut loaded.memory,
+        &loaded.gworlds,
+        port,
+        (0, 0, 60, 200),
+        PPC_RGB_WHITE,
+        None,
+    ));
+    let draw = |loaded: &mut PpcLoadedApp| {
+        assert!(ppc_draw_control(
+            &mut loaded.memory,
+            &test_handle_records!(loaded),
+            &loaded.controls.records(),
+            &loaded.gworlds,
+            &loaded.process_file_system.vfs_resources,
+            *loaded.process_file_system.current_resource_file,
+            handle,
+        ));
+    };
+    draw(&mut loaded);
+    let pixel =
+        |loaded: &mut PpcLoadedApp, p| ppc_quickdraw_read_pixel(&mut loaded.memory, surface.front_buffer, p);
+    // No frame along the control rectangle's edges.
+    assert_eq!(pixel(&mut loaded, (20, 22)), Some(white));
+    assert_eq!(pixel(&mut loaded, (84, 10)), Some(white));
+    assert_eq!(pixel(&mut loaded, (84, 35)), Some(white));
+    // Track outline and groove; thumb at the maximum with a white body.
+    assert_eq!(pixel(&mut loaded, (60, 13)), Some(black));
+    assert_ne!(pixel(&mut loaded, (60, 15)), Some(white));
+    assert_eq!(pixel(&mut loaded, (137, 15)), Some(black));
+    assert_eq!(pixel(&mut loaded, (142, 15)), Some(white));
+    // A tick mark under the minimum.
+    assert_eq!(pixel(&mut loaded, (25, 28)), Some(black));
+    // A click in the middle moves the thumb there.
+    let part = ppc_track_scroll_control_value(
+        &mut loaded.memory,
+        &test_handle_records!(loaded),
+        &loaded.controls.records(),
+        &loaded.gworlds,
+        &loaded.process_file_system.vfs_resources,
+        *loaded.process_file_system.current_resource_file,
+        handle,
+        20,
+        84,
+    );
+    assert_eq!(part, Some(129));
+    let control = ppc_control_ptr(&mut loaded.memory, handle).unwrap();
+    assert_eq!(
+        loaded.memory.read_u16_be(control + PPC_CONTROL_VALUE_OFFSET),
+        Some(5)
+    );
+    assert_eq!(pixel(&mut loaded, (145, 15)), Some(white), "old thumb erased");
+    assert_ne!(pixel(&mut loaded, (137, 15)), Some(black), "old thumb erased");
+    assert_eq!(pixel(&mut loaded, (78, 15)), Some(black));
 }
