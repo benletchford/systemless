@@ -974,6 +974,11 @@ pub struct MacMemoryBus {
     /// The runner replaces it when launching a different process and
     /// serializes access between CPU adapters.
     foreign_address_space: Option<SharedGuestAddressSpace>,
+    /// The 68K PC and stack pointer of the next batch, around which PowerPC
+    /// process memory is offered to the batch as direct read-only regions.
+    powerpc_region_anchors: [u32; 2],
+    /// Those regions for one direct-read layout, as (pointer, base, length).
+    powerpc_regions: Option<([u64; 2], Vec<(*const u8, u32, u32)>)>,
 }
 
 /// Immutable snapshot of system-owned protected-code ranges. Trap Manager
@@ -1893,6 +1898,8 @@ impl MacMemoryBus {
             write_probe_overflowed: false,
             write_probe_uncapped: false,
             foreign_address_space: None,
+            powerpc_region_anchors: [0; 2],
+            powerpc_regions: None,
         };
         bus.write_word(super::globals::addr::ROM85, 0x7FFF);
         bus.write_byte(
@@ -1988,6 +1995,8 @@ impl MacMemoryBus {
             write_probe_overflowed: false,
             write_probe_uncapped: false,
             foreign_address_space: None,
+            powerpc_region_anchors: [0; 2],
+            powerpc_regions: None,
         }
     }
 
@@ -3889,6 +3898,67 @@ impl MacMemoryBus {
             RamStorage::External(ptr, _) => *ptr,
         };
         Some((ptr, self.ram_size))
+    }
+
+    /// Record where the next 68K batch starts executing and its stack, so the
+    /// PowerPC process memory around them can be offered to it directly.
+    pub(crate) fn set_powerpc_region_anchors(&mut self, pc: u32, sp: u32) {
+        self.powerpc_region_anchors = [pc, sp];
+    }
+
+    /// Direct read-only regions of PowerPC process memory around the 68K PC
+    /// and stack pointer, for the m68k batch loop (`fast_mem_regions`). Only
+    /// a PowerPC process's bus has them: a classic process exposes its RAM as
+    /// the primary window instead. Reads there have no side effects; stores
+    /// still go through the bus, which keeps their bookkeeping, and compiled
+    /// traces compare their code bytes on entry, so a store into code is
+    /// seen. None while any diagnostic observes accesses.
+    pub(crate) fn powerpc_direct_regions(&mut self) -> &[(*const u8, u32, u32)] {
+        const MAX_PAGES_EACH_WAY: u32 = 1024;
+        let Some(memory) = self.foreign_address_space.as_ref() else {
+            return &[];
+        };
+        if !self.addressing_32_bit
+            || fb_write_trace_range().is_some()
+            || read_hooks_active()
+            || mem_write_trace_active()
+            || watchpoint_armed()
+        {
+            return &[];
+        }
+        let Some(epoch) = memory.direct_read_epoch() else {
+            return &[];
+        };
+        let covered = |regions: &[(*const u8, u32, u32)], address: u32| {
+            regions
+                .iter()
+                .any(|&(_, base, len)| address.wrapping_sub(base) < len)
+        };
+        let current = self
+            .powerpc_regions
+            .as_ref()
+            .is_some_and(|(cached, regions)| {
+                *cached == epoch
+                    && self
+                        .powerpc_region_anchors
+                        .iter()
+                        .all(|&anchor| covered(regions, anchor))
+            });
+        if !current {
+            let mut regions: Vec<(*const u8, u32, u32)> = Vec::new();
+            for anchor in self.powerpc_region_anchors {
+                if covered(&regions, anchor) {
+                    continue;
+                }
+                if let Some(span) = memory.direct_read_span(anchor, MAX_PAGES_EACH_WAY) {
+                    regions.push(span);
+                }
+            }
+            self.powerpc_regions = Some((epoch, regions));
+        }
+        self.powerpc_regions
+            .as_ref()
+            .map_or(&[][..], |(_, regions)| regions.as_slice())
     }
 
     /// Stable plain RAM can be read directly while stores retain all existing

@@ -142,6 +142,20 @@ impl m68k::AddressBus for MacMemoryBus {
     fn tracked_store_filter(&mut self) -> *const u8 {
         self.store_filter_for_batch()
     }
+
+    /// A PowerPC process's memory around the 68K PC and stack, read-only.
+    fn fast_mem_regions(&mut self) -> [Option<m68k::FastMemRegion>; m68k::MAX_FAST_MEM_REGIONS] {
+        let mut out = [None; m68k::MAX_FAST_MEM_REGIONS];
+        for (slot, &(ptr, base, len)) in out.iter_mut().zip(self.powerpc_direct_regions()) {
+            *slot = Some(m68k::FastMemRegion {
+                ptr: ptr as *mut u8,
+                base,
+                len,
+                writable: false,
+            });
+        }
+        out
+    }
 }
 
 /// Bumped by every event that can make a JIT store filter page stop being

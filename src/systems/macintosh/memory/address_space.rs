@@ -1228,6 +1228,57 @@ fn write_routed_u32_state(
     Some(())
 }
 
+/// The 4 KiB pages lying wholly inside a mapping of `len` bytes at `base`,
+/// if `page` is one of them.
+fn mapping_pages_holding(base: u32, len: usize, page: u32) -> Option<std::ops::RangeInclusive<u32>> {
+    let start = u64::from(base);
+    let end = start + len as u64;
+    let page_start = u64::from(page) << 12;
+    (start <= page_start && page_start + (1 << 12) <= end)
+        .then(|| (start.div_ceil(1 << 12) as u32)..=((end >> 12) - 1) as u32)
+}
+
+/// The run of pages around `page` that `direct_read_page` offers, at most
+/// `max_pages` further pages each way and never outside `pages` (one
+/// allocation), as (host pointer, first guest address, length). Each next
+/// page must also sit at the next host address.
+fn direct_read_run(
+    page: u32,
+    max_pages: u32,
+    pages: std::ops::RangeInclusive<u32>,
+    mut direct_read_page: impl FnMut(u32) -> Option<*const u8>,
+) -> Option<(*const u8, u32, u32)> {
+    let first = direct_read_page(page)?;
+    let (mut low, mut low_ptr) = (page, first);
+    for _ in 0..max_pages {
+        let Some(previous) = low.checked_sub(1).filter(|previous| pages.contains(previous)) else {
+            break;
+        };
+        match direct_read_page(previous) {
+            Some(ptr) if ptr.wrapping_add(1 << 12) == low_ptr => {
+                low = previous;
+                low_ptr = ptr;
+            }
+            _ => break,
+        }
+    }
+    let (mut high, mut high_ptr) = (page, first);
+    for _ in 0..max_pages {
+        let Some(next) = high.checked_add(1).filter(|next| pages.contains(next)) else {
+            break;
+        };
+        match direct_read_page(next) {
+            Some(ptr) if high_ptr.wrapping_add(1 << 12) == ptr => {
+                high = next;
+                high_ptr = ptr;
+            }
+            _ => break,
+        }
+    }
+    let len = (high - low + 1).checked_mul(1 << 12)?;
+    Some((low_ptr, low << 12, len))
+}
+
 impl SharedGuestAddressSpace {
     pub(crate) fn set_quickdraw_gpu_renderer(
         &self,
@@ -1257,6 +1308,43 @@ impl SharedGuestAddressSpace {
 
     fn adapter(&self) -> GuestAddressSpace {
         GuestAddressSpace(Rc::clone(&self.0))
+    }
+
+    /// Identity of the current direct-read layout; see
+    /// [`PpcMemory::direct_read_epoch`]. `None` while no layout qualifies.
+    pub(crate) fn direct_read_epoch(&self) -> Option<[u64; 2]> {
+        PpcMemory::direct_read_epoch(&self.adapter())
+    }
+
+    /// The contiguous run of direct-readable 4 KiB pages around `anchor`, at
+    /// most `max_pages` further pages each way, as (host pointer, first guest
+    /// address, length). Pages qualify as for [`PpcMemory::direct_read_page`]:
+    /// no shared mapping may touch them, so reads have no side effects. The
+    /// run stays inside the one ordinary mapping that holds the anchor's
+    /// page, whose bytes are a single allocation: neighbouring guest pages in
+    /// another mapping belong to another allocation even if its host address
+    /// happens to follow. The pointer stays valid until `direct_read_epoch`
+    /// changes.
+    pub(crate) fn direct_read_span(
+        &self,
+        anchor: u32,
+        max_pages: u32,
+    ) -> Option<(*const u8, u32, u32)> {
+        let mut adapter = self.adapter();
+        let page = anchor >> 12;
+        // Pages wholly inside the newest ordinary mapping holding the anchor's
+        // page. Without one, only the anchor's page, which
+        // `direct_read_page` offers only when its region holds all of it.
+        let pages = adapter
+            .state()
+            .ordinary_regions
+            .iter()
+            .rev()
+            .find_map(|mapping| mapping_pages_holding(mapping.base, mapping.len, page))
+            .unwrap_or(page..=page);
+        direct_read_run(page, max_pages, pages, |page| {
+            PpcMemory::direct_read_page(&mut adapter, page)
+        })
     }
 
     /// Ask the process-owned router which backing owns an access. The optional
@@ -2904,7 +2992,7 @@ pub(crate) mod write_log {
 #[cfg(test)]
 mod tests {
     use super::{
-        shared_lookup_at, GuestAddressSpace, GuestIsa, SharedLookup, SharedRamRegion,
+        direct_read_run, mapping_pages_holding, shared_lookup_at, GuestAddressSpace, GuestIsa, SharedLookup, SharedRamRegion,
         CODE_PAGE_SHIFT, INSTRUCTION_TOKEN_CACHE_MASK, INSTRUCTION_TOKEN_CACHE_SLOTS,
     };
     use crate::memory::{GuestMemoryRoute, MacMemoryBus, MemoryBus};
@@ -3458,6 +3546,123 @@ mod tests {
             &mut reference,
             &mut reference_bus,
         );
+    }
+
+    /// A direct-read run never crosses into another mapping's pages, even
+    /// when that mapping's host bytes happen to start where the first
+    /// mapping's end: adjacent pointers do not make one allocation.
+    #[test]
+    fn direct_read_run_stays_inside_its_mapping_despite_adjacent_host_pages() {
+        const BASE: usize = 0x10_0000;
+        // Every page from 0x100 to 0x108 sits at the next host address, as
+        // two separate allocations placed back to back could.
+        let contiguous = |page: u32| {
+            (0x100..=0x108)
+                .contains(&page)
+                .then(|| (BASE + (page as usize - 0x100) * 0x1000) as *const u8)
+        };
+
+        let run = direct_read_run(0x102, 8, 0x100..=0x103, contiguous);
+
+        assert_eq!(run, Some((BASE as *const u8, 0x100 << 12, 4 << 12)));
+        let run = direct_read_run(0x105, 8, 0x104..=0x108, contiguous);
+        assert_eq!(
+            run,
+            Some(((BASE + 4 * 0x1000) as *const u8, 0x104 << 12, 5 << 12))
+        );
+        // Unbounded except by pointer adjacency, the run would join them.
+        assert_eq!(
+            direct_read_run(0x102, 8, 0..=u32::MAX >> 12, contiguous).map(|run| run.2),
+            Some(9 << 12)
+        );
+    }
+
+    #[test]
+    fn mapping_pages_holding_counts_only_whole_pages() {
+        // 0x1800..0x4800 wholly holds pages 2 and 3.
+        assert_eq!(mapping_pages_holding(0x1800, 0x3000, 2), Some(2..=3));
+        assert_eq!(mapping_pages_holding(0x1800, 0x3000, 3), Some(2..=3));
+        assert_eq!(mapping_pages_holding(0x1800, 0x3000, 1), None);
+        assert_eq!(mapping_pages_holding(0x1800, 0x3000, 4), None);
+    }
+
+    #[test]
+    fn direct_read_spans_end_where_each_ordinary_mapping_ends() {
+        const HEAD: u32 = 0x0100_0000;
+        let mut memory = GuestAddressSpace::new();
+        memory.add_region(HEAD, vec![0; 0x4000]);
+        memory.add_region(HEAD + 0x4000, vec![0; 0x2000]);
+        let shared = memory.shared_view();
+
+        let (_, first, len) = shared.direct_read_span(HEAD + 0x1000, 16).expect("first span");
+        assert_eq!((first, len), (HEAD, 0x4000));
+        let (_, first, len) = shared
+            .direct_read_span(HEAD + 0x5000, 16)
+            .expect("second span");
+        assert_eq!((first, len), (HEAD + 0x4000, 0x2000));
+    }
+
+    /// 68K code in a PowerPC process's ordinary memory runs with that memory
+    /// offered to the batch loop as read-only direct regions around the PC
+    /// and stack, and still matches stepped execution after its code changes.
+    #[test]
+    fn powerpc_process_memory_is_offered_to_m68k_batches_read_only() {
+        const HEAD: u32 = 0x0100_0000;
+        let mut memory = GuestAddressSpace::new();
+        memory.add_region(HEAD, vec![0; 0x4000]);
+        // Next in guest addresses, but separate host storage: a region ends
+        // where its host bytes do.
+        memory.add_region(HEAD + 0x4000, vec![0; 0x1000]);
+        let mut bus = MacMemoryBus::new(64 * 1024);
+        bus.attach_guest_address_space(memory.shared_view());
+        install_m68k_trace_loop(&mut bus, HEAD);
+        bus.set_powerpc_region_anchors(HEAD, HEAD + 0x3ffc);
+        let regions = AddressBus::fast_mem_regions(&mut bus);
+        let region = regions[0].expect("the PC's region is offered");
+        assert_eq!(
+            (region.base, region.len, region.writable),
+            (HEAD, 0x4000, false)
+        );
+        // SAFETY: the region covers HEAD and the backing is unchanged.
+        assert_eq!(unsafe { *region.ptr.add(1) }, 0x80);
+        assert!(regions[1].is_none(), "the stack lies in the same region");
+
+        // The reference steps the same code with no direct regions.
+        let mut reference_memory = GuestAddressSpace::new();
+        reference_memory.add_region(HEAD, vec![0; 0x4000]);
+        let mut reference_bus = MacMemoryBus::new(64 * 1024);
+        reference_bus.attach_guest_address_space(reference_memory.shared_view());
+        install_m68k_trace_loop(&mut reference_bus, HEAD);
+        assert!(AddressBus::fast_mem_regions(&mut reference_bus)[0].is_none());
+        let mut cpu = m68k_trace_cpu(HEAD);
+        let mut reference = m68k_trace_cpu(HEAD);
+        warm_m68k_trace_and_step_reference(&mut cpu, &mut bus, &mut reference, &mut reference_bus);
+        // Rewrite the second ADDQ through the bus, as a store would.
+        MemoryBus::write_word(&mut bus, HEAD + 2, 0x5481);
+        MemoryBus::write_word(&mut reference_bus, HEAD + 2, 0x5481);
+        assert_m68k_trace_matches_step(
+            HEAD,
+            &mut cpu,
+            &mut bus,
+            &mut reference,
+            &mut reference_bus,
+        );
+
+        // A shared mapping laid over part of the region withdraws its pages.
+        // SAFETY: all accesses in this test are serialized.
+        unsafe {
+            memory.add_shared_region(
+                HEAD + 0x2000,
+                SharedRamRegion::from_owned_bytes(vec![0; 0x100]),
+            )
+        };
+        let region = AddressBus::fast_mem_regions(&mut bus)[0].expect("the PC's pages remain");
+        assert_eq!((region.base, region.len), (HEAD, 0x2000));
+
+        // A classic bus has no PowerPC process memory to offer.
+        let mut classic = MacMemoryBus::new(64 * 1024);
+        classic.set_powerpc_region_anchors(0x1000, 0x2000);
+        assert!(AddressBus::fast_mem_regions(&mut classic)[0].is_none());
     }
 
     #[test]
