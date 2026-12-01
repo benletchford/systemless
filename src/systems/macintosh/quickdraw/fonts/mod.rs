@@ -595,6 +595,28 @@ mod tests {
     }
 
     #[test]
+    fn function_key_glyph_prefers_the_guest_bitmap_and_has_system_ink() {
+        let mut font = minimal_nfnt();
+        font[2..4].copy_from_slice(&16u16.to_be_bytes());
+        font[4..6].copy_from_slice(&16u16.to_be_bytes());
+        assert!(register_resource_font_strike_for_family(30016, 17, &font));
+        let (guest, data) = crate::quickdraw::text::get_glyph(30016, 17, '\u{10}').unwrap();
+        assert_eq!(
+            (guest.width, guest.advance, data[guest.data_offset]),
+            (1, 1, 255)
+        );
+        let (system, data) = crate::quickdraw::text::get_glyph(0, 12, '\u{10}').unwrap();
+        let (arrow, _) = outline::unicode_glyph(0, 12, '↓').unwrap();
+        assert!(std::ptr::eq(system, arrow));
+        let len = usize::from(system.width) * usize::from(system.height);
+        assert!(system.advance > 0);
+        assert!(data[system.data_offset..system.data_offset + len]
+            .iter()
+            .any(|&pixel| pixel != 0));
+        assert!(crate::quickdraw::text::get_glyph(0, 12, '\u{4}').is_none());
+    }
+
+    #[test]
     fn resource_font_can_draw_del_character() {
         let mut font = minimal_nfnt();
         font[2..4].copy_from_slice(&127u16.to_be_bytes());
