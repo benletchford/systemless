@@ -1960,6 +1960,9 @@ pub struct FixtureRunner {
     /// themselves remain non-reentrant. Preserve the foreground return frame.
     suspended_dialog_callback: Option<ActiveInterruptCallback>,
     nested_dialog_calls: Vec<SuspendedDialogCall>,
+    /// The PowerPC process's current resource file when the last 68K call
+    /// it made was started or resumed.
+    powerpc_resource_refnum_seen: Option<i16>,
     /// GrafPort state saved while an application-owned dialog userItem draws.
     dialog_draw_port_snapshot: Option<crate::trap::dispatch::PortStateSnapshot>,
     /// Tracking trap PC to re-fire after an asynchronous callback returns.
@@ -2211,6 +2214,7 @@ impl FixtureRunner {
             active_interrupt_callback: None,
             suspended_dialog_callback: None,
             nested_dialog_calls: Vec::new(),
+            powerpc_resource_refnum_seen: None,
             dialog_draw_port_snapshot: None,
             deferred_tracking_refire_pc: None,
             audio: None,
@@ -9574,15 +9578,30 @@ impl FixtureRunner {
                 .dispatcher
                 .vfs_rsrc
                 .get(&path)
-                .and_then(|bytes| ResourceFork::parse(bytes))
+                .and_then(ResourceFork::parse)
             {
                 self.dispatcher
                     .merge_resources_from_fork(&fork, &mut self.bus, refnum);
                 self.dispatcher.set_resource_file_name(refnum, path);
             }
         }
+        // One current resource file serves both instruction sets. The
+        // PowerPC process's selection reaches the 68K Resource Manager when a
+        // call starts and whenever PowerPC code (such as a callback that ran
+        // while this call was paused) has changed it since. Resuming the same
+        // call otherwise keeps the file its own 68K code selected, including
+        // the System file (UseResFile(0)).
         let current_refnum = ppc_app.current_resource_refnum();
-        if current_refnum >= 0
+        let starting_call = ppc_app
+            .toolbox_startup
+            .execution
+            .calls()
+            .active_m68k()
+            .is_none();
+        let powerpc_selection_changed =
+            self.powerpc_resource_refnum_seen.replace(current_refnum) != Some(current_refnum);
+        if (starting_call || powerpc_selection_changed)
+            && current_refnum >= 0
             && self
                 .dispatcher
                 .resources
