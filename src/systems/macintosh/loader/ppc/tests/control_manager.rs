@@ -5630,3 +5630,64 @@ fn hilite_255_push_button_draws_dimmed_frame() {
     assert_ne!(drawn[1], Some(black), "inactive button frame must be dimmed");
     assert_ne!(drawn[1], Some(white), "inactive button frame must still be drawn");
 }
+
+#[test]
+fn user_pane_without_draw_proc_draws_nothing() {
+    // Diablo II's Options dialog (control-hierarchy DLOG 3200) embeds its
+    // controls in User Pane controls (procID 256). A User Pane has no
+    // appearance of its own, but the fallback framed its rectangle, drawing
+    // a box over the banner and through the "Video" group box title.
+    let mut loaded = load_pef_application(&synthetic_pef()).unwrap();
+    let mut last_mem_error = loaded.last_mem_error();
+    let rect = (10, 20, 30, 100);
+    let handle = with_test_controls!(
+        loaded,
+        |controls| ppc_new_control_record_values(
+            None,
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            &mut last_mem_error,
+            test_handles!(loaded),
+            controls,
+            PPC_MAIN_GWORLD,
+            rect,
+            b"",
+            true,
+            0,
+            0,
+            0,
+            256,
+            0,
+        )
+    );
+    assert_ne!(handle, 0);
+    let port = PPC_MAIN_GWORLD;
+    let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, port).unwrap();
+    let white =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_WHITE).unwrap();
+    assert!(ppc_paint_rect_bounds(
+        &mut loaded.memory,
+        &loaded.gworlds,
+        port,
+        (0, 0, 40, 200),
+        PPC_RGB_WHITE,
+        None,
+    ));
+    assert!(ppc_draw_control(
+        &mut loaded.memory,
+        &test_handle_records!(loaded),
+        &loaded.controls.records(),
+        &loaded.gworlds,
+        &loaded.process_file_system.vfs_resources,
+        *loaded.process_file_system.current_resource_file,
+        handle,
+    ));
+    for point in [(60, 10), (20, 20), (99, 29), (60, 29)] {
+        assert_eq!(
+            ppc_quickdraw_read_pixel(&mut loaded.memory, surface.front_buffer, point),
+            Some(white),
+            "user pane must not frame its rectangle at {point:?}"
+        );
+    }
+}
