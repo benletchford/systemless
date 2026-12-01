@@ -5271,29 +5271,30 @@ pub(super) fn ppc_working_directory_location(
         .unwrap_or((vref, dir_id))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn ppc_h_create(
     cpu: &PpcCpu,
     memory: &mut PpcSectionMem,
     vfs_directories: &[PpcVfsDirectory],
     vfs_files: &mut ProcessVfsFileRecords,
+    vfs_resource_files: &[PpcVfsResourceFileRecord],
     default_dir_id: u32,
     working_directories: &HashMap<i16, ProcessWorkingDirectory>,
     vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     // Inside Macintosh: Files (1992), 2-169: HCreate identifies the parent
     // with a volume reference and directory ID, then supplies creator/type.
-    // A registered working-directory reference may identify the volume.
-    // Its directory applies only when the caller leaves dirID at zero,
-    // matching HOpen's existing hierarchical reference resolution.
-    let (volume_ref_num, effective_dir_id) =
-        ppc_working_directory_location(working_directories, cpu.gpr[3] as u16 as i16, cpu.gpr[4]);
+    // A working-directory reference supplies its directory when the caller
+    // leaves dirID at zero.
     ppc_create_data_fork_by_name(
         memory,
         vfs_directories,
         vfs_files,
+        vfs_resource_files,
         default_dir_id,
-        volume_ref_num,
-        effective_dir_id,
+        working_directories,
+        cpu.gpr[3] as u16 as i16,
+        cpu.gpr[4],
         cpu.gpr[5],
         cpu.gpr[6],
         cpu.gpr[7],
@@ -5620,13 +5621,16 @@ pub enum PpcDeleteByNameOperation {
     HierarchicalParameterBlock,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn ppc_pb_create(
     operation: PpcParameterBlockCreateOperation,
     cpu: &PpcCpu,
     memory: &mut PpcSectionMem,
     vfs_directories: &[PpcVfsDirectory],
     vfs_files: &mut ProcessVfsFileRecords,
+    vfs_resource_files: &[PpcVfsResourceFileRecord],
     default_dir_id: u32,
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
     vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
     let pb = cpu.gpr[3];
@@ -5654,7 +5658,9 @@ pub(super) fn ppc_pb_create(
         memory,
         vfs_directories,
         vfs_files,
+        vfs_resource_files,
         default_dir_id,
+        working_directories,
         vref,
         dir_id,
         name_ptr,
@@ -5665,11 +5671,13 @@ pub(super) fn ppc_pb_create(
     ppc_complete_pb(memory, pb, result)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn ppc_create(
     cpu: &PpcCpu,
     memory: &mut PpcSectionMem,
     vfs_directories: &[PpcVfsDirectory],
     vfs_files: &mut ProcessVfsFileRecords,
+    vfs_resource_files: &[PpcVfsResourceFileRecord],
     default_dir_id: u32,
     working_directories: &HashMap<i16, ProcessWorkingDirectory>,
     vfs_volumes: &[PpcVfsVolumeRecord],
@@ -5677,15 +5685,15 @@ pub(super) fn ppc_create(
     // The non-hierarchical Create call resolves against the current
     // directory, or against the working directory its vRefNum names (the
     // form SFPutFile returns in SFReply.vRefNum).
-    let (vref, dir_id) =
-        ppc_working_directory_location(working_directories, cpu.gpr[4] as u16 as i16, 0);
     ppc_create_data_fork_by_name(
         memory,
         vfs_directories,
         vfs_files,
+        vfs_resource_files,
         default_dir_id,
-        vref,
-        dir_id,
+        working_directories,
+        cpu.gpr[4] as u16 as i16,
+        0,
         cpu.gpr[3],
         cpu.gpr[5],
         cpu.gpr[6],
@@ -5698,7 +5706,9 @@ pub(super) fn ppc_create_data_fork_by_name(
     memory: &mut PpcSectionMem,
     vfs_directories: &[PpcVfsDirectory],
     vfs_files: &mut ProcessVfsFileRecords,
+    vfs_resource_files: &[PpcVfsResourceFileRecord],
     default_dir_id: u32,
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
     vref: i16,
     dir_id: u32,
     name_ptr: u32,
@@ -5706,26 +5716,38 @@ pub(super) fn ppc_create_data_fork_by_name(
     file_type: u32,
     vfs_volumes: &[PpcVfsVolumeRecord],
 ) -> i16 {
-    if !matches!(vref, 0 | PPC_BOOT_VOLUME_REF_NUM) {
-        return PPC_NSV_ERR;
-    }
+    use crate::systems::macintosh::file_manager::{create_target, Catalog, NameRequest};
     let Some(name_bytes) = ppc_read_pstring_bytes(memory, name_ptr) else {
         return PPC_PARAM_ERR;
     };
-    let name =
-        crate::systems::macintosh::file_manager::normalize_hfs_path(&decode_mac_roman(&name_bytes));
+    let name = decode_mac_roman(&name_bytes);
     if name.is_empty() {
         return PPC_PARAM_ERR;
     }
-    let effective_dir_id =
-        ppc_resolve_volume_directory_id(vfs_volumes, None, vref, dir_id, default_dir_id);
-    let Some(parent_path) = ppc_directory_path_for_id(vfs_directories, effective_dir_id) else {
-        return PPC_DIR_NF_ERR;
+    // The rule both CPU sides share: the parent must exist, the volume must
+    // be unlocked, and the name must be free.
+    let catalog = Catalog {
+        files: vfs_files.iter().map(|file| file.path.as_str()).collect(),
+        resource_files: vfs_resource_files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect(),
+        directories: vfs_directories,
+        volumes: vfs_volumes,
+        working_directories,
+        default_dir_id,
     };
-    let path = ppc_join_vfs_path(parent_path, &name);
-    if ppc_vfs_file_index(vfs_files, &path).is_some() {
-        return PPC_DUP_FN_ERR;
-    }
+    let path = match create_target(
+        &catalog,
+        &NameRequest {
+            vref,
+            dir_id,
+            name: &name,
+        },
+    ) {
+        Ok(path) => path,
+        Err(error) => return error,
+    };
     vfs_files.push(PpcVfsFileRecord {
         path,
         data: Vec::new().into(),

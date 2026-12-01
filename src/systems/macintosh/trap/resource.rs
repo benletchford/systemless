@@ -5657,9 +5657,7 @@ impl super::TrapDispatcher {
             // The OS-trap dispatcher masks `trap & 0x00FF`, so $A208
             // PBHCreate lands on the same low byte and shares this arm.
             //
-            // Behavioral note: for a $A208 PBHCreate with dirID=999999,
-            // BasiliskII writes dirNFErr per IM:Files 9743 while Systemless
-            // writes noErr because the impl does not validate dirID.
+            // A missing ioDirID is dirNFErr, as BasiliskII also returns.
             //
             // Regression coverage:
             //   pb_create
@@ -5696,30 +5694,16 @@ impl super::TrapDispatcher {
                     cpu.write_reg(Register::D0, (-50i32) as u32);
                     return Some(Ok(()));
                 }
-                let vfs_key = self
-                    .vfs_key_for_fsspec(v_ref, dir_id, &filename)
-                    .unwrap_or_else(|| super::TrapDispatcher::normalize_hfs_path(&filename));
-
-                if let Some(lock_error) = self.vfs_path_lock_error(&vfs_key) {
-                    bus.write_word(pb + 16, lock_error as u16);
-                    cpu.write_reg(Register::D0, lock_error as i32 as u32);
-                    return Some(Ok(()));
-                }
-
-                // Inside Macintosh: Files (1992), PBCreate pp. 2-89--2-90
-                // and PBHCreate pp. 2-191--2-192: an existing name returns
-                // dupFNErr without changing either fork.
-                let existing = self
-                    .vfs
-                    .keys()
-                    .chain(self.vfs_rsrc.keys())
-                    .find(|key| key.eq_ignore_ascii_case(&vfs_key))
-                    .cloned();
-                if existing.is_some() {
-                    bus.write_word(pb + 16, (-48i16) as u16); // dupFNErr
-                    cpu.write_reg(Register::D0, (-48i32) as u32);
-                    return Some(Ok(()));
-                }
+                // The rule both CPU sides share: the parent must exist, the
+                // volume must be unlocked, and the name must be free.
+                let vfs_key = match self.create_target_by_name(v_ref, dir_id, &filename) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        bus.write_word(pb + 16, error as u16);
+                        cpu.write_reg(Register::D0, error as i32 as u32);
+                        return Some(Ok(()));
+                    }
+                };
 
                 self.vfs.insert(vfs_key.clone(), Vec::new());
                 // Real Mac files always have both forks. PBCreate must seed

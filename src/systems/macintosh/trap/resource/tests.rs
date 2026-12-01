@@ -8403,6 +8403,34 @@ fn pb_create_uses_working_directory_refnum_and_ignores_hfs_dirid_bytes() {
 }
 
 #[test]
+fn pbh_create_in_a_missing_directory_is_dir_nf_err_and_creates_nothing() {
+    // PBHCreate returns dirNFErr for a directory that isn't there (Inside
+    // Macintosh: Files (1992), pp. 2-186--2-187): a missing folder in the
+    // pathname, or an ioDirID no directory has. Neither is retried in
+    // another directory.
+    for (name, dir_id) in [(&b":Absent:New"[..], 0u32), (b"New", 0x7fff_ffff)] {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let saves_dir_id = disp.ensure_vfs_directory("Saves");
+        let wd_ref = disp
+            .open_working_directory(super::super::dispatch::BOOT_VOLUME_REF_NUM, saves_dir_id, 0)
+            .expect("working directory");
+        let before: Vec<String> = disp.vfs.keys().cloned().collect();
+
+        let pb = 0x300000u32;
+        setup_param_block(&mut bus, &mut cpu, pb, name);
+        bus.write_word(pb + 22, wd_ref as u16);
+        bus.write_long(pb + 48, dir_id);
+        call_trap_word(&mut disp, 0xA208, &mut cpu, &mut bus).unwrap();
+
+        let case = String::from_utf8_lossy(name);
+        assert_eq!(cpu.read_reg(Register::D0) as i32, -120, "{case}");
+        assert_eq!(bus.read_word(pb + 16) as i16, -120, "{case}");
+        let after: Vec<String> = disp.vfs.keys().cloned().collect();
+        assert_eq!(after.len(), before.len(), "{case}: {after:?}");
+    }
+}
+
+#[test]
 fn open_df_hfs_bit_alone_selects_the_parameter_block_layout() {
     // Inside Macintosh Volume IV, IV-120: hfsBit (bit 9) tells the File
     // Manager that the parameter block contains the HFS-only ioDirID

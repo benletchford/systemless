@@ -5783,6 +5783,19 @@ impl TrapDispatcher {
         resolve_location(&catalog, &NameRequest { vref, dir_id, name })
     }
 
+    /// The VFS key a by-name Create makes its file at, or its error.
+    pub(crate) fn create_target_by_name(
+        &mut self,
+        vref: i16,
+        dir_id: u32,
+        name: &str,
+    ) -> std::result::Result<String, i16> {
+        use crate::systems::macintosh::file_manager::{create_target, NameRequest};
+        self.ensure_vfs_catalog();
+        let catalog = self.file_manager_catalog();
+        create_target(&catalog, &NameRequest { vref, dir_id, name })
+    }
+
     fn file_manager_catalog(&self) -> crate::systems::macintosh::file_manager::Catalog<'_> {
         crate::systems::macintosh::file_manager::Catalog {
             files: self.vfs.keys().map(String::as_str).collect(),

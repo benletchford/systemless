@@ -14118,6 +14118,55 @@ fn fs_open_then_write_respects_the_resolved_volume() {
 }
 
 #[test]
+fn hcreate_on_a_mounted_volume_follows_the_shared_create_rule() {
+    // HCreate names the new file with a volume reference, a directory ID and
+    // a name, as 68K PBHCreate does: it is made on that volume, unless the
+    // volume is locked (wPrErr, vLckdErr) or the name is taken (dupFNErr).
+    // Inside Macintosh: Files (1992), pp. 2-186--2-187.
+    const DISC_VREF: i16 = -2;
+    let disc_root = PPC_FIRST_DYNAMIC_DIR_ID + 1;
+    for (attributes, name, expected) in [
+        (0u16, &b"Save"[..], PPC_NO_ERR),
+        (0, b"Game", PPC_DUP_FN_ERR),
+        (0x0080, b"Save", -44),
+        (0x8000, b"Save", -46),
+    ] {
+        let mut loaded = load_folder_named_like_a_file(b"HCreate");
+        loaded.seed_vfs_volumes(vec![PpcVfsVolumeRecord {
+            ref_num: DISC_VREF,
+            name: "Disc".into(),
+            root_dir_id: disc_root,
+            attributes,
+            file_count: 1,
+            allocation_block_count: 1,
+            allocation_block_size: 512,
+            clump_size: 512,
+            free_blocks: 0,
+            bitmap_start: 0,
+            allocation_pointer: 0,
+            allocation_start: 0,
+            next_catalog_id: 100,
+            created_date: 0,
+            modified_date: 0,
+        }]);
+        let scratch = PPC_DATA_BASE + 0x1000;
+        write_ppc_pstring(&mut loaded.memory, scratch, name);
+        let count = loaded.vfs_files.len();
+        loaded.cpu.gpr[3] = DISC_VREF as u16 as u32;
+        loaded.cpu.gpr[4] = 0;
+        loaded.cpu.gpr[5] = scratch;
+        loaded.cpu.gpr[6] = u32::from_be_bytes(*b"TEST");
+        loaded.cpu.gpr[7] = u32::from_be_bytes(*b"SAVE");
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::HCreate);
+        let case = format!("attributes {attributes:#x}");
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(expected), "{case}");
+        let created = loaded.vfs_files.iter().any(|file| file.path == "Disc/Save");
+        assert_eq!(created, expected == PPC_NO_ERR, "{case}");
+        assert_eq!(loaded.vfs_files.len(), count + usize::from(created), "{case}");
+    }
+}
+
+#[test]
 fn locked_volume_paths_open_for_writing_read_and_refuse_every_mutation() {
     // A path can be opened for writing on a locked volume; the error waits
     // for PBWrite, PBSetEOF or PBAllocate: wPrErr for a hardware lock (vcbAtrb

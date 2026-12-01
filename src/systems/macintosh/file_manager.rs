@@ -455,6 +455,8 @@ pub(crate) const FNF_ERR: i16 = -43;
 pub(crate) const RT_PAR_ID: u32 = 1;
 /// dirNFErr: directory not found or incomplete pathname.
 pub(crate) const DIR_NF_ERR: i16 = -120;
+/// dupFNErr: duplicate filename.
+pub(crate) const DUP_FN_ERR: i16 = -48;
 
 /// The catalogue a by-name lookup reads, borrowed from the process's shared
 /// file system.
@@ -654,6 +656,33 @@ pub(crate) fn resolve(
     found.map(str::to_string).ok_or(FNF_ERR)
 }
 
+/// The VFS key a by-name Create (PBCreate, PBHCreate, Create, HCreate) makes
+/// a new file at, or the error it returns: the parent directory must exist
+/// (dirNFErr), the volume must not be locked (wPrErr, vLckdErr), and nothing
+/// may already have the name (dupFNErr). Inside Macintosh: Files (1992),
+/// pp. 2-186--2-187. A stale dirID is not retried elsewhere, so the file is
+/// never made in a directory the caller didn't name.
+pub(crate) fn create_target(catalog: &Catalog<'_>, request: &NameRequest<'_>) -> Result<String, i16> {
+    let path = resolve_location_in(catalog, request, false)?;
+    let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+    if path.is_empty() || !catalog.is_directory(parent) {
+        return Err(DIR_NF_ERR);
+    }
+    if let Some(error) =
+        crate::process_context::process_volume_for_vfs_path(catalog.volumes, catalog.directories, &path)
+            .and_then(|volume| volume_lock_error(volume.attributes))
+    {
+        return Err(error);
+    }
+    if catalog.is_directory(&path)
+        || catalog.file(&path).is_some()
+        || catalog.resource_file(&path).is_some()
+    {
+        return Err(DUP_FN_ERR);
+    }
+    Ok(path)
+}
+
 /// The VFS key a by-name request names, whether or not anything is there.
 /// The order follows Inside Macintosh: Files (1992), pp. 2-27--2-30: a full
 /// pathname names its volume and nothing else; otherwise the name is
@@ -661,6 +690,15 @@ pub(crate) fn resolve(
 pub(crate) fn resolve_location(
     catalog: &Catalog<'_>,
     request: &NameRequest<'_>,
+) -> Result<String, i16> {
+    resolve_location_in(catalog, request, true)
+}
+
+/// [`resolve_location`]; `retry_stale_dir_id` allows its stale-dirID retry.
+fn resolve_location_in(
+    catalog: &Catalog<'_>,
+    request: &NameRequest<'_>,
+    retry_stale_dir_id: bool,
 ) -> Result<String, i16> {
     let name = request.name;
     if name.is_empty() {
@@ -715,13 +753,14 @@ pub(crate) fn resolve_location(
         // A stale dirID with the default volume or a working directory:
         // look in that directory instead, as Executor does. A dirID that
         // exists but lacks the file is never retried elsewhere.
-        None => {
+        None if retry_stale_dir_id => {
             dir_id = catalog
                 .fallback_directory(request.vref)
                 .filter(|fallback| *fallback != dir_id)
                 .ok_or(DIR_NF_ERR)?;
             catalog.directory_path(dir_id).ok_or(DIR_NF_ERR)?
         }
+        None => return Err(DIR_NF_ERR),
     };
     Ok(join(directory, &components))
 }
