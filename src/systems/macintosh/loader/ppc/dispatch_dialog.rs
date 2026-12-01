@@ -5529,7 +5529,13 @@ fn ppc_draw_dialog_items(
                     raw_text
                 };
                 if text_handle.is_some() {
-                    let background = ppc_theme_rgb(palette.window_background);
+                    // DialogMgr.a SetIText erases the item through the dialog
+                    // port, whose RGBBackColor SetWinColor set to the dctb
+                    // content colour (Antibody's grey Registration totals).
+                    let background = window_list
+                        .dialog_color_table(dialog)
+                        .and_then(|handle| ppc_window_content_color(memory, handle))
+                        .unwrap_or_else(|| ppc_theme_rgb(palette.window_background));
                     let mut style = ppc_dialog_item_text_style(
                         window_list,
                         memory,
