@@ -2519,6 +2519,7 @@ pub(super) fn ppc_set_control_enabled(
 /// Appearance Manager 1.0, ControlDefinitions.h: kControlStaticTextProc and
 /// its kControlStaticTextTextTag ('text') data tag.
 pub(super) const PPC_CONTROL_STATIC_TEXT_PROC: i16 = 288;
+pub(super) const PPC_CONTROL_USER_PANE_PROC: i16 = 256;
 pub(super) const PPC_CONTROL_STATIC_TEXT_TEXT_TAG: u32 = u32::from_be_bytes(*b"text");
 
 /// A control's data for `tag`. A dialog statText item's control reports the
@@ -4065,6 +4066,12 @@ fn ppc_draw_control_with_pen_normal(
             // control-hierarchy dialog) is drawn by the Dialog Manager from
             // the item's text handle.
             PPC_CONTROL_STATIC_TEXT_PROC => true,
+            // A User Pane (kControlUserPaneProc) has no appearance of its
+            // own: it draws only through an application draw procedure
+            // (Appearance Manager 1.0 docs, "User Pane Control"). Without
+            // one, framing its rectangle paints a box over the controls it
+            // contains.
+            PPC_CONTROL_USER_PANE_PROC => true,
             _ => ppc_frame_rect(
                 &frame_cpu,
                 memory,
