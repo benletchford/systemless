@@ -5691,3 +5691,85 @@ fn user_pane_without_draw_proc_draws_nothing() {
         );
     }
 }
+
+#[test]
+fn group_box_title_sits_inside_bounds_and_breaks_the_top_edge() {
+    // Diablo II's Options dialog has a kControlGroupBoxTextTitleProc group
+    // box titled "Video". The frame was drawn along the control's top edge
+    // with the title straddling it, so the dialog clip cut off the title's
+    // upper half and the frame line ran through the text.
+    let mut loaded = load_pef_application(&synthetic_pef()).unwrap();
+    let mut last_mem_error = loaded.last_mem_error();
+    let rect = (20, 20, 80, 180);
+    let handle = with_test_controls!(
+        loaded,
+        |controls| ppc_new_control_record_values(
+            None,
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            &mut last_mem_error,
+            test_handles!(loaded),
+            controls,
+            PPC_MAIN_GWORLD,
+            rect,
+            b"Video",
+            true,
+            0,
+            0,
+            0,
+            160,
+            0,
+        )
+    );
+    assert_ne!(handle, 0);
+    let port = PPC_MAIN_GWORLD;
+    let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, port).unwrap();
+    let white =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_WHITE).unwrap();
+    assert!(ppc_paint_rect_bounds(
+        &mut loaded.memory,
+        &loaded.gworlds,
+        port,
+        (0, 0, 100, 200),
+        PPC_RGB_WHITE,
+        None,
+    ));
+    assert!(ppc_draw_control(
+        &mut loaded.memory,
+        &test_handle_records!(loaded),
+        &loaded.controls.records(),
+        &loaded.gworlds,
+        &loaded.process_file_system.vfs_resources,
+        *loaded.process_file_system.current_resource_file,
+        handle,
+    ));
+    let layout = ppc_group_box_layout(None, 160, b"Video", rect);
+    let frame_top = i32::from(layout.frame_top);
+    let (gap_left, gap_right) = layout.title_gap.expect("titled group box leaves a gap");
+    assert!(layout.frame_top > rect.0, "frame top edge drops below the title top");
+    let pixel = |loaded: &mut PpcLoadedApp, point: (i32, i32)| {
+        ppc_quickdraw_read_pixel(&mut loaded.memory, surface.front_buffer, point)
+    };
+    // The top edge is drawn on either side of the title...
+    assert_ne!(pixel(&mut loaded, (21, frame_top)), Some(white));
+    assert_ne!(pixel(&mut loaded, (170, frame_top)), Some(white));
+    // ...but nothing is drawn along the control's own top row any more.
+    assert_eq!(pixel(&mut loaded, (170, 20)), Some(white));
+    // Title ink lands within the control rectangle, above the frame line
+    // and below the control top.
+    let mut title_ink = false;
+    for y in 20..frame_top {
+        for x in i32::from(gap_left)..i32::from(gap_right) {
+            if pixel(&mut loaded, (x, y)) != Some(white) {
+                title_ink = true;
+            }
+        }
+    }
+    assert!(title_ink, "upper half of the title is drawn inside the box");
+    for y in 0..20 {
+        for x in 20..180 {
+            assert_eq!(pixel(&mut loaded, (x, y)), Some(white), "ink above control at {x},{y}");
+        }
+    }
+}

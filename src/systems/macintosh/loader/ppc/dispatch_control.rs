@@ -3462,6 +3462,47 @@ pub(super) struct PpcControlTitleStyle {
 /// kControlUseForeColorMask applies only to static text controls (Mac OS 8
 /// Control Manager Reference, Control Font Style Flag Constants). Mode,
 /// justification and the back colour are retained but not drawn.
+pub(super) struct PpcGroupBoxLayout {
+    /// Vertical position of the frame's top edge.
+    pub(super) frame_top: i16,
+    /// Horizontal span of the top edge left open behind the title.
+    pub(super) title_gap: Option<(i16, i16)>,
+}
+
+/// Appearance Manager group boxes (kControlGroupBoxTextTitleProc 160 and
+/// its variants) keep the title text inside the control rectangle: the
+/// frame's top edge is lowered to the middle of the title line and broken
+/// around the title, so the title neither overlaps the frame nor rises above
+/// the control bounds where the dialog's clip would cut it off.
+pub(super) fn ppc_group_box_layout(
+    style: Option<&crate::control_manager::ControlFontStyle>,
+    proc_id: i16,
+    title: &[u8],
+    (top, left, _bottom, right): (i16, i16, i16, i16),
+) -> PpcGroupBoxLayout {
+    if title.is_empty() {
+        return PpcGroupBoxLayout {
+            frame_top: top,
+            title_gap: None,
+        };
+    }
+    let title_style = ppc_control_title_style(proc_id, style);
+    let metrics = get_font_metrics(title_style.font, title_style.size);
+    let advance =
+        ppc_text_width_bytes(title_style.font, title_style.size, title_style.face, title);
+    let frame_top = top.saturating_add(metrics.ascent.saturating_add(metrics.descent) / 2);
+    let title_left = left.saturating_add(8);
+    let gap_left = title_left.saturating_sub(2).max(left);
+    let gap_right = title_left
+        .saturating_add(advance)
+        .saturating_add(2)
+        .min(right);
+    PpcGroupBoxLayout {
+        frame_top,
+        title_gap: (gap_left < gap_right).then_some((gap_left, gap_right)),
+    }
+}
+
 pub(super) fn ppc_control_title_style(
     proc_id: i16,
     style: Option<&crate::control_manager::ControlFontStyle>,
@@ -4072,6 +4113,37 @@ fn ppc_draw_control_with_pen_normal(
             // one, framing its rectangle paints a box over the controls it
             // contains.
             PPC_CONTROL_USER_PANE_PROC => true,
+            160..=166 => {
+                let title = ppc_read_pstring_bytes(memory, control + PPC_CONTROL_TITLE_OFFSET)
+                    .unwrap_or_default();
+                let layout = ppc_group_box_layout(
+                    record.and_then(|record| record.font_style.as_ref()),
+                    proc_id,
+                    &title,
+                    (top, left, bottom, right),
+                );
+                let color = ppc_theme_rgb(palette.frame_dark);
+                let frame_top = layout.frame_top;
+                let mut edges = vec![
+                    (frame_top, left, bottom, left.saturating_add(1)),
+                    (frame_top, right.saturating_sub(1), bottom, right),
+                    (bottom.saturating_sub(1), left, bottom, right),
+                ];
+                match layout.title_gap {
+                    Some((gap_left, gap_right)) => {
+                        edges.push((frame_top, left, frame_top.saturating_add(1), gap_left));
+                        edges.push((frame_top, gap_right, frame_top.saturating_add(1), right));
+                    }
+                    None => edges.push((frame_top, left, frame_top.saturating_add(1), right)),
+                }
+                let mut wrote = false;
+                for edge in edges {
+                    if edge.0 < edge.2 && edge.1 < edge.3 {
+                        wrote |= ppc_paint_rect_bounds(memory, gworlds, owner, edge, color, None);
+                    }
+                }
+                wrote
+            }
             _ => ppc_frame_rect(
                 &frame_cpu,
                 memory,
@@ -4171,11 +4243,10 @@ fn ppc_draw_control_with_pen_normal(
             (title_h, title)
         };
         let title_v = if (160..=166).contains(&proc_id) {
-            // Group box titles straddle the top border instead of centring in
-            // the box, so they do not overlap the enclosed controls.
+            // The group box title sits inside the top of the control
+            // rectangle; the frame's top edge runs through its middle and
+            // breaks around it (ppc_group_box_layout).
             top.saturating_add(metrics.ascent)
-                .saturating_sub(metrics.ascent.saturating_add(metrics.descent) / 2)
-                .max(top)
         } else {
             centered_v.min(bottom.saturating_sub(1))
         };
