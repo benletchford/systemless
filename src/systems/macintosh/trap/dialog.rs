@@ -642,9 +642,8 @@ impl super::TrapDispatcher {
     const TE_BIT_TEST: i16 = -1;
 
     fn dialog_window_proc_id(&self, bus: &MacMemoryBus, dialog_ptr: u32) -> i16 {
-        self.window_proc_ids
-            .get(&dialog_ptr)
-            .copied()
+        self.window_list
+            .window_proc_id(dialog_ptr)
             // Older tests seed pre-side-table dialogs by writing the WDEF
             // procID at +108. Real DialogRecords use +108 as windowKind.
             .unwrap_or_else(|| bus.read_word(dialog_ptr + 108) as i16)
@@ -5576,7 +5575,7 @@ impl super::TrapDispatcher {
 
         // DialogRecord starts with a WindowRecord; +108 is windowKind,
         // not the WDEF procID. Dialog boxes and alerts must use
-        // dialogKind=2. The WDEF procID is retained in window_proc_ids.
+        // dialogKind=2. The WDEF procID is retained in the process window list.
         // Inside Macintosh Volume I, I-407..I-408, I-273; Volume VI, 11-42.
         let init = crate::dialog_manager::evaluate_dialog_record_init(items_handle);
         bus.write_word(
@@ -13941,9 +13940,8 @@ impl super::TrapDispatcher {
                             self.front_window = retained_dialog_ptr;
                             self.window_bounds = snapshot.bounds;
                             self.window_proc_id = self
-                                .window_proc_ids
-                                .get(&retained_dialog_ptr)
-                                .copied()
+                                .window_list
+                                .window_proc_id(retained_dialog_ptr)
                                 .unwrap_or(self.window_proc_id);
                             self.window_title.clear();
                         }

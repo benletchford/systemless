@@ -57,7 +57,12 @@ impl PpcLoadedApp {
         let regions: Vec<_> = regions
             .into_iter()
             .filter_map(|window| {
-                ppc_window_global_structure_bounds(&mut self.memory, &self.gworlds, window)
+                ppc_window_global_structure_bounds(
+                    &mut self.memory,
+                    &self.window_list,
+                    &self.gworlds,
+                    window,
+                )
             })
             .collect();
         let top = if include_menu_bar {
