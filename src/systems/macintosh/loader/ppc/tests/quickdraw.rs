@@ -28,13 +28,19 @@ fn function_key_glyph_draws_ink_before_the_next_character() {
             .filter(|&point| ppc_quickdraw_read_pixel(&mut app.memory, front, point) == Some(255))
             .collect::<std::collections::BTreeSet<_>>()
     };
-    let arrow = draw(b"\x10", 4);
-    assert!(!arrow.is_empty());
-    let advance = ppc_text_byte_advance(0x10, 12);
-    let letter = draw(b"a", 4 + u32::try_from(advance).unwrap());
-    assert!(!letter.is_empty());
-    assert!(arrow.is_disjoint(&letter));
-    assert_eq!(draw(b"\x10a", 4), &arrow | &letter);
+    for (byte, bearing, width, height, advance) in [(0x10, 1, 5, 10, 9), (4, 0, 4, 9, 6)] {
+        let ink = draw(&[byte], 4);
+        let left = ink.iter().map(|p| p.0).min().unwrap();
+        let right = ink.iter().map(|p| p.0).max().unwrap();
+        let top = ink.iter().map(|p| p.1).min().unwrap();
+        let bottom = ink.iter().map(|p| p.1).max().unwrap();
+        assert_eq!((left - 4, right - left + 1, bottom - top + 1), (bearing, width, height));
+        assert_eq!(ppc_text_byte_advance(byte, 12), advance);
+        let letter = draw(b"a", 4 + u32::try_from(advance).unwrap());
+        assert!(!letter.is_empty());
+        assert!(ink.is_disjoint(&letter));
+        assert_eq!(draw(&[byte, b'a'], 4), &ink | &letter);
+    }
 }
 
 #[test]

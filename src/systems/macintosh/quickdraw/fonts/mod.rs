@@ -39,6 +39,42 @@ pub struct Glyph {
     pub data_offset: usize,
 }
 
+/// Fallback for the two control bytes drawn by the Chicago 12 strike in #1753.
+/// Generate a dotted arrow and a hollow box from their measured ink bounds.
+pub(super) fn system_control_glyph(
+    family: i16,
+    size: i16,
+    ch: char,
+) -> Option<(&'static Glyph, &'static [u8])> {
+    if !matches!(family, FONT_CHICAGO | FONT_APPLICATION) || !matches!(size, 0 | 12) {
+        return None;
+    }
+    const ARROW: Glyph = Glyph {
+        width: 5, height: 10, origin_x: 1, origin_y: -9, advance: 9, data_offset: 0,
+    };
+    const MISSING: Glyph = Glyph {
+        width: 4, height: 9, origin_x: 0, origin_y: -9, advance: 6, data_offset: 0,
+    };
+    static ARROW_INK: std::sync::LazyLock<[u8; 50]> = std::sync::LazyLock::new(|| {
+        std::array::from_fn(|pixel| {
+            let (x, y) = (pixel % 5, pixel / 5);
+            let ink = if y < 7 { x == 2 && y % 2 == 0 } else { x.abs_diff(2) <= 9 - y };
+            if ink { 255 } else { 0 }
+        })
+    });
+    static MISSING_INK: std::sync::LazyLock<[u8; 36]> = std::sync::LazyLock::new(|| {
+        std::array::from_fn(|pixel| {
+            let (x, y) = (pixel % 4, pixel / 4);
+            if x == 0 || x == 3 || y == 0 || y == 8 { 255 } else { 0 }
+        })
+    });
+    match ch {
+        '\u{10}' => Some((&ARROW, &ARROW_INK[..])),
+        '\u{4}' => Some((&MISSING, &MISSING_INK[..])),
+        _ => None,
+    }
+}
+
 /// Mac-style font metrics for a single (face, size) pair.
 /// Returned by `GetFontInfo` ($A88B) via `get_font_metrics`.
 #[derive(Copy, Clone)]
@@ -606,14 +642,10 @@ mod tests {
             (1, 1, 255)
         );
         let (system, data) = crate::quickdraw::text::get_glyph(0, 12, '\u{10}').unwrap();
-        let (arrow, _) = outline::unicode_glyph(0, 12, '↓').unwrap();
-        assert!(std::ptr::eq(system, arrow));
-        let len = usize::from(system.width) * usize::from(system.height);
-        assert!(system.advance > 0);
-        assert!(data[system.data_offset..system.data_offset + len]
-            .iter()
-            .any(|&pixel| pixel != 0));
-        assert!(crate::quickdraw::text::get_glyph(0, 12, '\u{4}').is_none());
+        assert_eq!((system.width, system.height, system.origin_x, system.advance), (5, 10, 1, 9));
+        assert!(data.contains(&255));
+        let (missing, _) = crate::quickdraw::text::get_glyph(0, 12, '\u{4}').unwrap();
+        assert_eq!((missing.width, missing.height, missing.origin_x, missing.advance), (4, 9, 0, 6));
     }
 
     #[test]
