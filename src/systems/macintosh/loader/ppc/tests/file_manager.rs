@@ -7721,6 +7721,85 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     }
 
     #[test]
+    fn read_only_reopen_gets_closable_refnum_without_closing_first_map() {
+        // Technote 1120: FSpOpenResFile with fsRdPerm on a fork the process
+        // already has open adds a new read-only map with its own refnum.
+        // Diablo II's Storm library reopens the application that way and
+        // closes the refnum; the application's own map (and its cicn dialog
+        // icons) must stay open.
+        let pef = synthetic_pef_with_import(b"FSpCreateResFile");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let spec_ptr = PPC_DATA_BASE + 0x1000;
+        let data_ptr = PPC_DATA_BASE + 0x1100;
+        let handle = PPC_DATA_BASE + 0x1140;
+        let name_ptr = PPC_DATA_BASE + 0x1150;
+        loaded.memory.add_region(spec_ptr, vec![0; 0x200]);
+        write_ppc_fsspec(
+            &mut loaded.memory,
+            spec_ptr,
+            PPC_BOOT_VOLUME_REF_NUM,
+            PPC_PREFERENCES_DIR_ID,
+            b"Shared Fork",
+        );
+        let call = |loaded: &mut PpcLoadedApp,
+                        target: PpcImportDispatcherTarget,
+                        args: &[u32]| {
+            loaded.cpu.pc = loaded.entry_pc;
+            loaded.imports[0].dispatcher_target = target;
+            for (index, arg) in args.iter().enumerate() {
+                loaded.cpu.gpr[3 + index] = *arg;
+            }
+            let probe = loaded.run_with_hle_imports(64);
+            assert_eq!(probe.handled_import_count, 1);
+            assert_eq!(probe.unsupported_import_index, None);
+            assert_eq!(loaded.test_resource_error(), PPC_NO_ERR);
+        };
+        call(
+            &mut loaded,
+            PpcImportDispatcherTarget::FSpCreateResFile,
+            &[spec_ptr, u32::from_be_bytes(*b"Nano"), u32::from_be_bytes(*b"pref"), 0],
+        );
+        call(&mut loaded, PpcImportDispatcherTarget::FSpOpenResFile, &[spec_ptr, 3]);
+        let first = PPC_FIRST_FILE_REF_NUM;
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(first));
+        for (offset, byte) in b"icon".iter().copied().enumerate() {
+            loaded.memory.write_u8(data_ptr + offset as u32, byte).unwrap();
+        }
+        loaded.memory.write_u32_be(handle, data_ptr).unwrap();
+        write_ppc_pstring(&mut loaded.memory, name_ptr, b"Icon");
+        test_handles!(loaded).push(PpcHandleRecord {
+            handle,
+            ptr: data_ptr,
+            size: 4,
+            capacity: 4,
+        });
+        call(
+            &mut loaded,
+            PpcImportDispatcherTarget::AddResource,
+            &[handle, u32::from_be_bytes(*b"cicn"), 3200, name_ptr],
+        );
+
+        // fsRdPerm reopen: a distinct refnum on top of the chain.
+        call(&mut loaded, PpcImportDispatcherTarget::FSpOpenResFile, &[spec_ptr, 1]);
+        let second = first + 1;
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(second));
+        assert_eq!(*loaded.process_file_system.current_resource_file, second);
+        assert_eq!(loaded.resource_files.len(), 2);
+
+        call(&mut loaded, PpcImportDispatcherTarget::CloseResFile, &[second as u16 as u32]);
+        assert_eq!(loaded.resource_files.len(), 1);
+        assert_eq!(loaded.process_file_system.vfs_resources[0].ref_num, first);
+
+        call(&mut loaded, PpcImportDispatcherTarget::UseResFile, &[first as u16 as u32]);
+        call(
+            &mut loaded,
+            PpcImportDispatcherTarget::Get1Resource,
+            &[u32::from_be_bytes(*b"cicn"), 3200],
+        );
+        assert_eq!(loaded.cpu.gpr[3], handle);
+    }
+
+    #[test]
     fn hle_import_runner_updates_open_empty_path_backed_resource_file() {
         let pef = synthetic_pef_with_import(b"FSpOpenResFile");
         let mut loaded = load_pef_application(&pef).unwrap();

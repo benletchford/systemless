@@ -4614,6 +4614,9 @@ pub(super) fn ppc_h_create_res_file(
     *last_resource_error = PPC_NO_ERR;
 }
 
+/// File Manager permission constant fsRdPerm (Inside Macintosh: Files).
+const PPC_FS_RD_PERM: u8 = 1;
+
 pub(super) fn ppc_fsp_open_res_file(
     cpu: &mut PpcCpu,
     memory: &mut PpcSectionMem,
@@ -4660,9 +4663,17 @@ pub(super) fn ppc_fsp_open_res_file(
         }
         return -1;
     }
+    // Technote 1120 (FSpOpenResFile Explained): reopening a resource fork
+    // already open in the same process with fsRdPerm is a complete success:
+    // a new read-only resource map goes on top of the chain with its own
+    // refnum, which the caller may safely close. Only requests for write
+    // access return the existing map's refnum. Blizzard's Storm library
+    // reopens the application this way and closes the refnum afterwards.
+    let read_only_reopen = _permission == PPC_FS_RD_PERM;
     if let Some(existing) = resource_files
         .iter()
         .find(|record| record.path.eq_ignore_ascii_case(&path))
+        .filter(|_| !read_only_reopen)
     {
         ppc_set_current_resource_refnum(memory, current_resource_refnum, existing.ref_num);
         ppc_rebind_resources_for_path(vfs_resources, &path, existing.ref_num);
@@ -4701,7 +4712,11 @@ pub(super) fn ppc_fsp_open_res_file(
         return -1;
     };
     resource_files.push(PpcResourceFileRecord {
-        writable: None,
+        writable: (read_only_reopen
+            && resource_files
+                .iter()
+                .any(|record| record.path.eq_ignore_ascii_case(&path)))
+        .then_some(false),
         ref_num,
         path: path.clone(),
     });
@@ -5117,33 +5132,55 @@ pub(super) fn ppc_close_res_file(
     if *last_resource_error != PPC_NO_ERR {
         return;
     }
-    // Inside Macintosh, Volume I (1985), p. I-115: CloseResFile updates the
-    // file, then calls ReleaseResource for every resource in that file.
-    // Detached resources have no associated record handle and remain owned by
-    // the application.
-    let resource_handles: Vec<u32> = vfs_resources
+    let closed_path = resource_files
         .iter()
-        .filter(|resource| resource.ref_num == ref_num && resource.handle != 0)
-        .map(|resource| resource.handle)
-        .collect();
-    for handle in resource_handles {
-        let _ = ppc_dispose_process_native_handle(
-            process_memory_manager,
-            memory,
-            heap_cursor,
-            heap_limit,
-            last_mem_error,
-            handles,
-            handle,
-        );
-    }
+        .find(|file| file.ref_num == ref_num)
+        .map(|file| file.path.clone());
     resource_files.retain(|file| file.ref_num != ref_num);
-    for resource in vfs_resources
-        .iter_mut()
-        .filter(|resource| resource.ref_num == ref_num)
-    {
-        resource.handle = 0;
-        resource.ref_num = PPC_CLOSED_RESOURCE_REF_NUM;
+    // Closing a second read-only map of a fork (Technote 1120, FSpOpenResFile
+    // Explained) leaves the other map open. Resource records are shared per
+    // fork, so hand them back to the surviving map with their handles intact.
+    if let Some(surviving_ref_num) = closed_path.and_then(|path| {
+        resource_files
+            .iter()
+            .rev()
+            .find(|file| file.path.eq_ignore_ascii_case(&path))
+            .map(|file| file.ref_num)
+    }) {
+        for resource in vfs_resources
+            .iter_mut()
+            .filter(|resource| resource.ref_num == ref_num)
+        {
+            resource.ref_num = surviving_ref_num;
+        }
+    } else {
+        // Inside Macintosh, Volume I (1985), p. I-115: CloseResFile updates
+        // the file, then calls ReleaseResource for every resource in that
+        // file. Detached resources have no associated record handle and
+        // remain owned by the application.
+        let resource_handles: Vec<u32> = vfs_resources
+            .iter()
+            .filter(|resource| resource.ref_num == ref_num && resource.handle != 0)
+            .map(|resource| resource.handle)
+            .collect();
+        for handle in resource_handles {
+            let _ = ppc_dispose_process_native_handle(
+                process_memory_manager,
+                memory,
+                heap_cursor,
+                heap_limit,
+                last_mem_error,
+                handles,
+                handle,
+            );
+        }
+        for resource in vfs_resources
+            .iter_mut()
+            .filter(|resource| resource.ref_num == ref_num)
+        {
+            resource.handle = 0;
+            resource.ref_num = PPC_CLOSED_RESOURCE_REF_NUM;
+        }
     }
     if ref_num == *current_resource_refnum {
         let replacement = resource_files

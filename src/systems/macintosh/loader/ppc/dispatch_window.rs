@@ -1322,6 +1322,13 @@ pub(super) fn dispatch_window_import(
                         previous_front,
                         toolbox_startup.host_menu_bar_hidden,
                     );
+                    for redrawn in window_definition::frames_redrawn_bringing_forward(
+                        window_definition::BringForward::Select,
+                        window,
+                        previous_front,
+                    ) {
+                        ppc_queue_application_frame(memory, toolbox_startup, redrawn);
+                    }
                 }
                 ppc_expose_window_brought_forward(
                     memory,
@@ -3315,6 +3322,24 @@ pub(super) fn ppc_window_content_covered_by_front_windows(
         }
     }
     covered
+}
+
+/// Queue wDraw for a visible window with an application definition, clipped
+/// to where no window in front of it covers it (see
+/// `window_definition::frames_redrawn_bringing_forward`). Standard frames are
+/// drawn by `ppc_redraw_visible_window_frame`.
+fn ppc_queue_application_frame(
+    memory: &mut PpcSectionMem,
+    startup: &mut PpcToolboxStartupState,
+    window: u32,
+) {
+    if ppc_window_is_visible(memory, window)
+        && crate::systems::macintosh::window_definition::is_application_definition(
+            ppc_window_proc_id(memory, window),
+        )
+    {
+        startup.uncovered_frames().queue(window);
+    }
 }
 
 /// After SelectWindow/BringToFront, the content the front windows used to
@@ -5487,6 +5512,13 @@ pub(super) fn ppc_dispatch_legacy_window(
                     window,
                     toolbox_startup.host_menu_bar_hidden,
                 );
+                for redrawn in window_definition::frames_redrawn_bringing_forward(
+                    window_definition::BringForward::BringToFront,
+                    window,
+                    previous_front,
+                ) {
+                    ppc_queue_application_frame(memory, toolbox_startup, redrawn);
+                }
                 ppc_expose_window_brought_forward(
                     memory,
                     gworlds,

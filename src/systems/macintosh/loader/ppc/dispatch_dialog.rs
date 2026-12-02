@@ -465,12 +465,37 @@ pub(super) fn dispatch_dialog_import(
                 Ok(params) => params,
                 Err(err) => return Some(PpcImportAction::Return(ppc_i16_result(err))),
             };
-            let control_result = ppc_dialog_items_for_dialog(memory, handles, params.dialog_ptr())
+            let item = ppc_dialog_items_for_dialog(memory, handles, params.dialog_ptr())
                 .and_then(|items| {
                     crate::dialog_manager::get_item_at_1_indexed(&items, params.item_number()).cloned()
-                })
-                .map(|item| evaluate_get_dialog_item_as_control(item.item_type, item.handle))
-                .unwrap_or(Err(PPC_PARAM_ERR));
+                });
+            let control_result = match item {
+                Some(item)
+                    if item.item_type & 0x7f == DIALOG_ITEM_STATIC_TEXT
+                        && ppc_dialog_uses_control_hierarchy(
+                            memory,
+                            window_list,
+                            vfs_resources,
+                            current_resource_refnum,
+                            params.dialog_ptr(),
+                        ) =>
+                {
+                    ppc_dialog_static_text_control(
+                        process_memory_manager,
+                        memory,
+                        heap_cursor,
+                        heap_limit,
+                        last_mem_error,
+                        handles,
+                        controls,
+                        params.dialog_ptr(),
+                        item.rect,
+                    )
+                    .ok_or(PPC_PARAM_ERR)
+                }
+                Some(item) => evaluate_get_dialog_item_as_control(item.item_type, item.handle),
+                None => Err(PPC_PARAM_ERR),
+            };
             let control = control_result.unwrap_or(0);
             let _ = memory.write_u32_be(params.control_out(), control);
             Some(PpcImportAction::Return(ppc_i16_result(if control_result.is_ok() {
@@ -526,67 +551,23 @@ pub(super) fn dispatch_dialog_import(
                             eval.text
                         );
                     }
-                    let mut allocator = PpcProcessAllocatorView {
-                        memory_manager: process_memory_manager,
-                    };
-                    let result = allocator.resize_handle(
+                    ppc_replace_dialog_item_text(
+                        window_list,
+                        param_text,
+                        process_memory_manager,
                         memory,
                         heap_cursor,
+                        heap_limit,
                         last_mem_error,
                         handles,
+                        controls,
+                        gworlds,
+                        screen_clut,
+                        vfs_resources,
+                        current_resource_refnum,
                         eval.item_handle,
-                        eval.byte_len() as u32,
+                        &eval.bytes,
                     );
-                    *last_mem_error = result;
-                    if *last_mem_error == PPC_NO_ERR {
-                        if let Some(ptr) = memory.read_u32_be(eval.item_handle) {
-                            for (offset, byte) in eval.bytes.iter().copied().enumerate() {
-                                let _ = memory.write_u8(ptr + offset as u32, byte);
-                            }
-                        }
-                        for dialog in window_list.windows() {
-                            let kind = memory
-                                .read_u16_be(dialog + DIALOG_WINDOW_KIND_OFFSET)
-                                .map(|kind| kind as i16);
-                            if evaluate_get_dialog_from_window(dialog, kind) == 0 {
-                                continue;
-                            }
-                            // The active editText item shares its handle with
-                            // the dialog's TERec, whose layout must follow it.
-                            let te_handle = memory
-                                .read_u32_be(dialog + DIALOG_TEXT_HANDLE_OFFSET)
-                                .unwrap_or(0);
-                            if let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle) {
-                                if memory.read_u32_be(te_ptr + PPC_TE_HTEXT_OFFSET)
-                                    == Some(eval.item_handle)
-                                {
-                                    let _ = memory.write_u16_be(
-                                        te_ptr + PPC_TE_LENGTH_OFFSET,
-                                        eval.byte_len() as u16,
-                                    );
-                                    let _ = ppc_te_recalculate_layout(
-                                        Some(&mut allocator),
-                                        memory,
-                                        heap_cursor,
-                                        heap_limit,
-                                        last_mem_error,
-                                        handles,
-                                        te_handle,
-                                    );
-                                }
-                            }
-                            if !ppc_window_is_visible(memory, dialog) {
-                                continue;
-                            }
-                            let _ = ppc_draw_dialog_items(
-                                window_list,
-                                param_text,
-                                memory, handles, controls, gworlds, screen_clut,
-                                vfs_resources, current_resource_refnum, dialog,
-                                Some(eval.item_handle),
-                            );
-                        }
-                    }
                 }
             }
             Some(PpcImportAction::ReturnPreserve)
@@ -5266,6 +5247,177 @@ pub(super) fn ppc_draw_dialog(
     )
 }
 
+/// Appearance Manager 1.0 'dlgx' flag kDialogFlagsUseControlHierarchy.
+const PPC_DIALOG_FLAGS_USE_CONTROL_HIERARCHY: u32 = 1 << 1;
+
+/// Whether a dialog's 'dlgx' (same ID as its 'DLOG') asks for an embedding
+/// hierarchy. In such a dialog every item is a control, so
+/// GetDialogItemAsControl succeeds for statText items too (Appearance
+/// Manager 1.0: "Dialog items as controls"; Dialogs.h 'dlgx' flags).
+fn ppc_dialog_uses_control_hierarchy(
+    memory: &mut PpcSectionMem,
+    window_list: &SharedProcessWindowList,
+    vfs_resources: &[PpcVfsResourceRecord],
+    current_resource_refnum: i16,
+    dialog: u32,
+) -> bool {
+    let Some(dialog_id) = memory
+        .read_u16_be(window_list.dialog_private_address(dialog, DIALOG_RESOURCE_ID_OFFSET))
+        .map(|id| id as i16)
+    else {
+        return false;
+    };
+    ppc_vfs_resource_index(
+        vfs_resources,
+        current_resource_refnum,
+        u32::from_be_bytes(*b"dlgx"),
+        dialog_id,
+        false,
+    )
+    .and_then(|index| vfs_resources[index].data.get(2..6))
+    .is_some_and(|flags| {
+        u32::from_be_bytes([flags[0], flags[1], flags[2], flags[3]])
+            & PPC_DIALOG_FLAGS_USE_CONTROL_HIERARCHY
+            != 0
+    })
+}
+
+/// The kControlStaticTextProc control standing for a statText item of a
+/// control-hierarchy dialog, created on first request. The Dialog Manager
+/// keeps drawing the item from its text handle; the control routes
+/// SetControlData(kControlStaticTextTextTag) to that handle.
+#[allow(clippy::too_many_arguments)]
+fn ppc_dialog_static_text_control(
+    process_memory_manager: &mut ProcessNativeMemoryManager,
+    memory: &mut PpcSectionMem,
+    heap_cursor: &mut u32,
+    heap_limit: u32,
+    last_mem_error: &mut i16,
+    handles: &mut Vec<PpcHandleRecord>,
+    controls: &mut Vec<PpcControlRecord>,
+    dialog: u32,
+    rect: (i16, i16, i16, i16),
+) -> Option<u32> {
+    let existing = controls.iter().find_map(|record| {
+        if record.proc_id != super::dispatch_control::PPC_CONTROL_STATIC_TEXT_PROC {
+            return None;
+        }
+        let control = ppc_control_ptr(memory, record.handle)?;
+        (memory.read_u32_be(control + PPC_CONTROL_OWNER_OFFSET) == Some(dialog)
+            && ppc_read_rect(memory, control + PPC_CONTROL_RECT_OFFSET) == Some(rect))
+        .then_some(record.handle)
+    });
+    if existing.is_some() {
+        return existing;
+    }
+    let mut allocator = PpcProcessAllocatorView {
+        memory_manager: process_memory_manager,
+    };
+    let handle = ppc_new_control_record_values(
+        Some(&mut allocator),
+        memory,
+        heap_cursor,
+        heap_limit,
+        last_mem_error,
+        handles,
+        controls,
+        dialog,
+        rect,
+        &[],
+        true,
+        0,
+        0,
+        0,
+        super::dispatch_control::PPC_CONTROL_STATIC_TEXT_PROC,
+        0,
+    );
+    (handle != 0).then_some(handle)
+}
+
+/// Replaces a statText/editText item's text handle contents and redraws the
+/// item in each visible dialog that owns it (SetDialogItemText, Macintosh
+/// Toolbox Essentials (1992), p. 6-131).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn ppc_replace_dialog_item_text(
+    window_list: &SharedProcessWindowList,
+    param_text: &SharedProcessDialogText,
+    process_memory_manager: &mut ProcessNativeMemoryManager,
+    memory: &mut PpcSectionMem,
+    heap_cursor: &mut u32,
+    heap_limit: u32,
+    last_mem_error: &mut i16,
+    handles: &mut Vec<PpcHandleRecord>,
+    controls: &[PpcControlRecord],
+    gworlds: &[PpcGWorldRecord],
+    screen_clut: &[[u16; 3]; 256],
+    vfs_resources: &[PpcVfsResourceRecord],
+    current_resource_refnum: i16,
+    item_handle: u32,
+    bytes: &[u8],
+) {
+    let mut allocator = PpcProcessAllocatorView {
+        memory_manager: process_memory_manager,
+    };
+    let result = allocator.resize_handle(
+        memory,
+        heap_cursor,
+        last_mem_error,
+        handles,
+        item_handle,
+        bytes.len() as u32,
+    );
+    *last_mem_error = result;
+    if *last_mem_error == PPC_NO_ERR {
+        if let Some(ptr) = memory.read_u32_be(item_handle) {
+            for (offset, byte) in bytes.iter().copied().enumerate() {
+                let _ = memory.write_u8(ptr + offset as u32, byte);
+            }
+        }
+        for dialog in window_list.windows() {
+            let kind = memory
+                .read_u16_be(dialog + DIALOG_WINDOW_KIND_OFFSET)
+                .map(|kind| kind as i16);
+            if evaluate_get_dialog_from_window(dialog, kind) == 0 {
+                continue;
+            }
+            // The active editText item shares its handle with
+            // the dialog's TERec, whose layout must follow it.
+            let te_handle = memory
+                .read_u32_be(dialog + DIALOG_TEXT_HANDLE_OFFSET)
+                .unwrap_or(0);
+            if let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle) {
+                if memory.read_u32_be(te_ptr + PPC_TE_HTEXT_OFFSET)
+                    == Some(item_handle)
+                {
+                    let _ = memory.write_u16_be(
+                        te_ptr + PPC_TE_LENGTH_OFFSET,
+                        bytes.len() as u16,
+                    );
+                    let _ = ppc_te_recalculate_layout(
+                        Some(&mut allocator),
+                        memory,
+                        heap_cursor,
+                        heap_limit,
+                        last_mem_error,
+                        handles,
+                        te_handle,
+                    );
+                }
+            }
+            if !ppc_window_is_visible(memory, dialog) {
+                continue;
+            }
+            let _ = ppc_draw_dialog_items(
+                window_list,
+                param_text,
+                memory, handles, controls, gworlds, screen_clut,
+                vfs_resources, current_resource_refnum, dialog,
+                Some(item_handle),
+            );
+        }
+    }
+}
+
 fn ppc_draw_dialog_items(
     window_list: &SharedProcessWindowList,
     param_text: &SharedProcessDialogText,
@@ -5377,7 +5529,13 @@ fn ppc_draw_dialog_items(
                     raw_text
                 };
                 if text_handle.is_some() {
-                    let background = ppc_theme_rgb(palette.window_background);
+                    // DialogMgr.a SetIText erases the item through the dialog
+                    // port, whose RGBBackColor SetWinColor set to the dctb
+                    // content colour (Antibody's grey Registration totals).
+                    let background = window_list
+                        .dialog_color_table(dialog)
+                        .and_then(|handle| ppc_window_content_color(memory, handle))
+                        .unwrap_or_else(|| ppc_theme_rgb(palette.window_background));
                     let mut style = ppc_dialog_item_text_style(
                         window_list,
                         memory,
