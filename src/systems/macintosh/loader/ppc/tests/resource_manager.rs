@@ -960,3 +960,23 @@ fn hle_import_runner_lm_get_drvq_hdr_returns_low_memory_queue_address() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], crate::memory::globals::addr::DRV_Q_HDR);
 }
+
+#[test]
+fn powerpc_resource_file_selections_are_counted_and_reads_are_not() {
+    // A paused 68K call learns of a PowerPC selection from this count, so
+    // a selection counts even when it names the current file again, and a
+    // call that only reads the selection does not.
+    for (symbol, counts) in [(&b"UseResFile"[..], true), (b"CurResFile", false)] {
+        let mut loaded = load_pef_application(&synthetic_pef_with_import(symbol)).unwrap();
+        let before = loaded.powerpc_resource_selections();
+        loaded.cpu.gpr[3] = 0;
+        let probe = loaded.run_with_hle_imports(64);
+        assert_eq!(probe.unsupported_import_index, None);
+        assert_eq!(
+            loaded.powerpc_resource_selections(),
+            before + u64::from(counts),
+            "{}",
+            String::from_utf8_lossy(symbol)
+        );
+    }
+}
