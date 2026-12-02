@@ -965,7 +965,19 @@ impl super::TrapDispatcher {
         proc_id: i16,
         messages: &[(i16, u32)],
     ) -> bool {
-        self.arm_window_def_messages_from(cpu, bus, window_ptr, proc_id, messages, None)
+        let armed =
+            self.arm_window_def_messages_from(cpu, bus, window_ptr, proc_id, messages, None);
+        // A trap called through its saved address has had its caller's
+        // return address popped by the dispatcher, which would jump there
+        // straight after this handler. The definition chain returns there
+        // instead, once it has run.
+        if armed {
+            if let Some(caller) = self.current_trap_caller {
+                bus.write_long(cpu.read_reg(Register::A7), caller);
+                self.preserve_auto_pop_pc_once = true;
+            }
+        }
+        armed
     }
 
     /// As `arm_window_def_messages`, with the first message's trampoline

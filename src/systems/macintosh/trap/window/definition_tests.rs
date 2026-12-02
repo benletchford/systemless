@@ -279,34 +279,46 @@ fn size_window_has_an_application_definition_recalculate_and_redraw_its_frame() 
     let mut f = Fixture::new();
     f.install_message_logging_wdef();
     let window = f.new_window((40, 40, 140, 240));
-    let size = |f: &mut Fixture| {
+    // SizeWindow called directly, or through its saved trap address, whose
+    // auto-pop form returns straight to the JSR's caller.
+    let size = |f: &mut Fixture, through_trap_address: bool, width: i16| {
         f.clear_message_log();
         f.bus.write_word(SP, 0x0100); // fUpdate
         f.bus.write_word(SP + 2, 70); // h
-        f.bus.write_word(SP + 4, 150); // w
+        f.bus.write_word(SP + 4, width as u16); // w
         f.bus.write_long(SP + 6, window);
-        f.call(0xA91D); // SizeWindow
-        assert_eq!(f.cpu.read_reg(Register::A7), SP + 10);
+        if through_trap_address {
+            f.call_through_trap_address(0xA91D);
+        } else {
+            f.call(0xA91D); // SizeWindow
+        }
+        assert_eq!(f.cpu.read_reg(Register::A7), SP + 10, "parameters popped");
     };
 
     f.bus.write_long(SP, CALLER_PORT);
     f.call(0xA873); // SetPort
-    size(&mut f);
-    assert_eq!(f.message_log(), vec![(WCALC_RGNS, window), (WDRAW, window)]);
-    assert_eq!(
-        f.dispatcher.current_port.get(),
-        CALLER_PORT,
-        "the definition runs in the Window Manager port, then the caller's port returns"
-    );
-    assert_eq!(
-        [16, 18, 20, 22].map(|offset| f.bus.read_word(window + offset)),
-        [0, 0, 70, 150]
-    );
+    for (through_trap_address, width) in [(false, 150), (true, 160)] {
+        size(&mut f, through_trap_address, width);
+        assert_eq!(
+            f.message_log(),
+            vec![(WCALC_RGNS, window), (WDRAW, window)],
+            "through trap address: {through_trap_address}"
+        );
+        assert_eq!(
+            f.dispatcher.current_port.get(),
+            CALLER_PORT,
+            "the definition runs in the Window Manager port, then the caller's port returns"
+        );
+        assert_eq!(
+            [16, 18, 20, 22].map(|offset| f.bus.read_word(window + offset)),
+            [0, 0, 70, width as u16]
+        );
+    }
 
     // A hidden window is resized without its definition.
     f.bus.write_long(SP, window);
     f.call(0xA916); // HideWindow
-    size(&mut f);
+    size(&mut f, false, 150);
     assert_eq!(f.message_log(), vec![]);
 }
 
