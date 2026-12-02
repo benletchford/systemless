@@ -4502,6 +4502,8 @@ pub(super) fn ppc_fsp_open_res_file(
 pub(super) fn ppc_open_res_file(
     cpu: &mut PpcCpu,
     memory: &mut PpcSectionMem,
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
     vfs_files: &mut ProcessVfsFileRecords,
     vfs_resource_files: &mut ProcessVfsResourceFileRecords,
     resource_files: &mut Vec<PpcResourceFileRecord>,
@@ -4509,8 +4511,6 @@ pub(super) fn ppc_open_res_file(
     next_file_ref_num: &mut i16,
     current_resource_refnum: &mut i16,
     last_resource_error: &mut i16,
-    vfs_directories: &[PpcVfsDirectory],
-    vfs_volumes: &[PpcVfsVolumeRecord],
     working_directories: &HashMap<i16, ProcessWorkingDirectory>,
     default_dir_id: u32,
 ) -> i16 {
