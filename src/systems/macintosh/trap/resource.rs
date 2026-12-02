@@ -5460,12 +5460,6 @@ impl super::TrapDispatcher {
                 let target =
                     self.rename_target_by_name(vref, dir_id, &old_name, &new_name, !is_hfs);
                 let (old_key, new_key) = match target {
-                    // Renaming a directory isn't supported on this side yet.
-                    Ok(target) if target.is_directory => {
-                        bus.write_word(pb + 16, (-43i16) as u16); // fnfErr
-                        cpu.write_reg(Register::D0, (-43i32) as u32);
-                        return Some(Ok(()));
-                    }
                     Ok(target) => (target.old, target.new),
                     Err(error) => {
                         bus.write_word(pb + 16, error as u16);
@@ -5482,45 +5476,16 @@ impl super::TrapDispatcher {
                     return Some(Ok(()));
                 }
 
-                if let Some(data) = self.vfs.remove(&old_key) {
-                    self.vfs.insert(new_key.clone(), data);
-                }
-                if let Some(rsrc) = self.vfs_rsrc.remove(&old_key) {
-                    self.vfs_rsrc.insert(new_key.clone(), rsrc);
-                }
-                if let Some(metadata) = self.vfs_metadata.remove(&old_key) {
-                    self.vfs_metadata.insert(new_key.clone(), metadata);
-                }
-                if self.locked_files.remove(&old_key) {
-                    self.locked_files.insert(new_key.clone());
-                }
-                self.remove_vfs_entry_from_process(&old_key);
-                self.publish_vfs_entry_to_process(&new_key);
-                // Open access paths must follow the rename so a
-                // subsequent FSRead/FSWrite still resolves to the file.
-                let open_refnums: Vec<u16> = self
-                    .open_files
+                // A rename keeps the entry's identity: a folder keeps its
+                // directory ID and parent, and everything beneath it moves
+                // with it (Files 1992, p. 2-118).
+                self.ensure_vfs_catalog();
+                let parent_dir_id = self
+                    .vfs_directories
                     .iter()
-                    .filter_map(|record| {
-                        if record.path == old_key {
-                            u16::try_from(record.ref_num).ok()
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                for refnum in open_refnums {
-                    self.open_files.insert(refnum, new_key.clone());
-                }
-
-                if let Some(ref dir) = self.output_dir {
-                    let old_path = dir.join(&old_key);
-                    let new_path = dir.join(&new_key);
-                    if let Some(parent) = new_path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    let _ = std::fs::rename(old_path, new_path);
-                }
+                    .find(|directory| directory.path.eq_ignore_ascii_case(&old_key))
+                    .map_or(0, |directory| directory.parent_dir_id);
+                self.relink_vfs_catalog_entry(&old_key, &new_key, parent_dir_id);
 
                 bus.write_word(pb + 16, 0); // noErr
                 cpu.write_reg(Register::D0, 0);

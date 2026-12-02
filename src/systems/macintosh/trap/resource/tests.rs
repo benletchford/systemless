@@ -13577,3 +13577,39 @@ fn fsp_delete_of_a_missing_file_leaves_a_namesake_elsewhere() {
     assert_eq!(bus.read_word(sp + 4) as i16, -43);
     assert!(disp.vfs.contains_key("Alpha/Gone"));
 }
+
+#[test]
+fn pbhrename_renames_a_folder_with_everything_in_it() {
+    // PBHRename renames a file or a directory (Inside Macintosh: Files
+    // (1992), pp. 2-198--2-199). A renamed folder keeps its directory ID,
+    // and its files, their forks and open access paths move with it.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let saves = disp.ensure_vfs_directory("Saves");
+    disp.vfs.insert("Saves/Game 1".to_string(), vec![1, 2]);
+    disp.vfs_rsrc.insert("Saves/Game 1".to_string(), vec![3]);
+    let refnum = disp.allocate_data_file_fcb(&mut bus, "Saves/Game 1", false).unwrap();
+    disp.open_files.insert(refnum, "Saves/Game 1".to_string());
+
+    let pb = 0x271400u32;
+    let old_name_addr = pb + 0x100;
+    let new_name_addr = pb + 0x200;
+    write_pstring(&mut bus, old_name_addr, b"Saves");
+    write_pstring(&mut bus, new_name_addr, b"Old Saves");
+    for i in 0u32..64 {
+        bus.write_byte(pb + i, 0);
+    }
+    bus.write_long(pb + 18, old_name_addr);
+    bus.write_word(pb + 22, super::super::dispatch::BOOT_VOLUME_REF_NUM as u16);
+    bus.write_long(pb + 28, new_name_addr);
+    bus.write_long(pb + 48, 2); // fsRtDirID
+    cpu.write_reg(Register::A0, pb);
+    call_trap_word(&mut disp, 0xA20B, &mut cpu, &mut bus).unwrap();
+
+    assert_eq!(cpu.read_reg(Register::D0) as i32, 0);
+    assert_eq!(disp.vfs.get("Old Saves/Game 1"), Some(&vec![1u8, 2][..]));
+    assert_eq!(disp.vfs_rsrc.get("Old Saves/Game 1"), Some(&vec![3u8][..]));
+    assert!(!disp.vfs.contains_key("Saves/Game 1"));
+    assert_eq!(disp.directory_id_for_vfs_path("Old Saves"), Some(saves));
+    assert_eq!(disp.directory_id_for_vfs_path("Saves"), None);
+    assert_eq!(disp.open_files.get(&refnum), Some(&"Old Saves/Game 1".to_string()));
+}
