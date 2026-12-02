@@ -111,7 +111,7 @@ fn descriptor_resolve_alias(
     Ok(path)
 }
 
-fn descriptor_path(
+pub(super) fn descriptor_path(
     requested: &str,
     resolve_alias: bool,
     context: &dispatch_imports::PpcDispatchContext<'_>,

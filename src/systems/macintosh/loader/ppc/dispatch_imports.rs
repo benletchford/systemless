@@ -284,6 +284,16 @@ pub(crate) fn dispatch_supported_import(
     if let PpcImportDispatcherTarget::StdDescriptor(operation) = context.binding.dispatcher_target {
         return Some(dispatch_descriptor::dispatch(operation, context));
     }
+    // fopen resolves its name as open does (MPW StdCLib opens streams through
+    // the same file descriptors), while the context still holds the catalogue.
+    let stdio_open_path = (context.binding.dispatcher_target
+        == PpcImportDispatcherTarget::StdIoCompatibility(PpcStdIoOperation::FileOpen))
+    .then(|| {
+        let requested =
+            decode_mac_roman(&ppc_std_c_string(context.memory, context.cpu.gpr[3], 1024));
+        dispatch_descriptor::descriptor_path(&requested, true, &context).ok()
+    })
+    .flatten();
     let PpcDispatchContext {
         binding,
         agl,
@@ -2772,6 +2782,7 @@ pub(crate) fn dispatch_supported_import(
                 vfs_files,
                 next_file_ref_num,
                 stdio_streams,
+                stdio_open_path,
             ))
         }
         PpcImportDispatcherTarget::StdAbs

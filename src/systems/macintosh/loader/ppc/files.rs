@@ -950,34 +950,6 @@ pub(super) fn ppc_vfs_file_or_resource_path(
         })
 }
 
-/// A file anywhere on the volume whose leaf name matches. Only StdCLib's
-/// fopen still uses it, until that path resolves names in the default
-/// directory.
-pub(super) fn ppc_vfs_file_or_resource_path_by_basename(
-    vfs_files: &[PpcVfsFileRecord],
-    vfs_resource_files: &[PpcVfsResourceFileRecord],
-    name: &str,
-) -> Option<String> {
-    let basename = name.rsplit('/').next().unwrap_or(name);
-    let mut data_paths = vfs_files.iter().map(|file| &file.path).collect::<Vec<_>>();
-    data_paths.sort_by_key(|path| path.to_ascii_lowercase());
-    if let Some(path) = data_paths
-        .into_iter()
-        .find(|path| ppc_vfs_basename(path).eq_ignore_ascii_case(basename))
-    {
-        return Some(path.clone());
-    }
-    let mut resource_paths = vfs_resource_files
-        .iter()
-        .map(|file| &file.path)
-        .collect::<Vec<_>>();
-    resource_paths.sort_by_key(|path| path.to_ascii_lowercase());
-    resource_paths
-        .into_iter()
-        .find(|path| ppc_vfs_basename(path).eq_ignore_ascii_case(basename))
-        .cloned()
-}
-
 pub(super) fn ppc_vfs_basename(path: &str) -> &str {
     path.rsplit('/')
         .next()
