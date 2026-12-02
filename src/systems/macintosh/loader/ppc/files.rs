@@ -2577,6 +2577,21 @@ fn ppc_resolve_name(
     name: &str,
     lookup: Option<crate::systems::macintosh::file_manager::Lookup>,
 ) -> Result<String, i16> {
+    // Without the process's working-directory table, a positive vRefNum that
+    // is not a mounted volume's drive is a working directory (HGetVol hands
+    // applications one; Systemless numbers them from 32). With a nonzero
+    // dirID the directory ID alone names the directory, as the File Manager
+    // resolves a working directory's volume before the dirID (Inside
+    // Macintosh: Files (1992), pp. 2-27 to 2-29). Powerball builds FSSpecs
+    // this way for ResolveAliasFile while finding its data folder.
+    let vref = if vref > 0
+        && dir_id != 0
+        && !vfs_volumes.iter().any(|volume| volume.ref_num == -vref)
+    {
+        0
+    } else {
+        vref
+    };
     ppc_resolve_name_from(
         vfs_directories,
         vfs_files,

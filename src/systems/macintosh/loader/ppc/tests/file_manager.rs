@@ -1932,6 +1932,36 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     }
 
     #[test]
+    fn hle_import_runner_resolve_alias_file_accepts_working_directory_vref() {
+        // Powerball: HGetVol's working-directory refnum plus a catalog dirID
+        // in the FSSpec; the folder must still report targetIsFolder.
+        let pef = synthetic_pef_with_import(b"ResolveAliasFile");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let scratch = PPC_HEAP_BASE;
+        let target_is_folder_ptr = scratch + 80;
+        let was_aliased_ptr = scratch + 81;
+        loaded.memory.add_region(scratch, vec![0; 128]);
+        write_ppc_fsspec(
+            &mut loaded.memory,
+            scratch,
+            32,
+            PPC_SYSTEM_FOLDER_DIR_ID,
+            b"Preferences",
+        );
+        loaded.cpu.gpr[3] = scratch;
+        loaded.cpu.gpr[4] = 1;
+        loaded.cpu.gpr[5] = target_is_folder_ptr;
+        loaded.cpu.gpr[6] = was_aliased_ptr;
+
+        let probe = loaded.run_with_hle_imports(64);
+
+        assert_eq!(probe.handled_import_count, 1);
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+        assert_eq!(loaded.memory.read_u8(target_is_folder_ptr), Some(1));
+        assert_eq!(loaded.memory.read_u8(was_aliased_ptr), Some(0));
+    }
+
+    #[test]
     fn hle_import_runner_resolve_alias_file_missing_target_returns_fnf() {
         let pef = synthetic_pef_with_import(b"ResolveAliasFile");
         let mut loaded = load_pef_application(&pef).unwrap();
