@@ -1461,7 +1461,19 @@ pub(super) fn dispatch_window_import(
             if let Some(params) =
                 crate::window_manager::evaluate_draw_grow_icon_parameters(cpu.gpr[3])
             {
-                ppc_draw_grow_icon(memory, gworlds, window_list, params.window_ptr());
+                let window = params.window_ptr();
+                // An application definition draws its own size box
+                // (wDrawGIcon); see `WindowDefinitionEvent::DrawGrowIcon`.
+                if window_definition::is_application_definition(ppc_window_proc_id(memory, window)) {
+                    ppc_queue_window_definition(
+                        memory,
+                        toolbox_startup,
+                        window,
+                        WindowDefinitionEvent::DrawGrowIcon,
+                    );
+                } else {
+                    ppc_draw_grow_icon(memory, gworlds, window_list, window);
+                }
             }
             Some(PpcImportAction::ReturnPreserve)
         }

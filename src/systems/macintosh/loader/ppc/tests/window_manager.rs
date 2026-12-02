@@ -2476,6 +2476,29 @@ fn hle_import_runner_drag_window_retains_outline_and_moves_on_valid_release() {
 }
 
 #[test]
+fn draw_grow_icon_has_an_application_definition_draw_the_size_box() {
+    // DrawGrowIcon asks the window's definition to draw the size box with
+    // wDrawGIcon (Macintosh Toolbox Essentials (1992), pp. 4-86 and 4-123).
+    use window_definition::WDRAW_GICON;
+    let pef = synthetic_pef_with_import(b"NewCWindow");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let window = new_logging_wdef_window(&mut loaded, (60, 60, 100, 160));
+    let before = logging_wdef_call_count(&mut loaded);
+
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::DrawGrowIcon;
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = window;
+    let probe = loaded.run_with_hle_imports(512);
+
+    assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+    assert_eq!(
+        logging_wdef_calls(&mut loaded, before),
+        vec![(WDRAW_GICON as u32, 0)]
+    );
+}
+
+#[test]
 fn hle_import_runner_grow_window_retains_clamps_and_uses_release_size() {
     for depth in [1, 2, 4, 8, 16] {
         let pef = synthetic_pef_with_import(b"NewCWindow");
