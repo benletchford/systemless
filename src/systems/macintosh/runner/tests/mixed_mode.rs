@@ -3647,17 +3647,21 @@ fn resuming_a_68k_call_keeps_the_resource_file_its_own_code_selected() {
 fn a_resumed_68k_call_sees_a_resource_file_powerpc_code_selected_meanwhile() {
     // One current resource file serves both instruction sets, so a file
     // PowerPC code selects while the 68K call is paused (for example in an
-    // interrupt-time callback) is current when the call resumes.
-    let mut runner = paused_m68k_call_after_use_res_file_zero();
-    runner
-        .native
-        .application_mut()
-        .expect("PPC app")
-        .set_current_resource_refnum(3);
+    // interrupt-time callback) is current when the call resumes. That holds
+    // for the application file too (internal refnum 0, guest CurApRefNum),
+    // although its internal refnum is the one PowerPC had before.
+    for selected in [3, 0] {
+        let mut runner = paused_m68k_call_after_use_res_file_zero();
+        runner
+            .native
+            .application_mut()
+            .expect("PPC app")
+            .set_current_resource_refnum(selected);
 
-    let (_, running) = runner.run_steps(1, None);
+        let (_, running) = runner.run_steps(1, None);
 
-    assert!(running && !runner.is_halted());
-    assert!(!system_map_selected(&runner));
-    assert_eq!(m68k_current_resource_file(&runner), Some(3));
+        assert!(running && !runner.is_halted());
+        assert!(!system_map_selected(&runner), "refnum {selected}");
+        assert_eq!(m68k_current_resource_file(&runner), Some(selected as u16));
+    }
 }

@@ -297,6 +297,7 @@ impl PpcLoadedApp {
         let stack_top = self.stack_base + self.stack_size;
         let mut process_file_system = self.process_file_system.shared_handle();
         let current_resource_refnum = process_file_system.current_resource_file.shared_handle();
+        let selection_counter = process_file_system.resource_manager.shared_handle();
         let mut last_resource_error = self
             .memory
             .read_u16_be(crate::memory::globals::addr::RES_ERR)
@@ -2394,6 +2395,9 @@ impl PpcLoadedApp {
                                             next_vfs_dir_id.with_mut(|next_vfs_dir_id| {
                                             current_resource_refnum.with_mut(|current_resource_refnum| {
                                             resource_manager.with_mut(|resource_manager| {
+                                            if ppc_import_selects_resource_file(binding.dispatcher_target) {
+                                                resource_manager.powerpc_selections += 1;
+                                            }
                                             let ProcessResourceManagerState {
                                                 resource_files,
                                                 vfs_resource_files,
@@ -2999,6 +3003,7 @@ impl PpcLoadedApp {
                                     refnum,
                                 );
                             });
+                            selection_counter.with_mut(|manager| manager.powerpc_selections += 1);
                         }
                         // VBL and sound records are out of `self` until the
                         // slice ends; finish their work once they are back.

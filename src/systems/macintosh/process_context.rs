@@ -1013,6 +1013,11 @@ pub struct ProcessResourceManagerState {
     /// application map; this keeps the two selections apart.
     /// Inside Macintosh Volume I (1985), p. I-116.
     pub(crate) system_map_selected: bool,
+    /// How many times PowerPC code has selected the current resource file
+    /// (UseResFile, LMSetCurMap, the OpenResFile family, CloseResFile). A
+    /// paused 68K call can tell a new PowerPC selection from none, even when
+    /// it names the same internal refnum as before.
+    pub(crate) powerpc_selections: u64,
     /// Resource loading and purge policy shared by every CPU gateway.
     pub(crate) policy: SharedProcessResourcePolicy,
     pub(crate) loaded_handles: HashMap<u32, (u32, [u8; 4], i16)>,
@@ -1145,6 +1150,7 @@ impl ProcessResourceManagerState {
         source
             .current_resource_file
             .attach_copy_to(&self.current_resource_file, |refnum| *refnum == 0);
+        self.powerpc_selections = self.powerpc_selections.max(source.powerpc_selections);
         source.policy.attach_to(&self.policy);
 
         self.vfs_resource_files

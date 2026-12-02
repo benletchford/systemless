@@ -21,11 +21,20 @@ impl PpcLoadedApp {
         *self.process_file_system.current_resource_file
     }
 
-    /// Select the process Resource Manager's current resource file.
+    /// Select the process Resource Manager's current resource file, as
+    /// PowerPC code does.
     pub fn set_current_resource_refnum(&mut self, refnum: i16) {
         let memory = &mut self.memory;
         self.process_file_system
             .current_resource_file
             .with_mut(|current_file| ppc_set_current_resource_refnum(memory, current_file, refnum));
+        self.process_file_system
+            .resource_manager
+            .with_mut(|manager| manager.powerpc_selections += 1);
+    }
+
+    /// How many times PowerPC code has selected the current resource file.
+    pub(crate) fn powerpc_resource_selections(&self) -> u64 {
+        self.process_file_system.resource_manager.powerpc_selections
     }
 }

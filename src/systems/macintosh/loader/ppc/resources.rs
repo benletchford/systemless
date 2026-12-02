@@ -65,6 +65,21 @@ pub(crate) fn ppc_internal_resource_refnum(memory: &mut PpcSectionMem, refnum: i
     }
 }
 
+/// Whether an import selects the current resource file.
+pub(crate) fn ppc_import_selects_resource_file(target: PpcImportDispatcherTarget) -> bool {
+    matches!(
+        target,
+        PpcImportDispatcherTarget::UseResFile
+            | PpcImportDispatcherTarget::LMSetCurMap
+            | PpcImportDispatcherTarget::OpenResFile
+            | PpcImportDispatcherTarget::OpenResFileCString
+            | PpcImportDispatcherTarget::OpenRFPerm
+            | PpcImportDispatcherTarget::HOpenResFile
+            | PpcImportDispatcherTarget::FSpOpenResFile
+            | PpcImportDispatcherTarget::CloseResFile
+    )
+}
+
 pub(crate) fn ppc_set_current_resource_refnum(
     memory: &mut PpcSectionMem,
     current_resource_refnum: &mut i16,
