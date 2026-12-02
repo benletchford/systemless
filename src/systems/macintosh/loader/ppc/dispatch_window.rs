@@ -1469,9 +1469,9 @@ pub(super) fn dispatch_window_import(
                 let window = params.window_ptr();
                 // An application definition draws its own size box
                 // (wDrawGIcon); see `WindowDefinitionEvent::DrawGrowIcon`.
-                if window_definition::is_application_definition(ppc_window_proc_id(memory, window)) {
+                if window_definition::is_application_definition(ppc_window_proc_id(window_list, window)) {
                     ppc_queue_window_definition(
-                        memory,
+                        window_list,
                         toolbox_startup,
                         window,
                         WindowDefinitionEvent::DrawGrowIcon,

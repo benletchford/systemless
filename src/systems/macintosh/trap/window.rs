@@ -969,7 +969,7 @@ impl super::TrapDispatcher {
         if window_ptr == 0 || !self.window_uses_custom_def_proc(bus, window_ptr) {
             return false;
         }
-        let proc_id = self.window_proc_ids.get(&window_ptr).copied().unwrap_or(0);
+        let proc_id = self.window_list.window_proc_id(window_ptr).unwrap_or(0);
         self.arm_window_def_messages(
             cpu,
             bus,
