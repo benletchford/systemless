@@ -148,6 +148,35 @@ impl Fixture {
 }
 
 #[test]
+fn draw_grow_icon_has_an_application_definition_draw_the_size_box() {
+    // DrawGrowIcon asks the window's definition to draw the size box with
+    // wDrawGIcon (Macintosh Toolbox Essentials (1992), pp. 4-86 and 4-123;
+    // System 7 WindowMgr.a DrawGrowIcon), in the Window Manager port, and
+    // returns to the caller's port.
+    use crate::systems::macintosh::window_definition::WDRAW_GICON;
+    let mut f = Fixture::new();
+    f.install_message_logging_wdef();
+    let window = f.new_window((40, 40, 140, 240));
+    f.bus.write_long(SP, CALLER_PORT);
+    f.call(0xA873); // SetPort
+    // Called directly, and through its saved trap address, whose auto-pop
+    // form returns straight to the JSR's caller.
+    for through_trap_address in [false, true] {
+        f.clear_message_log();
+        f.bus.write_long(SP, window);
+        if through_trap_address {
+            f.call_through_trap_address(0xA904);
+        } else {
+            f.call(0xA904); // DrawGrowIcon
+        }
+        let case = format!("through trap address: {through_trap_address}");
+        assert_eq!(f.message_log(), vec![(WDRAW_GICON, window)], "{case}");
+        assert_eq!(f.cpu.read_reg(Register::A7), SP + 4, "{case}");
+        assert_eq!(f.dispatcher.current_port.get(), CALLER_PORT, "{case}");
+    }
+}
+
+#[test]
 fn findwindow_inside_a_definitions_whit_keeps_the_outer_search() {
     // A window definition may call the Window Manager while answering wHit
     // (Macintosh Toolbox Essentials (1992), p. 4-122). A nested FindWindow
@@ -320,35 +349,6 @@ fn size_window_has_an_application_definition_recalculate_and_redraw_its_frame() 
     f.call(0xA916); // HideWindow
     size(&mut f, false, 150);
     assert_eq!(f.message_log(), vec![]);
-}
-
-#[test]
-fn draw_grow_icon_has_an_application_definition_draw_the_size_box() {
-    // DrawGrowIcon asks the window's definition to draw the size box with
-    // wDrawGIcon (Macintosh Toolbox Essentials (1992), pp. 4-86 and 4-123;
-    // System 7 WindowMgr.a DrawGrowIcon), in the Window Manager port, and
-    // returns to the caller's port.
-    use crate::systems::macintosh::window_definition::WDRAW_GICON;
-    let mut f = Fixture::new();
-    f.install_message_logging_wdef();
-    let window = f.new_window((40, 40, 140, 240));
-    f.bus.write_long(SP, CALLER_PORT);
-    f.call(0xA873); // SetPort
-    // Called directly, and through its saved trap address, whose auto-pop
-    // form returns straight to the JSR's caller.
-    for through_trap_address in [false, true] {
-        f.clear_message_log();
-        f.bus.write_long(SP, window);
-        if through_trap_address {
-            f.call_through_trap_address(0xA904);
-        } else {
-            f.call(0xA904); // DrawGrowIcon
-        }
-        let case = format!("through trap address: {through_trap_address}");
-        assert_eq!(f.message_log(), vec![(WDRAW_GICON, window)], "{case}");
-        assert_eq!(f.cpu.read_reg(Register::A7), SP + 4, "{case}");
-        assert_eq!(f.dispatcher.current_port.get(), CALLER_PORT, "{case}");
-    }
 }
 
 #[test]

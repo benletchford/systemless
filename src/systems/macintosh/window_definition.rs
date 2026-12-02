@@ -65,6 +65,11 @@ pub(crate) enum WindowDefinitionEvent {
     /// ShowWindow or ShowHide revealing a hidden window: its frame is drawn
     /// through its definition (boot3 WindowMgr.a ShowHide, DrawNew).
     Reveal,
+    /// DrawGrowIcon: the definition draws the size box (System 7
+    /// WindowMgr.a DrawGrowIcon calls the definition with WGIconMsg in the
+    /// Window Manager port).
+    DrawGrowIcon,
+
     /// MoveWindow or DragWindow moving a visible window: the definition
     /// recalculates its regions at the new position and draws its frame
     /// there.
@@ -75,10 +80,6 @@ pub(crate) enum WindowDefinitionEvent {
     /// and draws its frame. It asks for wCalcRgns only while the window is
     /// visible (p. 4-123).
     Resize,
-    /// DrawGrowIcon: the definition draws the size box (System 7
-    /// WindowMgr.a DrawGrowIcon calls the definition with WGIconMsg in the
-    /// Window Manager port).
-    DrawGrowIcon,
     /// A window brought to the front, or the window SelectWindow
     /// deactivates: the definition draws its frame again.
     Redraw,
