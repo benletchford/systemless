@@ -2395,13 +2395,11 @@ impl PpcLoadedApp {
                                             next_vfs_dir_id.with_mut(|next_vfs_dir_id| {
                                             current_resource_refnum.with_mut(|current_resource_refnum| {
                                             resource_manager.with_mut(|resource_manager| {
-                                            if ppc_import_selects_resource_file(binding.dispatcher_target) {
-                                                resource_manager.powerpc_selections += 1;
-                                            }
                                             let ProcessResourceManagerState {
                                                 resource_files,
                                                 vfs_resource_files,
                                                 vfs_resources,
+                                                powerpc_selections,
                                                 ..
                                             } = resource_manager;
                                             current_gworld.with_mut(|current_gworld| {
@@ -2421,6 +2419,10 @@ impl PpcLoadedApp {
                                                 &mut toolbox_startup, current_gworld, current_gdevice, None,
                                             );
                                             let action = if let Some(action) = resumed_control { Some(action) } else {
+                                            let previous_file = *current_resource_refnum;
+                                            let open_maps_before = resource_files.len();
+                                            let closing_current = binding.dispatcher_target == PpcImportDispatcherTarget::CloseResFile
+                                                && ppc_internal_resource_refnum(memory, cpu.gpr[3] as u16 as i16) == previous_file;
                                             let action = dispatch_supported_import(PpcDispatchContext {
                                             binding,
                                             agl: &mut agl,
@@ -2551,6 +2553,17 @@ impl PpcLoadedApp {
                                             }),
                                             draw_sprocket: &mut draw_sprocket,
                                             });
+                                            use PpcImportDispatcherTarget as Target;
+                                            let selected = match binding.dispatcher_target {
+                                                Target::UseResFile | Target::LMSetCurMap => true,
+                                                Target::OpenResFile | Target::OpenResFileCString | Target::OpenRFPerm
+                                                | Target::HOpenResFile | Target::FSpOpenResFile => last_resource_error == PPC_NO_ERR,
+                                                Target::CloseResFile => closing_current && resource_files.len() < open_maps_before,
+                                                _ => false,
+                                            };
+                                            if selected {
+                                                *powerpc_selections = powerpc_selections.wrapping_add(1);
+                                            }
                                             action.and_then(|action| ppc_definition_continuation(
                                                 binding, cpu, memory, &mut *process_memory_manager, &mut heap_cursor,
                                                 heap_limit, &mut last_mem_error, controls, &gworlds, window_list,

@@ -966,12 +966,28 @@ fn powerpc_resource_file_selections_are_counted_and_reads_are_not() {
     // A paused 68K call learns of a PowerPC selection from this count, so
     // a selection counts even when it names the current file again, and a
     // call that only reads the selection does not.
-    for (symbol, counts) in [(&b"UseResFile"[..], true), (b"CurResFile", false)] {
+    for (symbol, counts) in [
+        (&b"UseResFile"[..], true),
+        (b"CurResFile", false),
+        (b"OpenResFile", false),
+        (b"CloseResFile", false),
+    ] {
         let mut loaded = load_pef_application(&synthetic_pef_with_import(symbol)).unwrap();
         let before = loaded.powerpc_resource_selections();
-        loaded.cpu.gpr[3] = 0;
+        loaded.cpu.gpr[3] = match symbol {
+            b"OpenResFile" => {
+                let name = PPC_DATA_BASE + 0x2000;
+                loaded.memory.add_region(name, b"\x07Missing".to_vec());
+                name
+            }
+            b"CloseResFile" => 123,
+            _ => 0,
+        };
         let probe = loaded.run_with_hle_imports(64);
         assert_eq!(probe.unsupported_import_index, None);
+        if symbol == b"OpenResFile" {
+            assert_eq!(loaded.cpu.gpr[3] as i16, -1);
+        }
         assert_eq!(
             loaded.powerpc_resource_selections(),
             before + u64::from(counts),
