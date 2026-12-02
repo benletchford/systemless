@@ -2521,6 +2521,223 @@ fn draw_sprocket_vbl_awaiting_68k_resumes_with_its_own_registers() {
 }
 
 #[test]
+fn m68k_code_called_from_powerpc_finds_resources_in_the_application_file() {
+    // A PowerPC application's own resource file (refnum 0 in the PowerPC
+    // process's Resource Manager) is part of the chain 68K code it calls
+    // searches.
+    // Inside Macintosh Volume I, I-125 to I-126.
+    const M68K_ENTRY: u32 = 0x0301_0000;
+    const RESULT: u32 = 0x0302_0000;
+    const STACK_BASE: u32 = 0x0303_0000;
+    const INITIAL_SP: u32 = STACK_BASE + 0x80;
+    const RETURN_PC: u32 = 0x0304_0000;
+    const APPLICATION: &str = "PowerPC Application";
+
+    let app = halted_ppc_app_with_sound(PpcSoundState::default());
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.init_app(&app);
+    runner.dispatcher_mut().vfs_rsrc.insert(
+        APPLICATION.to_string(),
+        make_resource_fork_bytes(&[(*b"SONG", 10008, b"song")]),
+    );
+    runner
+        .process_context
+        .resource_manager()
+        .with_mut(|resources| {
+            resources
+                .resource_files
+                .push(crate::process_context::ProcessResourceFileRecord {
+                    ref_num: 0,
+                    path: APPLICATION.to_string(),
+                    writable: None,
+                })
+        });
+
+    runner
+        .bus
+        .write_byte(crate::memory::globals::addr::RES_LOAD, 1);
+    let ppc_app = runner.native.application_mut().expect("PPC app");
+    assert_eq!(ppc_app.current_resource_refnum(), 0);
+    let words: [u16; 18] = [
+        0x598f, // SUBQ.L #4,SP
+        0x2f3c, 0x534f, 0x4e47, // MOVE.L #'SONG',-(SP)
+        0x3f3c, 0x2718, // MOVE.W #10008,-(SP)
+        0xa9a0, // _GetResource
+        0x201f, // MOVE.L (SP)+,D0
+        0x23c0, 0x0302, 0x0000, // MOVE.L D0,RESULT
+        0x2040, // MOVEA.L D0,A0
+        0x2050, // MOVEA.L (A0),A0
+        0x23d0, 0x0302, 0x0004, // MOVE.L (A0),RESULT+4
+        0x4e75, // RTS
+        0x4e71, // NOP
+    ];
+    ppc_app.memory.add_region(
+        M68K_ENTRY,
+        words.into_iter().flat_map(u16::to_be_bytes).collect(),
+    );
+    ppc_app.memory.add_region(RESULT, vec![0; 8]);
+    ppc_app.memory.add_region(STACK_BASE, vec![0; 0x100]);
+    ppc_app.memory.write_u32_be(INITIAL_SP, RETURN_PC).unwrap();
+    assert!(ppc_app
+        .toolbox_startup
+        .execution
+        .calls()
+        .begin_powerpc_to_m68k(
+            crate::guest_call::GuestCallTarget {
+                isa: crate::guest_procedure::GuestIsa::M68k,
+                entry: M68K_ENTRY,
+                rtoc: 0,
+            },
+            M68K_ENTRY,
+            INITIAL_SP,
+            RETURN_PC,
+            INITIAL_SP + 4,
+            crate::guest_call::M68kRegisterState::default(),
+            None,
+            PPC_CODE_BASE,
+            0,
+            PpcNativeReturnGpr3::Preserve,
+        ));
+
+    let (_, running) = runner.run_steps(64, None);
+    assert!(running);
+    assert!(!runner.is_halted());
+    assert!(runner.dispatcher.guest_calls.is_empty());
+    assert_ne!(runner.bus.read_long(RESULT), 0, "GetResource found it");
+    assert_eq!(
+        runner.bus.read_long(RESULT + 4),
+        u32::from_be_bytes(*b"song")
+    );
+}
+
+/// A PowerPC application paused partway through a 68K routine that called
+/// `UseResFile(0)`. Returns the runner after the first two steps.
+fn paused_m68k_call_after_use_res_file_zero() -> FixtureRunner {
+    const M68K_ENTRY: u32 = 0x0301_0000;
+    const STACK_BASE: u32 = 0x0303_0000;
+    const INITIAL_SP: u32 = STACK_BASE + 0x80;
+    const RETURN_PC: u32 = 0x0304_0000;
+
+    let app = halted_ppc_app_with_sound(PpcSoundState::default());
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.init_app(&app);
+    for (ref_num, path) in [(0, "PowerPC Application"), (3, "Other File")] {
+        runner.dispatcher_mut().vfs_rsrc.insert(
+            path.to_string(),
+            make_resource_fork_bytes(&[(*b"SONG", 10008, b"song")]),
+        );
+        runner
+            .process_context
+            .resource_manager()
+            .with_mut(|resources| {
+                resources
+                    .resource_files
+                    .push(crate::process_context::ProcessResourceFileRecord {
+                        ref_num,
+                        path: path.to_string(),
+                        writable: None,
+                    })
+            });
+    }
+    runner
+        .bus
+        .write_word(crate::memory::globals::addr::CUR_APREF_NUM, 2);
+    runner
+        .bus
+        .write_word(crate::memory::globals::addr::SYS_MAP, 0);
+    let ppc_app = runner.native.application_mut().expect("PPC app");
+    let words: [u16; 8] = [
+        0x3f3c, 0x0000, // MOVE.W #0,-(SP)
+        0xa998, // _UseResFile
+        0x4e71, // NOP
+        0x4e71, // NOP
+        0x4e71, // NOP
+        0x4e75, // RTS
+        0x4e71, // NOP
+    ];
+    ppc_app.memory.add_region(
+        M68K_ENTRY,
+        words.into_iter().flat_map(u16::to_be_bytes).collect(),
+    );
+    ppc_app.memory.add_region(STACK_BASE, vec![0; 0x100]);
+    ppc_app.memory.write_u32_be(INITIAL_SP, RETURN_PC).unwrap();
+    assert!(ppc_app
+        .toolbox_startup
+        .execution
+        .calls()
+        .begin_powerpc_to_m68k(
+            crate::guest_call::GuestCallTarget {
+                isa: crate::guest_procedure::GuestIsa::M68k,
+                entry: M68K_ENTRY,
+                rtoc: 0,
+            },
+            M68K_ENTRY,
+            INITIAL_SP,
+            RETURN_PC,
+            INITIAL_SP + 4,
+            crate::guest_call::M68kRegisterState::default(),
+            None,
+            PPC_CODE_BASE,
+            0,
+            PpcNativeReturnGpr3::Preserve,
+        ));
+    let (_, running) = runner.run_steps(2, None);
+    assert!(running && !runner.is_halted());
+    assert!(system_map_selected(&runner), "UseResFile(0) selected the System file");
+    runner
+}
+
+fn system_map_selected(runner: &FixtureRunner) -> bool {
+    runner
+        .process_context
+        .resource_manager()
+        .with_mut(|resources| resources.system_map_selected)
+}
+
+fn m68k_current_resource_file(runner: &FixtureRunner) -> Option<u16> {
+    runner
+        .process_context
+        .resource_manager()
+        .with_mut(|resources| resources.resources.as_ref().map(|map| map.current_file))
+}
+
+#[test]
+fn resuming_a_68k_call_keeps_the_resource_file_its_own_code_selected() {
+    // The PowerPC process's current resource file reaches the 68K Resource
+    // Manager when a call starts. Resuming the same call must not select it
+    // again over the System file the 68K code chose itself.
+    let mut runner = paused_m68k_call_after_use_res_file_zero();
+
+    let (_, running) = runner.run_steps(1, None);
+
+    assert!(running && !runner.is_halted());
+    assert!(system_map_selected(&runner), "the System file stays selected");
+}
+
+#[test]
+fn a_resumed_68k_call_sees_a_resource_file_powerpc_code_selected_meanwhile() {
+    // One current resource file serves both instruction sets, so a file
+    // PowerPC code selects while the 68K call is paused (for example in an
+    // interrupt-time callback) is current when the call resumes. That holds
+    // for the application file too (internal refnum 0, guest CurApRefNum),
+    // although its internal refnum is the one PowerPC had before.
+    for selected in [3, 0] {
+        let mut runner = paused_m68k_call_after_use_res_file_zero();
+        runner
+            .native
+            .application_mut()
+            .expect("PPC app")
+            .set_current_resource_refnum(selected);
+
+        let (_, running) = runner.run_steps(1, None);
+
+        assert!(running && !runner.is_halted());
+        assert!(!system_map_selected(&runner), "refnum {selected}");
+        assert_eq!(m68k_current_resource_file(&runner), Some(selected as u16));
+    }
+}
+
+#[test]
 fn parked_callback_return_restores_the_interrupted_resource_file() {
     const FOREGROUND_FILE: i16 = 0x30;
     const CALLBACK_FILE: u16 = 0x41;

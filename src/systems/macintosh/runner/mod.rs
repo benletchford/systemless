@@ -1964,6 +1964,9 @@ pub struct FixtureRunner {
     /// themselves remain non-reentrant. Preserve the foreground return frame.
     suspended_dialog_callback: Option<ActiveInterruptCallback>,
     nested_dialog_calls: Vec<SuspendedDialogCall>,
+    /// How many current-file selections PowerPC code had made when the last
+    /// 68K call it made was started or resumed.
+    powerpc_resource_selections_seen: Option<u64>,
     /// GrafPort state saved while an application-owned dialog userItem draws.
     dialog_draw_port_snapshot: Option<crate::trap::dispatch::PortStateSnapshot>,
     /// Tracking trap PC to re-fire after an asynchronous callback returns.
@@ -2215,6 +2218,7 @@ impl FixtureRunner {
             active_interrupt_callback: None,
             suspended_dialog_callback: None,
             nested_dialog_calls: Vec::new(),
+            powerpc_resource_selections_seen: None,
             dialog_draw_port_snapshot: None,
             deferred_tracking_refire_pc: None,
             audio: None,
@@ -9642,10 +9646,13 @@ impl FixtureRunner {
             return None;
         }
         let current_refnum = ppc_app.current_resource_refnum();
-        if current_refnum > 0 {
+        if current_refnum >= 0 {
             let refnum = current_refnum as u16;
             // 68K code reached through Mixed Mode searches the native
-            // caller's chain: the current file and every file opened before it.
+            // caller's chain: the current file and every file opened before
+            // it (Inside Macintosh Volume I, I-125 to I-126). The
+            // application's own file is refnum 0 in the PowerPC process's
+            // Resource Manager, and is part of that chain too.
             let chain = self.process_context.resource_manager().with_mut(|resources| {
                 let files = &resources.resource_files;
                 let end = files.iter().position(|file| file.ref_num == current_refnum)?;
@@ -9662,11 +9669,28 @@ impl FixtureRunner {
                 &chain.unwrap_or_default(),
                 refnum,
             );
-            if self
-                .dispatcher
-                .resources
-                .as_ref()
-                .is_some_and(|resources| resources.files.contains_key(&refnum))
+            // One current resource file serves both instruction sets. The
+            // PowerPC process's selection reaches the 68K Resource Manager
+            // when a call starts and whenever PowerPC code (such as a
+            // callback that ran while this call was paused) has selected a
+            // file since, even the same one. Resuming the same call otherwise
+            // keeps the file its own 68K code selected, including the System
+            // file (UseResFile(0)).
+            let starting_call = ppc_app
+                .toolbox_startup
+                .execution
+                .calls()
+                .active_m68k()
+                .is_none();
+            let selections = ppc_app.powerpc_resource_selections();
+            let powerpc_selection_changed =
+                self.powerpc_resource_selections_seen.replace(selections) != Some(selections);
+            if (starting_call || powerpc_selection_changed)
+                && self
+                    .dispatcher
+                    .resources
+                    .as_ref()
+                    .is_some_and(|resources| resources.files.contains_key(&refnum))
             {
                 self.dispatcher
                     .set_current_resource_refnum(&mut self.bus, refnum);
