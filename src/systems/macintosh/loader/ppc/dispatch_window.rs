@@ -1324,7 +1324,7 @@ pub(super) fn dispatch_window_import(
                         window,
                         previous_front,
                     ) {
-                        ppc_queue_application_frame(memory, toolbox_startup, redrawn);
+                        ppc_queue_application_frame(memory, window_list, toolbox_startup, redrawn);
                     }
                 }
                 ppc_expose_window_brought_forward(
@@ -3348,12 +3348,13 @@ pub(super) fn ppc_window_content_covered_by_front_windows(
 /// drawn by `ppc_redraw_visible_window_frame`.
 fn ppc_queue_application_frame(
     memory: &mut PpcSectionMem,
+    window_list: &SharedProcessWindowList,
     startup: &mut PpcToolboxStartupState,
     window: u32,
 ) {
     if ppc_window_is_visible(memory, window)
         && crate::systems::macintosh::window_definition::is_application_definition(
-            ppc_window_proc_id(memory, window),
+            ppc_window_proc_id(window_list, window),
         )
     {
         startup.uncovered_frames().queue(window);
@@ -5568,7 +5569,7 @@ pub(super) fn ppc_dispatch_legacy_window(
                     window,
                     previous_front,
                 ) {
-                    ppc_queue_application_frame(memory, toolbox_startup, redrawn);
+                    ppc_queue_application_frame(memory, window_list, toolbox_startup, redrawn);
                 }
                 ppc_expose_window_brought_forward(
                     memory,
