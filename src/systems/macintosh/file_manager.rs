@@ -732,35 +732,28 @@ pub(crate) fn rename_target(
             return Err(BD_NAM_ERR);
         }
     }
-    let old = resolve(
-        catalog,
-        request,
-        if basic {
-            Lookup::DataFork
-        } else {
-            Lookup::Item
-        },
-    )
-    .or_else(|error| {
-        // A basic rename of a file with only a resource fork.
-        if basic && error == FNF_ERR {
-            resolve(catalog, request, Lookup::ResourceFork)
-        } else {
-            Err(error)
-        }
-    })?;
+    let location = resolve_location_in(catalog, request, false)?;
+    let old = lookup_location(catalog, location.clone(), if basic { Lookup::DataFork } else { Lookup::Item })
+        .or_else(|error| {
+            if basic && error == FNF_ERR {
+                lookup_location(catalog, location, Lookup::ResourceFork)
+            } else {
+                Err(error)
+            }
+        })?;
     if old.is_empty() {
         return Err(BD_NAM_ERR);
     }
     let parent = old.rsplit_once('/').map_or("", |(parent, _)| parent);
     let leaf = if new_name.contains(':') {
-        let resolved = resolve_location(
+        let resolved = resolve_location_in(
             catalog,
             &NameRequest {
                 vref: request.vref,
                 dir_id: request.dir_id,
                 name: new_name,
             },
+            false,
         )
         .map_err(|_| BD_NAM_ERR)?;
         let (new_parent, leaf) = resolved.rsplit_once('/').unwrap_or(("", resolved.as_str()));
@@ -1154,6 +1147,18 @@ mod resolver_tests {
             Ok("Game/Map".to_string())
         );
         assert_eq!(fixture.resolve(-1, 0x01FF_01FF, "Map"), Err(DIR_NF_ERR));
+        let catalog = Catalog {
+            files: fixture.files.iter().map(String::as_str).collect(),
+            resource_files: Vec::new(),
+            directories: &fixture.directories,
+            volumes: &fixture.volumes,
+            working_directories: &fixture.working,
+            default_dir_id: fixture.default_dir_id,
+        };
+        for vref in [0, -32000] {
+            let stale = NameRequest { vref, dir_id: 0x01FF_01FF, name: "Map" };
+            assert_eq!(rename_target(&catalog, &stale, "Renamed", false), Err(DIR_NF_ERR));
+        }
         // An existing directory without the file is never retried elsewhere.
         assert_eq!(fixture.resolve(0, 21, "Map"), Err(FNF_ERR));
     }

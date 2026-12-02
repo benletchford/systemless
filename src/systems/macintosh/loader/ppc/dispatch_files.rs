@@ -446,6 +446,8 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
             let refnum = ppc_open_res_file(
                 cpu,
                 memory,
+                vfs_directories,
+                vfs_volumes,
                 vfs_files,
                 vfs_resource_files,
                 resource_files,
@@ -453,8 +455,6 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 next_file_ref_num,
                 current_resource_refnum,
                 last_resource_error,
-                vfs_directories,
-                vfs_volumes,
                 working_directories,
                 default_dir_id,
             );
@@ -464,6 +464,8 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
         PpcImportDispatcherTarget::OpenResFile => Some(PpcImportAction::Return(ppc_open_res_file(
             cpu,
             memory,
+            vfs_directories,
+            vfs_volumes,
             vfs_files,
             vfs_resource_files,
             resource_files,
@@ -471,8 +473,6 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
             next_file_ref_num,
             current_resource_refnum,
             last_resource_error,
-            vfs_directories,
-            vfs_volumes,
             working_directories,
             default_dir_id,
         ) as u16

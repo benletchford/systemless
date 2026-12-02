@@ -13909,6 +13909,107 @@ fn h_open_df_never_searches_the_volume_for_a_file_elsewhere() {
 }
 
 #[test]
+fn hfs_names_keep_a_literal_slash_as_one_component() {
+    // Only colons separate HFS pathname components; a slash is a legal
+    // filename character (Inside Macintosh: Files (1992), pp. 2-27--2-29).
+    // Both CPU sides keep it as one component, with the shared VFS stand-in,
+    // so a file 68K code created as "F/A-18 Data" opens on PowerPC too.
+    let pef = synthetic_pef_with_import(b"FSOpen");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let key = format!(
+        "Disc/F{}A-18 Data",
+        crate::systems::macintosh::file_manager::VFS_HFS_LITERAL_SLASH
+    );
+    loaded.push_test_vfs_file(PpcVfsFileRecord {
+        path: key.clone(),
+        data: b"jet".to_vec().into(),
+        creator: u32::from_be_bytes(*b"TEST"),
+        file_type: u32::from_be_bytes(*b"DATA"),
+        finder_flags: 0,
+        dirty: false,
+    });
+    let scratch = PPC_DATA_BASE + 0x1000;
+    let name_ptr = scratch + 16;
+    loaded.memory.add_region(scratch, vec![0; 128]);
+    // A partial pathname from the root: full pathnames already kept the
+    // slash; relative names are where the two sides differed.
+    assert!(ppc_write_pstring_bytes(
+        &mut loaded.memory,
+        name_ptr,
+        b":Disc:F/A-18 Data"
+    ));
+    loaded.cpu.gpr[3] = name_ptr;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = scratch;
+
+    let probe = loaded.run_with_hle_imports(64);
+
+    assert_eq!(probe.unsupported_import_index, None);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    assert_eq!(loaded.files.len(), 1);
+    assert_eq!(loaded.files[0].path, key);
+}
+
+#[test]
+fn create_res_file_calls_follow_the_shared_rule() {
+    // HCreateResFile creates the file where its vRefNum, dirID and name
+    // point, on any mounted volume. CreateResFile first looks for an
+    // existing file the way PBOpenRF does, including the System Folder
+    // (Inside Macintosh: More Macintosh Toolbox (1993), pp. 1-56--1-57).
+    use crate::systems::macintosh::loader::ppc::PpcFileManagerOperation;
+    const DISC_VREF: i16 = -2;
+    let disc_root = PPC_FIRST_DYNAMIC_DIR_ID + 1;
+    let mut loaded = load_folder_named_like_a_file(b"HCreateResFile");
+    loaded.seed_vfs_volumes(vec![PpcVfsVolumeRecord {
+        ref_num: DISC_VREF,
+        name: "Disc".into(),
+        root_dir_id: disc_root,
+        attributes: 0,
+        file_count: 1,
+        allocation_block_count: 1,
+        allocation_block_size: 512,
+        clump_size: 512,
+        free_blocks: 0,
+        bitmap_start: 0,
+        allocation_pointer: 0,
+        allocation_start: 0,
+        next_catalog_id: 100,
+        created_date: 0,
+        modified_date: 0,
+    }]);
+    loaded.push_vfs_resource_file(PpcVfsResourceFileRecord {
+        path: "System Folder/Shared".to_string(),
+        creator: 0,
+        file_type: 0,
+        finder_flags: 0,
+        resource_len: 0,
+        raw_data: None,
+        map_attrs: 0,
+        dirty: false,
+    });
+    let name = PPC_DATA_BASE + 0x1000;
+
+    write_ppc_pstring(&mut loaded.memory, name, b"New");
+    loaded.cpu.gpr[3] = DISC_VREF as u16 as u32;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = name;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::HCreateResFile);
+    assert_eq!(loaded.test_resource_error(), PPC_NO_ERR);
+    assert!(loaded
+        .vfs_resource_files
+        .iter()
+        .any(|file| file.path == "Disc/New"));
+
+    write_ppc_pstring(&mut loaded.memory, name, b"Shared");
+    loaded.cpu.gpr[3] = name;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::FileManager(PpcFileManagerOperation::CreateResFile),
+    );
+    assert_eq!(loaded.test_resource_error(), PPC_DUP_FN_ERR);
+}
+
+#[test]
 fn h_open_walks_to_a_sibling_via_the_parent_directory() {
     let mut loaded = load_folder_named_like_a_file(b"HOpenDF");
     let name = PPC_DATA_BASE + 0x1000;
@@ -14345,105 +14446,4 @@ fn locked_volume_paths_open_for_writing_read_and_refuse_every_mutation() {
             assert!(!file.dirty, "{case} dirty");
         }
     }
-}
-
-#[test]
-fn hfs_names_keep_a_literal_slash_as_one_component() {
-    // Only colons separate HFS pathname components; a slash is a legal
-    // filename character (Inside Macintosh: Files (1992), pp. 2-27--2-29).
-    // Both CPU sides keep it as one component, with the shared VFS stand-in,
-    // so a file 68K code created as "F/A-18 Data" opens on PowerPC too.
-    let pef = synthetic_pef_with_import(b"FSOpen");
-    let mut loaded = load_pef_application(&pef).unwrap();
-    let key = format!(
-        "Disc/F{}A-18 Data",
-        crate::systems::macintosh::file_manager::VFS_HFS_LITERAL_SLASH
-    );
-    loaded.push_test_vfs_file(PpcVfsFileRecord {
-        path: key.clone(),
-        data: b"jet".to_vec().into(),
-        creator: u32::from_be_bytes(*b"TEST"),
-        file_type: u32::from_be_bytes(*b"DATA"),
-        finder_flags: 0,
-        dirty: false,
-    });
-    let scratch = PPC_DATA_BASE + 0x1000;
-    let name_ptr = scratch + 16;
-    loaded.memory.add_region(scratch, vec![0; 128]);
-    // A partial pathname from the root: full pathnames already kept the
-    // slash; relative names are where the two sides differed.
-    assert!(ppc_write_pstring_bytes(
-        &mut loaded.memory,
-        name_ptr,
-        b":Disc:F/A-18 Data"
-    ));
-    loaded.cpu.gpr[3] = name_ptr;
-    loaded.cpu.gpr[4] = 0;
-    loaded.cpu.gpr[5] = scratch;
-
-    let probe = loaded.run_with_hle_imports(64);
-
-    assert_eq!(probe.unsupported_import_index, None);
-    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
-    assert_eq!(loaded.files.len(), 1);
-    assert_eq!(loaded.files[0].path, key);
-}
-
-#[test]
-fn create_res_file_calls_follow_the_shared_rule() {
-    // HCreateResFile creates the file where its vRefNum, dirID and name
-    // point, on any mounted volume. CreateResFile first looks for an
-    // existing file the way PBOpenRF does, including the System Folder
-    // (Inside Macintosh: More Macintosh Toolbox (1993), pp. 1-56--1-57).
-    use crate::systems::macintosh::loader::ppc::PpcFileManagerOperation;
-    const DISC_VREF: i16 = -2;
-    let disc_root = PPC_FIRST_DYNAMIC_DIR_ID + 1;
-    let mut loaded = load_folder_named_like_a_file(b"HCreateResFile");
-    loaded.seed_vfs_volumes(vec![PpcVfsVolumeRecord {
-        ref_num: DISC_VREF,
-        name: "Disc".into(),
-        root_dir_id: disc_root,
-        attributes: 0,
-        file_count: 1,
-        allocation_block_count: 1,
-        allocation_block_size: 512,
-        clump_size: 512,
-        free_blocks: 0,
-        bitmap_start: 0,
-        allocation_pointer: 0,
-        allocation_start: 0,
-        next_catalog_id: 100,
-        created_date: 0,
-        modified_date: 0,
-    }]);
-    loaded.push_vfs_resource_file(PpcVfsResourceFileRecord {
-        path: "System Folder/Shared".to_string(),
-        creator: 0,
-        file_type: 0,
-        finder_flags: 0,
-        resource_len: 0,
-        raw_data: None,
-        map_attrs: 0,
-        dirty: false,
-    });
-    let name = PPC_DATA_BASE + 0x1000;
-
-    write_ppc_pstring(&mut loaded.memory, name, b"New");
-    loaded.cpu.gpr[3] = DISC_VREF as u16 as u32;
-    loaded.cpu.gpr[4] = 0;
-    loaded.cpu.gpr[5] = name;
-    run_test_import(&mut loaded, PpcImportDispatcherTarget::HCreateResFile);
-    assert_eq!(loaded.test_resource_error(), PPC_NO_ERR);
-    assert!(loaded
-        .vfs_resource_files
-        .iter()
-        .any(|file| file.path == "Disc/New"));
-
-    write_ppc_pstring(&mut loaded.memory, name, b"Shared");
-    loaded.cpu.gpr[3] = name;
-    run_test_import(
-        &mut loaded,
-        PpcImportDispatcherTarget::FileManager(PpcFileManagerOperation::CreateResFile),
-    );
-    assert_eq!(loaded.test_resource_error(), PPC_DUP_FN_ERR);
 }
