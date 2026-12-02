@@ -202,11 +202,6 @@ impl Fixture {
         words.extend([0x20EE, 0x000E]); // MOVE.L 14(A6),(A0)+: theWindow
         words.push(0x23C8); // MOVE.L A0,MESSAGE_LOG_END
         words.extend(long(MESSAGE_LOG_END));
-        words.extend([0x226E, 0x000E]); // MOVEA.L 14(A6),A1: window
-        words.extend([0x13E9, TrapDispatcher::WINDOW_VISIBLE_OFFSET as u16]);
-        words.extend(long(MESSAGE_LOG - 8)); // MOVE.B visible(A1),saved visibility
-        words.extend([0x23E9, 140]); // MOVE.L controlList(A1),saved head
-        words.extend(long(MESSAGE_LOG - 12));
         words.extend([0x42AE, 0x0014]); // CLR.L 20(A6): result
         words.extend([0x4E5E, 0x205F, 0x4FEF, 0x000C, 0x4ED0]); // UNLK A6; return, popping 12
         let code: Vec<u8> = words.into_iter().flat_map(u16::to_be_bytes).collect();
@@ -382,6 +377,24 @@ fn select_window_has_application_definitions_redraw_both_frames_through_clip_abo
 const SAVED_TRAP_ADDRESS: u32 = 0x1E0000;
 
 impl Fixture {
+    // Capture the message and the record fields as the guest definition sees them.
+    fn install_disposal_probe(&mut self) {
+        let mut words = vec![
+            0x4e56, 0,                 // LINK A6,#0
+            0x226e, 14,                // MOVEA.L 14(A6),A1: theWindow
+            0x207c, 0x0019, 0x1004,    // MOVEA.L #MESSAGE_LOG,A0
+            0x30ee, 12,                // MOVE.W 12(A6),(A0)+: message
+            0x20c9,                    // MOVE.L A1,(A0)+: window
+            0x23c8, 0x0019, 0x1000,    // MOVE.L A0,MESSAGE_LOG_END
+            0x13e9, 110, 0x0019, 0x0ffc, // MOVE.B visible(A1),MESSAGE_LOG-8
+            0x23e9, 140, 0x0019, 0x0ff8, // MOVE.L controlList(A1),MESSAGE_LOG-12
+            0x42ae, 20,                // CLR.L 20(A6): result
+        ];
+        words.extend([0x4e5e, 0x205f, 0x4fef, 12, 0x4ed0]); // Pascal return
+        let code: Vec<u8> = words.into_iter().flat_map(u16::to_be_bytes).collect();
+        self.dispatcher.install_test_resource(&mut self.bus, *b"WDEF", 128, &code);
+    }
+
     /// Call a Window Manager routine through its saved trap address: the
     /// caller's JSR leaves its return address above the parameters, and the
     /// auto-pop trap returns there.
@@ -424,7 +437,7 @@ fn closing_a_window_sends_its_application_definition_wdispose_first() {
     use crate::systems::macintosh::window_definition::WDISPOSE;
     for (trap, through_trap_address) in [(0xA92D, false), (0xA914, true)] {
         let mut f = Fixture::new();
-        f.install_message_logging_wdef();
+        f.install_disposal_probe();
         let window = f.new_window((40, 40, 140, 240));
         f.bus.write_long(SP, CALLER_PORT);
         f.call(0xA873); // SetPort
