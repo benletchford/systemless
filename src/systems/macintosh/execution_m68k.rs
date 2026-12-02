@@ -407,6 +407,10 @@ impl M68kExecution {
         }
     }
 
+    pub(crate) fn has_m68k_execution(&self) -> bool {
+        self.calls.has_m68k_execution()
+    }
+
     pub(crate) fn complete_pending(
         &mut self,
         memory: &mut PpcSectionMem,

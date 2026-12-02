@@ -3448,3 +3448,113 @@ fn interrupt_calls_from_powerpc_keep_a_paused_68k_frame_on_the_shared_stack() {
     assert_eq!(irq_read(&runner, IRQ_RESULT), IRQ_ARGUMENT + 7);
     assert_eq!(irq_read(&runner, OUTER_RESULT), CANARY + OUTER_ARGUMENT);
 }
+
+#[test]
+fn powerpc_app_calls_68k_doublebacks_at_interrupt_time() {
+    // A PowerPC application plays through SndPlayDoubleBuffer with a 68K
+    // doubleback procedure and stays in its own PowerPC code. Each exhausted
+    // buffer must reach the procedure at interrupt time, as a Mixed Mode
+    // call, not wait for the application's next 68K call; until then the
+    // channel has nothing to play. The second buffer's doubleback must wait
+    // for the first to return rather than interrupt it, and the application's
+    // own registers must come back whole.
+    run_two_68k_doublebacks_at_interrupt_time(false);
+}
+
+#[test]
+fn powerpc_app_without_a_call_universal_proc_import_still_gets_its_doublebacks() {
+    // The interrupt-time Mixed Mode call is the process's own, so it doesn't
+    // depend on whether the application imported CallUniversalProc.
+    run_two_68k_doublebacks_at_interrupt_time(true);
+}
+
+fn run_two_68k_doublebacks_at_interrupt_time(remove_call_universal_proc_import: bool) {
+    use crate::sound::PendingDoubleBackCallback;
+
+    const DOUBLEBACK: u32 = 0x0301_0800;
+    const HEADER: u32 = IRQ_DATA + 0x40;
+    const BUFFERS: [u32; 2] = [IRQ_DATA + 0x60, IRQ_DATA + 0x80];
+    const CHANNEL: u32 = 0x0306_0000;
+    const SEEN: u32 = IRQ_DATA + 0xa0;
+    const COUNT: u32 = IRQ_DATA + 0xc0;
+
+    let mut runner = irq_runner(irq_mixed_mode_callback(1, None));
+    let ppc_app = runner.native.application_mut().expect("PPC app");
+    if remove_call_universal_proc_import {
+        let before = ppc_app.imports.len();
+        ppc_app.imports.retain(|binding| {
+            binding.dispatcher_target != PpcImportDispatcherTarget::CallUniversalProc
+        });
+        assert!(ppc_app.imports.len() < before, "the fixture imports CallUniversalProc");
+    }
+    // PROCEDURE DoubleBack(chan: SndChannelPtr; exhausted: SndDoubleBufferPtr);
+    // Spins a while, records the buffer, its dbFlags and the channel, then
+    // marks the buffer ready again.
+    let doubleback: [u16; 31] = [
+        0x323c, 0x012c, // MOVE.W #300,D1
+        0x51c9, 0xfffe, // DBRA D1,*
+        0x2039, (COUNT >> 16) as u16, COUNT as u16, // MOVE.L COUNT,D0
+        0xe788, // LSL.L #3,D0
+        0x0680, (SEEN >> 16) as u16, SEEN as u16, // ADDI.L #SEEN,D0
+        0x2240, // MOVEA.L D0,A1
+        0x206f, 0x0004, // MOVEA.L 4(SP),A0: exhausted buffer
+        0x22c8, // MOVE.L A0,(A1)+
+        0x2368, 0x0004, 0x0000, // MOVE.L 4(A0),0(A1): its dbFlags
+        0x52b9, (COUNT >> 16) as u16, COUNT as u16, // ADDQ.L #1,COUNT
+        0x217c, 0x0000, 0x0001, 0x0004, // MOVE.L #dbBufferReady,4(A0)
+        0x23ef, 0x0008, 0x0306, 0x0010, // MOVE.L 8(SP),CHANNEL+$10
+        0x4e74, 0x0008, // RTD #8
+    ];
+    ppc_app.memory.add_region(
+        DOUBLEBACK,
+        doubleback.into_iter().flat_map(u16::to_be_bytes).collect(),
+    );
+    ppc_app.memory.add_region(CHANNEL, vec![0; 0x20]);
+    for (index, buffer) in BUFFERS.into_iter().enumerate() {
+        ppc_app
+            .memory
+            .write_u32_be(HEADER + 12 + index as u32 * 4, buffer)
+            .unwrap();
+        ppc_app.memory.write_u32_be(buffer + 4, 1).unwrap();
+    }
+    let expected = ppc_app.cpu.capture_execution_context();
+    for exhausted_buffer_index in [0, 1] {
+        runner
+            .dispatcher
+            .sound_manager
+            .queue_doubleback_callback(PendingDoubleBackCallback {
+                callback_addr: DOUBLEBACK,
+                chan_ptr: CHANNEL,
+                header_ptr: HEADER,
+                exhausted_buffer_index,
+            });
+    }
+
+    let mut parked_steps = 0;
+    for step in 0..4000 {
+        runner.mix_gui_audio_slice(16);
+        let (_, running) = runner.run_steps(50, None);
+        assert!(running && !runner.is_halted(), "halted at step {step}");
+        if irq_parked(&runner) {
+            parked_steps += 1;
+            assert!(
+                runner.active_interrupt_callback.is_none(),
+                "a doubleback interrupted another at step {step}"
+            );
+        } else if irq_read(&runner, COUNT) == 2 {
+            break;
+        }
+    }
+
+    assert_eq!(irq_read(&runner, COUNT), 2, "both doublebacks ran");
+    assert!(parked_steps > 0, "the doublebacks ran as interrupt-level calls");
+    for (index, buffer) in BUFFERS.into_iter().enumerate() {
+        let record = SEEN + index as u32 * 8;
+        assert_eq!(irq_read(&runner, record), buffer);
+        assert_eq!(irq_read(&runner, record + 4), 0, "dbBufferReady cleared");
+        assert_eq!(irq_read(&runner, buffer + 4), 1, "refilled buffer ready");
+    }
+    assert_eq!(irq_read(&runner, CHANNEL + 0x10), CHANNEL);
+    assert!(runner.dispatcher.guest_calls.is_empty());
+    irq_assert_foreground_intact(&runner, &expected);
+}
