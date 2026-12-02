@@ -5520,8 +5520,8 @@ impl FixtureRunner {
                     probe.is_some(),
                 );
             }
-            // Without CallUniversalProc or room for the interrupt frame the
-            // doubleback stays queued for the application's next 68K call.
+            // Without room for the interrupt frame the doubleback stays queued
+            // for the application's next 68K call.
             // A channel without a doubleback procedure only loses its buffer.
             if callback.callback_addr == 0 || probe.is_some() {
                 self.dispatcher

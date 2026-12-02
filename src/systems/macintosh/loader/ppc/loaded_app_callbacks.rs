@@ -82,12 +82,37 @@ impl PpcLoadedApp {
     /// Call a 68K doubleback procedure (Sound (1994), p. 2-72: a Pascal
     /// procedure taking the channel and the exhausted buffer) at interrupt
     /// level for a PowerPC application, as a Mixed Mode call: the interrupt
-    /// task enters the application's own CallUniversalProc import with the
-    /// procedure, so the 68K code can call back into PowerPC code like any
+    /// task enters the process's CallUniversalProc with the procedure, so the 68K code can call back into PowerPC code like any
     /// other Mixed Mode call. The task parks while its 68K call runs and
-    /// returns to the halt address when that call completes. `None` when the
-    /// application has no CallUniversalProc import or no room for the
-    /// interrupt frame.
+    /// returns to the halt address when that call completes. `None` when
+    /// there is no room for the interrupt frame.
+    /// The entry point of InterfaceLib's CallUniversalProc in this process.
+    /// It is the application's own import when it has one; otherwise the
+    /// process binds the symbol itself, as CFM's FindSymbol does (Inside
+    /// Macintosh: PowerPC System Software (1994), pp. 3-24--3-25), so an
+    /// interrupt-time Mixed Mode call doesn't depend on what the application
+    /// imported.
+    fn process_call_universal_proc_entry(&mut self) -> Option<u32> {
+        use crate::cfm::CfmSymbolBindings;
+        let entry = |imports: &[PpcImportBinding]| {
+            imports
+                .iter()
+                .find(|binding| {
+                    binding.dispatcher_target == PpcImportDispatcherTarget::CallUniversalProc
+                })
+                .map(|binding| binding.trap_pc)
+        };
+        if let Some(trap_pc) = entry(&self.imports) {
+            return Some(trap_pc);
+        }
+        {
+            let mut bindings = self.cfm_symbol_bindings();
+            bindings.prepare("InterfaceLib", "CallUniversalProc").ok()?;
+            bindings.commit();
+        }
+        entry(&self.imports)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn run_m68k_sound_doubleback_with_process_services(
         &mut self,
@@ -105,13 +130,7 @@ impl PpcLoadedApp {
             | (proc_info::SIZE_FOUR << proc_info::STACK_PARAMETER_PHASE)
             | (proc_info::SIZE_FOUR
                 << (proc_info::STACK_PARAMETER_PHASE + proc_info::STACK_PARAMETER_WIDTH));
-        let call_universal_proc = self
-            .imports
-            .iter()
-            .find(|binding| {
-                binding.dispatcher_target == PpcImportDispatcherTarget::CallUniversalProc
-            })?
-            .trap_pc;
+        let call_universal_proc = self.process_call_universal_proc_entry()?;
         self.assert_cfm_execution_owner(Some(&*cfm));
         let saved_context = self.cpu.capture_execution_context();
         let default_rtoc = if saved_context.architectural().gpr[2] != 0 {

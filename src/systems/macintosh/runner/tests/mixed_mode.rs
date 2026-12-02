@@ -3458,6 +3458,17 @@ fn powerpc_app_calls_68k_doublebacks_at_interrupt_time() {
     // channel has nothing to play. The second buffer's doubleback must wait
     // for the first to return rather than interrupt it, and the application's
     // own registers must come back whole.
+    run_two_68k_doublebacks_at_interrupt_time(false);
+}
+
+#[test]
+fn powerpc_app_without_a_call_universal_proc_import_still_gets_its_doublebacks() {
+    // The interrupt-time Mixed Mode call is the process's own, so it doesn't
+    // depend on whether the application imported CallUniversalProc.
+    run_two_68k_doublebacks_at_interrupt_time(true);
+}
+
+fn run_two_68k_doublebacks_at_interrupt_time(remove_call_universal_proc_import: bool) {
     use crate::sound::PendingDoubleBackCallback;
 
     const DOUBLEBACK: u32 = 0x0301_0800;
@@ -3469,6 +3480,13 @@ fn powerpc_app_calls_68k_doublebacks_at_interrupt_time() {
 
     let mut runner = irq_runner(irq_mixed_mode_callback(1, None));
     let ppc_app = runner.native.application_mut().expect("PPC app");
+    if remove_call_universal_proc_import {
+        let before = ppc_app.imports.len();
+        ppc_app.imports.retain(|binding| {
+            binding.dispatcher_target != PpcImportDispatcherTarget::CallUniversalProc
+        });
+        assert!(ppc_app.imports.len() < before, "the fixture imports CallUniversalProc");
+    }
     // PROCEDURE DoubleBack(chan: SndChannelPtr; exhausted: SndDoubleBufferPtr);
     // Spins a while, records the buffer, its dbFlags and the channel, then
     // marks the buffer ready again.
