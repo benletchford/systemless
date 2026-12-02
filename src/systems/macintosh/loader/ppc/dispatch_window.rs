@@ -3432,6 +3432,10 @@ pub(super) fn ppc_transition_front_window_chrome(
     }
     let preserve_previous_chrome =
         next_front.is_some_and(|window| ppc_window_proc_id(window_list, window) == 1);
+    // A window that was just closed or disposed is no longer in the list;
+    // its record may still say visible, but it has no frame left to dim.
+    let previous_front =
+        previous_front.filter(|window| window_list.windows().contains(window));
     if let Some(previous) = previous_front {
         if !preserve_previous_chrome {
             let _ = ppc_set_window_hilited(memory, previous, false);
