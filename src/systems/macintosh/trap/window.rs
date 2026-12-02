@@ -1537,12 +1537,17 @@ impl super::TrapDispatcher {
         };
         cpu.write_reg(Register::A7, entry_sp);
         cpu.write_reg(Register::PC, return_pc.wrapping_sub(2));
-        if !self.arm_window_def_messages(
+        // The definition returns to the trap instruction for the second run,
+        // not to the saved caller, so this arms the chain directly rather
+        // than through `arm_window_def_messages`, which would send a
+        // saved-address call straight back to its caller.
+        if !self.arm_window_def_messages_from(
             cpu,
             bus,
             window_ptr,
             proc_id,
             &[(window_definition::WDISPOSE, 0)],
+            None,
         ) {
             cpu.write_reg(Register::PC, return_pc);
             cpu.write_reg(Register::A7, saved_sp);
