@@ -1407,6 +1407,61 @@ fn hle_import_runner_new_cwindow_draws_rdocproc_close_box() {
 }
 
 #[test]
+fn hle_import_runner_new_cwindow_clips_title_to_offscreen_title_bar() {
+    // Return of the Incredible Machine: Contraptions hides the menu bar and
+    // moves its documentProc window's content to (0,0), so the title bar
+    // lies above the screen. Its title must not spill into the content.
+    let pef = synthetic_pef_with_import(b"NewCWindow");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    loaded.cpu.gpr[3] = PPC_MAIN_GDEVICE;
+    loaded.cpu.gpr[4] = 8;
+    loaded.cpu.gpr[5] = 1;
+    loaded.cpu.gpr[6] = 1;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetDepth);
+    loaded.memory.write_u16_be(PPC_MBAR_HEIGHT_ADDR, 0).unwrap();
+    let front =
+        ppc_live_front_buffer_for_gworld(&mut loaded.memory, &loaded.gworlds, PPC_MAIN_GWORLD)
+            .unwrap();
+
+    let scratch = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(scratch, vec![0; 64]);
+    ppc_write_rect(&mut loaded.memory, scratch, 60, 40, 260, 340).unwrap();
+    ppc_write_pstring_bytes(&mut loaded.memory, scratch + 8, b"Contraptions Demo");
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::NewCWindow;
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = 0;
+    loaded.cpu.gpr[4] = scratch;
+    loaded.cpu.gpr[5] = scratch + 8;
+    loaded.cpu.gpr[6] = 1;
+    loaded.cpu.gpr[7] = 0;
+    loaded.cpu.gpr[8] = u32::MAX;
+    loaded.cpu.gpr[9] = 1;
+    loaded.cpu.gpr[10] = 0;
+
+    let probe = loaded.run_with_hle_imports(64);
+
+    assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+    let window = loaded.cpu.gpr[3];
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = 0;
+    loaded.cpu.gpr[6] = 1;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::MoveWindow);
+    let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, window).unwrap();
+    let black =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_BLACK).unwrap();
+    for v in 1..16 {
+        for h in 1..299 {
+            assert_ne!(
+                ppc_quickdraw_read_pixel(&mut loaded.memory, front, surface.local_point((h, v))),
+                Some(black),
+                "title glyph spilled into window content at ({h}, {v})",
+            );
+        }
+    }
+}
+
+#[test]
 fn hle_import_runner_new_cwindow_draws_document_frame_at_supported_depths() {
     for depth in [1, 2, 4, 8, 16] {
         let pef = synthetic_pef_with_import(b"NewCWindow");

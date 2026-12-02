@@ -2545,8 +2545,18 @@ pub(super) fn ppc_draw_standard_window_frame(
     }
 
     if !title.is_empty() {
+        // Clip the title to the title bar's interior. When the bar is pinned
+        // under the menu bar or pushed off the top of the screen, its glyphs
+        // must not spill into the content region below it.
+        let (bar_top, bar_left, bar_bottom, bar_right) = chrome.background;
+        let title_clip = (
+            bar_top.saturating_add(1),
+            bar_left.saturating_add(1),
+            bar_bottom.saturating_sub(1),
+            bar_right.saturating_sub(1),
+        );
         let _ = ppc_with_unclipped_screen_port(memory, |memory| {
-            ppc_draw_text_bytes(
+            ppc_draw_text_bytes_clipped(
             memory,
             gworlds,
             PPC_MAIN_GWORLD,
@@ -2556,6 +2566,7 @@ pub(super) fn ppc_draw_standard_window_frame(
             PPC_QD_TEXT_MODE_SRC_OR,
             ppc_theme_rgb(palette.frame_dark),
             None,
+            Some(title_clip),
             &title,
             )
         });
