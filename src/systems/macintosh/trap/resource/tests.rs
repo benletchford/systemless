@@ -10862,6 +10862,27 @@ fn pbhrename_renames_the_file_in_its_directory_not_a_namesake_elsewhere() {
 }
 
 #[test]
+fn pbhrename_walks_to_a_sibling_via_the_parent_directory() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let title = disp.ensure_vfs_directory("Games/Title");
+    disp.vfs.insert("Games/Prefs".to_string(), vec![1]);
+    disp.vfs.insert("Games/Title/Prefs".to_string(), vec![2]);
+
+    let pb = 0x271400u32;
+    write_pstring(&mut bus, pb + 0x100, b"::Prefs");
+    write_pstring(&mut bus, pb + 0x200, b"Old");
+    bus.write_long(pb + 18, pb + 0x100);
+    bus.write_word(pb + 22, 0);
+    bus.write_long(pb + 28, pb + 0x200);
+    bus.write_long(pb + 48, title);
+    cpu.write_reg(Register::A0, pb);
+    call_trap_word(&mut disp, 0xA20B, &mut cpu, &mut bus).unwrap();
+    assert_eq!(cpu.read_reg(Register::D0), 0);
+    assert_eq!(disp.vfs.get("Games/Old"), Some(&[1][..]));
+    assert_eq!(disp.vfs.get("Games/Title/Prefs"), Some(&[2][..]));
+}
+
+#[test]
 fn pbhrename_path_new_name_stays_in_source_directory() {
     let (mut disp, mut cpu, mut bus) = setup();
 

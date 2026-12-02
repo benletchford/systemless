@@ -580,25 +580,28 @@ impl<'a> Catalog<'a> {
     }
 }
 
-/// HFS pathname components, colon-separated (Files, pp. 2-28--2-29), as VFS
-/// key components. An empty component inside the name drops the component
-/// before it; one with nothing before it to drop is dirNFErr, so a name never
-/// climbs above the directory it starts from.
-fn hfs_components(path: &str) -> Result<Vec<String>, i16> {
-    let mut components: Vec<String> = Vec::new();
-    let parts: Vec<&str> = path.split(':').collect();
-    for (index, part) in parts.iter().enumerate() {
+/// Walk a partial HFS pathname from its starting directory. A parent
+/// component may climb to the volume root, including from a working directory.
+fn walk_hfs_path(catalog: &Catalog<'_>, directory: &str, root: &str, name: &str) -> Result<String, i16> {
+    let mut path = directory.to_string();
+    let mut parts = name.strip_prefix(':').unwrap_or(name).split(':').peekable();
+    while let Some(part) = parts.next() {
         if part.is_empty() {
-            // Leading and trailing colons are structural; an empty
-            // component inside the path means "parent directory".
-            if index != 0 && index + 1 != parts.len() && components.pop().is_none() {
+            if parts.peek().is_none() {
+                break;
+            }
+            if path.eq_ignore_ascii_case(root) || !catalog.is_directory(&path) {
                 return Err(DIR_NF_ERR);
             }
-        } else if *part != "." {
-            components.push(encode_hfs_component_for_vfs(part));
+            path.truncate(path.rfind('/').unwrap_or(0));
+        } else {
+            if !path.is_empty() {
+                path.push('/');
+            }
+            path.push_str(&encode_hfs_component_for_vfs(part));
         }
     }
-    Ok(components)
+    Ok(path)
 }
 
 fn join(parent: &str, components: &[String]) -> String {
@@ -845,11 +848,9 @@ fn resolve_location_in(
                 .ok_or(NSV_ERR)?;
             catalog.volume_root_path(volume).ok_or(DIR_NF_ERR)?
         };
-        let components = hfs_components(&format!(":{rest}"))?;
-        return Ok(join(root, &components));
+        return walk_hfs_path(catalog, root, root, &format!(":{rest}"));
     }
 
-    let components = hfs_components(name)?;
     let mut dir_id = catalog.requested_directory(request.vref, request.dir_id)?;
     let directory = match catalog.directory_path(dir_id) {
         Some(path) => path,
@@ -865,7 +866,12 @@ fn resolve_location_in(
         }
         None => return Err(DIR_NF_ERR),
     };
-    Ok(join(directory, &components))
+    let root = crate::process_context::process_volume_for_vfs_path(
+        catalog.volumes, catalog.directories, directory,
+    )
+    .and_then(|volume| catalog.volume_root_path(volume))
+    .unwrap_or("");
+    walk_hfs_path(catalog, directory, root, name)
 }
 
 #[cfg(test)]
@@ -1029,6 +1035,8 @@ mod resolver_tests {
             created_date: 0,
             modified_date: 0,
         });
+        assert_eq!(fixture.resolve(-2, 0, "::Readme"), Err(DIR_NF_ERR));
+        assert_eq!(fixture.resolve(0, 0, "Game CD::Readme"), Err(DIR_NF_ERR));
         // A positive vRefNum is a drive number: drive 2 holds volume -2,
         // drive 1 the boot volume.
         assert_eq!(fixture.resolve(2, 0, "Movie"), Ok("CD/Movie".to_string()));
@@ -1105,6 +1113,8 @@ mod resolver_tests {
             ],
             &[(20, "Game"), (21, "Game/Saved Game")],
         );
+        assert_eq!(fixture.resolve(0, 21, "::PR Settings"), Ok("Game/PR Settings".into()));
+        assert_eq!(fixture.resolve(0, 20, ":Absent::PR Settings"), Err(DIR_NF_ERR));
         // Opening a folder by name finds no file (Files, p. 2-171).
         assert_eq!(fixture.resolve(0, 20, "Saved Game"), Err(FNF_ERR));
         // A partial pathname through a folder that doesn't exist finds no

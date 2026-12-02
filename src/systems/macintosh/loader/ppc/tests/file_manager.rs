@@ -13909,6 +13909,23 @@ fn h_open_df_never_searches_the_volume_for_a_file_elsewhere() {
 }
 
 #[test]
+fn h_open_walks_to_a_sibling_via_the_parent_directory() {
+    let mut loaded = load_folder_named_like_a_file(b"HOpenDF");
+    let name = PPC_DATA_BASE + 0x1000;
+    write_ppc_pstring(&mut loaded.memory, name, b"::Disc:Game");
+    loaded.cpu.gpr[3..8].copy_from_slice(&[
+        PPC_BOOT_VOLUME_REF_NUM as u16 as u32,
+        PPC_FIRST_DYNAMIC_DIR_ID,
+        name,
+        1,
+        name + 64,
+    ]);
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::HOpen);
+    assert_eq!(loaded.cpu.gpr[3], 0);
+    assert_eq!(loaded.files.last().unwrap().path, "Disc/Game");
+}
+
+#[test]
 fn pbh_open_df_on_a_mounted_volume_ignores_a_boot_folder_of_the_same_name() {
     const DISC_VREF: i16 = -2;
     let mut loaded = load_folder_named_like_a_file(b"PBHOpenDFSync");
