@@ -4260,6 +4260,62 @@ fn calc_vis_behind_rebuilds_visible_window_regions_below_the_menu_bar() {
 }
 
 #[test]
+fn calc_vis_behind_reaches_a_menu_bar_strip_added_to_gray_rgn() {
+    // Avernum 3 hides the menu bar by unioning its rectangle into GrayRgn,
+    // calling CalcVisBehind, and only then clearing MBarHeight. The window
+    // visRgn must follow GrayRgn so the game's title art covers the strip.
+    let pef = synthetic_pef_with_import(b"CalcVisBehind");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let mut last_mem_error = loaded.last_mem_error();
+    let bounds_ptr = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(bounds_ptr, vec![0; 8]);
+    ppc_write_rect(&mut loaded.memory, bounds_ptr, -6, -6, 606, 806).unwrap();
+
+    let mut window_cpu = loaded.cpu.clone();
+    window_cpu.gpr[3] = 0;
+    window_cpu.gpr[4] = bounds_ptr;
+    window_cpu.gpr[6] = 1;
+    let window = ppc_new_cwindow(
+        &window_cpu,
+        None,
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        &mut last_mem_error,
+        test_handles!(loaded),
+        &mut loaded.gworlds,
+        &mut loaded.window_list,
+    );
+    assert_ne!(window, 0);
+
+    let gray_rgn = loaded.memory.read_u32_be(PPC_GRAY_RGN_ADDR).unwrap();
+    let (_, left, bottom, right) = ppc_read_rgn_bbox(&mut loaded.memory, gray_rgn).unwrap();
+    ppc_write_rgn_bbox(&mut loaded.memory, gray_rgn, 0, left, bottom, right).unwrap();
+    assert_eq!(loaded.memory.read_u16_be(PPC_MBAR_HEIGHT_ADDR), Some(20));
+
+    let clobbered_rgn = ppc_new_rgn(
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        &mut last_mem_error,
+        test_handles!(loaded),
+    );
+    ppc_write_rgn_bbox(&mut loaded.memory, clobbered_rgn, 0, 0, 20, 800).unwrap();
+    loaded.cpu.gpr[3] = window;
+    loaded.cpu.gpr[4] = clobbered_rgn;
+
+    let probe = loaded.run_with_hle_imports(64);
+
+    assert_eq!(probe.handled_import_count, 1);
+    assert_eq!(probe.unsupported_import_index, None);
+    let vis_rgn = loaded.memory.read_u32_be(window + 24).unwrap();
+    assert_eq!(
+        ppc_read_rgn_bbox(&mut loaded.memory, vis_rgn),
+        Some((6, 0, 612, 812))
+    );
+}
+
+#[test]
 fn paint_behind_nil_draws_the_classic_desktop_inside_the_clobbered_region() {
     let pef = synthetic_pef_with_import(b"PaintBehind");
     let mut loaded = load_pef_application(&pef).unwrap();

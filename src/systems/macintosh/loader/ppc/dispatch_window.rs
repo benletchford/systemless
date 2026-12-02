@@ -4100,8 +4100,10 @@ pub(super) fn ppc_calc_vis_behind(
             continue;
         }
 
-        let mbar_height = memory.read_u16_be(PPC_MBAR_HEIGHT_ADDR).unwrap_or(20) as i16;
-        let local_menu_bottom = mbar_height.saturating_add(pixel_top);
+        // visRgns are bounded by GrayRgn, which excludes the menu bar only
+        // while it is still shown and not added to the desktop region.
+        let desktop_top = ppc_menu_bar_excluded_from_gray_rgn(memory).map_or(0, |(bottom, _)| bottom);
+        let local_menu_bottom = desktop_top.saturating_add(pixel_top);
         let local_top = port_top.max(local_menu_bottom);
         let vis_rgn_addr = record.port.wrapping_add(24);
         let mut vis_rgn = memory.read_u32_be(vis_rgn_addr).unwrap_or(0);
