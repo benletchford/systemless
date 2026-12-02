@@ -359,3 +359,844 @@ pub(crate) fn vol_parms_reply(req_count: u32) -> Vec<u8> {
     let len = usize::try_from(req_count).map_or(info.len(), |count| count.min(info.len()));
     info[..len].to_vec()
 }
+
+// ---------------------------------------------------------------------------
+// Pathnames: how guest names map to VFS keys. One implementation for both
+// CPU sides.
+// ---------------------------------------------------------------------------
+
+/// The boot volume's name. The VFS keeps that volume's contents at its root.
+pub(crate) const BOOT_VOLUME_NAME: &str = "MacintoshHD";
+
+/// Stands in for a literal slash inside an HFS name in VFS keys, where `/`
+/// separates components. Slash is a legal HFS filename character
+/// ("F/A-18 Data"); only colon separates HFS pathname components
+/// (Inside Macintosh: Files (1992), pp. 2-27--2-29).
+pub(crate) const VFS_HFS_LITERAL_SLASH: char = '\u{F02F}';
+
+/// Whether `name` is under the host's `/tmp`, which MPW fixtures address
+/// through the synthetic "Unix:" mount.
+pub(crate) fn is_unix_tmp_path(name: &str) -> bool {
+    let path = name.strip_prefix("Unix:").unwrap_or(name);
+    path == "/tmp" || path.starts_with("/tmp/")
+}
+
+fn normalize_vfs_path_components(path: &str) -> String {
+    path.split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// A VFS key from a path whose components are separated by colons or
+/// slashes, with empty and "." components dropped. The host's `/tmp` maps to
+/// "Temporary Items".
+pub(crate) fn normalize_vfs_path(name: &str) -> String {
+    let path = name.strip_prefix("Unix:").unwrap_or(name);
+    if is_unix_tmp_path(path) {
+        let tail = path.strip_prefix("/tmp").unwrap_or("");
+        let tail = normalize_vfs_path_components(&tail.replace(':', "/"));
+        return if tail.is_empty() {
+            "Temporary Items".to_string()
+        } else {
+            format!("Temporary Items/{tail}")
+        };
+    }
+    normalize_vfs_path_components(&path.replace(':', "/"))
+}
+
+/// One HFS name as a VFS key component: a literal slash becomes
+/// [`VFS_HFS_LITERAL_SLASH`].
+pub(crate) fn encode_hfs_component_for_vfs(component: &str) -> String {
+    component
+        .chars()
+        .map(|character| {
+            if character == '/' {
+                VFS_HFS_LITERAL_SLASH
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
+/// The HFS name a VFS key component stands for.
+pub(crate) fn hfs_name_from_vfs_component(component: &str) -> String {
+    component
+        .chars()
+        .map(|character| {
+            if character == VFS_HFS_LITERAL_SLASH {
+                '/'
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
+/// A VFS key from an HFS pathname, where only colons separate components.
+pub(crate) fn normalize_hfs_path(name: &str) -> String {
+    // MPW fixtures address the synthetic host mount as "Unix:", while
+    // the VFS stores that volume's contents directly at its root.
+    let path = name.strip_prefix("Unix:").unwrap_or(name);
+    if is_unix_tmp_path(path) {
+        return normalize_vfs_path(path);
+    }
+    path.split(':')
+        .filter(|component| !component.is_empty() && *component != ".")
+        .map(encode_hfs_component_for_vfs)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// [`normalize_hfs_path`], with a full pathname on the boot volume made
+/// relative to the VFS root, where that volume's contents live.
+pub(crate) fn normalize_hfs_lookup_path(name: &str) -> String {
+    let normalized = normalize_hfs_path(name);
+    if name.starts_with(':') || !name.contains(':') {
+        return normalized;
+    }
+    let Some((volume_name, remainder)) = normalized.split_once('/') else {
+        return normalized;
+    };
+    if volume_name.eq_ignore_ascii_case(BOOT_VOLUME_NAME) {
+        remainder.to_string()
+    } else {
+        normalized
+    }
+}
+
+/// The first key, in sorted order, ending with `target`'s whole normalized
+/// path on a component boundary. Only multi-component targets match: a
+/// partial pathname's directory components stay significant (Files,
+/// pp. 2-27--2-30).
+pub(crate) fn find_case_insensitive_relative_key<'a, I>(keys: I, target: &str) -> Option<String>
+where
+    I: IntoIterator<Item = &'a String>,
+{
+    let normalized_target = normalize_vfs_path(target);
+    if !normalized_target.contains('/') {
+        return None;
+    }
+    let suffix = format!("/{normalized_target}").to_ascii_lowercase();
+    let mut sorted: Vec<&String> = keys.into_iter().collect();
+    sorted.sort_unstable();
+    sorted
+        .into_iter()
+        .find(|key| {
+            normalize_vfs_path(key)
+                .to_ascii_lowercase()
+                .ends_with(&suffix)
+        })
+        .cloned()
+}
+
+// ---------------------------------------------------------------------------
+// Resolving a file by name: one resolver for every by-name data-fork open on
+// both CPU sides (FSOpen, PBOpen, HOpen, PBHOpen, PBHOpenDF, ...).
+// ---------------------------------------------------------------------------
+
+use crate::process_context::{
+    ProcessVfsDirectory, ProcessVfsVolumeRecord, ProcessWorkingDirectory,
+};
+use std::collections::HashMap;
+
+/// The boot volume's reference number.
+pub(crate) const BOOT_VOLUME_REF_NUM: i16 = -1;
+/// fsRtDirID: a volume's root directory.
+pub(crate) const ROOT_DIR_ID: u32 = 2;
+
+/// nsvErr: no such volume.
+pub(crate) const NSV_ERR: i16 = -35;
+/// bdNamErr: bad file name.
+pub(crate) const BD_NAM_ERR: i16 = -37;
+/// fnfErr: file not found.
+pub(crate) const FNF_ERR: i16 = -43;
+
+/// fsRtParID: the parent ID of every volume's root directory (Files.h).
+pub(crate) const RT_PAR_ID: u32 = 1;
+/// dirNFErr: directory not found or incomplete pathname.
+pub(crate) const DIR_NF_ERR: i16 = -120;
+/// dupFNErr: duplicate filename.
+pub(crate) const DUP_FN_ERR: i16 = -48;
+
+/// The catalogue a by-name lookup reads, borrowed from the process's shared
+/// file system.
+pub(crate) struct Catalog<'a> {
+    /// Every file's data-fork VFS key.
+    pub(crate) files: Vec<&'a str>,
+    /// Every file's resource-fork VFS key.
+    pub(crate) resource_files: Vec<&'a str>,
+    pub(crate) directories: &'a [ProcessVfsDirectory],
+    pub(crate) volumes: &'a [ProcessVfsVolumeRecord],
+    pub(crate) working_directories: &'a HashMap<i16, ProcessWorkingDirectory>,
+    /// The default directory, used for vRefNum 0 with dirID 0.
+    pub(crate) default_dir_id: u32,
+}
+
+/// A by-name request: `vref` is a volume or working-directory reference
+/// number, or 0 for the default; `dir_id` is 0 when the caller names no
+/// directory (FSOpen and PBOpen always pass 0).
+pub(crate) struct NameRequest<'n> {
+    pub(crate) vref: i16,
+    pub(crate) dir_id: u32,
+    /// The guest's name, decoded from Mac Roman.
+    pub(crate) name: &'n str,
+}
+
+impl<'a> Catalog<'a> {
+    fn file(&self, path: &str) -> Option<&'a str> {
+        Self::find(&self.files, path)
+    }
+
+    fn resource_file(&self, path: &str) -> Option<&'a str> {
+        Self::find(&self.resource_files, path)
+    }
+
+    /// Case-insensitive, as HFS names are; the sorted first match keeps the
+    /// result stable if two keys differ only in case.
+    fn find(keys: &[&'a str], path: &str) -> Option<&'a str> {
+        let mut matches: Vec<&'a str> = keys
+            .iter()
+            .copied()
+            .filter(|key| key.eq_ignore_ascii_case(path))
+            .collect();
+        matches.sort_unstable();
+        matches.first().copied()
+    }
+
+    fn is_directory(&self, path: &str) -> bool {
+        path.is_empty()
+            || self
+                .directories
+                .iter()
+                .any(|directory| directory.path.eq_ignore_ascii_case(path))
+    }
+
+    fn directory_path(&self, dir_id: u32) -> Option<&'a str> {
+        if dir_id == ROOT_DIR_ID {
+            return Some("");
+        }
+        self.directories
+            .iter()
+            .find(|directory| directory.dir_id == dir_id)
+            .map(|directory| directory.path.as_str())
+    }
+
+    fn volume_root_path(&self, volume: &ProcessVfsVolumeRecord) -> Option<&'a str> {
+        self.directories
+            .iter()
+            .find(|directory| directory.dir_id == volume.root_dir_id)
+            .map(|directory| directory.path.as_str())
+    }
+
+    /// The directory a request names (Files, pp. 2-28 and 2-151--2-153).
+    /// A working directory supplies its volume, and its directory when the
+    /// caller gives dirID 0; vRefNum 0 is the default volume and directory;
+    /// on a mounted volume, dirID 0 or fsRtDirID is that volume's root.
+    fn requested_directory(&self, vref: i16, dir_id: u32) -> Result<u32, i16> {
+        // "If ioVRefNum is negative, it's a volume reference number; if
+        // positive, it's a drive number" (Inside Macintosh Volume II (1985),
+        // p. II-99). Each volume's drive is |vRefNum|, as PBHGetVInfo reports
+        // in ioVDrvInfo. Systemless numbers working directories from 32
+        // upward, so a positive working-directory reference comes first.
+        if vref > 0 && !self.working_directories.contains_key(&vref) {
+            return self.requested_directory(-vref, dir_id);
+        }
+        if vref == 0 {
+            return Ok(if dir_id == 0 {
+                self.default_dir_id
+            } else {
+                dir_id
+            });
+        }
+        if vref == BOOT_VOLUME_REF_NUM {
+            return Ok(if dir_id == 0 { ROOT_DIR_ID } else { dir_id });
+        }
+        if let Some(volume) = self.volumes.iter().find(|volume| volume.ref_num == vref) {
+            return Ok(if matches!(dir_id, 0 | ROOT_DIR_ID) {
+                volume.root_dir_id
+            } else {
+                dir_id
+            });
+        }
+        if let Some(working) = self.working_directories.get(&vref) {
+            if dir_id != 0 {
+                return self.requested_directory(working.volume_ref_num, dir_id);
+            }
+            return Ok(working.dir_id);
+        }
+        Err(NSV_ERR)
+    }
+
+    /// The directory a stale dirID falls back to: the default directory for
+    /// vRefNum 0, a working directory's own directory for its refnum.
+    fn fallback_directory(&self, vref: i16) -> Option<u32> {
+        if vref == 0 {
+            Some(self.default_dir_id)
+        } else {
+            self.working_directories
+                .get(&vref)
+                .map(|working| working.dir_id)
+        }
+    }
+}
+
+/// Walk a partial HFS pathname from its starting directory. A parent
+/// component may climb to the volume root, including from a working directory.
+fn walk_hfs_path(catalog: &Catalog<'_>, directory: &str, root: &str, name: &str) -> Result<String, i16> {
+    let mut path = directory.to_string();
+    let mut parts = name.strip_prefix(':').unwrap_or(name).split(':').peekable();
+    while let Some(part) = parts.next() {
+        if part.is_empty() {
+            if parts.peek().is_none() {
+                break;
+            }
+            if path.eq_ignore_ascii_case(root) || !catalog.is_directory(&path) {
+                return Err(DIR_NF_ERR);
+            }
+            path.truncate(path.rfind('/').unwrap_or(0));
+        } else {
+            if !path.is_empty() {
+                path.push('/');
+            }
+            path.push_str(&encode_hfs_component_for_vfs(part));
+        }
+    }
+    Ok(path)
+}
+
+fn join(parent: &str, components: &[String]) -> String {
+    let tail = components.join("/");
+    match (parent.is_empty(), tail.is_empty()) {
+        (true, _) => tail,
+        (false, true) => parent.to_string(),
+        (false, false) => format!("{parent}/{tail}"),
+    }
+}
+
+/// The data-fork VFS key a by-name open reaches, or the File Manager error
+/// for it. The order follows Inside Macintosh: Files (1992), pp. 2-27--2-30:
+/// a full pathname names its volume and nothing else; otherwise the name is
+/// relative to the requested volume and directory.
+pub(crate) fn resolve_data_fork(
+    catalog: &Catalog<'_>,
+    request: &NameRequest<'_>,
+) -> Result<String, i16> {
+    resolve(catalog, request, Lookup::DataFork)
+}
+
+/// What a by-name request must find at the location it names.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Lookup {
+    /// A file's data fork. A folder there is not a file (fnfErr).
+    DataFork,
+    /// A file's resource fork. A folder there is not a file (fnfErr).
+    ResourceFork,
+    /// A file or a folder, as the catalog routines accept.
+    Item,
+}
+
+/// The VFS key of the item a by-name request finds, or the File Manager
+/// error for it. See [`resolve_location`] for how the name is placed.
+pub(crate) fn resolve(
+    catalog: &Catalog<'_>,
+    request: &NameRequest<'_>,
+    lookup: Lookup,
+) -> Result<String, i16> {
+    lookup_location(catalog, resolve_location(catalog, request)?, lookup)
+}
+
+pub(crate) fn lookup_location(catalog: &Catalog<'_>, path: String, lookup: Lookup) -> Result<String, i16> {
+    if catalog.is_directory(&path) {
+        return match lookup {
+            Lookup::Item => Ok(path),
+            Lookup::DataFork | Lookup::ResourceFork => Err(FNF_ERR),
+        };
+    }
+    let found = match lookup {
+        Lookup::DataFork => catalog.file(&path),
+        Lookup::ResourceFork => catalog.resource_file(&path),
+        Lookup::Item => catalog.file(&path).or_else(|| catalog.resource_file(&path)),
+    };
+    found.map(str::to_string).ok_or(FNF_ERR)
+}
+
+/// The VFS key a by-name Create (PBCreate, PBHCreate, Create, HCreate) makes
+/// a new file at, or the error it returns: the parent directory must exist
+/// (dirNFErr), the volume must not be locked (wPrErr, vLckdErr), and nothing
+/// may already have the name (dupFNErr). Inside Macintosh: Files (1992),
+/// pp. 2-186--2-187. A stale dirID is not retried elsewhere, so the file is
+/// never made in a directory the caller didn't name.
+pub(crate) fn create_target(
+    catalog: &Catalog<'_>,
+    request: &NameRequest<'_>,
+) -> Result<String, i16> {
+    let path = resolve_location_in(catalog, request, false)?;
+    let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+    if path.is_empty() || !catalog.is_directory(parent) {
+        return Err(DIR_NF_ERR);
+    }
+    if let Some(error) = crate::process_context::process_volume_for_vfs_path(
+        catalog.volumes,
+        catalog.directories,
+        &path,
+    )
+    .and_then(|volume| volume_lock_error(volume.attributes))
+    {
+        return Err(error);
+    }
+    if catalog.is_directory(&path)
+        || catalog.file(&path).is_some()
+        || catalog.resource_file(&path).is_some()
+    {
+        return Err(DUP_FN_ERR);
+    }
+    Ok(path)
+}
+
+/// What a by-name rename changes: the item at `old` becomes `new`, in the
+/// same directory. `old == new` (ignoring case) is a no-op that succeeds.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct RenameTarget {
+    pub(crate) old: String,
+    pub(crate) new: String,
+    pub(crate) is_directory: bool,
+}
+
+/// The rename PBRename, PBHRename, Rename and HRename perform, or its error.
+/// `request.name` is the old name; `new_name` the new one. A rename can't
+/// move the item to another directory (Inside Macintosh: Files (1992),
+/// pp. 2-198--2-199), so a new name with colons must resolve into the old
+/// item's directory, and only its last component is used (bdNamErr
+/// otherwise). The basic calls (PBRename, Rename) rename files only and
+/// take a pathname for both names or neither. The volume must not be
+/// locked (wPrErr, vLckdErr), and the new name must be free (dupFNErr).
+pub(crate) fn rename_target(
+    catalog: &Catalog<'_>,
+    request: &NameRequest<'_>,
+    new_name: &str,
+    basic: bool,
+) -> Result<RenameTarget, i16> {
+    let old_name = request.name;
+    if basic {
+        if old_name.ends_with(':') || new_name.ends_with(':') {
+            return Err(BD_NAM_ERR);
+        }
+        if old_name.contains(':') != new_name.contains(':') {
+            return Err(BD_NAM_ERR);
+        }
+    }
+    let location = resolve_location_in(catalog, request, false)?;
+    let old = lookup_location(catalog, location.clone(), if basic { Lookup::DataFork } else { Lookup::Item })
+        .or_else(|error| {
+            if basic && error == FNF_ERR {
+                lookup_location(catalog, location, Lookup::ResourceFork)
+            } else {
+                Err(error)
+            }
+        })?;
+    if old.is_empty() {
+        return Err(BD_NAM_ERR);
+    }
+    let parent = old.rsplit_once('/').map_or("", |(parent, _)| parent);
+    let leaf = if new_name.contains(':') {
+        let resolved = resolve_location_in(
+            catalog,
+            &NameRequest {
+                vref: request.vref,
+                dir_id: request.dir_id,
+                name: new_name,
+            },
+            false,
+        )
+        .map_err(|_| BD_NAM_ERR)?;
+        let (new_parent, leaf) = resolved.rsplit_once('/').unwrap_or(("", resolved.as_str()));
+        if !new_parent.eq_ignore_ascii_case(parent) {
+            return Err(BD_NAM_ERR);
+        }
+        leaf.to_string()
+    } else {
+        encode_hfs_component_for_vfs(new_name)
+    };
+    if leaf.is_empty() || leaf == "." || leaf == ".." {
+        return Err(BD_NAM_ERR);
+    }
+    let new = join(parent, &[leaf]);
+    if let Some(error) = crate::process_context::process_volume_for_vfs_path(
+        catalog.volumes,
+        catalog.directories,
+        &old,
+    )
+    .and_then(|volume| volume_lock_error(volume.attributes))
+    {
+        return Err(error);
+    }
+    let is_directory = catalog.is_directory(&old);
+    if !old.eq_ignore_ascii_case(&new)
+        && (catalog.is_directory(&new)
+            || catalog.file(&new).is_some()
+            || catalog.resource_file(&new).is_some())
+    {
+        return Err(DUP_FN_ERR);
+    }
+    Ok(RenameTarget {
+        old,
+        new,
+        is_directory,
+    })
+}
+
+/// The VFS key a by-name request names, whether or not anything is there.
+/// The order follows Inside Macintosh: Files (1992), pp. 2-27--2-30: a full
+/// pathname names its volume and nothing else; otherwise the name is
+/// relative to the requested volume and directory.
+pub(crate) fn resolve_location(
+    catalog: &Catalog<'_>,
+    request: &NameRequest<'_>,
+) -> Result<String, i16> {
+    resolve_location_in(catalog, request, true)
+}
+
+/// [`resolve_location`]; `retry_stale_dir_id` allows its stale-dirID retry.
+pub(crate) fn resolve_location_in(
+    catalog: &Catalog<'_>,
+    request: &NameRequest<'_>,
+    retry_stale_dir_id: bool,
+) -> Result<String, i16> {
+    let name = request.name;
+    if name.is_empty() {
+        return Err(BD_NAM_ERR);
+    }
+    // MPW fixtures address the host's /tmp through the synthetic "Unix:"
+    // mount, kept on the VFS root.
+    if is_unix_tmp_path(name.strip_prefix("Unix:").unwrap_or(name)) {
+        return Ok(normalize_vfs_path(name));
+    }
+
+    // fsRtParID, the parent of every volume's root directory (Files.h): the
+    // name is a volume's, and names that volume's root.
+    if request.dir_id == RT_PAR_ID && !name.contains(':') {
+        if name.eq_ignore_ascii_case(BOOT_VOLUME_NAME) {
+            return Ok(String::new());
+        }
+        let volume = catalog
+            .volumes
+            .iter()
+            .find(|volume| volume.name.eq_ignore_ascii_case(name))
+            .ok_or(NSV_ERR)?;
+        return catalog
+            .volume_root_path(volume)
+            .map(str::to_string)
+            .ok_or(DIR_NF_ERR);
+    }
+
+    // A full pathname: its first component names the volume.
+    if !name.starts_with(':') && name.contains(':') {
+        let (volume_name, rest) = name.split_once(':').unwrap_or((name, ""));
+        let root = if volume_name.eq_ignore_ascii_case(BOOT_VOLUME_NAME)
+            || volume_name.eq_ignore_ascii_case("Unix")
+        {
+            ""
+        } else {
+            let volume = catalog
+                .volumes
+                .iter()
+                .find(|volume| volume.name.eq_ignore_ascii_case(volume_name))
+                .ok_or(NSV_ERR)?;
+            catalog.volume_root_path(volume).ok_or(DIR_NF_ERR)?
+        };
+        return walk_hfs_path(catalog, root, root, &format!(":{rest}"));
+    }
+
+    let mut dir_id = catalog.requested_directory(request.vref, request.dir_id)?;
+    let directory = match catalog.directory_path(dir_id) {
+        Some(path) => path,
+        // A stale dirID with the default volume or a working directory:
+        // look in that directory instead, as Executor does. A dirID that
+        // exists but lacks the file is never retried elsewhere.
+        None if retry_stale_dir_id => {
+            dir_id = catalog
+                .fallback_directory(request.vref)
+                .filter(|fallback| *fallback != dir_id)
+                .ok_or(DIR_NF_ERR)?;
+            catalog.directory_path(dir_id).ok_or(DIR_NF_ERR)?
+        }
+        None => return Err(DIR_NF_ERR),
+    };
+    let root = crate::process_context::process_volume_for_vfs_path(
+        catalog.volumes, catalog.directories, directory,
+    )
+    .and_then(|volume| catalog.volume_root_path(volume))
+    .unwrap_or("");
+    walk_hfs_path(catalog, directory, root, name)
+}
+
+#[cfg(test)]
+mod resolver_tests {
+    use super::*;
+
+    fn directory(dir_id: u32, path: &str) -> ProcessVfsDirectory {
+        ProcessVfsDirectory {
+            dir_id,
+            parent_dir_id: 0,
+            path: path.to_string(),
+            creator: 0,
+            file_type: 0,
+            finder_flags: 0,
+            dirty: false,
+        }
+    }
+
+    struct Fixture {
+        files: Vec<String>,
+        directories: Vec<ProcessVfsDirectory>,
+        volumes: Vec<ProcessVfsVolumeRecord>,
+        working: HashMap<i16, ProcessWorkingDirectory>,
+        default_dir_id: u32,
+    }
+
+    impl Fixture {
+        fn new(files: &[&str], directories: &[(u32, &str)]) -> Self {
+            Self {
+                files: files.iter().map(|file| file.to_string()).collect(),
+                directories: directories
+                    .iter()
+                    .map(|(id, path)| directory(*id, path))
+                    .collect(),
+                volumes: Vec::new(),
+                working: HashMap::new(),
+                default_dir_id: ROOT_DIR_ID,
+            }
+        }
+
+        fn resolve(&self, vref: i16, dir_id: u32, name: &str) -> Result<String, i16> {
+            let catalog = Catalog {
+                files: self.files.iter().map(String::as_str).collect(),
+                resource_files: Vec::new(),
+                directories: &self.directories,
+                volumes: &self.volumes,
+                working_directories: &self.working,
+                default_dir_id: self.default_dir_id,
+            };
+            resolve_data_fork(&catalog, &NameRequest { vref, dir_id, name })
+        }
+    }
+
+    #[test]
+    fn names_resolve_in_the_requested_directory_not_from_the_root() {
+        let mut fixture = Fixture::new(&["Game/Prefs", "Prefs"], &[(20, "Game")]);
+        fixture.default_dir_id = 20;
+        assert_eq!(fixture.resolve(0, 0, "Prefs"), Ok("Game/Prefs".to_string()));
+        assert_eq!(fixture.resolve(0, 2, "Prefs"), Ok("Prefs".to_string()));
+        assert_eq!(fixture.resolve(-1, 0, "Prefs"), Ok("Prefs".to_string()));
+    }
+
+    #[test]
+    fn a_missing_file_is_not_answered_with_another_file_of_the_same_name() {
+        // Two candidates elsewhere: a probe for a missing preferences file
+        // must not get either of them.
+        let mut fixture = Fixture::new(
+            &["Game/Data/Prefs", "Other/Prefs"],
+            &[(20, "Game"), (21, "Game/Data"), (22, "Other")],
+        );
+        fixture.default_dir_id = 20;
+        assert_eq!(fixture.resolve(0, 0, "Prefs"), Err(FNF_ERR));
+        // With an explicit directory, never search elsewhere at all.
+        let fixture = Fixture::new(
+            &["Elsewhere/Data CD"],
+            &[(20, "Data Files"), (21, "Elsewhere")],
+        );
+        assert_eq!(fixture.resolve(0, 20, "Data CD"), Err(FNF_ERR));
+        // Realmz: a partial pathname keeps its directory components.
+        let fixture = Fixture::new(
+            &["Character Files/Data CD"],
+            &[(20, "Character Files"), (21, "Data Files")],
+        );
+        assert_eq!(fixture.resolve(0, 0, ":Data Files:Data CD"), Err(FNF_ERR));
+    }
+
+    #[test]
+    fn files_are_found_only_where_they_are() {
+        let mut fixture = Fixture::new(
+            &["App Folder/Data/Levels"],
+            &[(20, "App Folder"), (21, "App Folder/Data")],
+        );
+        // Nothing searches the volume for a file elsewhere of the same name.
+        assert_eq!(fixture.resolve(0, 0, ":Data:Levels"), Err(FNF_ERR));
+        assert_eq!(fixture.resolve(0, 0, "Levels"), Err(FNF_ERR));
+        assert_eq!(fixture.resolve(0, 2, "Levels"), Err(FNF_ERR));
+        // From the application's folder, the default directory, it is found.
+        fixture.default_dir_id = 20;
+        assert_eq!(
+            fixture.resolve(0, 0, ":Data:Levels"),
+            Ok("App Folder/Data/Levels".to_string())
+        );
+    }
+
+    #[test]
+    fn full_pathnames_name_their_volume_and_nothing_else() {
+        let mut fixture = Fixture::new(
+            &["A/BOOT", "B/BOOT", "CD/Movie"],
+            &[(20, "A"), (21, "B"), (30, "CD")],
+        );
+        fixture.volumes.push(ProcessVfsVolumeRecord {
+            ref_num: -2,
+            name: "Game CD".to_string(),
+            root_dir_id: 30,
+            attributes: 0,
+            file_count: 0,
+            allocation_block_count: 0,
+            allocation_block_size: 0,
+            clump_size: 0,
+            free_blocks: 0,
+            bitmap_start: 0,
+            allocation_pointer: 0,
+            allocation_start: 0,
+            next_catalog_id: 0,
+            created_date: 0,
+            modified_date: 0,
+        });
+        assert_eq!(
+            fixture.resolve(0, 21, "MacintoshHD:B:BOOT"),
+            Ok("B/BOOT".to_string())
+        );
+        assert_eq!(
+            fixture.resolve(0, 0, "Game CD:Movie"),
+            Ok("CD/Movie".to_string())
+        );
+        assert_eq!(fixture.resolve(0, 0, "No Such Disk:BOOT"), Err(NSV_ERR));
+        assert_eq!(fixture.resolve(0, 0, "MacintoshHD:C:BOOT"), Err(FNF_ERR));
+        assert_eq!(
+            fixture.resolve(0, 0, "MacintoshHD:A::B:BOOT"),
+            Ok("B/BOOT".to_string())
+        );
+    }
+
+    #[test]
+    fn drive_numbers_and_the_parent_of_volume_roots() {
+        let mut fixture = Fixture::new(&["CD/Movie", "Readme"], &[(30, "CD")]);
+        fixture.volumes.push(ProcessVfsVolumeRecord {
+            ref_num: -2,
+            name: "Game CD".to_string(),
+            root_dir_id: 30,
+            attributes: 0,
+            file_count: 0,
+            allocation_block_count: 0,
+            allocation_block_size: 0,
+            clump_size: 0,
+            free_blocks: 0,
+            bitmap_start: 0,
+            allocation_pointer: 0,
+            allocation_start: 0,
+            next_catalog_id: 0,
+            created_date: 0,
+            modified_date: 0,
+        });
+        assert_eq!(fixture.resolve(-2, 0, "::Readme"), Err(DIR_NF_ERR));
+        assert_eq!(fixture.resolve(0, 0, "Game CD::Readme"), Err(DIR_NF_ERR));
+        // A positive vRefNum is a drive number: drive 2 holds volume -2,
+        // drive 1 the boot volume.
+        assert_eq!(fixture.resolve(2, 0, "Movie"), Ok("CD/Movie".to_string()));
+        assert_eq!(fixture.resolve(1, 0, "Readme"), Ok("Readme".to_string()));
+        // Under fsRtParID the name is a volume's, naming its root.
+        let request = |name| NameRequest {
+            vref: 0,
+            dir_id: RT_PAR_ID,
+            name,
+        };
+        let catalog = Catalog {
+            files: fixture.files.iter().map(String::as_str).collect(),
+            resource_files: Vec::new(),
+            directories: &fixture.directories,
+            volumes: &fixture.volumes,
+            working_directories: &fixture.working,
+            default_dir_id: fixture.default_dir_id,
+        };
+        assert_eq!(
+            resolve(&catalog, &request("Game CD"), Lookup::Item),
+            Ok("CD".to_string())
+        );
+        assert_eq!(
+            resolve(&catalog, &request(BOOT_VOLUME_NAME), Lookup::Item),
+            Ok(String::new())
+        );
+        assert_eq!(
+            resolve(&catalog, &request("No Such Disk"), Lookup::Item),
+            Err(NSV_ERR)
+        );
+        assert_eq!(
+            resolve(&catalog, &request("Game CD"), Lookup::DataFork),
+            Err(FNF_ERR)
+        );
+    }
+
+    #[test]
+    fn volumes_working_directories_and_stale_directory_ids() {
+        let mut fixture =
+            Fixture::new(&["Game/Map", "Prefs/Saved"], &[(20, "Game"), (21, "Prefs")]);
+        fixture.working.insert(
+            -32000,
+            ProcessWorkingDirectory {
+                ref_num: -32000,
+                volume_ref_num: -1,
+                dir_id: 20,
+                proc_id: 0,
+            },
+        );
+        fixture.default_dir_id = 20;
+        assert_eq!(
+            fixture.resolve(-32000, 0, "Map"),
+            Ok("Game/Map".to_string())
+        );
+        assert_eq!(fixture.resolve(5, 0, "Map"), Err(NSV_ERR));
+        // Marathon passes a stale dirID: it falls back to the default
+        // directory only because that dirID doesn't exist.
+        assert_eq!(
+            fixture.resolve(0, 0x01FF_01FF, "Map"),
+            Ok("Game/Map".to_string())
+        );
+        assert_eq!(fixture.resolve(-1, 0x01FF_01FF, "Map"), Err(DIR_NF_ERR));
+        let catalog = Catalog {
+            files: fixture.files.iter().map(String::as_str).collect(),
+            resource_files: Vec::new(),
+            directories: &fixture.directories,
+            volumes: &fixture.volumes,
+            working_directories: &fixture.working,
+            default_dir_id: fixture.default_dir_id,
+        };
+        for vref in [0, -32000] {
+            let stale = NameRequest { vref, dir_id: 0x01FF_01FF, name: "Map" };
+            assert_eq!(rename_target(&catalog, &stale, "Renamed", false), Err(DIR_NF_ERR));
+        }
+        // An existing directory without the file is never retried elsewhere.
+        assert_eq!(fixture.resolve(0, 21, "Map"), Err(FNF_ERR));
+    }
+
+    #[test]
+    fn folders_missing_folders_and_literal_slashes() {
+        let fixture = Fixture::new(
+            &[
+                "Game/PR Settings",
+                "Game/Saved Game/One",
+                &format!("Game/F{VFS_HFS_LITERAL_SLASH}A-18 Data"),
+            ],
+            &[(20, "Game"), (21, "Game/Saved Game")],
+        );
+        assert_eq!(fixture.resolve(0, 21, "::PR Settings"), Ok("Game/PR Settings".into()));
+        assert_eq!(fixture.resolve(0, 20, ":Absent::PR Settings"), Err(DIR_NF_ERR));
+        // Opening a folder by name finds no file (Files, p. 2-171).
+        assert_eq!(fixture.resolve(0, 20, "Saved Game"), Err(FNF_ERR));
+        // A partial pathname through a folder that doesn't exist finds no
+        // file, even when the leaf sits in the requested directory.
+        assert_eq!(
+            fixture.resolve(0, 20, ":PR Resources:PR Settings"),
+            Err(FNF_ERR)
+        );
+        assert_eq!(
+            fixture.resolve(0, 20, "F/A-18 Data"),
+            Ok(format!("Game/F{VFS_HFS_LITERAL_SLASH}A-18 Data"))
+        );
+        assert_eq!(fixture.resolve(0, 20, ""), Err(BD_NAM_ERR));
+    }
+}

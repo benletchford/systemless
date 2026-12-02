@@ -61,9 +61,8 @@ pub use crate::event_queue::{
     EventProbeResult, EventQueueProbeSnapshot, EventRecordSnapshot, QueuedEvent,
 };
 
-pub(crate) const BOOT_VOLUME_NAME: &str = "MacintoshHD";
+pub(crate) use crate::systems::macintosh::file_manager::BOOT_VOLUME_NAME;
 pub(crate) const BOOT_VOLUME_REF_NUM: i16 = -1;
-const VFS_HFS_LITERAL_SLASH: char = '\u{F02F}';
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct SelectorOperationRoute {
@@ -5021,87 +5020,28 @@ impl TrapDispatcher {
         }
     }
 
-    fn normalize_vfs_path_components(path: &str) -> String {
-        path.split('/')
-            .filter(|part| !part.is_empty() && *part != ".")
-            .collect::<Vec<_>>()
-            .join("/")
-    }
-
     pub(crate) fn is_unix_tmp_path(name: &str) -> bool {
-        let path = name.strip_prefix("Unix:").unwrap_or(name);
-        path == "/tmp" || path.starts_with("/tmp/")
+        crate::systems::macintosh::file_manager::is_unix_tmp_path(name)
     }
 
     pub(crate) fn normalize_vfs_path(name: &str) -> String {
-        let path = name.strip_prefix("Unix:").unwrap_or(name);
-        if Self::is_unix_tmp_path(path) {
-            let tail = path.strip_prefix("/tmp").unwrap_or("");
-            let tail = Self::normalize_vfs_path_components(&tail.replace(':', "/"));
-            return if tail.is_empty() {
-                "Temporary Items".to_string()
-            } else {
-                format!("Temporary Items/{tail}")
-            };
-        }
-
-        let path = path.replace(':', "/");
-        Self::normalize_vfs_path_components(&path)
+        crate::systems::macintosh::file_manager::normalize_vfs_path(name)
     }
 
     pub(crate) fn encode_hfs_component_for_vfs(component: &str) -> String {
-        component
-            .chars()
-            .map(|character| {
-                if character == '/' {
-                    VFS_HFS_LITERAL_SLASH
-                } else {
-                    character
-                }
-            })
-            .collect()
+        crate::systems::macintosh::file_manager::encode_hfs_component_for_vfs(component)
     }
 
     pub(crate) fn normalize_hfs_path(name: &str) -> String {
-        // MPW fixtures address the synthetic host mount as "Unix:", while
-        // the VFS stores that volume's contents directly at its root.
-        let path = name.strip_prefix("Unix:").unwrap_or(name);
-        if Self::is_unix_tmp_path(path) {
-            return Self::normalize_vfs_path(path);
-        }
-        path.split(':')
-            .filter(|component| !component.is_empty() && *component != ".")
-            .map(Self::encode_hfs_component_for_vfs)
-            .collect::<Vec<_>>()
-            .join("/")
+        crate::systems::macintosh::file_manager::normalize_hfs_path(name)
     }
 
     pub(crate) fn normalize_hfs_lookup_path(name: &str) -> String {
-        let normalized = Self::normalize_hfs_path(name);
-        if name.starts_with(':') || !name.contains(':') {
-            return normalized;
-        }
-        let Some((volume_name, remainder)) = normalized.split_once('/') else {
-            return normalized;
-        };
-        if volume_name.eq_ignore_ascii_case(Self::boot_volume_name()) {
-            remainder.to_string()
-        } else {
-            normalized
-        }
+        crate::systems::macintosh::file_manager::normalize_hfs_lookup_path(name)
     }
 
     pub(crate) fn hfs_name_from_vfs_component(component: &str) -> String {
-        component
-            .chars()
-            .map(|character| {
-                if character == VFS_HFS_LITERAL_SLASH {
-                    '/'
-                } else {
-                    character
-                }
-            })
-            .collect()
+        crate::systems::macintosh::file_manager::hfs_name_from_vfs_component(component)
     }
 
     pub(crate) fn boot_volume_name() -> &'static str {
@@ -5281,26 +5221,7 @@ impl TrapDispatcher {
     where
         I: IntoIterator<Item = &'a String>,
     {
-        let normalized_target = Self::normalize_vfs_path(target);
-        if !normalized_target.contains('/') {
-            return None;
-        }
-        // A leading colon denotes a partial HFS pathname whose directory
-        // components remain significant. Match the whole normalized suffix
-        // on a component boundary before any basename-only compatibility
-        // fallback can discard those components.
-        // Inside Macintosh: Files (1992), pp. 2-27 to 2-30.
-        let suffix = format!("/{normalized_target}").to_ascii_lowercase();
-        let mut sorted: Vec<&String> = keys.into_iter().collect();
-        sorted.sort_unstable();
-        sorted
-            .into_iter()
-            .find(|key| {
-                Self::normalize_vfs_path(key)
-                    .to_ascii_lowercase()
-                    .ends_with(&suffix)
-            })
-            .cloned()
+        crate::systems::macintosh::file_manager::find_case_insensitive_relative_key(keys, target)
     }
 
     pub(crate) fn ensure_vfs_directory(&mut self, path: &str) -> u32 {
@@ -5809,6 +5730,115 @@ impl TrapDispatcher {
         )
     }
 
+    /// The data-fork VFS key a by-name open reaches, through the resolver
+    /// both CPU sides share (`file_manager::resolve`).
+    pub(crate) fn resolve_data_fork_by_name(
+        &mut self,
+        vref: i16,
+        dir_id: u32,
+        name: &str,
+    ) -> std::result::Result<String, i16> {
+        self.resolve_by_name(
+            vref,
+            dir_id,
+            name,
+            crate::systems::macintosh::file_manager::Lookup::DataFork,
+        )
+    }
+
+    /// The resource-fork VFS key a by-name open reaches. A quilt archive can
+    /// supply a resource file that isn't in the VFS yet; it is synthesized at
+    /// the location the name resolves to.
+    pub(crate) fn resolve_resource_fork_by_name(
+        &mut self,
+        vref: i16,
+        dir_id: u32,
+        name: &str,
+    ) -> std::result::Result<String, i16> {
+        use crate::systems::macintosh::file_manager::{Lookup, FNF_ERR};
+        match self.resolve_by_name(vref, dir_id, name, Lookup::ResourceFork) {
+            Err(FNF_ERR) => {
+                let location = self.resolve_location_by_name(vref, dir_id, name)?;
+                self.materialize_named_quilt_resource_file(&location)
+                    .ok_or(FNF_ERR)
+            }
+            result => result,
+        }
+    }
+
+    pub(crate) fn resolve_by_name(
+        &mut self,
+        vref: i16,
+        dir_id: u32,
+        name: &str,
+        lookup: crate::systems::macintosh::file_manager::Lookup,
+    ) -> std::result::Result<String, i16> {
+        use crate::systems::macintosh::file_manager::{resolve, NameRequest};
+        self.ensure_vfs_catalog();
+        let catalog = self.file_manager_catalog();
+        resolve(&catalog, &NameRequest { vref, dir_id, name }, lookup)
+    }
+
+    pub(crate) fn resolve_location_by_name(
+        &mut self,
+        vref: i16,
+        dir_id: u32,
+        name: &str,
+    ) -> std::result::Result<String, i16> {
+        use crate::systems::macintosh::file_manager::{resolve_location, NameRequest};
+        self.ensure_vfs_catalog();
+        let catalog = self.file_manager_catalog();
+        resolve_location(&catalog, &NameRequest { vref, dir_id, name })
+    }
+
+    /// The VFS key a by-name Create makes its file at, or its error.
+    pub(crate) fn create_target_by_name(
+        &mut self,
+        vref: i16,
+        dir_id: u32,
+        name: &str,
+    ) -> std::result::Result<String, i16> {
+        use crate::systems::macintosh::file_manager::{create_target, NameRequest};
+        self.ensure_vfs_catalog();
+        let catalog = self.file_manager_catalog();
+        create_target(&catalog, &NameRequest { vref, dir_id, name })
+    }
+
+    /// The rename a by-name PBRename or PBHRename performs, or its error.
+    pub(crate) fn rename_target_by_name(
+        &mut self,
+        vref: i16,
+        dir_id: u32,
+        old_name: &str,
+        new_name: &str,
+        basic: bool,
+    ) -> std::result::Result<crate::systems::macintosh::file_manager::RenameTarget, i16> {
+        use crate::systems::macintosh::file_manager::{rename_target, NameRequest};
+        self.ensure_vfs_catalog();
+        let catalog = self.file_manager_catalog();
+        rename_target(
+            &catalog,
+            &NameRequest {
+                vref,
+                dir_id,
+                name: old_name,
+            },
+            new_name,
+            basic,
+        )
+    }
+
+    fn file_manager_catalog(&self) -> crate::systems::macintosh::file_manager::Catalog<'_> {
+        crate::systems::macintosh::file_manager::Catalog {
+            files: self.vfs.keys().map(String::as_str).collect(),
+            resource_files: self.vfs_rsrc.keys().map(String::as_str).collect(),
+            directories: &self.vfs_directories,
+            volumes: &self.vfs_volumes,
+            working_directories: &self.working_directories,
+            default_dir_id: *self.default_dir_id,
+        }
+    }
+
     pub(crate) fn hfs_lookup_directory_ids(&self, vref: i16, dir_id: u32) -> Vec<u32> {
         let primary_dir_id = self.resolve_directory_id(vref, dir_id);
         let mut dir_ids = vec![primary_dir_id];
@@ -5939,72 +5969,14 @@ impl TrapDispatcher {
     }
 
     pub(crate) fn find_vfs_file_in_directory(&mut self, dir_id: u32, name: &str) -> Option<String> {
-        self.ensure_vfs_catalog();
-        let normalized = Self::normalize_hfs_lookup_path(name);
-        if let Some(dir_path) = self.directory_path_for_id(dir_id) {
-            let candidate = if dir_path.is_empty() {
-                normalized.clone()
-            } else {
-                format!("{dir_path}/{normalized}")
-            };
-            if let Some(found) = Self::find_case_insensitive_key(self.vfs.keys(), &candidate) {
-                return Some(found);
-            }
-
-            // Fallback: search inside subdirectories whose names start with
-            // the requested filename.  StuffIt archives sometimes nest a file
-            // in a folder whose name differs only by a trailing "s" or extra
-            // suffix (e.g. "Physics Models/Standard" when the app asks for
-            // "Physics Model").  Look for the first data-fork file inside any
-            // matching subdirectory.
-            let prefix = format!("{}/", candidate);
-            let prefix_lower = prefix.to_ascii_lowercase();
-            // Sort keys for deterministic "first match" when multiple
-            // subdirectory entries share the same prefix. HashMap iteration
-            // order is randomized so the first-match would otherwise vary
-            // across runs.
-            let mut sorted_keys: Vec<&String> = self.vfs.keys().collect();
-            sorted_keys.sort_unstable();
-            let mut subdir_match: Option<String> = None;
-            for key in sorted_keys {
-                let key_lower = key.to_ascii_lowercase();
-                if key_lower.starts_with(&prefix_lower) {
-                    // Skip resource-fork "Icon" files — prefer actual data files.
-                    let basename = key.rsplit('/').next().unwrap_or(key);
-                    if basename.eq_ignore_ascii_case("Icon") {
-                        continue;
-                    }
-                    subdir_match = Some(key.clone());
-                    break;
-                }
-            }
-            if let Some(found) = subdir_match {
-                return Some(found);
-            }
-
-            // Some archives flatten companion folders while the app still
-            // asks for a partial pathname such as ":Resources:Settings".
-            // Keep that compatibility fallback scoped to the explicitly
-            // requested parent directory; do not degrade to a volume-wide
-            // basename search when a concrete parent dirID was supplied.
-            let basename = normalized.rsplit('/').next().unwrap_or(normalized.as_str());
-            if basename != normalized {
-                let sibling = if dir_path.is_empty() {
-                    basename.to_string()
-                } else {
-                    format!("{dir_path}/{basename}")
-                };
-                if let Some(found) = Self::find_case_insensitive_key(self.vfs.keys(), &sibling) {
-                    return Some(found);
-                }
-            }
-        }
-        if normalized.contains('/') {
-            if let Some(found) = Self::find_case_insensitive_key(self.vfs.keys(), &normalized) {
-                return Some(found);
-            }
-        }
-        None
+        // `dir_id` is an internal directory ID; the boot vRefNum keeps it as
+        // given.
+        self.resolve_data_fork_by_name(
+            crate::systems::macintosh::file_manager::BOOT_VOLUME_REF_NUM,
+            dir_id,
+            name,
+        )
+        .ok()
     }
 
     pub(crate) fn find_vfs_rsrc_file_in_directory(
@@ -6012,51 +5984,12 @@ impl TrapDispatcher {
         dir_id: u32,
         name: &str,
     ) -> Option<String> {
-        self.ensure_vfs_catalog();
-        let normalized = Self::normalize_hfs_lookup_path(name);
-        if let Some(dir_path) = self.directory_path_for_id(dir_id) {
-            let candidate = if dir_path.is_empty() {
-                normalized.clone()
-            } else {
-                format!("{dir_path}/{normalized}")
-            };
-            if let Some(found) = Self::find_case_insensitive_key(self.vfs_rsrc.keys(), &candidate) {
-                return Some(found);
-            }
-            if let Some(found) = self.materialize_named_quilt_resource_file(&candidate) {
-                return Some(found);
-            }
-        }
-        if normalized.contains('/') {
-            if let Some(found) = Self::find_case_insensitive_key(self.vfs_rsrc.keys(), &normalized)
-            {
-                return Some(found);
-            }
-            if let Some(found) = self.materialize_named_quilt_resource_file(&normalized) {
-                return Some(found);
-            }
-        }
-        if let Some(dir_path) = self.directory_path_for_id(dir_id) {
-            let basename = normalized.rsplit('/').next().unwrap_or(normalized.as_str());
-            if basename != normalized {
-                let sibling = if dir_path.is_empty() {
-                    basename.to_string()
-                } else {
-                    format!("{dir_path}/{basename}")
-                };
-                if let Some(found) = Self::find_case_insensitive_key(self.vfs_rsrc.keys(), &sibling)
-                {
-                    return Some(found);
-                }
-                if let Some(found) = self.materialize_named_quilt_resource_file(&sibling) {
-                    return Some(found);
-                }
-            }
-        }
-        if let Some(found) = self.materialize_named_quilt_resource_file(name) {
-            return Some(found);
-        }
-        None
+        self.resolve_resource_fork_by_name(
+            crate::systems::macintosh::file_manager::BOOT_VOLUME_REF_NUM,
+            dir_id,
+            name,
+        )
+        .ok()
     }
 
     pub(crate) fn find_vfs_directory_in_directory(

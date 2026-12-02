@@ -1041,7 +1041,8 @@ fn quicktime_open_movie_file_combines_data_and_movie_resource_forks() {
         movie_spec_ptr,
         PPC_BOOT_VOLUME_REF_NUM,
         PPC_ROOT_DIR_ID,
-        b"Music:Theme",
+        // A partial pathname; "Music:Theme" would name a volume "Music".
+        b":Music:Theme",
     );
     loaded.cpu.gpr[3] = movie_spec_ptr;
     loaded.cpu.gpr[4] = ref_num_out_ptr;
@@ -3211,7 +3212,7 @@ fn hle_import_runner_draws_quicktime_pict_file_into_gworld() {
 }
 
 #[test]
-fn hle_import_runner_quicktime_importer_resolves_unique_archive_suffix_path() {
+fn hle_import_runner_quicktime_importer_does_not_search_the_volume() {
     let pef = synthetic_pef_with_library_import(b"QuickTimeLib", b"GetGraphicsImporterForFile");
     let mut loaded = load_pef_application(&pef).unwrap();
     let scratch = PPC_DATA_BASE + 0x1000;
@@ -3251,18 +3252,11 @@ fn hle_import_runner_quicktime_importer_resolves_unique_archive_suffix_path() {
 
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
-    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
-    assert_eq!(
-        loaded.memory.read_u32_be(importer_out_ptr),
-        Some(PPC_QT_GRAPHICS_IMPORTER)
-    );
-    assert_eq!(
+    // The FSSpec names Images:Boot1.pict under the root; the copy under
+    // Data:Images is not found by searching the volume.
+    assert_ne!(
         loaded.quicktime.graphics_importer_path,
         "Data/Images/Boot1.PICT"
-    );
-    assert_eq!(
-        loaded.quicktime.graphics_importer_bounds,
-        Some((0, 0, 1, 8))
     );
 }
 
