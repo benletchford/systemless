@@ -3921,7 +3921,8 @@ pub(super) fn ppc_open_resource_fork_access(
         (None, None) => return Err(PPC_FNF_ERR),
     };
     let open_path = format!("{PPC_OPEN_RESOURCE_FORK_PREFIX}{path}");
-    if ppc_vfs_file_index(vfs_files, &open_path).is_none() {
+    let backing_index = ppc_vfs_file_index(vfs_files, &open_path);
+    let new_bytes = backing_index.is_none().then(|| {
         let stored = resource_index.map(|index| {
             vfs_resource_files
                 .fork(&path)
@@ -3929,25 +3930,19 @@ pub(super) fn ppc_open_resource_fork_access(
                 .or_else(|| ppc_serialized_resource_fork(&vfs_resource_files[index], vfs_resources))
                 .unwrap_or_default()
         });
-        let bytes = crate::systems::macintosh::file_manager::resource_fork_to_open(
+        crate::systems::macintosh::file_manager::resource_fork_to_open(
             stored.as_deref(),
             data_index.is_some(),
         )
         .map(<[u8]>::to_vec)
-        .unwrap_or_default();
-        vfs_files.push(PpcVfsFileRecord {
-            path: open_path.clone(),
-            data: bytes.into(),
-            creator: 0,
-            file_type: 0,
-            finder_flags: 0,
-            dirty: false,
-        });
-    }
+        .unwrap_or_default()
+    });
     let ref_num = match fcb_target {
         Some((memory, vfs_directories, vfs_volumes)) => {
-            let eof = ppc_vfs_file_index(vfs_files, &open_path)
-                .map_or(0, |index| vfs_files[index].data.len());
+            let eof = match backing_index {
+                Some(index) => vfs_files[index].data.len(),
+                None => new_bytes.as_ref().map_or(0, Vec::len),
+            };
             let file_type = match (resource_index, data_index) {
                 (Some(index), _) => vfs_resource_files[index].file_type,
                 (None, Some(index)) => vfs_files[index].file_type,
@@ -3977,6 +3972,16 @@ pub(super) fn ppc_open_resource_fork_access(
             ref_num
         }
     };
+    if let Some(bytes) = new_bytes {
+        vfs_files.push(PpcVfsFileRecord {
+            path: open_path.clone(),
+            data: bytes.into(),
+            creator: 0,
+            file_type: 0,
+            finder_flags: 0,
+            dirty: false,
+        });
+    }
     files.push(PpcFileRecord {
         ref_num,
         path: open_path,

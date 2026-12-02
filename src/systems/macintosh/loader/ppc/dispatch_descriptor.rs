@@ -311,18 +311,9 @@ fn open_descriptor(context: &mut dispatch_imports::PpcDispatchContext<'_>) -> Re
     } else {
         (0, 0, 0)
     };
-    if ppc_vfs_file_index(context.vfs_files, &path).is_none() {
-        context.vfs_files.push(PpcVfsFileRecord {
-            path: path.clone(),
-            data: Vec::new().into(),
-            creator,
-            file_type,
-            finder_flags,
-            dirty: true,
-        });
-    }
     let ref_num = if mode.resource_fork {
-        if ppc_vfs_resource_file_index(context.vfs_resource_files, &path).is_none() {
+        let new_fork = ppc_vfs_resource_file_index(context.vfs_resource_files, &path).is_none();
+        if new_fork {
             context.vfs_resource_files.push(PpcVfsResourceFileRecord {
                 path: path.clone(),
                 creator,
@@ -350,7 +341,12 @@ fn open_descriptor(context: &mut dispatch_imports::PpcDispatchContext<'_>) -> Re
             context.writable_refnums,
             context.next_file_ref_num,
         )
-        .map_err(|_| 5u32)?
+        .map_err(|error| {
+            if new_fork {
+                context.vfs_resource_files.retain(|file| file.path != path);
+            }
+            if error == -42 { 24u32 } else { 5u32 }
+        })?
     } else {
         let eof = ppc_vfs_file_index(context.vfs_files, &path)
             .map_or(0, |index| context.vfs_files[index].data.len());
@@ -381,6 +377,16 @@ fn open_descriptor(context: &mut dispatch_imports::PpcDispatchContext<'_>) -> Re
         }
         ref_num
     };
+    if ppc_vfs_file_index(context.vfs_files, &path).is_none() {
+        context.vfs_files.push(PpcVfsFileRecord {
+            path: path.clone(),
+            data: Vec::new().into(),
+            creator,
+            file_type,
+            finder_flags,
+            dirty: true,
+        });
+    }
     if mode.truncate {
         let access = context
             .files
@@ -390,6 +396,15 @@ fn open_descriptor(context: &mut dispatch_imports::PpcDispatchContext<'_>) -> Re
         let file = ppc_vfs_file_mut(context.vfs_files, &access.path).unwrap();
         file.data.with_mut(Vec::clear);
         file.dirty = true;
+        if let Some(buffer) = context
+            .memory
+            .read_u32_be(crate::memory::globals::addr::FCB_S_PTR)
+            .filter(|&ptr| ptr != 0)
+        {
+            let fcb = buffer.wrapping_add(ref_num as u16 as u32);
+            let _ = context.memory.write_u32_be(fcb.wrapping_add(8), 0);
+            let _ = context.memory.write_u32_be(fcb.wrapping_add(12), 0);
+        }
     }
     context
         .toolbox_startup

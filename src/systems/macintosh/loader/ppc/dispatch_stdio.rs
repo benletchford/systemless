@@ -124,6 +124,8 @@ pub(crate) fn ppc_dispatch_stdio_compatibility(
         heap_limit,
         files,
         &mut writable_refnums,
+        &[],
+        &[],
         vfs_files,
         next_file_ref_num,
         stdio_streams,
@@ -140,6 +142,8 @@ pub(super) fn ppc_dispatch_process_stdio_compatibility(
     heap_limit: u32,
     files: &mut Vec<PpcFileRecord>,
     writable_refnums: &mut HashSet<u16>,
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
     vfs_files: &mut ProcessVfsFileRecords,
     next_file_ref_num: &mut i16,
     stdio_streams: &mut HashMap<u32, PpcStdioStreamRecord>,
@@ -153,6 +157,8 @@ pub(super) fn ppc_dispatch_process_stdio_compatibility(
         heap_limit,
         files,
         writable_refnums,
+        vfs_directories,
+        vfs_volumes,
         vfs_files,
         next_file_ref_num,
         stdio_streams,
@@ -169,6 +175,8 @@ pub(super) fn ppc_dispatch_stdio_compatibility_with_manager(
     heap_limit: u32,
     files: &mut Vec<PpcFileRecord>,
     writable_refnums: &mut HashSet<u16>,
+    vfs_directories: &[PpcVfsDirectory],
+    vfs_volumes: &[PpcVfsVolumeRecord],
     vfs_files: &mut ProcessVfsFileRecords,
     next_file_ref_num: &mut i16,
     stdio_streams: &mut HashMap<u32, PpcStdioStreamRecord>,
@@ -315,6 +323,27 @@ pub(super) fn ppc_dispatch_stdio_compatibility_with_manager(
             let Some(path) = path else {
                 return PpcImportAction::Return(0);
             };
+            let file = vfs_files
+                .iter()
+                .find(|file| file.path.eq_ignore_ascii_case(&path));
+            let old_len = file.map_or(0, |file| file.data.len());
+            let eof = if mode_kind == b'w' { 0 } else { old_len };
+            let position = if append_mode {
+                u32::try_from(eof).unwrap_or(u32::MAX)
+            } else {
+                0
+            };
+            let file_type = file.map_or(0, |file| file.file_type);
+            let fcb = PpcFcbOpen::new(&path, false, writable, eof, file_type, vfs_directories, vfs_volumes);
+            let previous_next_ref = *next_file_ref_num;
+            let Ok(ref_num) = ppc_allocate_file_ref_num(
+                memory,
+                next_file_ref_num,
+                |ref_num| files.iter().any(|file| file.ref_num == ref_num),
+                &fcb,
+            ) else {
+                return PpcImportAction::Return(0);
+            };
             let stream_ptr = if let Some(memory_manager) = process_memory_manager.as_deref_mut() {
                 ppc_process_heap_alloc(
                     memory_manager,
@@ -327,6 +356,8 @@ pub(super) fn ppc_dispatch_stdio_compatibility_with_manager(
                 ppc_heap_alloc(memory, heap_cursor, heap_limit, PPC_STDIO_FILE_SIZE, true)
             };
             if stream_ptr == 0 {
+                ppc_release_file_ref_num(memory, ref_num);
+                *next_file_ref_num = previous_next_ref;
                 return PpcImportAction::Return(0);
             }
             if vfs_files
@@ -348,33 +379,6 @@ pub(super) fn ppc_dispatch_stdio_compatibility_with_manager(
                     file.dirty = true;
                 }
             }
-            let position = vfs_files
-                .iter()
-                .find(|file| file.path.eq_ignore_ascii_case(&path))
-                .map(|file| {
-                    if append_mode {
-                        u32::try_from(file.data.len()).unwrap_or(u32::MAX)
-                    } else {
-                        0
-                    }
-                })
-                .unwrap_or(0);
-            // StdCLib opens the file through the File Manager. No catalogue
-            // is in scope here, so its FCB names the root directory of the
-            // boot volume.
-            let eof = vfs_files
-                .iter()
-                .find(|file| file.path.eq_ignore_ascii_case(&path))
-                .map_or(0, |file| file.data.len());
-            let fcb = PpcFcbOpen::new(&path, false, writable, eof, 0, &[], &[]);
-            let Ok(ref_num) = ppc_allocate_file_ref_num(
-                memory,
-                next_file_ref_num,
-                |ref_num| files.iter().any(|file| file.ref_num == ref_num),
-                &fcb,
-            ) else {
-                return PpcImportAction::Return(0);
-            };
             files.push(PpcFileRecord {
                 ref_num,
                 path: path.clone(),
