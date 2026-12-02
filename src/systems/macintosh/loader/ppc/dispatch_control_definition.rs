@@ -252,7 +252,7 @@ pub(super) fn ppc_definition_continuation(
     heap_cursor: &mut u32,
     heap_limit: u32,
     last_mem_error: &mut i16,
-    controls: &mut [PpcControlRecord],
+    controls: &mut Vec<PpcControlRecord>,
     gworlds: &[PpcGWorldRecord],
     window_list: &SharedProcessWindowList,
     resources: &mut [PpcVfsResourceRecord],
@@ -380,7 +380,8 @@ pub(super) fn ppc_definition_continuation(
                 PpcImportDispatcherTarget::LegacyControl(
                     PpcLegacyControlOperation::DisposeControl,
                 ) => control.handle == cpu.gpr[3],
-                PpcImportDispatcherTarget::CloseDialog
+                PpcImportDispatcherTarget::CloseWindow
+                | PpcImportDispatcherTarget::CloseDialog
                 | PpcImportDispatcherTarget::DisposeDialog
                 | PpcImportDispatcherTarget::LegacyWindow(
                     PpcLegacyWindowOperation::DisposeWindow,
@@ -454,6 +455,14 @@ pub(super) fn ppc_definition_continuation(
                 )
             }
             PpcDefinitionTarget::Window(window) => {
+                if message == window_definition::WDISPOSE as u16 {
+                    let mut handles = manager.native_handle_records().to_vec();
+                    let mut allocator = PpcProcessAllocatorView { memory_manager: manager };
+                    for control in ppc_window_control_handles(memory, window) {
+                        ppc_dispose_control(Some(&mut allocator), None, memory, heap_cursor,
+                            heap_limit, last_mem_error, &mut handles, controls, control);
+                    }
+                }
                 let proc_id = ppc_window_proc_id(memory, window);
                 let Some(index) =
                     ppc_application_window_definition(memory, resources, resource_file, proc_id)

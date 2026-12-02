@@ -5350,45 +5350,23 @@ impl super::TrapDispatcher {
                 Ok(())
             }
 
-            // CloseWindow ($A92D)
-            // CloseWindow ($A92D): Removes the window from window list/screen.
-            // If the window was frontmost and another exists behind it, the
-            // latter window is highlighted and receives an activate event.
-            // (Inside Macintosh Volume I, I-283)
-            (true, 0x12D) => {
+            // CloseWindow and DisposeWindow hide the window and dispose its
+            // controls before invoking its definition with the record still live.
+            (true, 0x12D | 0x114) => {
                 let sp = cpu.read_reg(Register::A7);
                 let the_window = bus.read_long(sp);
+                let was_front = self.front_window == the_window;
+                if the_window != 0 && self.window_visible(bus, the_window) {
+                    let exposed_rect = self.window_structure_rect(bus, the_window);
+                    let windows_behind = self.visible_windows_behind(bus, the_window);
+                    self.erase_window_for_removal(bus, the_window);
+                    self.invalidate_exposed_windows(bus, &windows_behind, exposed_rect);
+                }
+                self.dispose_window_controls(bus, the_window);
                 if self.arm_window_def_dispose(cpu, bus, the_window, sp) {
                     return Some(Ok(()));
                 }
-                let was_front = self.front_window == the_window;
-                let exposed_rect = self.window_structure_rect(bus, the_window);
-                let windows_behind = self.visible_windows_behind(bus, the_window);
-                self.erase_window_for_removal(bus, the_window);
                 self.untrack_window(bus, cpu, the_window);
-                self.invalidate_exposed_windows(bus, &windows_behind, exposed_rect);
-                self.apply_closewindow_front_promotion_side_effects(bus, the_window, was_front);
-                cpu.write_reg(Register::A7, sp + 4);
-                Ok(())
-            }
-
-            // DisposeWindow ($A914)
-            // DisposeWindow ($A914): Calls CloseWindow semantics, then releases
-            // the window record. HLE currently applies the CloseWindow-visible
-            // effects here (remove/promote/highlight/activate).
-            // (Inside Macintosh Volume I, I-283 to I-284)
-            (true, 0x114) => {
-                let sp = cpu.read_reg(Register::A7);
-                let the_window = bus.read_long(sp);
-                if self.arm_window_def_dispose(cpu, bus, the_window, sp) {
-                    return Some(Ok(()));
-                }
-                let was_front = self.front_window == the_window;
-                let exposed_rect = self.window_structure_rect(bus, the_window);
-                let windows_behind = self.visible_windows_behind(bus, the_window);
-                self.erase_window_for_removal(bus, the_window);
-                self.untrack_window(bus, cpu, the_window);
-                self.invalidate_exposed_windows(bus, &windows_behind, exposed_rect);
                 self.apply_closewindow_front_promotion_side_effects(bus, the_window, was_front);
                 cpu.write_reg(Register::A7, sp + 4);
                 Ok(())

@@ -202,6 +202,11 @@ impl Fixture {
         words.extend([0x20EE, 0x000E]); // MOVE.L 14(A6),(A0)+: theWindow
         words.push(0x23C8); // MOVE.L A0,MESSAGE_LOG_END
         words.extend(long(MESSAGE_LOG_END));
+        words.extend([0x226E, 0x000E]); // MOVEA.L 14(A6),A1: window
+        words.extend([0x13E9, TrapDispatcher::WINDOW_VISIBLE_OFFSET as u16]);
+        words.extend(long(MESSAGE_LOG - 8)); // MOVE.B visible(A1),saved visibility
+        words.extend([0x23E9, 140]); // MOVE.L controlList(A1),saved head
+        words.extend(long(MESSAGE_LOG - 12));
         words.extend([0x42AE, 0x0014]); // CLR.L 20(A6): result
         words.extend([0x4E5E, 0x205F, 0x4FEF, 0x000C, 0x4ED0]); // UNLK A6; return, popping 12
         let code: Vec<u8> = words.into_iter().flat_map(u16::to_be_bytes).collect();
@@ -428,6 +433,14 @@ fn closing_a_window_sends_its_application_definition_wdispose_first() {
         // again.
         f.bus.write_word(RETURN_PC - 2, trap);
 
+        let control = f.bus.alloc(4);
+        let record = f.bus.alloc(32);
+        f.bus.write_long(control, record);
+        f.bus.write_long(record, 0);
+        f.bus.write_long(window + 140, control);
+        assert_ne!(f.bus.read_byte(window + TrapDispatcher::WINDOW_VISIBLE_OFFSET), 0);
+        f.bus.write_byte(MESSAGE_LOG - 8, 0xff);
+        f.bus.write_long(MESSAGE_LOG - 12, control);
         f.bus.write_long(SP, window);
         if through_trap_address {
             f.call_through_trap_address(trap);
@@ -435,6 +448,8 @@ fn closing_a_window_sends_its_application_definition_wdispose_first() {
             f.call(trap);
         }
 
+        assert_eq!(f.bus.read_byte(MESSAGE_LOG - 8), 0, "WDEF saw a visible window");
+        assert_eq!(f.bus.read_long(MESSAGE_LOG - 12), 0, "WDEF saw a control");
         assert_eq!(f.message_log(), vec![(WDISPOSE, window)], "{trap:04X}");
         assert!(
             !f.dispatcher.window_list.windows().contains(&window),

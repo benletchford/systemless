@@ -1004,69 +1004,7 @@ pub(super) fn dispatch_window_import(
         PpcImportDispatcherTarget::HideWindow => {
             if let Some(params) = crate::window_manager::evaluate_hide_window_parameters(cpu.gpr[3]) {
                 let window = params.window_ptr();
-                let previous_front = ppc_front_visible_process_window(memory, window_list);
-                let exposed = ppc_window_is_visible(memory, window)
-                    .then(|| {
-                        memory
-                            .read_u32_be(window.wrapping_add(PPC_CWINDOW_STRUCTURE_RGN_OFFSET))
-                            .and_then(|region| ppc_read_rgn_bbox(memory, region))
-                    })
-                    .flatten();
-                let _ = ppc_set_window_visible(memory, window, false);
-                let _ = ppc_set_window_hilited(memory, window, false);
-                ppc_recalculate_window_vis_regions(
-                    process_memory_manager,
-                    memory,
-                    window_list,
-                    heap_cursor,
-                    heap_limit,
-                    last_mem_error,
-                    handles,
-                );
-                let next_front = ppc_front_visible_process_window(memory, window_list);
-                ppc_enqueue_window_activation_transition(
-                    memory,
-                    event_queue,
-                    previous_front,
-                    next_front,
-                    tick_count,
-                );
-                ppc_transition_front_window_chrome(
-                    memory,
-                    gworlds,
-                    window_list,
-                    previous_front,
-                    toolbox_startup.host_menu_bar_hidden,
-                );
-                ppc_restore_window_removal_exposure(
-                    memory,
-                    gworlds,
-                    window_list,
-                    Some(handles),
-                    exposed,
-                    toolbox_startup.host_menu_bar_hidden,
-                    event_queue,
-                    tick_count,
-                    input,
-                    Some(toolbox_startup.uncovered_frames()),
-                );
-                if next_front != previous_front {
-                    let _ = ppc_activate_front_window_palette(
-                        memory,
-                        gworlds,
-                        window_list,
-                        *current_gdevice,
-                        screen_clut,
-                        color_manager_clut,
-                        toolbox_startup,
-                    );
-                }
-                if ppc_gworld_trace_enabled() {
-                    eprintln!(
-                        "[PPC-GWORLD-TRACE] HideWindow window=${:08X} current=${:08X}",
-                        window, *current_gworld
-                    );
-                }
+                ppc_hide_window(window, memory, process_memory_manager, window_list, gworlds, heap_cursor, heap_limit, last_mem_error, handles, toolbox_startup, event_queue, tick_count, input, current_gdevice, screen_clut, color_manager_clut);
             }
             Some(PpcImportAction::ReturnPreserve)
         }
@@ -4505,6 +4443,80 @@ pub(super) fn ppc_standard_window_part(
         return Some(4);
     }
     None
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn ppc_hide_window(
+    window: u32, memory: &mut PpcSectionMem, process_memory_manager: &mut ProcessNativeMemoryManager,
+    window_list: &SharedProcessWindowList, gworlds: &[PpcGWorldRecord], heap_cursor: &mut u32,
+    heap_limit: u32, last_mem_error: &mut i16, handles: &mut Vec<PpcHandleRecord>,
+    toolbox_startup: &mut PpcToolboxStartupState, event_queue: &mut EventQueue, tick_count: u32,
+    input: PpcInputSnapshot, current_gdevice: &u32, screen_clut: &mut [[u16; 3]; 256],
+    color_manager_clut: &mut [[u16; 3]; 256],
+) {
+    let previous_front = ppc_front_visible_process_window(memory, window_list);
+    let exposed = ppc_window_is_visible(memory, window)
+        .then(|| {
+            memory
+                .read_u32_be(window.wrapping_add(PPC_CWINDOW_STRUCTURE_RGN_OFFSET))
+                .and_then(|region| ppc_read_rgn_bbox(memory, region))
+        })
+        .flatten();
+    let _ = ppc_set_window_visible(memory, window, false);
+    let _ = ppc_set_window_hilited(memory, window, false);
+    ppc_recalculate_window_vis_regions(
+        process_memory_manager,
+        memory,
+        window_list,
+        heap_cursor,
+        heap_limit,
+        last_mem_error,
+        handles,
+    );
+    let next_front = ppc_front_visible_process_window(memory, window_list);
+    ppc_enqueue_window_activation_transition(
+        memory,
+        event_queue,
+        previous_front,
+        next_front,
+        tick_count,
+    );
+    ppc_transition_front_window_chrome(
+        memory,
+        gworlds,
+        window_list,
+        previous_front,
+        toolbox_startup.host_menu_bar_hidden,
+    );
+    ppc_restore_window_removal_exposure(
+        memory,
+        gworlds,
+        window_list,
+        Some(handles),
+        exposed,
+        toolbox_startup.host_menu_bar_hidden,
+        event_queue,
+        tick_count,
+        input,
+        Some(toolbox_startup.uncovered_frames()),
+    );
+    if next_front != previous_front {
+        let _ = ppc_activate_front_window_palette(
+            memory,
+            gworlds,
+            window_list,
+            *current_gdevice,
+            screen_clut,
+            color_manager_clut,
+            toolbox_startup,
+        );
+    }
+    if ppc_gworld_trace_enabled() {
+        eprintln!(
+            "[PPC-GWORLD-TRACE] HideWindow window=${:08X} current=${:08X}",
+            window, *current_gworld
+        );
+    }
 }
 
 pub(super) fn ppc_set_window_visible(
