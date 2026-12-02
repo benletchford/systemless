@@ -207,7 +207,11 @@ fn ppc_get_process_information(
     }
     let psn_high = memory.read_u32_be(psn_ptr).unwrap_or(u32::MAX);
     let psn_low = memory.read_u32_be(psn_ptr + 4).unwrap_or(u32::MAX);
-    if !ProcessSerialNumber::new(psn_high, psn_low).is_current() {
+    let psn = ProcessSerialNumber::new(psn_high, psn_low);
+    if psn.is_finder() {
+        return ppc_write_finder_process_information(memory, info_ptr);
+    }
+    if !psn.is_current() {
         return PPC_PROC_NOT_FOUND_ERR;
     }
 
@@ -260,6 +264,52 @@ fn ppc_get_process_information(
         || memory.write_u32_be(info_ptr + 52, 0).is_none()
     {
         return PPC_PARAM_ERR;
+    }
+    PPC_NO_ERR
+}
+
+/// ProcessInfoRec for the Finder listed by GetNextProcess: serial number,
+/// type 'FNDR', signature 'MACS', and the Finder file in the System Folder.
+/// It owns no memory in this runtime, so location, size, free memory,
+/// launcher, and times are zero. Inside Macintosh: Processes (1994),
+/// pp. 2-11--2-12 and 2-23--2-24.
+fn ppc_write_finder_process_information(memory: &mut PpcSectionMem, info_ptr: u32) -> i16 {
+    const FINDER_NAME: &[u8] = b"Finder";
+    let name_ptr = memory.read_u32_be(info_ptr + 4).unwrap_or(0);
+    if name_ptr != 0 && !ppc_write_pstring_bytes(memory, name_ptr, FINDER_NAME) {
+        return PPC_PARAM_ERR;
+    }
+    let app_spec_ptr = memory.read_u32_be(info_ptr + 56).unwrap_or(0);
+    if app_spec_ptr != 0
+        && ppc_write_fsspec(
+            memory,
+            app_spec_ptr,
+            PPC_BOOT_VOLUME_REF_NUM,
+            PPC_SYSTEM_FOLDER_DIR_ID,
+            FINDER_NAME,
+        )
+        .is_none()
+    {
+        return PPC_PARAM_ERR;
+    }
+    let fields = [
+        (8, ProcessSerialNumber::FINDER.high),
+        (12, ProcessSerialNumber::FINDER.low),
+        (16, u32::from_be_bytes(*b"FNDR")),
+        (20, u32::from_be_bytes(*b"MACS")),
+        (24, 0),
+        (28, 0),
+        (32, 0),
+        (36, 0),
+        (40, ProcessSerialNumber::NONE.high),
+        (44, ProcessSerialNumber::NONE.low),
+        (48, 0),
+        (52, 0),
+    ];
+    for (offset, value) in fields {
+        if memory.write_u32_be(info_ptr + offset, value).is_none() {
+            return PPC_PARAM_ERR;
+        }
     }
     PPC_NO_ERR
 }
