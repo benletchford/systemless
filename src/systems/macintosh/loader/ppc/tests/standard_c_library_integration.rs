@@ -1201,7 +1201,32 @@ fn fopen_names_a_file_in_the_default_directory_not_anywhere_on_the_volume() {
         native.cpu.gpr[3]
     };
 
+    native.seed_vfs_volumes(vec![PpcVfsVolumeRecord {
+        ref_num: -2,
+        name: "Game CD".into(),
+        root_dir_id: PPC_FIRST_DYNAMIC_DIR_ID,
+        attributes: 0x0080,
+        file_count: 1,
+        allocation_block_count: 1,
+        allocation_block_size: 512,
+        clump_size: 512,
+        free_blocks: 0,
+        bitmap_start: 0,
+        allocation_pointer: 0,
+        allocation_start: 0,
+        next_catalog_id: 100,
+        created_date: 0,
+        modified_date: 0,
+    }]);
     assert_ne!(fopen(&mut native, b"Prefs"), 0);
     assert_eq!(native.files.last().map(|file| file.path.as_str()), Some("Game/Prefs"));
     assert_eq!(fopen(&mut native, b"Only"), 0, "only another folder has it");
+    for mode_bytes in [b"w\0".as_slice(), b"a\0", b"r+\0"] {
+        native.memory.write_bytes(mode, mode_bytes).unwrap();
+        assert_eq!(fopen(&mut native, b"Prefs"), 0);
+        assert_eq!(fopen(&mut native, b"Missing"), 0);
+    }
+    assert_eq!(native.vfs_files.len(), 3);
+    assert_eq!(native.vfs_files[0].data.as_slice(), b"Game/Prefs");
+    assert!(!native.vfs_files[0].dirty);
 }

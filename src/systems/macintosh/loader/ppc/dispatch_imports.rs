@@ -291,7 +291,7 @@ pub(crate) fn dispatch_supported_import(
     .then(|| {
         let requested =
             decode_mac_roman(&ppc_std_c_string(context.memory, context.cpu.gpr[3], 1024));
-        dispatch_descriptor::descriptor_path(&requested, true, &context).ok()
+        dispatch_descriptor::stream_open_path(&requested, &context)
     })
     .flatten();
     let PpcDispatchContext {
