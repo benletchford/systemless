@@ -199,6 +199,32 @@ fn halted_by_exit_to_shell_classifies_clean_application_quit() {
 }
 
 #[test]
+fn shutdown_request_survives_guest_halt() {
+    use crate::trap::ShutdownRequest;
+
+    for (trap, selector, expected) in [
+        (0xA895, 1, Some(ShutdownRequest::PowerOff)),
+        (0xA895, 2, Some(ShutdownRequest::Restart)),
+        (0xA895, 99, None),
+        (0xA9F4, 2, None),
+    ] {
+        let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+        let pc = 0x0001_0000;
+        let sp = 0x0010_0000;
+        runner.bus.write_word(pc, trap);
+        runner.bus.write_word(sp, selector);
+        runner.m68k.cpu.write_reg(Register::PC, pc);
+        runner.m68k.cpu.write_reg(Register::A7, sp);
+        assert_eq!(runner.shutdown_request(), None);
+
+        assert!(!runner.run_steps(1, None).1);
+        runner.bus.write_word(sp, 0);
+        assert_eq!(runner.shutdown_request(), expected);
+        assert_eq!(runner.halted_by_exit_to_shell(), trap == 0xA9F4);
+    }
+}
+
+#[test]
 fn unimplemented_trap_halts_at_the_faulting_instruction() {
     let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
     let base = 0x0001_0000u32;

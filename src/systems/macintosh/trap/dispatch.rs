@@ -2134,6 +2134,7 @@ pub struct TrapDispatcher {
     /// A-line traps dispatched from game code only (PC < 0x800000).
     /// Excludes ROM/system traps for cross-emulator deterministic sync.
     pub game_trap_count: u64,
+    pub(crate) shutdown_request: Option<super::ShutdownRequest>,
     /// Per-trap dispatch counter, populated only when
     /// `SYSTEMLESS_TRACE_TRAP_COUNTS=1` is set. Indexed by the low 12 bits of
     /// the trap word. Dump via `print_trap_histogram`.
@@ -4303,6 +4304,7 @@ impl TrapDispatcher {
             cursor_state: SharedProcessCursorState::default(),
             trap_count: 0,
             game_trap_count: 0,
+            shutdown_request: None,
             trap_histogram: Box::new([0u64; 4096]),
             trap_time_ns: Box::new([0u64; 4096]),
             copybits_screen_count: 0,

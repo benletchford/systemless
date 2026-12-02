@@ -2342,6 +2342,11 @@ impl FixtureRunner {
         self.halted && self.halted_trap == Some(0xA9F4)
     }
 
+    /// Returns the guest's power-off or restart request after a Shutdown Manager halt.
+    pub fn shutdown_request(&self) -> Option<crate::trap::ShutdownRequest> {
+        self.dispatcher.shutdown_request.filter(|_| self.halted)
+    }
+
     pub fn guest_tick(&self) -> u32 {
         self.bus.read_long(crate::memory::globals::addr::TICKS)
     }
@@ -5290,6 +5295,7 @@ impl FixtureRunner {
         self.dispatcher.window_manager_cport = crate::loader::ppc::PPC_MAIN_GWORLD;
 
         self.halted = false;
+        self.dispatcher.shutdown_request = None;
         self.halted_trap = None;
         self.halted_pc = None;
         self.halted_sp = None;
