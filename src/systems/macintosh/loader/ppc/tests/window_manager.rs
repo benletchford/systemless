@@ -13013,3 +13013,36 @@ fn dispose_window_frees_the_definition_handle_the_window_manager_allocated() {
     assert!(live(&loaded, replacement), "a replacement handle stays the application's");
     assert!(live(&loaded, installed), "an installed handle stays the application's");
 }
+
+#[test]
+fn close_window_releases_its_shim_and_preserves_caller_storage() {
+    for replace in [false, true] {
+        let (mut loaded, window, tail) = caller_storage_window_with_black_wctab_tail();
+        let field = window + crate::window_manager::WINDOW_DEF_PROC_HANDLE_OFFSET;
+        let shim = loaded.memory.read_u32_be(field).unwrap();
+        assert!(loaded.handles().iter().any(|record| record.handle == shim));
+        let expected_field = if replace {
+            loaded.cpu.gpr[3] = 10;
+            run_test_import(&mut loaded, PpcImportDispatcherTarget::NewHandle { clear: true });
+            let replacement = loaded.cpu.gpr[3];
+            let original_data = loaded.memory.read_u32_be(shim).unwrap();
+            let replacement_data = loaded.memory.read_u32_be(replacement).unwrap();
+            for offset in 0..10 {
+                let byte = loaded.memory.read_u8(original_data + offset).unwrap();
+                loaded.memory.write_u8(replacement_data + offset, byte).unwrap();
+            }
+            loaded.memory.write_u32_be(field, replacement).unwrap();
+            replacement
+        } else {
+            0
+        };
+        loaded.cpu.gpr[3] = window;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::CloseWindow);
+        assert!(!loaded.handles().iter().any(|record| record.handle == shim));
+        assert_eq!(loaded.memory.read_u32_be(field), Some(expected_field));
+        assert_eq!(loaded.memory.read_u32_be(window + 164), Some(tail));
+        if replace {
+            assert!(loaded.handles().iter().any(|record| record.handle == expected_field));
+        }
+    }
+}

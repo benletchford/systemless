@@ -7647,7 +7647,15 @@ pub(super) fn ppc_close_window(
                 || gworld.port != window
         });
         window_list.forget_window_proc_id(window);
-        let _ = window_list.take_window_owned_def_proc(window);
+        if let Some(shim) = window_list.take_window_owned_def_proc(window) {
+            let field = window.wrapping_add(PPC_CWINDOW_DEF_PROC_OFFSET);
+            if memory.read_u32_be(field) == Some(shim) {
+                let _ = memory.write_u32_be(field, 0);
+            }
+            ppc_dispose_process_native_handle(
+                process_memory_manager, memory, heap_cursor, heap_limit, last_mem_error, handles, shim,
+            );
+        }
         window_list.with_mut(|windows| windows.retain(|candidate| *candidate != window));
         ppc_recalculate_window_vis_regions(
             process_memory_manager,
