@@ -648,8 +648,7 @@ pub(crate) fn resolve(
     request: &NameRequest<'_>,
     lookup: Lookup,
 ) -> Result<String, i16> {
-    let path = resolve_location(catalog, request)?;
-    lookup_location(catalog, path, lookup)
+    lookup_location(catalog, resolve_location(catalog, request)?, lookup)
 }
 
 pub(crate) fn lookup_location(catalog: &Catalog<'_>, path: String, lookup: Lookup) -> Result<String, i16> {

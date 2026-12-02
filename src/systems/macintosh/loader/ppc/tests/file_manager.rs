@@ -13951,65 +13951,6 @@ fn hfs_names_keep_a_literal_slash_as_one_component() {
 }
 
 #[test]
-fn create_res_file_calls_follow_the_shared_rule() {
-    // HCreateResFile creates the file where its vRefNum, dirID and name
-    // point, on any mounted volume. CreateResFile first looks for an
-    // existing file the way PBOpenRF does, including the System Folder
-    // (Inside Macintosh: More Macintosh Toolbox (1993), pp. 1-56--1-57).
-    use crate::systems::macintosh::loader::ppc::PpcFileManagerOperation;
-    const DISC_VREF: i16 = -2;
-    let disc_root = PPC_FIRST_DYNAMIC_DIR_ID + 1;
-    let mut loaded = load_folder_named_like_a_file(b"HCreateResFile");
-    loaded.seed_vfs_volumes(vec![PpcVfsVolumeRecord {
-        ref_num: DISC_VREF,
-        name: "Disc".into(),
-        root_dir_id: disc_root,
-        attributes: 0,
-        file_count: 1,
-        allocation_block_count: 1,
-        allocation_block_size: 512,
-        clump_size: 512,
-        free_blocks: 0,
-        bitmap_start: 0,
-        allocation_pointer: 0,
-        allocation_start: 0,
-        next_catalog_id: 100,
-        created_date: 0,
-        modified_date: 0,
-    }]);
-    loaded.push_vfs_resource_file(PpcVfsResourceFileRecord {
-        path: "System Folder/Shared".to_string(),
-        creator: 0,
-        file_type: 0,
-        finder_flags: 0,
-        resource_len: 0,
-        raw_data: None,
-        map_attrs: 0,
-        dirty: false,
-    });
-    let name = PPC_DATA_BASE + 0x1000;
-
-    write_ppc_pstring(&mut loaded.memory, name, b"New");
-    loaded.cpu.gpr[3] = DISC_VREF as u16 as u32;
-    loaded.cpu.gpr[4] = 0;
-    loaded.cpu.gpr[5] = name;
-    run_test_import(&mut loaded, PpcImportDispatcherTarget::HCreateResFile);
-    assert_eq!(loaded.test_resource_error(), PPC_NO_ERR);
-    assert!(loaded
-        .vfs_resource_files
-        .iter()
-        .any(|file| file.path == "Disc/New"));
-
-    write_ppc_pstring(&mut loaded.memory, name, b"Shared");
-    loaded.cpu.gpr[3] = name;
-    run_test_import(
-        &mut loaded,
-        PpcImportDispatcherTarget::FileManager(PpcFileManagerOperation::CreateResFile),
-    );
-    assert_eq!(loaded.test_resource_error(), PPC_DUP_FN_ERR);
-}
-
-#[test]
 fn h_open_walks_to_a_sibling_via_the_parent_directory() {
     let mut loaded = load_folder_named_like_a_file(b"HOpenDF");
     let name = PPC_DATA_BASE + 0x1000;
@@ -14067,6 +14008,65 @@ fn pbh_open_df_on_a_mounted_volume_ignores_a_boot_folder_of_the_same_name() {
     assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
     assert_eq!(loaded.files.len(), 1);
     assert_eq!(loaded.files[0].path, "Disc/Game");
+}
+
+#[test]
+fn create_res_file_calls_follow_the_shared_rule() {
+    // HCreateResFile creates the file where its vRefNum, dirID and name
+    // point, on any mounted volume. CreateResFile first looks for an
+    // existing file the way PBOpenRF does, including the System Folder
+    // (Inside Macintosh: More Macintosh Toolbox (1993), pp. 1-56--1-57).
+    use crate::systems::macintosh::loader::ppc::PpcFileManagerOperation;
+    const DISC_VREF: i16 = -2;
+    let disc_root = PPC_FIRST_DYNAMIC_DIR_ID + 1;
+    let mut loaded = load_folder_named_like_a_file(b"HCreateResFile");
+    loaded.seed_vfs_volumes(vec![PpcVfsVolumeRecord {
+        ref_num: DISC_VREF,
+        name: "Disc".into(),
+        root_dir_id: disc_root,
+        attributes: 0,
+        file_count: 1,
+        allocation_block_count: 1,
+        allocation_block_size: 512,
+        clump_size: 512,
+        free_blocks: 0,
+        bitmap_start: 0,
+        allocation_pointer: 0,
+        allocation_start: 0,
+        next_catalog_id: 100,
+        created_date: 0,
+        modified_date: 0,
+    }]);
+    loaded.push_vfs_resource_file(PpcVfsResourceFileRecord {
+        path: "System Folder/Shared".to_string(),
+        creator: 0,
+        file_type: 0,
+        finder_flags: 0,
+        resource_len: 0,
+        raw_data: None,
+        map_attrs: 0,
+        dirty: false,
+    });
+    let name = PPC_DATA_BASE + 0x1000;
+
+    write_ppc_pstring(&mut loaded.memory, name, b"New");
+    loaded.cpu.gpr[3] = DISC_VREF as u16 as u32;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = name;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::HCreateResFile);
+    assert_eq!(loaded.test_resource_error(), PPC_NO_ERR);
+    assert!(loaded
+        .vfs_resource_files
+        .iter()
+        .any(|file| file.path == "Disc/New"));
+
+    write_ppc_pstring(&mut loaded.memory, name, b"Shared");
+    loaded.cpu.gpr[3] = name;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::FileManager(PpcFileManagerOperation::CreateResFile),
+    );
+    assert_eq!(loaded.test_resource_error(), PPC_DUP_FN_ERR);
 }
 
 #[test]
