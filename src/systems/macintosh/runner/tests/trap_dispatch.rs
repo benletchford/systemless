@@ -826,3 +826,52 @@ fn settled_frame_presentation_holds_mid_redraw_frames_until_a_poll_or_four_ticks
         "a guest that never polls is still presented after the tick cap"
     );
 }
+
+#[test]
+fn mixed_mode_resource_chain_mirrors_files_opened_before_the_current_one() {
+    // Diablo II's 68K icon-button CDEF runs through Mixed Mode while a data
+    // file is current; its icon family lives in a file opened earlier. The
+    // 68K Resource Manager must search that file too (Inside Macintosh
+    // Volume I, I-125 to I-126), even when the current file was mirrored
+    // first.
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let lower = make_resource_fork_bytes(&[(*b"ics#", 16490, &[0xAA; 64])]);
+    let current = make_resource_fork_bytes(&[(*b"STR ", 128, b"\x01x")]);
+    runner
+        .dispatcher
+        .vfs_rsrc
+        .insert("Game/Lower".to_string(), lower);
+    runner
+        .dispatcher
+        .vfs_rsrc
+        .insert("Game/Current".to_string(), current);
+    let chain = vec![(128u16, "Game/Lower".to_string()), (143, "Game/Current".to_string())];
+
+    runner
+        .dispatcher
+        .mirror_native_resource_chain(&mut runner.bus, &chain[1..], 143);
+    runner
+        .dispatcher
+        .set_current_resource_refnum(&mut runner.bus, 143);
+    assert!(runner
+        .dispatcher
+        .find_or_load_resource_any(&mut runner.bus, *b"ics#", 16490)
+        .is_none());
+
+    runner
+        .dispatcher
+        .mirror_native_resource_chain(&mut runner.bus, &chain, 143);
+    runner
+        .dispatcher
+        .set_current_resource_refnum(&mut runner.bus, 143);
+    assert_eq!(
+        runner
+            .dispatcher
+            .find_or_load_resource_any(&mut runner.bus, *b"ics#", 16490)
+            .map(|(refnum, _)| refnum),
+        Some(128)
+    );
+    let order = runner.dispatcher.resource_search_order();
+    assert_eq!(order.first(), Some(&143));
+    assert!(order.contains(&128));
+}
