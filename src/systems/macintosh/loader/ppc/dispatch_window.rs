@@ -829,7 +829,7 @@ pub(super) fn dispatch_window_import(
                     );
                     if was_visible {
                         ppc_queue_window_definition(
-                            memory,
+                            window_list,
                             toolbox_startup,
                             window,
                             WindowDefinitionEvent::Resize,
