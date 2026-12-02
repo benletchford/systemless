@@ -5285,7 +5285,7 @@ impl FixtureRunner {
             let height = (bottom - top).max(1) as u16;
             self.dispatcher.screen_mode = (scrn_base, rb, width, height, pixel_size);
         }
-        // A native process's Window Manager port is its main screen GWorld,
+        // A PowerPC process's Window Manager port is its main screen GWorld,
         // which GetWMgrPort and GetCWMgrPort answer for PowerPC code. Classic
         // code the process runs through Mixed Mode, such as an application
         // window definition, draws in the same port (Macintosh Toolbox
@@ -9550,67 +9550,56 @@ impl FixtureRunner {
         if !ppc_app.toolbox_startup.execution.calls().has_m68k_execution() {
             return None;
         }
-        // 68K code a PowerPC application calls searches the application's
-        // resource chain, which includes its own file (refnum 0 in the
-        // PowerPC process's Resource Manager): Inside Macintosh Volume I,
-        // I-125 to I-126.
-        let open_files = self
-            .process_context
-            .resource_manager()
-            .with_mut(|resources| {
-                resources
-                    .resource_files
-                    .iter()
-                    .filter(|file| file.ref_num >= 0)
-                    .map(|file| (file.ref_num as u16, file.path.clone()))
-                    .collect::<Vec<_>>()
+        let current_refnum = ppc_app.current_resource_refnum();
+        if current_refnum >= 0 {
+            let refnum = current_refnum as u16;
+            // 68K code reached through Mixed Mode searches the native
+            // caller's chain: the current file and every file opened before
+            // it (Inside Macintosh Volume I, I-125 to I-126). The
+            // application's own file is refnum 0 in the PowerPC process's
+            // Resource Manager, and is part of that chain too.
+            let chain = self.process_context.resource_manager().with_mut(|resources| {
+                let files = &resources.resource_files;
+                let end = files.iter().position(|file| file.ref_num == current_refnum)?;
+                Some(
+                    files[..=end]
+                        .iter()
+                        .filter(|file| file.ref_num >= 0)
+                        .map(|file| (file.ref_num as u16, file.path.clone()))
+                        .collect::<Vec<_>>(),
+                )
             });
-        for (refnum, path) in open_files {
-            let missing = self
-                .dispatcher
-                .resources
-                .as_ref()
-                .is_none_or(|resources| !resources.files.contains_key(&refnum));
-            if !missing {
-                continue;
-            }
-            if let Some(fork) = self
-                .dispatcher
-                .vfs_rsrc
-                .get(&path)
-                .and_then(ResourceFork::parse)
+            self.dispatcher.mirror_native_resource_chain(
+                &mut self.bus,
+                &chain.unwrap_or_default(),
+                refnum,
+            );
+            // One current resource file serves both instruction sets. The
+            // PowerPC process's selection reaches the 68K Resource Manager
+            // when a call starts and whenever PowerPC code (such as a
+            // callback that ran while this call was paused) has selected a
+            // file since, even the same one. Resuming the same call otherwise
+            // keeps the file its own 68K code selected, including the System
+            // file (UseResFile(0)).
+            let starting_call = ppc_app
+                .toolbox_startup
+                .execution
+                .calls()
+                .active_m68k()
+                .is_none();
+            let selections = ppc_app.powerpc_resource_selections();
+            let powerpc_selection_changed =
+                self.powerpc_resource_selections_seen.replace(selections) != Some(selections);
+            if (starting_call || powerpc_selection_changed)
+                && self
+                    .dispatcher
+                    .resources
+                    .as_ref()
+                    .is_some_and(|resources| resources.files.contains_key(&refnum))
             {
                 self.dispatcher
-                    .merge_resources_from_fork(&fork, &mut self.bus, refnum);
-                self.dispatcher.set_resource_file_name(refnum, path);
+                    .set_current_resource_refnum(&mut self.bus, refnum);
             }
-        }
-        // One current resource file serves both instruction sets. The
-        // PowerPC process's selection reaches the 68K Resource Manager when a
-        // call starts and whenever PowerPC code (such as a callback that ran
-        // while this call was paused) has selected a file since, even the
-        // same one. Resuming the same call otherwise keeps the file its own
-        // 68K code selected, including the System file (UseResFile(0)).
-        let current_refnum = ppc_app.current_resource_refnum();
-        let starting_call = ppc_app
-            .toolbox_startup
-            .execution
-            .calls()
-            .active_m68k()
-            .is_none();
-        let selections = ppc_app.powerpc_resource_selections();
-        let powerpc_selection_changed =
-            self.powerpc_resource_selections_seen.replace(selections) != Some(selections);
-        if (starting_call || powerpc_selection_changed)
-            && current_refnum >= 0
-            && self
-                .dispatcher
-                .resources
-                .as_ref()
-                .is_some_and(|resources| resources.files.contains_key(&(current_refnum as u16)))
-        {
-            self.dispatcher
-                .set_current_resource_refnum(&mut self.bus, current_refnum as u16);
         }
         if !ppc_app.toolbox_startup.execution.calls().prepare_native_task(&mut ppc_app.cpu) {
             return Some((0, true));
@@ -9692,6 +9681,10 @@ impl FixtureRunner {
             self.dispatcher
                 .append_pending_native_trap_return_pcs(&mut watch_buf);
             watch_buf.extend(self.debug_m68k_breakpoint_addresses());
+            self.bus.set_powerpc_region_anchors(
+                self.m68k.cpu.read_reg(Register::PC),
+                self.m68k.cpu.read_reg(Register::A7),
+            );
             let batch = self.m68k.cpu.run_batch(&mut self.bus, batch_max, &watch_buf);
             self.dispatcher
                 .retire_returned_native_trap_call(&mut self.m68k.cpu);

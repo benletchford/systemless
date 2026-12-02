@@ -1314,6 +1314,13 @@ pub(super) fn dispatch_window_import(
                         previous_front,
                         toolbox_startup.host_menu_bar_hidden,
                     );
+                    for redrawn in window_definition::frames_redrawn_bringing_forward(
+                        window_definition::BringForward::Select,
+                        window,
+                        previous_front,
+                    ) {
+                        ppc_queue_application_frame(memory, toolbox_startup, redrawn);
+                    }
                 }
                 ppc_expose_window_brought_forward(
                     memory,
@@ -3309,6 +3316,24 @@ pub(super) fn ppc_window_content_covered_by_front_windows(
     covered
 }
 
+/// Queue wDraw for a visible window with an application definition, clipped
+/// to where no window in front of it covers it (see
+/// `window_definition::frames_redrawn_bringing_forward`). Standard frames are
+/// drawn by `ppc_redraw_visible_window_frame`.
+fn ppc_queue_application_frame(
+    memory: &mut PpcSectionMem,
+    startup: &mut PpcToolboxStartupState,
+    window: u32,
+) {
+    if ppc_window_is_visible(memory, window)
+        && crate::systems::macintosh::window_definition::is_application_definition(
+            ppc_window_proc_id(memory, window),
+        )
+    {
+        startup.uncovered_frames().queue(window);
+    }
+}
+
 /// After SelectWindow/BringToFront, the content the front windows used to
 /// cover is "clobbered": the Window Manager's PaintOne erases it to the
 /// content color, adds it to the update region and the application gets an
@@ -4075,8 +4100,10 @@ pub(super) fn ppc_calc_vis_behind(
             continue;
         }
 
-        let mbar_height = memory.read_u16_be(PPC_MBAR_HEIGHT_ADDR).unwrap_or(20) as i16;
-        let local_menu_bottom = mbar_height.saturating_add(pixel_top);
+        // visRgns are bounded by GrayRgn, which excludes the menu bar only
+        // while it is still shown and not added to the desktop region.
+        let desktop_top = ppc_menu_bar_excluded_from_gray_rgn(memory).map_or(0, |(bottom, _)| bottom);
+        let local_menu_bottom = desktop_top.saturating_add(pixel_top);
         let local_top = port_top.max(local_menu_bottom);
         let vis_rgn_addr = record.port.wrapping_add(24);
         let mut vis_rgn = memory.read_u32_be(vis_rgn_addr).unwrap_or(0);
@@ -5479,6 +5506,13 @@ pub(super) fn ppc_dispatch_legacy_window(
                     window,
                     toolbox_startup.host_menu_bar_hidden,
                 );
+                for redrawn in window_definition::frames_redrawn_bringing_forward(
+                    window_definition::BringForward::BringToFront,
+                    window,
+                    previous_front,
+                ) {
+                    ppc_queue_application_frame(memory, toolbox_startup, redrawn);
+                }
                 ppc_expose_window_brought_forward(
                     memory,
                     gworlds,

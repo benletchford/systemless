@@ -182,6 +182,8 @@ pub(super) fn dispatch_control_import(
         PpcImportDispatcherTarget::LegacyControl(operation) => ppc_dispatch_legacy_control(
             operation,
             cpu,
+            window_list,
+            param_text,
             process_memory_manager,
             memory,
             heap_cursor,
@@ -444,6 +446,8 @@ pub enum PpcLegacyControlOperation {
 pub(super) fn ppc_dispatch_legacy_control(
     operation: PpcLegacyControlOperation,
     cpu: &mut PpcCpu,
+    window_list: &SharedProcessWindowList,
+    param_text: &SharedProcessDialogText,
     process_memory_manager: &mut ProcessNativeMemoryManager,
     memory: &mut PpcSectionMem,
     heap_cursor: &mut u32,
@@ -1253,7 +1257,9 @@ pub(super) fn ppc_dispatch_legacy_control(
             let buffer_size = cpu.gpr[6] as usize;
             let buffer_ptr = cpu.gpr[7];
             let actual_size_ptr = cpu.gpr[8];
-            let result = if let Some(data) = ppc_get_control_data(controls, control, part, tag) {
+            let result = if let Some(data) =
+                ppc_live_control_data(memory, handles, controls, control, part, tag)
+            {
                 if actual_size_ptr != 0 {
                     let _ = memory.write_u32_be(actual_size_ptr, data.len() as u32);
                 }
@@ -1281,7 +1287,34 @@ pub(super) fn ppc_dispatch_legacy_control(
             } else {
                 Vec::new()
             };
+            let text = (tag == PPC_CONTROL_STATIC_TEXT_TEXT_TAG).then(|| data.clone());
             let result = ppc_set_control_data(controls, control, part, tag, data);
+            if let Some(text) = text.filter(|_| result == PPC_NO_ERR) {
+                // kControlStaticTextTextTag replaces a static text control's
+                // text and redraws it. For a dialog statText item's control
+                // the text lives in the item's handle, as SetDialogItemText.
+                if let Some(item_handle) =
+                    ppc_static_text_control_item_handle(memory, handles, controls, control)
+                {
+                    super::dispatch_dialog::ppc_replace_dialog_item_text(
+                        window_list,
+                        param_text,
+                        process_memory_manager,
+                        memory,
+                        heap_cursor,
+                        heap_limit,
+                        last_mem_error,
+                        handles,
+                        controls,
+                        gworlds,
+                        screen_clut,
+                        vfs_resources,
+                        current_resource_refnum,
+                        item_handle,
+                        crate::dialog_manager::prepare_set_dialog_item_text(&text).0,
+                    );
+                }
+            }
             Some(PpcImportAction::Return(ppc_i16_result(result)))
         }
         PpcLegacyControlOperation::GetControlDataSize => {
@@ -1289,7 +1322,9 @@ pub(super) fn ppc_dispatch_legacy_control(
             let part = cpu.gpr[4] as u16 as i16;
             let tag = cpu.gpr[5];
             let actual_size_ptr = cpu.gpr[6];
-            let result = if let Some(data) = ppc_get_control_data(controls, control, part, tag) {
+            let result = if let Some(data) =
+                ppc_live_control_data(memory, handles, controls, control, part, tag)
+            {
                 if actual_size_ptr != 0 {
                     let _ = memory.write_u32_be(actual_size_ptr, data.len() as u32);
                 }
@@ -2481,6 +2516,58 @@ pub(super) fn ppc_set_control_enabled(
     PPC_NO_ERR
 }
 
+/// Appearance Manager 1.0, ControlDefinitions.h: kControlStaticTextProc and
+/// its kControlStaticTextTextTag ('text') data tag.
+pub(super) const PPC_CONTROL_STATIC_TEXT_PROC: i16 = 288;
+pub(super) const PPC_CONTROL_USER_PANE_PROC: i16 = 256;
+pub(super) const PPC_CONTROL_STATIC_TEXT_TEXT_TAG: u32 = u32::from_be_bytes(*b"text");
+
+/// A control's data for `tag`. A dialog statText item's control reports the
+/// item's current text for kControlStaticTextTextTag, so text set through
+/// SetDialogItemText (or the DITL) reads back as the control's text.
+fn ppc_live_control_data(
+    memory: &mut PpcSectionMem,
+    handles: &[PpcHandleRecord],
+    controls: &[PpcControlRecord],
+    control: u32,
+    part: i16,
+    tag: u32,
+) -> Option<Vec<u8>> {
+    if tag == PPC_CONTROL_STATIC_TEXT_TEXT_TAG {
+        if let Some(item_handle) =
+            ppc_static_text_control_item_handle(memory, handles, controls, control)
+        {
+            return ppc_handle_bytes(memory, handles, item_handle);
+        }
+    }
+    ppc_get_control_data(controls, control, part, tag).map(<[u8]>::to_vec)
+}
+
+/// The statText item handle behind a dialog's static text control: the
+/// owner dialog's statText item whose rectangle the control occupies.
+fn ppc_static_text_control_item_handle(
+    memory: &mut PpcSectionMem,
+    handles: &[PpcHandleRecord],
+    controls: &[PpcControlRecord],
+    control: u32,
+) -> Option<u32> {
+    controls
+        .iter()
+        .find(|record| record.handle == control)
+        .filter(|record| record.proc_id == PPC_CONTROL_STATIC_TEXT_PROC)?;
+    let control_ptr = ppc_control_ptr(memory, control)?;
+    let owner = memory.read_u32_be(control_ptr + PPC_CONTROL_OWNER_OFFSET)?;
+    let rect = ppc_read_rect(memory, control_ptr + PPC_CONTROL_RECT_OFFSET)?;
+    super::dispatch_dialog::ppc_dialog_items_for_dialog(memory, handles, owner)?
+        .into_iter()
+        .find(|item| {
+            item.item_type & 0x7f == crate::dialog_manager::DIALOG_ITEM_STATIC_TEXT
+                && item.rect == rect
+                && item.handle != 0
+        })
+        .map(|item| item.handle)
+}
+
 pub(super) fn ppc_set_control_data(
     controls: &mut Vec<PpcControlRecord>,
     control: u32,
@@ -2772,6 +2859,12 @@ pub(super) fn ppc_control_part_at_point(
         // kControlGroupBoxSecondaryPopupButtonProc (166). Unverified: the
         // Mac OS 8 Control Manager Reference does not say which part a group
         // box reports for a click in its body.
+        // kControlStaticTextProc displays text only and has no parts.
+        // Appearance Manager 1.0, ControlDefinitions.h.
+        PPC_CONTROL_STATIC_TEXT_PROC => Some(0),
+        // Appearance sliders: the whole control tracks the thumb
+        // (kControlIndicatorPart).
+        48..=63 => Some(129),
         160..=166 => {
             let title_bottom = top.saturating_add(10);
             if matches!(proc_id, 161 | 162 | 165 | 166)
@@ -2799,17 +2892,37 @@ pub(super) fn ppc_track_scroll_control_value(
     v: i16,
     h: i16,
 ) -> Option<i16> {
-    if controls
+    let proc_id = controls
         .iter()
         .find(|record| record.handle == handle)?
-        .proc_id
-        != 16
-    {
+        .proc_id;
+    if proc_id != 16 && !(48..=63).contains(&proc_id) {
         return None;
     }
     let part = ppc_control_part_at_point(memory, controls, handle, v, h)?;
     let control = ppc_control_ptr(memory, handle)?;
     let (top, left, bottom, right) = ppc_read_rect(memory, control + PPC_CONTROL_RECT_OFFSET)?;
+    if (48..=63).contains(&proc_id) {
+        // Move the slider thumb to the point: centre the thumb on it and
+        // map the thumb position back to a value.
+        let min = memory.read_u16_be(control + PPC_CONTROL_MIN_OFFSET)? as i16;
+        let max = memory.read_u16_be(control + PPC_CONTROL_MAX_OFFSET)? as i16;
+        let value = memory.read_u16_be(control + PPC_CONTROL_VALUE_OFFSET)? as i16;
+        let next = ppc_slider_value_at_point(proc_id, (top, left, bottom, right), min, max, v, h);
+        if next != value {
+            memory.write_u16_be(control + PPC_CONTROL_VALUE_OFFSET, next as u16)?;
+            let _ = ppc_draw_control(
+                memory,
+                handles,
+                controls,
+                gworlds,
+                vfs_resources,
+                current_resource_refnum,
+                handle,
+            );
+        }
+        return Some(part);
+    }
     let vertical = bottom.saturating_sub(top) >= right.saturating_sub(left);
     let axis_start = if vertical { top } else { left };
     let axis_end = if vertical { bottom } else { right };
@@ -3372,6 +3485,306 @@ pub(super) struct PpcControlTitleStyle {
 /// kControlUseForeColorMask applies only to static text controls (Mac OS 8
 /// Control Manager Reference, Control Font Style Flag Constants). Mode,
 /// justification and the back colour are retained but not drawn.
+pub(super) struct PpcGroupBoxLayout {
+    /// Vertical position of the frame's top edge.
+    pub(super) frame_top: i16,
+    /// Horizontal span of the top edge left open behind the title.
+    pub(super) title_gap: Option<(i16, i16)>,
+}
+
+/// Appearance Manager group boxes (kControlGroupBoxTextTitleProc 160 and
+/// its variants) keep the title text inside the control rectangle: the
+/// frame's top edge is lowered to the middle of the title line and broken
+/// around the title, so the title neither overlaps the frame nor rises above
+/// the control bounds where the dialog's clip would cut it off.
+/// Geometry of an Appearance Manager slider (kControlSliderProc 48 and its
+/// variants up to 63). Variation bits: 1 live feedback, 2 tick marks,
+/// 4 reverse direction (thumb points up/left), 8 non-directional thumb
+/// (Appearance Manager 1.0, ControlDefinitions.h).
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct PpcSliderLayout {
+    pub(super) vertical: bool,
+    /// Track rectangle (top, left, bottom, right).
+    pub(super) track: (i16, i16, i16, i16),
+    /// Thumb bounding rectangle.
+    pub(super) thumb: (i16, i16, i16, i16),
+    /// Thumb point direction: None for non-directional, Some(true) when the
+    /// point faces down (horizontal) or right (vertical).
+    pub(super) points_forward: Option<bool>,
+    /// Tick mark positions along the travel axis.
+    pub(super) ticks: Vec<i16>,
+}
+
+pub(super) const PPC_SLIDER_THUMB_WIDTH: i16 = 11;
+pub(super) const PPC_SLIDER_THUMB_LENGTH: i16 = 16;
+pub(super) const PPC_SLIDER_TRACK_THICKNESS: i16 = 5;
+
+pub(super) fn ppc_slider_layout(
+    proc_id: i16,
+    (top, left, bottom, right): (i16, i16, i16, i16),
+    value: i16,
+    min: i16,
+    max: i16,
+) -> PpcSliderLayout {
+    let variant = proc_id & 0x0f;
+    let has_ticks = variant & 2 != 0;
+    let points_forward = (variant & 8 == 0).then_some(variant & 4 == 0);
+    let width = right.saturating_sub(left);
+    let height = bottom.saturating_sub(top);
+    let vertical = height > width;
+    // Work in (travel, cross) axes, then map back.
+    let (travel_start, travel_end, cross_start, cross_end) = if vertical {
+        (top, bottom, left, right)
+    } else {
+        (left, right, top, bottom)
+    };
+    let cross_len = cross_end.saturating_sub(cross_start);
+    let thumb_len = PPC_SLIDER_THUMB_LENGTH.min(cross_len.max(0));
+    // Tick marks sit on the side the thumb points to; a directional thumb
+    // is flush with the opposite edge, otherwise the thumb is centred.
+    let thumb_cross_start = if has_ticks && points_forward != Some(false) {
+        cross_start
+    } else if has_ticks {
+        cross_end.saturating_sub(thumb_len)
+    } else {
+        cross_start.saturating_add(cross_len.saturating_sub(thumb_len) / 2)
+    };
+    let body_len = if points_forward.is_some() {
+        thumb_len.saturating_sub(5)
+    } else {
+        thumb_len
+    };
+    let body_start = if points_forward == Some(false) {
+        thumb_cross_start.saturating_add(thumb_len.saturating_sub(body_len))
+    } else {
+        thumb_cross_start
+    };
+    let track_cross_start = body_start
+        .saturating_add(body_len.saturating_sub(PPC_SLIDER_TRACK_THICKNESS) / 2);
+    let track_cross_end = track_cross_start.saturating_add(PPC_SLIDER_TRACK_THICKNESS);
+    let half = PPC_SLIDER_THUMB_WIDTH / 2;
+    let track_start = travel_start.saturating_add(half);
+    let track_end = travel_end.saturating_sub(half).max(track_start);
+    let travel = i32::from(
+        travel_end
+            .saturating_sub(travel_start)
+            .saturating_sub(PPC_SLIDER_THUMB_WIDTH)
+            .max(0),
+    );
+    let span = i32::from(max).saturating_sub(i32::from(min));
+    let offset_for = |v: i32| -> i16 {
+        if span <= 0 {
+            return 0;
+        }
+        let relative = v.saturating_sub(i32::from(min)).clamp(0, span);
+        // Vertical sliders put the minimum at the bottom.
+        let relative = if vertical { span - relative } else { relative };
+        (relative * travel / span) as i16
+    };
+    let thumb_travel_start = travel_start.saturating_add(offset_for(i32::from(value)));
+    let thumb_travel_end = thumb_travel_start.saturating_add(PPC_SLIDER_THUMB_WIDTH);
+    let thumb_cross_end = thumb_cross_start.saturating_add(thumb_len);
+    // Unverified: with NewControl the Control Manager does not take a tick
+    // count, so mark every value for small ranges and ten intervals
+    // otherwise.
+    let ticks = if has_ticks && span > 0 {
+        let intervals = if span <= 20 { span } else { 10 };
+        (0..=intervals)
+            .map(|i| {
+                let v = i32::from(min) + span * i / intervals;
+                travel_start
+                    .saturating_add(offset_for(v))
+                    .saturating_add(half)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let map = |t0: i16, t1: i16, c0: i16, c1: i16| {
+        if vertical {
+            (t0, c0, t1, c1)
+        } else {
+            (c0, t0, c1, t1)
+        }
+    };
+    PpcSliderLayout {
+        vertical,
+        track: map(track_start, track_end, track_cross_start, track_cross_end),
+        thumb: map(
+            thumb_travel_start,
+            thumb_travel_end,
+            thumb_cross_start,
+            thumb_cross_end,
+        ),
+        points_forward,
+        ticks,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ppc_draw_slider(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    owner: u32,
+    control: u32,
+    proc_id: i16,
+    rect: (i16, i16, i16, i16),
+    palette: crate::ui_theme::UiThemePalette,
+) -> bool {
+    let read = |memory: &mut PpcSectionMem, offset| memory.read_u16_be(control + offset).unwrap_or(0) as i16;
+    let value = read(memory, PPC_CONTROL_VALUE_OFFSET);
+    let min = read(memory, PPC_CONTROL_MIN_OFFSET);
+    let max = read(memory, PPC_CONTROL_MAX_OFFSET);
+    let layout = ppc_slider_layout(proc_id, rect, value, min, max);
+    let dark = ppc_theme_rgb(palette.frame_dark);
+    let groove = ppc_theme_rgb(ppc_dim_control_color(
+        palette.frame_dark,
+        palette.window_background,
+    ));
+    let light = ppc_theme_rgb(palette.frame_light);
+    // Erase with the owner port's background so a value change does not
+    // leave the old thumb behind (the window content colour, as the
+    // Appearance CDEF does).
+    let color_port = memory
+        .read_u16_be(owner.wrapping_add(6))
+        .is_some_and(|version| version & 0xc000 == 0xc000);
+    let back = color_port
+        .then(|| ppc_read_rgb_color(memory, owner + PPC_CGRAF_PORT_RGB_BK_COLOR_OFFSET))
+        .flatten()
+        .unwrap_or(PPC_RGB_WHITE);
+    let mut wrote = ppc_paint_rect_bounds(memory, gworlds, owner, rect, back, None);
+    let paint = |memory: &mut PpcSectionMem, r: (i16, i16, i16, i16), color| {
+        r.0 < r.2 && r.1 < r.3 && ppc_paint_rect_bounds(memory, gworlds, owner, r, color, None)
+    };
+    let (t, l, b, r) = layout.track;
+    wrote |= paint(memory, layout.track, dark);
+    wrote |= paint(
+        memory,
+        (t.saturating_add(1), l.saturating_add(1), b.saturating_sub(1), r.saturating_sub(1)),
+        groove,
+    );
+    // Tick marks on the side the thumb points to (below a plain thumb).
+    let (thumb_t, thumb_l, thumb_b, thumb_r) = layout.thumb;
+    let (tick_from, tick_to) = match (layout.vertical, layout.points_forward) {
+        (false, Some(false)) => (rect.0.saturating_add(1), thumb_t.saturating_sub(1)),
+        (false, _) => (thumb_b.saturating_add(1), rect.2.saturating_sub(1)),
+        (true, Some(false)) => (rect.1.saturating_add(1), thumb_l.saturating_sub(1)),
+        (true, _) => (thumb_r.saturating_add(1), rect.3.saturating_sub(1)),
+    };
+    let tick_to = tick_to.min(tick_from.saturating_add(4));
+    for &tick in &layout.ticks {
+        let tick_rect = if layout.vertical {
+            (tick, tick_from, tick.saturating_add(1), tick_to)
+        } else {
+            (tick_from, tick, tick_to, tick.saturating_add(1))
+        };
+        wrote |= paint(memory, tick_rect, dark);
+    }
+    // Thumb: an outlined body with an optional five-row point.
+    let (cross_start, travel_start, cross_len) = if layout.vertical {
+        (thumb_l, thumb_t, thumb_r.saturating_sub(thumb_l))
+    } else {
+        (thumb_t, thumb_l, thumb_b.saturating_sub(thumb_t))
+    };
+    let body_len = if layout.points_forward.is_some() {
+        cross_len.saturating_sub(5)
+    } else {
+        cross_len
+    };
+    for k in 0..cross_len {
+        // Row index measured from the thumb's flat end.
+        let (outer, inner) = if k < body_len {
+            let edge = k == 0 || (layout.points_forward.is_none() && k == body_len - 1);
+            ((0, PPC_SLIDER_THUMB_WIDTH), (!edge).then_some((1, PPC_SLIDER_THUMB_WIDTH - 1)))
+        } else {
+            let j = k - body_len;
+            let inner = (j + 2, PPC_SLIDER_THUMB_WIDTH - 2 - j);
+            (
+                (j + 1, PPC_SLIDER_THUMB_WIDTH - 1 - j),
+                (inner.0 < inner.1).then_some(inner),
+            )
+        };
+        let row = if layout.points_forward == Some(false) {
+            cross_start.saturating_add(cross_len - 1 - k)
+        } else {
+            cross_start.saturating_add(k)
+        };
+        for (span, color) in [(Some(outer), dark), (inner, light)] {
+            let Some((a, z)) = span else { continue };
+            let (a, z) = (travel_start.saturating_add(a), travel_start.saturating_add(z));
+            let span_rect = if layout.vertical {
+                (a, row, z, row.saturating_add(1))
+            } else {
+                (row, a, row.saturating_add(1), z)
+            };
+            wrote |= paint(memory, span_rect, color);
+        }
+    }
+    wrote
+}
+
+/// Value whose thumb is centred nearest to the point, clamped to the range.
+pub(super) fn ppc_slider_value_at_point(
+    proc_id: i16,
+    rect: (i16, i16, i16, i16),
+    min: i16,
+    max: i16,
+    v: i16,
+    h: i16,
+) -> i16 {
+    let layout = ppc_slider_layout(proc_id, rect, min, min, max);
+    let (travel_start, travel_end, coordinate) = if layout.vertical {
+        (rect.0, rect.2, v)
+    } else {
+        (rect.1, rect.3, h)
+    };
+    let travel = i32::from(
+        travel_end
+            .saturating_sub(travel_start)
+            .saturating_sub(PPC_SLIDER_THUMB_WIDTH)
+            .max(1),
+    );
+    let span = i32::from(max) - i32::from(min);
+    if span <= 0 {
+        return min;
+    }
+    let offset = (i32::from(coordinate)
+        - i32::from(travel_start)
+        - i32::from(PPC_SLIDER_THUMB_WIDTH / 2))
+    .clamp(0, travel);
+    let offset = if layout.vertical { travel - offset } else { offset };
+    (i32::from(min) + (offset * span + travel / 2) / travel) as i16
+}
+
+pub(super) fn ppc_group_box_layout(
+    style: Option<&crate::control_manager::ControlFontStyle>,
+    proc_id: i16,
+    title: &[u8],
+    (top, left, _bottom, right): (i16, i16, i16, i16),
+) -> PpcGroupBoxLayout {
+    if title.is_empty() {
+        return PpcGroupBoxLayout {
+            frame_top: top,
+            title_gap: None,
+        };
+    }
+    let title_style = ppc_control_title_style(proc_id, style);
+    let metrics = get_font_metrics(title_style.font, title_style.size);
+    let advance =
+        ppc_text_width_bytes(title_style.font, title_style.size, title_style.face, title);
+    let frame_top = top.saturating_add(metrics.ascent.saturating_add(metrics.descent) / 2);
+    let title_left = left.saturating_add(8);
+    let gap_left = title_left.saturating_sub(2).max(left);
+    let gap_right = title_left
+        .saturating_add(advance)
+        .saturating_add(2)
+        .min(right);
+    PpcGroupBoxLayout {
+        frame_top,
+        title_gap: (gap_left < gap_right).then_some((gap_left, gap_right)),
+    }
+}
+
 pub(super) fn ppc_control_title_style(
     proc_id: i16,
     style: Option<&crate::control_manager::ControlFontStyle>,
@@ -3543,8 +3956,12 @@ fn ppc_draw_control_with_pen_normal(
     // Appearance Manager DeactivateControl dims a control without touching
     // contrlHilite. Draw its frame and title with the same 50% blend the 68K
     // control manager uses for an inactive title, so a non-hittable control
-    // also looks non-hittable.
-    let active = record.is_none_or(|record| record.active);
+    // also looks non-hittable. HiliteControl(255) makes a standard button,
+    // checkbox or radio button inactive the same way (Macintosh Toolbox
+    // Essentials, p. 5-13: inactive controls are dimmed).
+    let active = record.is_none_or(|record| record.active)
+        && !(matches!(proc_id, 0..=2)
+            && memory.read_u8(control + PPC_CONTROL_HILITE_OFFSET) == Some(255));
     let palette = if active {
         palette
     } else {
@@ -3968,6 +4385,56 @@ fn ppc_draw_control_with_pen_normal(
                 }
                 wrote
             }
+            // A dialog statText item's control (GetDialogItemAsControl in a
+            // control-hierarchy dialog) is drawn by the Dialog Manager from
+            // the item's text handle.
+            PPC_CONTROL_STATIC_TEXT_PROC => true,
+            // A User Pane (kControlUserPaneProc) has no appearance of its
+            // own: it draws only through an application draw procedure
+            // (Appearance Manager 1.0 docs, "User Pane Control"). Without
+            // one, framing its rectangle paints a box over the controls it
+            // contains.
+            PPC_CONTROL_USER_PANE_PROC => true,
+            48..=63 => ppc_draw_slider(
+                memory,
+                gworlds,
+                owner,
+                control,
+                proc_id,
+                (top, left, bottom, right),
+                palette,
+            ),
+            160..=166 => {
+                let title = ppc_read_pstring_bytes(memory, control + PPC_CONTROL_TITLE_OFFSET)
+                    .unwrap_or_default();
+                let layout = ppc_group_box_layout(
+                    record.and_then(|record| record.font_style.as_ref()),
+                    proc_id,
+                    &title,
+                    (top, left, bottom, right),
+                );
+                let color = ppc_theme_rgb(palette.frame_dark);
+                let frame_top = layout.frame_top;
+                let mut edges = vec![
+                    (frame_top, left, bottom, left.saturating_add(1)),
+                    (frame_top, right.saturating_sub(1), bottom, right),
+                    (bottom.saturating_sub(1), left, bottom, right),
+                ];
+                match layout.title_gap {
+                    Some((gap_left, gap_right)) => {
+                        edges.push((frame_top, left, frame_top.saturating_add(1), gap_left));
+                        edges.push((frame_top, gap_right, frame_top.saturating_add(1), right));
+                    }
+                    None => edges.push((frame_top, left, frame_top.saturating_add(1), right)),
+                }
+                let mut wrote = false;
+                for edge in edges {
+                    if edge.0 < edge.2 && edge.1 < edge.3 {
+                        wrote |= ppc_paint_rect_bounds(memory, gworlds, owner, edge, color, None);
+                    }
+                }
+                wrote
+            }
             _ => ppc_frame_rect(
                 &frame_cpu,
                 memory,
@@ -3980,7 +4447,8 @@ fn ppc_draw_control_with_pen_normal(
     };
     let title =
         ppc_read_pstring_bytes(memory, control + PPC_CONTROL_TITLE_OFFSET).unwrap_or_default();
-    if !title.is_empty() {
+    // Sliders do not display their title.
+    if !title.is_empty() && !(48..=63).contains(&proc_id) {
         // A compact custom CDEF may store a descriptive title while drawing
         // its own icon. When its native drawing code is unavailable, use a
         // bounded placeholder instead of painting that title over adjacent
@@ -4067,11 +4535,10 @@ fn ppc_draw_control_with_pen_normal(
             (title_h, title)
         };
         let title_v = if (160..=166).contains(&proc_id) {
-            // Group box titles straddle the top border instead of centring in
-            // the box, so they do not overlap the enclosed controls.
+            // The group box title sits inside the top of the control
+            // rectangle; the frame's top edge runs through its middle and
+            // breaks around it (ppc_group_box_layout).
             top.saturating_add(metrics.ascent)
-                .saturating_sub(metrics.ascent.saturating_add(metrics.descent) / 2)
-                .max(top)
         } else {
             centered_v.min(bottom.saturating_sub(1))
         };

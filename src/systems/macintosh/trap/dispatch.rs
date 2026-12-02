@@ -982,6 +982,23 @@ pub(crate) struct DefinitionGoAway {
     pub device: u32,
 }
 
+/// SelectWindow or BringToFront waiting for application definitions to
+/// redraw frames. The definitions return to the trap, which completes the
+/// call when it runs again with the same arguments.
+#[derive(Debug, Clone)]
+pub(crate) struct FrameRedraws {
+    pub stack_ptr: u32,
+    pub window_ptr: u32,
+    /// The clip stubs, definition trampolines and lent ClipAbove regions,
+    /// reused once it completes.
+    pub stubs: Vec<u32>,
+    pub trampolines: Vec<u32>,
+    pub clips: Vec<u32>,
+    /// The caller's port and device, restored when it completes.
+    pub port: u32,
+    pub device: u32,
+}
+
 /// FindWindow after asking an application window definition about its
 /// point with wHit. The definition returns to the FindWindow trap, which
 /// reads the answer and reports the part or searches on behind the window.
@@ -1534,6 +1551,10 @@ pub struct TrapDispatcher {
     /// FindWindow calls waiting for an application window definition's wHit
     /// answer, innermost last.
     pub(crate) find_window_hits: Vec<FindWindowHit>,
+    pub(crate) frame_redraws: Vec<FrameRedraws>,
+    pub(crate) frame_redraw_stub_free: Vec<u32>,
+    pub(crate) frame_redraw_trampoline_free: Vec<u32>,
+    pub(crate) frame_redraw_clip_free: Vec<u32>,
     /// Address of the lazily-allocated trampoline template used by the
     /// Control Manager to call a guest CDEF procedure.
     pub(crate) control_def_trampoline: u32,
@@ -4078,6 +4099,10 @@ impl TrapDispatcher {
             window_def_trampoline: 0,
             window_def_hit_free: Vec::new(),
             find_window_hits: Vec::new(),
+            frame_redraws: Vec::new(),
+            frame_redraw_stub_free: Vec::new(),
+            frame_redraw_trampoline_free: Vec::new(),
+            frame_redraw_clip_free: Vec::new(),
             control_def_trampoline: 0,
             control_def_trampoline_chain: Vec::new(),
             control_callback_stack: Vec::new(),
@@ -8690,6 +8715,53 @@ impl TrapDispatcher {
                 resources.search_order.push(refnum);
             }
         });
+    }
+
+    /// Mirror a native (PowerPC) process's open resource files, given in
+    /// open order and ending with `current`, so 68K code reached through
+    /// Mixed Mode searches the same chain: the current file and every file
+    /// opened before it (Inside Macintosh Volume I, I-125 to I-126). Diablo
+    /// II's 68K icon-button CDEF runs with a data file current and plots an
+    /// icon family stored in the application below it.
+    pub(crate) fn mirror_native_resource_chain(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        chain: &[(u16, String)],
+        current: u16,
+    ) {
+        for (refnum, path) in chain {
+            let refnum = *refnum;
+            if self
+                .resources
+                .as_ref()
+                .is_some_and(|resources| resources.files.contains_key(&refnum))
+            {
+                continue;
+            }
+            let Some(fork) = self.vfs_rsrc.get(path).and_then(|bytes| ResourceFork::parse(bytes))
+            else {
+                continue;
+            };
+            self.merge_resources_from_fork(&fork, bus, refnum);
+            self.set_resource_file_name(refnum, path.clone());
+            if refnum == current {
+                continue;
+            }
+            // Registration puts a new file on top of the chain; a file opened
+            // before the current one belongs below it.
+            self.with_resource_manager_mut(|resource_manager| {
+                let Some(resources) = resource_manager.resources.as_mut() else {
+                    return;
+                };
+                let order = &mut resources.search_order;
+                order.retain(|entry| *entry != refnum);
+                if let Some(at) = order.iter().position(|entry| *entry == current) {
+                    order.insert(at, refnum);
+                } else {
+                    order.push(refnum);
+                }
+            });
+        }
     }
 
     pub(crate) fn register_empty_resource_file(&mut self, refnum: u16) {
