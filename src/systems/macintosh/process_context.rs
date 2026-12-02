@@ -2332,6 +2332,13 @@ struct ProcessWindowListState {
     // and its color table lives in the AuxWinRec list, so nothing in the
     // record itself, which may be caller-owned storage, holds it.
     window_color_tables: HashMap<u32, u32>,
+    // The window definition ID each window was created with: its WDEF's
+    // resource ID and variation code (Macintosh Toolbox Essentials (1992),
+    // p. 4-120). Under 32-bit addressing the Window Manager keeps the
+    // variation code outside the window record, whose windowDefProc field
+    // holds only the definition's handle (same page). 68K and PowerPC
+    // callers read the same entry, whichever adapter created the window.
+    proc_ids: HashMap<u32, i16>,
 }
 pub(crate) struct SharedProcessInputState(SharedProcessValue<ProcessInputState>);
 /// Detached-by-default attachment handle for Time Manager tasks.
@@ -5134,6 +5141,7 @@ impl SharedProcessWindowList {
             caller_dialog_private_storage: HashMap::new(),
             dialog_color_tables: HashMap::new(),
             window_color_tables: HashMap::new(),
+            proc_ids: HashMap::new(),
         }))
     }
 
@@ -5224,6 +5232,26 @@ impl SharedProcessWindowList {
                     |storage| storage.wrapping_add(offset - public_size),
                 )
         })
+    }
+
+    /// Record the procID a window was created with. Entries are not pruned
+    /// with the list, because NewWindow records the procID before it links
+    /// the window in; disposal removes them with `forget_window_proc_id`.
+    pub(crate) fn set_window_proc_id(&self, window: u32, proc_id: i16) {
+        self.0.with_mut(|state| {
+            state.proc_ids.insert(window, proc_id);
+        });
+    }
+
+    pub(crate) fn window_proc_id(&self, window: u32) -> Option<i16> {
+        self.0
+            .with_ref(|state| state.proc_ids.get(&window).copied())
+    }
+
+    pub(crate) fn forget_window_proc_id(&self, window: u32) {
+        self.0.with_mut(|state| {
+            state.proc_ids.remove(&window);
+        });
     }
 
     pub(crate) fn set_window_class(&self, window: u32, class: u32) {

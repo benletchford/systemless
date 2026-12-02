@@ -428,7 +428,12 @@ fn find_window_uses_global_content_region_after_window_pixmap_rebind() {
     size_cpu.gpr[4] = 294;
     size_cpu.gpr[5] = 243;
     assert_eq!(
-        ppc_size_window(&size_cpu, &mut loaded.memory, &mut loaded.gworlds),
+        ppc_size_window(
+            &size_cpu,
+            &loaded.window_list,
+            &mut loaded.memory,
+            &mut loaded.gworlds
+        ),
         Some(())
     );
     loaded.draw_sprocket.active_context = Some(PPC_DSP_CONTEXT);
@@ -605,7 +610,12 @@ fn hle_import_runner_creates_window_title_and_zoom_state() {
     let mut zoom_cpu = loaded.cpu.clone();
     zoom_cpu.gpr[3] = window;
     zoom_cpu.gpr[4] = 8;
-    let _ = ppc_zoom_window(&zoom_cpu, &mut loaded.memory, &mut loaded.gworlds);
+    let _ = ppc_zoom_window(
+        &zoom_cpu,
+        &loaded.window_list,
+        &mut loaded.memory,
+        &mut loaded.gworlds,
+    );
     assert_eq!(
         ppc_dialog_global_bounds(&mut loaded.memory, &loaded.gworlds, window),
         Some((
@@ -696,8 +706,13 @@ fn carbon_reposition_window_centers_hidden_window_on_main_screen() {
     );
 
     assert_eq!(loaded.cpu.gpr[3], 0);
-    let structure =
-        ppc_window_global_structure_bounds(&mut loaded.memory, &loaded.gworlds, window).unwrap();
+    let structure = ppc_window_global_structure_bounds(
+        &mut loaded.memory,
+        &loaded.window_list,
+        &loaded.gworlds,
+        window,
+    )
+    .unwrap();
     let menu_height = i32::from(loaded.memory.read_u16_be(PPC_MBAR_HEIGHT_ADDR).unwrap());
     assert!(
         (i32::from(structure.1) + i32::from(structure.3) - ppc_main_screen_width() as i32).abs()
@@ -723,7 +738,12 @@ fn carbon_reposition_window_centers_hidden_window_on_main_screen() {
     );
     assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_PARAM_ERR));
     assert_eq!(
-        ppc_window_global_structure_bounds(&mut loaded.memory, &loaded.gworlds, window),
+        ppc_window_global_structure_bounds(
+            &mut loaded.memory,
+            &loaded.window_list,
+            &loaded.gworlds,
+            window
+        ),
         Some(structure)
     );
 }
@@ -1821,6 +1841,7 @@ fn ppc_paint_behind_hidden_menu_uses_classic_desktop_pattern() {
     let mut handles = Vec::new();
     ppc_paint_behind(
         None,
+        &loaded.window_list,
         &mut loaded.memory,
         &loaded.gworlds,
         0,
@@ -2673,7 +2694,12 @@ fn new_cwindow_manager_regions_follow_move_and_size() {
     move_cpu.gpr[4] = 30;
     move_cpu.gpr[5] = 40;
     assert_eq!(
-        ppc_move_window(&move_cpu, &mut loaded.memory, &mut loaded.gworlds),
+        ppc_move_window(
+            &move_cpu,
+            &loaded.window_list,
+            &mut loaded.memory,
+            &mut loaded.gworlds
+        ),
         Some(())
     );
     assert_eq!(
@@ -2690,7 +2716,12 @@ fn new_cwindow_manager_regions_follow_move_and_size() {
     size_cpu.gpr[4] = 200;
     size_cpu.gpr[5] = 100;
     assert_eq!(
-        ppc_size_window(&size_cpu, &mut loaded.memory, &mut loaded.gworlds),
+        ppc_size_window(
+            &size_cpu,
+            &loaded.window_list,
+            &mut loaded.memory,
+            &mut loaded.gworlds
+        ),
         Some(())
     );
     assert_eq!(
@@ -5307,7 +5338,7 @@ fn create_new_plain_window_preserves_bounds_and_suppresses_updates() {
     assert_eq!(loaded.cpu.gpr[3], 0);
     let window = loaded.memory.read_u32_be(out_window_ptr).unwrap();
     assert_ne!(window, 0);
-    assert_eq!(ppc_window_proc_id(&mut loaded.memory, window), 2);
+    assert_eq!(ppc_window_proc_id(&loaded.window_list, window), 2);
     assert!(loaded.toolbox_startup.windows_without_updates.contains(&window));
     assert_eq!(ppc_window_structure_bounds(2, (50, 50, 250, 350)), (49, 49, 251, 351));
     let mut queue = VecDeque::new();
@@ -6078,9 +6109,14 @@ fn window_repositioning_methods_and_placement_dispatch_with_canonical_evaluation
             let parent_window = create_test_cwindow(&mut loaded, parent_bounds_ptr, (100, 150, 400, 550), 0, true, u32::MAX);
             let window = create_test_cwindow(&mut loaded, bounds_ptr, (40, 50, 240, 350), 0, false, parent_window);
 
-            let parent_structure = ppc_window_global_structure_bounds(&mut loaded.memory, &loaded.gworlds, parent_window);
+            let parent_structure = ppc_window_global_structure_bounds(
+                &mut loaded.memory,
+                &loaded.window_list,
+                &loaded.gworlds,
+                parent_window,
+            );
             let initial_content = (40, 50, 240, 350);
-            let initial_structure = ppc_window_global_structure_bounds(&mut loaded.memory, &loaded.gworlds, window).unwrap();
+            let initial_structure = ppc_window_global_structure_bounds(&mut loaded.memory, &loaded.window_list, &loaded.gworlds, window).unwrap();
             let menu_h = i32::from(loaded.memory.read_u16_be(PPC_MBAR_HEIGHT_ADDR).unwrap_or(20));
             let screen_w = ppc_main_screen_width() as i32;
             let screen_h = ppc_main_screen_height() as i32;
@@ -6118,7 +6154,7 @@ fn window_repositioning_methods_and_placement_dispatch_with_canonical_evaluation
             let window = create_test_cwindow(&mut loaded, bounds_ptr, (40, 50, 240, 350), 0, false, u32::MAX);
 
             let initial_content = (40, 50, 240, 350);
-            let initial_structure = ppc_window_global_structure_bounds(&mut loaded.memory, &loaded.gworlds, window).unwrap();
+            let initial_structure = ppc_window_global_structure_bounds(&mut loaded.memory, &loaded.window_list, &loaded.gworlds, window).unwrap();
             let menu_h = i32::from(loaded.memory.read_u16_be(PPC_MBAR_HEIGHT_ADDR).unwrap_or(20));
             let screen_w = ppc_main_screen_width() as i32;
             let screen_h = ppc_main_screen_height() as i32;
@@ -7226,7 +7262,7 @@ fn window_hit_testing_clipping_and_region_commands_dispatch_with_canonical_evalu
 
             loaded.current_gworld.with_mut(|cg| *cg = PPC_MAIN_GWORLD);
             let clip_rgn = loaded.memory.read_u32_be(PPC_MAIN_GWORLD + PPC_CGRAF_PORT_CLIP_RGN_OFFSET).unwrap();
-            let win1_struct = ppc_window_global_structure_bounds(&mut loaded.memory, &loaded.gworlds, window1).unwrap();
+            let win1_struct = ppc_window_global_structure_bounds(&mut loaded.memory, &loaded.window_list, &loaded.gworlds, window1).unwrap();
             ppc_write_rgn_bbox(&mut loaded.memory, clip_rgn, win1_struct.0, win1_struct.1, win1_struct.2 + 50, win1_struct.3).unwrap();
 
             loaded.imports[0].dispatcher_target = dispatcher_target_for_import(std::str::from_utf8(lib).unwrap(), "ClipAbove");
@@ -7637,7 +7673,13 @@ fn window_default_cancel_button_focus_and_region_commands_dispatch_with_canonica
             assert_eq!(probe.unsupported_import_index, None);
             assert_eq!(loaded.cpu.gpr[3] as i16, 0);
             let struct_bbox = ppc_read_rgn_bbox(&mut loaded.memory, rgn_handle).unwrap();
-            let expected_struct = ppc_window_global_structure_bounds(&mut loaded.memory, &loaded.gworlds, window).unwrap();
+            let expected_struct = ppc_window_global_structure_bounds(
+                &mut loaded.memory,
+                &loaded.window_list,
+                &loaded.gworlds,
+                window,
+            )
+            .unwrap();
             assert_eq!(struct_bbox, expected_struct);
 
             // Content region (kWindowContentRgn = 33)
@@ -12120,7 +12162,12 @@ fn alt_dbox_window_frames_content_with_one_pixel_border_and_two_pixel_shadow() {
     loaded.memory.add_region(scratch, vec![0; 32]);
     let window = create_test_cwindow(&mut loaded, scratch, (100, 100, 200, 300), 3, true, u32::MAX);
 
-    let structure = ppc_window_global_structure_bounds(&mut loaded.memory, &loaded.gworlds, window);
+    let structure = ppc_window_global_structure_bounds(
+        &mut loaded.memory,
+        &loaded.window_list,
+        &loaded.gworlds,
+        window,
+    );
     assert_eq!(structure, Some((99, 99, 203, 303)));
     let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, window).unwrap();
     let black =
@@ -12162,7 +12209,12 @@ fn plain_dbox_window_frames_content_with_one_pixel_border() {
     loaded.memory.add_region(scratch, vec![0; 32]);
     let window = create_test_cwindow(&mut loaded, scratch, (100, 100, 200, 300), 2, true, u32::MAX);
 
-    let structure = ppc_window_global_structure_bounds(&mut loaded.memory, &loaded.gworlds, window);
+    let structure = ppc_window_global_structure_bounds(
+        &mut loaded.memory,
+        &loaded.window_list,
+        &loaded.gworlds,
+        window,
+    );
     assert_eq!(structure, Some((99, 99, 201, 301)));
     let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, window).unwrap();
     let black =
@@ -12337,10 +12389,11 @@ fn application_definition_structure_regions_follow_their_window() {
 
     let moved = (70, 80, 110, 180);
     assert_eq!(
-        ppc_window_structure_for_content(&mut loaded.memory, window, moved),
+        ppc_window_structure_for_content(&mut loaded.memory, &loaded.window_list, window, moved),
         (59, 79, 113, 183)
     );
-    ppc_update_window_manager_regions(&mut loaded.memory, window, moved).unwrap();
+    ppc_update_window_manager_regions(&mut loaded.memory, &loaded.window_list, window, moved)
+        .unwrap();
     let content_rgn = loaded
         .memory
         .read_u32_be(window + PPC_CWINDOW_CONTENT_RGN_OFFSET)
@@ -12364,10 +12417,20 @@ fn application_definition_structure_regions_follow_their_window() {
     // QuickDraw coordinates are signed words, but a valid rect can span
     // more than i16::MAX pixels.
     let wide = (70, -20000, 110, 20000);
-    ppc_update_window_manager_regions(&mut loaded.memory, window, wide).unwrap();
+    ppc_update_window_manager_regions(&mut loaded.memory, &loaded.window_list, window, wide)
+        .unwrap();
     assert_eq!(ppc_read_rgn_bbox(&mut loaded.memory, content_rgn), Some(wide));
     assert_eq!(
-        ppc_window_structure_for_content(&mut loaded.memory, PPC_MAIN_GWORLD, moved),
+        ppc_read_rgn_bbox(&mut loaded.memory, content_rgn),
+        Some(wide)
+    );
+    assert_eq!(
+        ppc_window_structure_for_content(
+            &mut loaded.memory,
+            &loaded.window_list,
+            PPC_MAIN_GWORLD,
+            moved
+        ),
         ppc_window_structure_bounds(0, moved)
     );
 }

@@ -1861,7 +1861,9 @@ pub struct TrapDispatcher {
     /// each window's actual procID instead of the globally-tracked
     /// front-window one — otherwise plainDBox (procID=2) windows get a
     /// document-style title bar. Inside Macintosh Volume I, I-274 / I-299.
-    pub(crate) window_proc_ids: FastHashMap<u32, i16>,
+    /// Windows this 68K adapter created, whose frames it draws. PowerPC
+    /// windows share the process WindowList but draw their own frames.
+    pub(crate) m68k_framed_windows: FastHashSet<u32>,
     /// Windows whose `NewWindow` bounds lay entirely outside the screen.
     ///
     /// Real hardware draws such a window's frame where the application asked
@@ -4199,7 +4201,7 @@ impl TrapDispatcher {
             window_title: String::new(),
             window_bounds: (0, 0, 342, 512),
             window_proc_id: 0,
-            window_proc_ids: HashMap::default(),
+            m68k_framed_windows: Default::default(),
             windows_placed_offscreen: std::collections::HashSet::default(),
             hidden_fullscreen_windows: std::collections::HashSet::default(),
             window_aux_records: HashMap::default(),
