@@ -1510,6 +1510,7 @@ pub(super) fn dispatch_dialog_import(
                 last_resource_error,
                 param_text,
                 tick_count,
+                input,
             ))
         }
         _ => None,
@@ -1795,6 +1796,7 @@ fn ppc_dispatch_dialog_compatibility(
     last_resource_error: &mut i16,
     param_text: &SharedProcessDialogText,
     tick_count: u32,
+    input: PpcInputSnapshot,
 ) -> PpcImportAction {
     let dialog = cpu.gpr[3];
     match operation {
@@ -1930,6 +1932,20 @@ fn ppc_dispatch_dialog_compatibility(
                         if let Some(item) =
                             items.get(usize::from(item_no as u16).saturating_sub(1))
                         {
+                            // A slider thumb follows the mouse until the
+                            // button is released and settles at the release
+                            // point (Mac OS 8 Control Manager Reference,
+                            // TrackControl). Other controls keep the
+                            // mouse-down point.
+                            let slider = controls.iter().any(|record| {
+                                record.handle == item.handle
+                                    && (48..=63).contains(&record.proc_id)
+                            });
+                            let (where_v, where_h) = if slider && event.what == 1 {
+                                (input.mouse_v, input.mouse_h)
+                            } else {
+                                (event.where_v, event.where_h)
+                            };
                             let _ = ppc_track_scroll_control_value(
                                 memory,
                                 handles,
@@ -1938,9 +1954,12 @@ fn ppc_dispatch_dialog_compatibility(
                                 vfs_resources,
                                 current_resource_refnum,
                                 item.handle,
-                                event.where_v.saturating_sub(bounds.0),
-                                event.where_h.saturating_sub(bounds.1),
+                                where_v.saturating_sub(bounds.0),
+                                where_h.saturating_sub(bounds.1),
                             );
+                            if slider && event.what == 1 && input.mouse_button {
+                                return PpcImportAction::Yield(u64::MAX);
+                            }
                         }
                     }
                     PpcImportAction::Return(1)
