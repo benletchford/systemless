@@ -7541,6 +7541,14 @@ impl super::TrapDispatcher {
                 let sp = cpu.read_reg(Register::A7);
                 let selector = bus.read_word(sp) as i16;
                 let pop_bytes = match selector {
+                    1 | 2 => {
+                        self.shutdown_request = Some(if selector == 1 {
+                            super::ShutdownRequest::PowerOff
+                        } else {
+                            super::ShutdownRequest::Restart
+                        });
+                        return Some(Err(Error::Halted));
+                    }
                     3 => {
                         // ShutDwnInstall(proc: ProcPtr; flags: INTEGER)
                         // SP+0 selector(2), SP+2 flags(2), SP+4 proc(4)
