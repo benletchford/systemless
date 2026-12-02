@@ -5281,7 +5281,7 @@ impl FixtureRunner {
             let height = (bottom - top).max(1) as u16;
             self.dispatcher.screen_mode = (scrn_base, rb, width, height, pixel_size);
         }
-        // A native process's Window Manager port is its main screen GWorld,
+        // A PowerPC process's Window Manager port is its main screen GWorld,
         // which GetWMgrPort and GetCWMgrPort answer for PowerPC code. Classic
         // code the process runs through Mixed Mode, such as an application
         // window definition, draws in the same port (Macintosh Toolbox
@@ -9549,32 +9549,24 @@ impl FixtureRunner {
         let current_refnum = ppc_app.current_resource_refnum();
         if current_refnum > 0 {
             let refnum = current_refnum as u16;
-            let missing = self
-                .dispatcher
-                .resources
-                .as_ref()
-                .is_none_or(|resources| !resources.files.contains_key(&refnum));
-            if missing {
-                let path = self.process_context.resource_manager().with_mut(|resources| {
-                    resources
-                        .resource_files
+            // 68K code reached through Mixed Mode searches the native
+            // caller's chain: the current file and every file opened before it.
+            let chain = self.process_context.resource_manager().with_mut(|resources| {
+                let files = &resources.resource_files;
+                let end = files.iter().position(|file| file.ref_num == current_refnum)?;
+                Some(
+                    files[..=end]
                         .iter()
-                        .find(|file| file.ref_num == current_refnum)
-                        .map(|file| file.path.clone())
-                });
-                if let Some(path) = path {
-                    if let Some(fork) = self
-                        .dispatcher
-                        .vfs_rsrc
-                        .get(&path)
-                        .and_then(|bytes| ResourceFork::parse(bytes))
-                    {
-                        self.dispatcher
-                            .merge_resources_from_fork(&fork, &mut self.bus, refnum);
-                        self.dispatcher.set_resource_file_name(refnum, path);
-                    }
-                }
-            }
+                        .filter(|file| file.ref_num >= 0)
+                        .map(|file| (file.ref_num as u16, file.path.clone()))
+                        .collect::<Vec<_>>(),
+                )
+            });
+            self.dispatcher.mirror_native_resource_chain(
+                &mut self.bus,
+                &chain.unwrap_or_default(),
+                refnum,
+            );
             if self
                 .dispatcher
                 .resources
@@ -9665,6 +9657,10 @@ impl FixtureRunner {
             self.dispatcher
                 .append_pending_native_trap_return_pcs(&mut watch_buf);
             watch_buf.extend(self.debug_m68k_breakpoint_addresses());
+            self.bus.set_powerpc_region_anchors(
+                self.m68k.cpu.read_reg(Register::PC),
+                self.m68k.cpu.read_reg(Register::A7),
+            );
             let batch = self.m68k.cpu.run_batch(&mut self.bus, batch_max, &watch_buf);
             self.dispatcher
                 .retire_returned_native_trap_call(&mut self.m68k.cpu);

@@ -18625,6 +18625,45 @@
     }
 
     #[test]
+    fn tecaltext_uses_terec_tx_face_not_current_port_face() {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let text = b"Welcome to SimEarth, The Living";
+        let te_handle = make_te_with_text(&mut disp, &mut bus, text);
+        let te_ptr = bus.read_long(te_handle);
+
+        // Configure the TERec as Geneva 12 Bold, while the current GrafPort is Plain.
+        bus.write_word(te_ptr + TrapDispatcher::TE_TX_FONT_OFFSET, 3);
+        bus.write_byte(te_ptr + TrapDispatcher::TE_TX_FACE_OFFSET, 1);
+        bus.write_word(te_ptr + TrapDispatcher::TE_TX_SIZE_OFFSET, 12);
+        disp.tx_face = 0;
+
+        let plain_width = disp.te_measure_text_width(3, 0, 12, text, 0, text.len());
+        let bold_width = disp.te_measure_text_width(3, 1, 12, text, 0, text.len());
+        assert!(
+            bold_width > plain_width,
+            "bold width ({bold_width}) must exceed plain width ({plain_width})"
+        );
+
+        // Set destRect width to fit plain text on one line, but not bold text.
+        bus.write_word(te_ptr + TrapDispatcher::TE_DEST_RECT_OFFSET + 2, 0);
+        bus.write_word(
+            te_ptr + TrapDispatcher::TE_DEST_RECT_OFFSET + 6,
+            (plain_width + 1) as u16,
+        );
+
+        bus.write_long(TEST_SP, te_handle);
+        let result = disp.dispatch_dialog(true, 0x1D0, &mut cpu, &mut bus);
+        assert!(result.unwrap().is_ok());
+
+        let te_ptr = bus.read_long(te_handle);
+        let n_lines = bus.read_word(te_ptr + TrapDispatcher::TE_N_LINES_OFFSET);
+        assert!(
+            n_lines > 1,
+            "TECalText must wrap using TERec txFace=bold rather than current port txFace=plain (n_lines={n_lines})"
+        );
+    }
+
+    #[test]
     fn tegettext_returns_htext_handle_from_terec_and_pops_te_handle_arg() {
         // IM:I I-384: "TEGetText returns a handle to the text of the
         // specified edit record. The result is the same as the handle in

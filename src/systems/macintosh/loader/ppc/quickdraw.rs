@@ -5808,10 +5808,8 @@ pub(crate) fn ppc_copy_bits(
             let src_ctable = src_ctable.unwrap_or(0);
             let src_clut = src_clut.as_ref().unwrap();
             let dst_clut = dst_clut.as_ref().unwrap();
-            let source_uses_device_indices = memory
-                .read_u32_be(src_ctable)
-                .and_then(|table| memory.read_u16_be(table + 4))
-                .is_some_and(|flags| flags & 0x8000 != 0);
+            let source_uses_device_indices =
+                ppc_copy_bits_source_uses_device_indices(memory, src_ctable, dst_ctable);
             let linked_palette_map = ppc_copy_bits_palette_index_map(
                 memory,
                 src_ctable,
@@ -5846,10 +5844,8 @@ pub(crate) fn ppc_copy_bits(
             let src_ctable = src_ctable.unwrap_or(0);
             let src_clut = src_clut.as_ref().unwrap();
             let dst_clut = dst_clut.as_ref().unwrap();
-            let source_uses_device_indices = memory
-                .read_u32_be(src_ctable)
-                .and_then(|table| memory.read_u16_be(table + 4))
-                .is_some_and(|flags| flags & 0x8000 != 0);
+            let source_uses_device_indices =
+                ppc_copy_bits_source_uses_device_indices(memory, src_ctable, dst_ctable);
             (!same_indexed_ctable_identity && !source_uses_device_indices && src_clut != dst_clut)
                 .then(|| {
                     let entry_count = ppc_indexed_depth_entry_count(src_bits.depth).unwrap_or(1);
@@ -7215,4 +7211,35 @@ impl Drop for PpcDetailRun {
     fn drop(&mut self) {
         self.slot.end_detail_run(self.previous);
     }
+}
+
+/// Whether an indexed CopyBits may copy source pixels without colour mapping
+/// because they are already indexes into the destination's device table.
+///
+/// Inside Macintosh Volume V (1986), p. V-135: the high ctFlags bit marks a
+/// GDevice table, whose entries are indexed by position, so its pixels are
+/// device indexes. GDevice and standard system tables always carry a nonzero
+/// ctSeed. A table with seed 0 came straight from a 'clut' resource (Diablo
+/// II's banner GWorld uses clut 3200, flagged as a device table); its colours
+/// are unrelated to the screen, so QuickDraw colour-maps it like any other
+/// image table (Imaging With QuickDraw (1994), pp. 4-56--4-57).
+fn ppc_copy_bits_source_uses_device_indices(
+    memory: &mut PpcSectionMem,
+    src_ctable: u32,
+    dst_ctable: Option<u32>,
+) -> bool {
+    let header = |memory: &mut PpcSectionMem, handle: u32| {
+        let table = memory.read_u32_be(handle).filter(|table| *table != 0)?;
+        Some((memory.read_u32_be(table)?, memory.read_u16_be(table + 4)?))
+    };
+    let Some((src_seed, flags)) = header(memory, src_ctable) else {
+        return false;
+    };
+    if flags & 0x8000 == 0 {
+        return false;
+    }
+    src_seed != 0
+        || dst_ctable
+            .and_then(|handle| header(memory, handle))
+            .is_none_or(|(dst_seed, _)| dst_seed == 0)
 }
