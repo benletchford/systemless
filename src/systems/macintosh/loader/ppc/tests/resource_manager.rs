@@ -494,10 +494,12 @@ fn launched_application_resource_reference_is_usable_by_file_manager() {
     let name = PPC_DATA_BASE + 0x2000;
     reopen.memory.add_region(name, b"\x08Test App".to_vec());
     reopen.cpu.gpr[3] = name;
+    let selections = reopen.powerpc_resource_selections();
     let probe = reopen.run_with_hle_imports(64);
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(reopen.cpu.gpr[3], u32::from(app_ref));
     assert_eq!(reopen.current_resource_refnum(), 130);
+    assert_eq!(reopen.powerpc_resource_selections(), selections);
 
     let mut home = load_pef_application(&synthetic_pef_with_import(b"HomeResFile")).unwrap();
     home.seed_vfs_files_and_resources(Vec::new(), Vec::new(), vec![PpcVfsResourceRecord {

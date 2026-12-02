@@ -2557,7 +2557,8 @@ impl PpcLoadedApp {
                                             let selected = match binding.dispatcher_target {
                                                 Target::UseResFile | Target::LMSetCurMap => true,
                                                 Target::OpenResFile | Target::OpenResFileCString | Target::OpenRFPerm
-                                                | Target::HOpenResFile | Target::FSpOpenResFile => last_resource_error == PPC_NO_ERR,
+                                                | Target::HOpenResFile => resource_files.len() > open_maps_before,
+                                                Target::FSpOpenResFile => last_resource_error == PPC_NO_ERR,
                                                 Target::CloseResFile => closing_current && resource_files.len() < open_maps_before,
                                                 _ => false,
                                             };
