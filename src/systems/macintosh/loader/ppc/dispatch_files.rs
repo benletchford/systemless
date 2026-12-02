@@ -66,6 +66,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
         PpcImportDispatcherTarget::FSClose => {
             Some(PpcImportAction::Return(ppc_i16_result(ppc_fs_close(
                 cpu,
+                memory,
                 files,
                 writable_refnums,
                 vfs_files,
@@ -430,6 +431,8 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
             let refnum = ppc_open_res_file(
                 cpu,
                 memory,
+                vfs_directories,
+                vfs_volumes,
                 vfs_files,
                 vfs_resource_files,
                 resource_files,
@@ -445,6 +448,8 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
         PpcImportDispatcherTarget::OpenResFile => Some(PpcImportAction::Return(ppc_open_res_file(
             cpu,
             memory,
+            vfs_directories,
+            vfs_volumes,
             vfs_files,
             vfs_resource_files,
             resource_files,

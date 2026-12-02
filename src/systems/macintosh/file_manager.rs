@@ -64,6 +64,68 @@ pub(crate) fn resource_fork_to_open(stored: Option<&[u8]>, file_exists: bool) ->
     stored.or(file_exists.then_some(&[][..]))
 }
 
+/// The size of a file control block (Inside Macintosh: Files (1992),
+/// pp. 2-81--2-82).
+pub(crate) const FCB_SIZE: u16 = 94;
+/// fcbFlags bit 8: data can be written to the file.
+const FCB_FLAG_WRITABLE: u16 = 1 << 8;
+/// fcbFlags bit 9: the FCB describes a resource fork.
+const FCB_FLAG_RESOURCE_FORK: u16 = 1 << 9;
+
+/// The fields Systemless fills in a file control block. The FCB buffer
+/// begins with its length word, and a file's reference number is the
+/// offset of its FCB in that buffer (Files, pp. 2-81--2-82).
+pub(crate) struct FileControlBlock<'a> {
+    /// fcbFlNum, the file ID. A free FCB has 0 here.
+    pub(crate) file_id: u32,
+    pub(crate) resource_fork: bool,
+    pub(crate) writable: bool,
+    /// fcbEOF and fcbPLen.
+    pub(crate) eof: u32,
+    /// fcbVPtr, the volume control block.
+    pub(crate) vcb: u32,
+    /// fcbFType.
+    pub(crate) file_type: u32,
+    /// fcbDirID, the parent directory.
+    pub(crate) dir_id: u32,
+    /// fcbCName, at most 31 characters.
+    pub(crate) name: &'a str,
+}
+
+impl FileControlBlock<'_> {
+    pub(crate) fn to_bytes(&self) -> [u8; FCB_SIZE as usize] {
+        let mut fcb = [0u8; FCB_SIZE as usize];
+        fcb[0..4].copy_from_slice(&self.file_id.to_be_bytes());
+        let mut flags = 0u16;
+        if self.resource_fork {
+            flags |= FCB_FLAG_RESOURCE_FORK;
+        }
+        if self.writable {
+            flags |= FCB_FLAG_WRITABLE;
+        }
+        fcb[4..6].copy_from_slice(&flags.to_be_bytes());
+        fcb[8..12].copy_from_slice(&self.eof.to_be_bytes());
+        fcb[12..16].copy_from_slice(&self.eof.to_be_bytes());
+        fcb[20..24].copy_from_slice(&self.vcb.to_be_bytes());
+        fcb[50..54].copy_from_slice(&self.file_type.to_be_bytes());
+        fcb[58..62].copy_from_slice(&self.dir_id.to_be_bytes());
+        let name = crate::systems::macintosh::mac_roman::encode_mac_roman_lossy(
+            &self.name.chars().take(31).collect::<String>(),
+        );
+        fcb[62] = name.len() as u8;
+        fcb[63..63 + name.len()].copy_from_slice(&name);
+        fcb
+    }
+}
+
+/// The file reference numbers an FCB buffer of `buffer_len` bytes holds:
+/// 2, 96, 190, 284, ... (Files, p. 2-82).
+pub(crate) fn fcb_ref_nums(buffer_len: u16) -> impl Iterator<Item = u16> {
+    (0..)
+        .map(|index: u16| 2 + FCB_SIZE * index)
+        .take_while(move |refnum| u32::from(*refnum) + u32::from(FCB_SIZE) <= u32::from(buffer_len))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
