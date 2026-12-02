@@ -1402,11 +1402,7 @@ impl super::TrapDispatcher {
             let continuation = cpu.read_reg(Register::PC);
             let restore = self.frame_redraw_stub(bus, clip_field, own_clip, continuation);
             cpu.write_reg(Register::PC, restore);
-            let proc_id = self
-                .window_proc_ids
-                .get(&frame_window)
-                .copied()
-                .unwrap_or(0);
+            let proc_id = self.window_list.window_proc_id(frame_window).unwrap_or(0);
             let trampoline = self
                 .frame_redraw_trampoline_free
                 .pop()
