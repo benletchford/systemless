@@ -2417,7 +2417,7 @@ impl PpcLoadedApp {
                                                 | PpcImportDispatcherTarget::LegacyWindow(PpcLegacyWindowOperation::DisposeWindow))
                                                 && !ppc_definition_resume_pending(&toolbox_startup, cpu)
                                                 && ppc_window_is_visible(memory, window)
-                                                && window_definition::is_application_definition(ppc_window_proc_id(memory, window))
+                                                && crate::systems::macintosh::window_definition::is_application_definition(ppc_window_proc_id(memory, window))
                                             {
                                                 let mut handles = process_memory_manager.native_handle_records().to_vec();
                                                 ppc_hide_window(window, memory, &mut *process_memory_manager, window_list,

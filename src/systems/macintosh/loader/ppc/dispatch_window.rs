@@ -1005,6 +1005,12 @@ pub(super) fn dispatch_window_import(
             if let Some(params) = crate::window_manager::evaluate_hide_window_parameters(cpu.gpr[3]) {
                 let window = params.window_ptr();
                 ppc_hide_window(window, memory, process_memory_manager, window_list, gworlds, heap_cursor, heap_limit, last_mem_error, handles, toolbox_startup, event_queue, tick_count, input, current_gdevice, screen_clut, color_manager_clut);
+                if ppc_gworld_trace_enabled() {
+                    eprintln!(
+                        "[PPC-GWORLD-TRACE] HideWindow window=${:08X} current=${:08X}",
+                        window, *current_gworld
+                    );
+                }
             }
             Some(PpcImportAction::ReturnPreserve)
         }
@@ -4511,12 +4517,7 @@ pub(super) fn ppc_hide_window(
             toolbox_startup,
         );
     }
-    if ppc_gworld_trace_enabled() {
-        eprintln!(
-            "[PPC-GWORLD-TRACE] HideWindow window=${:08X} current=${:08X}",
-            window, *current_gworld
-        );
-    }
+
 }
 
 pub(super) fn ppc_set_window_visible(
