@@ -1,6 +1,36 @@
 //! Resource-backed Icon Utilities family drawing.
 use super::*;
 
+/// One icon family member selected for a destination rectangle.
+struct IconSuiteImage {
+    w: usize,
+    h: usize,
+    depth: u32,
+    pixels: Vec<u8>,
+    mask: Vec<u8>,
+    shift_x: i32,
+    shift_y: i32,
+}
+
+impl IconSuiteImage {
+    fn mask_at(&self, x: usize, y: usize) -> bool {
+        self.mask[y * self.w.div_ceil(8) + x / 8] & (0x80 >> (x % 8)) != 0
+    }
+
+    /// Whether the mask covers a pixel at this offset inside the
+    /// `width`x`height` destination, after alignment and scaling.
+    fn covers(&self, local_x: i32, local_y: i32, width: i32, height: i32) -> bool {
+        let x = local_x - self.shift_x;
+        let y = local_y - self.shift_y;
+        if x < 0 || y < 0 || x >= width || y >= height {
+            return false;
+        }
+        let sx = (x * self.w as i32 / width) as usize;
+        let sy = (y * self.h as i32 / height) as usize;
+        sx < self.w && sy < self.h && self.mask_at(sx, sy)
+    }
+}
+
 impl super::super::TrapDispatcher {
     fn icon_suite_member_bytes(
         &self,
@@ -22,35 +52,98 @@ impl super::super::TrapDispatcher {
         Some(bus.read_bytes(ptr, minimum))
     }
 
-    /// Plot a loaded suite without changing or disposing any family member.
-    /// QD18 defines size/depth selection and the mandatory monochrome mask.
-    pub(crate) fn plot_loaded_icon_suite(
+    /// GetIconSuite: a suite holding handles to the selected members of the
+    /// icon family with this resource ID. More Macintosh Toolbox (1993),
+    /// pp. 5-31 to 5-32.
+    pub(crate) fn load_icon_suite(
         &mut self,
         bus: &mut MacMemoryBus,
-        port: u32,
-        rect: Rect,
-        alignment: u16,
-        transform: u16,
-        suite: u32,
+        res_id: i16,
+        selector: u32,
+    ) -> std::result::Result<u32, i16> {
+        let family = [
+            (0x0000_0001, *b"ICN#"),
+            (0x0000_0002, *b"icl4"),
+            (0x0000_0004, *b"icl8"),
+            (0x0000_0100, *b"ics#"),
+            (0x0000_0200, *b"ics4"),
+            (0x0000_0400, *b"ics8"),
+            (0x0001_0000, *b"icm#"),
+            (0x0002_0000, *b"icm4"),
+            (0x0004_0000, *b"icm8"),
+        ];
+        let mut entries = Vec::new();
+        for (bit, res_type) in family {
+            if selector & bit == 0 {
+                continue;
+            }
+            if let Some((refnum, ptr)) = self.find_or_load_resource_any(bus, res_type, res_id) {
+                let handle =
+                    self.get_or_create_resource_handle_in_file(bus, res_type, res_id, ptr, refnum);
+                entries.push((res_type, handle));
+            }
+        }
+        let mut bytes = Vec::with_capacity(10 + entries.len() * 8);
+        bytes.extend_from_slice(b"ISUT");
+        bytes.extend_from_slice(&0u32.to_be_bytes());
+        bytes.extend_from_slice(&(entries.len() as u16).to_be_bytes());
+        for (res_type, handle) in entries {
+            bytes.extend_from_slice(&res_type);
+            bytes.extend_from_slice(&handle.to_be_bytes());
+        }
+        let (suite, ptr) = self
+            .new_process_classic_handle(bus, bytes.len() as u32)
+            .map_err(|_| -108i16)?;
+        bus.write_bytes(ptr, &bytes);
+        Ok(suite)
+    }
+
+    /// Run an Icon Utilities ID call (PlotIconID, IconIDToRgn) against a
+    /// temporary suite of every member of the family, disposing only the
+    /// suite afterwards; the member resources stay loaded.
+    pub(crate) fn with_icon_family(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        res_id: i16,
+        rect_ptr: u32,
+        operation: impl FnOnce(&mut Self, &mut MacMemoryBus, Rect, u32) -> i16,
     ) -> i16 {
-        // Preserve explicit errors for still-unimplemented picture/label/open/
-        // offline paths rather than silently treating them as ordinary icons.
-        if self.recording_picture.is_some() || alignment & !0x000F != 0 || transform & !0x4001 != 0
-        {
+        if rect_ptr == 0 || !Self::guest_range_in_ram(bus, rect_ptr, 8) {
             return -50;
         }
+        let rect = crate::trap::types::read_rect(bus, rect_ptr);
+        let suite = match self.load_icon_suite(bus, res_id, 0xFFFF_FFFF) {
+            Ok(suite) => suite,
+            Err(error) => return error,
+        };
+        let error = operation(self, bus, rect, suite);
+        let _ = self.dispose_process_handle(bus, suite, true);
+        error
+    }
+
+    /// Choose the family member QD18 would draw into `rect` and place its
+    /// mask by `alignment`. `Err` carries the Icon Utilities error;
+    /// `Ok(None)` means the selected mask is empty.
+    fn select_icon_suite_image(
+        &self,
+        bus: &mut MacMemoryBus,
+        suite: u32,
+        rect: Rect,
+        alignment: u16,
+        max_depth: u32,
+    ) -> std::result::Result<Option<IconSuiteImage>, i16> {
         let Some(header) = self.icon_suite_member_bytes(bus, suite, 10) else {
-            return -50;
+            return Err(-50);
         };
         if &header[..4] != b"ISUT" || header[4..8] != [0, 0, 0, 0] {
-            return -50;
+            return Err(-50);
         }
         let count = usize::from(u16::from_be_bytes([header[8], header[9]]));
         if count > 9 {
-            return -50;
+            return Err(-50);
         }
         let Some(bytes) = self.icon_suite_member_bytes(bus, suite, 10 + count * 8) else {
-            return -50;
+            return Err(-50);
         };
         let members: Vec<([u8; 4], u32)> = bytes[10..]
             .chunks_exact(8)
@@ -62,22 +155,8 @@ impl super::super::TrapDispatcher {
             })
             .collect();
         let find = |kind: [u8; 4]| members.iter().find(|(t, _)| *t == kind).map(|(_, h)| *h);
-        if port == 0 || !Self::guest_range_in_ram(bus, port, 32) {
-            return -50;
-        }
-        let dst = self.resolve_copy_bitmap(bus, self.bitmap_ptr_for_port(bus, port));
-        if !matches!(dst.pixel_size, 1 | 2 | 4 | 8 | 16 | 32)
-            || dst.row_bytes == 0
-            || dst.base == 0
-            || dst.base == u32::MAX
-        {
-            return -50;
-        }
         let width = i32::from(rect.right) - i32::from(rect.left);
         let height = i32::from(rect.bottom) - i32::from(rect.top);
-        if width <= 0 || height <= 0 {
-            return 0;
-        }
         // Mini resources are 16 wide by 12 high (Mac OS glossary), despite
         // QD18's shorthand description of the mini size category as 12 pixels.
         let sizes = [
@@ -109,7 +188,7 @@ impl super::super::TrapDispatcher {
             let mut pixels = mask[..plane].to_vec();
             let mut depth = 1u32;
             for (candidate_depth, kind) in [(8u32, eight), (4, four)] {
-                if candidate_depth > dst.pixel_size {
+                if candidate_depth > max_depth {
                     continue;
                 }
                 let length = (w * candidate_depth as usize).div_ceil(8) * h;
@@ -125,13 +204,21 @@ impl super::super::TrapDispatcher {
             break;
         }
         let Some((w, h, depth, pixels, mask)) = selected else {
-            return -1000;
+            return Err(-1000);
         };
-        let mask_at = |x: usize, y: usize| mask[y * w.div_ceil(8) + x / 8] & (0x80 >> (x % 8)) != 0;
+        let mut image = IconSuiteImage {
+            w,
+            h,
+            depth,
+            pixels,
+            mask,
+            shift_x: 0,
+            shift_y: 0,
+        };
         let mut ink = (w, h, 0usize, 0usize);
         for y in 0..h {
             for x in 0..w {
-                if mask_at(x, y) {
+                if image.mask_at(x, y) {
                     ink.0 = ink.0.min(x);
                     ink.1 = ink.1.min(y);
                     ink.2 = ink.2.max(x + 1);
@@ -140,7 +227,7 @@ impl super::super::TrapDispatcher {
             }
         }
         if ink.0 >= ink.2 || ink.1 >= ink.3 {
-            return 0;
+            return Ok(None);
         }
         let scaled = (
             ink.0 as i32 * width / w as i32,
@@ -148,18 +235,119 @@ impl super::super::TrapDispatcher {
             (ink.2 as i32 * width + w as i32 - 1) / w as i32,
             (ink.3 as i32 * height + h as i32 - 1) / h as i32,
         );
-        let shift_x = match alignment & 12 {
+        image.shift_x = match alignment & 12 {
             4 => (width - (scaled.2 - scaled.0)) / 2 - scaled.0,
             8 => -scaled.0,
             12 => width - scaled.2,
             _ => 0,
         };
-        let shift_y = match alignment & 3 {
+        image.shift_y = match alignment & 3 {
             1 => (height - (scaled.3 - scaled.1)) / 2 - scaled.1,
             2 => -scaled.1,
             3 => height - scaled.3,
             _ => 0,
         };
+        Ok(Some(image))
+    }
+
+    /// IconIDToRgn/IconSuiteToRgn: the region covered by the mask of the
+    /// member PlotIconSuite would draw into `rect`, placed by `alignment`.
+    /// More Macintosh Toolbox (1993), pp. 5-37 to 5-38.
+    pub(crate) fn icon_suite_to_region(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        rgn: u32,
+        rect: Rect,
+        alignment: u16,
+        suite: u32,
+    ) -> i16 {
+        if rgn == 0 || alignment & !0x000F != 0 {
+            return -50;
+        }
+        let width = i32::from(rect.right) - i32::from(rect.left);
+        let height = i32::from(rect.bottom) - i32::from(rect.top);
+        let image = if width <= 0 || height <= 0 {
+            None
+        } else {
+            match self.select_icon_suite_image(bus, suite, rect, alignment, 1) {
+                Ok(image) => image,
+                Err(error) => return error,
+            }
+        };
+        let Some(image) = image else {
+            self.write_region(bus, rgn, None, &[]);
+            return 0;
+        };
+        let rows: Vec<Vec<i16>> = (0..height)
+            .map(|local_y| {
+                let mut row = Vec::new();
+                let mut inside = false;
+                for local_x in 0..=width {
+                    let covered = local_x < width && image.covers(local_x, local_y, width, height);
+                    if covered != inside {
+                        row.push((i32::from(rect.left) + local_x) as i16);
+                        inside = covered;
+                    }
+                }
+                row
+            })
+            .collect();
+        if self.write_region_from_rows(bus, rgn, rect.top, &rows) {
+            0
+        } else {
+            -108
+        }
+    }
+
+    /// Plot a loaded suite without changing or disposing any family member.
+    /// QD18 defines size/depth selection and the mandatory monochrome mask.
+    pub(crate) fn plot_loaded_icon_suite(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        port: u32,
+        rect: Rect,
+        alignment: u16,
+        transform: u16,
+        suite: u32,
+    ) -> i16 {
+        // Preserve explicit errors for still-unimplemented picture/label/open/
+        // offline paths rather than silently treating them as ordinary icons.
+        if self.recording_picture.is_some() || alignment & !0x000F != 0 || transform & !0x4001 != 0
+        {
+            return -50;
+        }
+        if port == 0 || !Self::guest_range_in_ram(bus, port, 32) {
+            return -50;
+        }
+        let dst = self.resolve_copy_bitmap(bus, self.bitmap_ptr_for_port(bus, port));
+        if !matches!(dst.pixel_size, 1 | 2 | 4 | 8 | 16 | 32)
+            || dst.row_bytes == 0
+            || dst.base == 0
+            || dst.base == u32::MAX
+        {
+            return -50;
+        }
+        let width = i32::from(rect.right) - i32::from(rect.left);
+        let height = i32::from(rect.bottom) - i32::from(rect.top);
+        if width <= 0 || height <= 0 {
+            return 0;
+        }
+        let max_depth = dst.pixel_size;
+        let image = match self.select_icon_suite_image(bus, suite, rect, alignment, max_depth) {
+            Ok(Some(image)) => image,
+            Ok(None) => return 0,
+            Err(error) => return error,
+        };
+        let IconSuiteImage {
+            w,
+            h,
+            depth,
+            ref pixels,
+            shift_x,
+            shift_y,
+            ..
+        } = image;
+        let mask_at = |x: usize, y: usize| image.mask_at(x, y);
         let source_clut = Self::standard_mac_indexed_clut(depth as u16).unwrap().0;
         let ctab = self.effective_destination_ctab_handle(
             dst.base,
@@ -492,5 +680,61 @@ mod tests {
             assert_eq!(cpu.read_reg(Register::D1), 0x12345678);
             assert_eq!(cpu.read_reg(Register::A0), 0x87654321);
         }
+    }
+    #[test]
+    fn iconidtorgn_and_ploticonid_use_the_resource_family_mask() {
+        // Diablo II's 68K icon-button CDEF clips to IconIDToRgn and then
+        // calls PlotIconID; both selectors returned paramErr, so its balloon
+        // help button stayed blank. More Macintosh Toolbox (1993), 5-23, 5-37.
+        let (mut d, mut cpu, mut bus, pixels, port) = destination(32);
+        // ics#: icon plane then an L-shaped mask (left half of rows 0-7,
+        // all of rows 8-15).
+        let mut ics = vec![0xFF; 32];
+        for y in 0..16 {
+            ics.extend_from_slice(if y < 8 { &[0xFF, 0x00] } else { &[0xFF, 0xFF] });
+        }
+        d.install_test_resource(&mut bus, *b"ics#", 1000, &ics);
+        d.install_test_resource(&mut bus, *b"ics8", 1000, &vec![35; 256]);
+        let r = bus.alloc(8);
+        bus.fill_zeros(r, 8);
+        bus.write_word(r + 4, 16);
+        bus.write_word(r + 6, 16);
+        let rgn = handle(&mut bus, &[0, 10, 0, 0, 0, 0, 0, 0, 0, 0]);
+
+        cpu.write_reg(Register::A7, TEST_SP);
+        cpu.write_reg(Register::D0, 0x0613);
+        bus.write_word(TEST_SP, 1000);
+        bus.write_word(TEST_SP + 2, 0);
+        bus.write_long(TEST_SP + 4, r);
+        bus.write_long(TEST_SP + 8, rgn);
+        d.dispatch_toolbox(true, 0x3C9, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 12);
+        assert_eq!(bus.read_word(TEST_SP + 12), 0);
+        type D = super::super::super::TrapDispatcher;
+        assert_eq!(D::region_bbox(&bus, rgn), Some((0, 0, 16, 16)));
+        assert!(D::region_contains_point(&bus, rgn, 2, 2));
+        assert!(!D::region_contains_point(&bus, rgn, 2, 12));
+        assert!(D::region_contains_point(&bus, rgn, 12, 12));
+
+        let a5 = cpu.read_reg(Register::A5);
+        let globals = bus.read_long(a5);
+        bus.write_long(globals, port);
+        cpu.write_reg(Register::A7, TEST_SP);
+        cpu.write_reg(Register::D0, 0x0500);
+        bus.write_word(TEST_SP, 1000);
+        bus.write_word(TEST_SP + 2, 0);
+        bus.write_word(TEST_SP + 4, 0);
+        bus.write_long(TEST_SP + 6, r);
+        d.dispatch_toolbox(true, 0x3C9, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 10);
+        assert_eq!(bus.read_word(TEST_SP + 10), 0);
+        assert_eq!(cpu.read_reg(Register::D0), 0);
+        assert_eq!(bus.read_long(pixels), 0x00FF0000);
+        assert_eq!(bus.read_long(pixels + 2 * 128 + 12 * 4), 0);
+        assert_eq!(bus.read_long(pixels + 12 * 128 + 12 * 4), 0x00FF0000);
     }
 }
