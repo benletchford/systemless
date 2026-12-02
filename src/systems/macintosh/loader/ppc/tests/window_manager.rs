@@ -13136,3 +13136,44 @@ fn size_window_has_an_application_definition_recalculate_and_redraw_its_frame() 
         vec![(WCALC_RGNS as u32, 0), (WDRAW as u32, 0)]
     );
 }
+
+#[test]
+fn closing_the_front_dialog_leaves_no_title_bar_chrome_above_it() {
+    // Macintosh Toolbox Essentials (1992), p. 4-105: CloseWindow removes the
+    // window from the screen and redraws what was behind it. FiveStones
+    // disposed its dBox dialogs and the closed dialog was then redrawn as the
+    // deactivated "previous front" window, using the default documentProc
+    // frame, leaving a title-bar strip on the desktop above it.
+    let pef = synthetic_pef_with_import(b"NewCWindow");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(scratch, vec![0; 32]);
+    ppc_write_rect(&mut loaded.memory, scratch, 120, 100, 200, 300).unwrap();
+    ppc_write_pstring_bytes(&mut loaded.memory, scratch + 8, b"");
+    let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    let probes = [(110, 99), (110, 200), (105, 150), (101, 250)];
+    let before: Vec<_> = probes
+        .iter()
+        .map(|&(v, h)| ppc_quickdraw_read_pixel(&mut loaded.memory, front, (h, v)))
+        .collect();
+    loaded.cpu.gpr[3] = 0;
+    loaded.cpu.gpr[4] = scratch;
+    loaded.cpu.gpr[5] = scratch + 8;
+    loaded.cpu.gpr[6] = 1;
+    loaded.cpu.gpr[7] = 1; // dBoxProc
+    loaded.cpu.gpr[8] = u32::MAX;
+    loaded.cpu.gpr[9] = 0;
+    loaded.cpu.gpr[10] = 0;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::NewCWindow);
+    let window = loaded.cpu.gpr[3];
+    assert_ne!(window, 0);
+
+    loaded.cpu.gpr[3] = window;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::CloseWindow);
+
+    let after: Vec<_> = probes
+        .iter()
+        .map(|&(v, h)| ppc_quickdraw_read_pixel(&mut loaded.memory, front, (h, v)))
+        .collect();
+    assert_eq!(after, before);
+}
