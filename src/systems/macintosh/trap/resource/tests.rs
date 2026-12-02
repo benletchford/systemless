@@ -10862,6 +10862,27 @@ fn pbhrename_renames_the_file_in_its_directory_not_a_namesake_elsewhere() {
 }
 
 #[test]
+fn pbhrename_walks_to_a_sibling_via_the_parent_directory() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let title = disp.ensure_vfs_directory("Games/Title");
+    disp.vfs.insert("Games/Prefs".to_string(), vec![1]);
+    disp.vfs.insert("Games/Title/Prefs".to_string(), vec![2]);
+
+    let pb = 0x271400u32;
+    write_pstring(&mut bus, pb + 0x100, b"::Prefs");
+    write_pstring(&mut bus, pb + 0x200, b"Old");
+    bus.write_long(pb + 18, pb + 0x100);
+    bus.write_word(pb + 22, 0);
+    bus.write_long(pb + 28, pb + 0x200);
+    bus.write_long(pb + 48, title);
+    cpu.write_reg(Register::A0, pb);
+    call_trap_word(&mut disp, 0xA20B, &mut cpu, &mut bus).unwrap();
+    assert_eq!(cpu.read_reg(Register::D0), 0);
+    assert_eq!(disp.vfs.get("Games/Old"), Some(&[1][..]));
+    assert_eq!(disp.vfs.get("Games/Title/Prefs"), Some(&[2][..]));
+}
+
+#[test]
 fn pbhrename_path_new_name_stays_in_source_directory() {
     let (mut disp, mut cpu, mut bus) = setup();
 
@@ -13576,6 +13597,23 @@ fn fsp_delete_of_a_missing_file_leaves_a_namesake_elsewhere() {
     call(&mut disp, true, 0x252, &mut cpu, &mut bus).unwrap();
     assert_eq!(bus.read_word(sp + 4) as i16, -43);
     assert!(disp.vfs.contains_key("Alpha/Gone"));
+}
+
+#[test]
+fn stale_fsspec_delete_preserves_the_default_directory_file() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let saves = disp.ensure_vfs_directory("Saves");
+    disp.default_dir_id.with_mut(|dir_id| *dir_id = saves);
+    disp.vfs.insert("Saves/Player".to_string(), vec![42]);
+
+    let spec = 0x300000;
+    write_fsspec(&mut bus, spec, 0, 0x7fff, b"Player");
+    let sp = cpu.read_reg(Register::A7);
+    bus.write_long(sp, spec);
+    cpu.write_reg(Register::D0, 6);
+    call(&mut disp, true, 0x252, &mut cpu, &mut bus).unwrap();
+    assert_eq!(bus.read_word(sp + 4) as i16, -120);
+    assert_eq!(disp.vfs.get("Saves/Player"), Some(&[42][..]));
 }
 
 #[test]

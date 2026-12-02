@@ -582,25 +582,28 @@ impl<'a> Catalog<'a> {
     }
 }
 
-/// HFS pathname components, colon-separated (Files, pp. 2-28--2-29), as VFS
-/// key components. An empty component inside the name drops the component
-/// before it; one with nothing before it to drop is dirNFErr, so a name never
-/// climbs above the directory it starts from.
-fn hfs_components(path: &str) -> Result<Vec<String>, i16> {
-    let mut components: Vec<String> = Vec::new();
-    let parts: Vec<&str> = path.split(':').collect();
-    for (index, part) in parts.iter().enumerate() {
+/// Walk a partial HFS pathname from its starting directory. A parent
+/// component may climb to the volume root, including from a working directory.
+fn walk_hfs_path(catalog: &Catalog<'_>, directory: &str, root: &str, name: &str) -> Result<String, i16> {
+    let mut path = directory.to_string();
+    let mut parts = name.strip_prefix(':').unwrap_or(name).split(':').peekable();
+    while let Some(part) = parts.next() {
         if part.is_empty() {
-            // Leading and trailing colons are structural; an empty
-            // component inside the path means "parent directory".
-            if index != 0 && index + 1 != parts.len() && components.pop().is_none() {
+            if parts.peek().is_none() {
+                break;
+            }
+            if path.eq_ignore_ascii_case(root) || !catalog.is_directory(&path) {
                 return Err(DIR_NF_ERR);
             }
-        } else if *part != "." {
-            components.push(encode_hfs_component_for_vfs(part));
+            path.truncate(path.rfind('/').unwrap_or(0));
+        } else {
+            if !path.is_empty() {
+                path.push('/');
+            }
+            path.push_str(&encode_hfs_component_for_vfs(part));
         }
     }
-    Ok(components)
+    Ok(path)
 }
 
 fn join(parent: &str, components: &[String]) -> String {
@@ -646,6 +649,10 @@ pub(crate) fn resolve(
     lookup: Lookup,
 ) -> Result<String, i16> {
     let path = resolve_location(catalog, request)?;
+    lookup_location(catalog, path, lookup)
+}
+
+pub(crate) fn lookup_location(catalog: &Catalog<'_>, path: String, lookup: Lookup) -> Result<String, i16> {
     if catalog.is_directory(&path) {
         return match lookup {
             Lookup::Item => Ok(path),
@@ -725,35 +732,28 @@ pub(crate) fn rename_target(
             return Err(BD_NAM_ERR);
         }
     }
-    let old = resolve(
-        catalog,
-        request,
-        if basic {
-            Lookup::DataFork
-        } else {
-            Lookup::Item
-        },
-    )
-    .or_else(|error| {
-        // A basic rename of a file with only a resource fork.
-        if basic && error == FNF_ERR {
-            resolve(catalog, request, Lookup::ResourceFork)
-        } else {
-            Err(error)
-        }
-    })?;
+    let location = resolve_location_in(catalog, request, false)?;
+    let old = lookup_location(catalog, location.clone(), if basic { Lookup::DataFork } else { Lookup::Item })
+        .or_else(|error| {
+            if basic && error == FNF_ERR {
+                lookup_location(catalog, location, Lookup::ResourceFork)
+            } else {
+                Err(error)
+            }
+        })?;
     if old.is_empty() {
         return Err(BD_NAM_ERR);
     }
     let parent = old.rsplit_once('/').map_or("", |(parent, _)| parent);
     let leaf = if new_name.contains(':') {
-        let resolved = resolve_location(
+        let resolved = resolve_location_in(
             catalog,
             &NameRequest {
                 vref: request.vref,
                 dir_id: request.dir_id,
                 name: new_name,
             },
+            false,
         )
         .map_err(|_| BD_NAM_ERR)?;
         let (new_parent, leaf) = resolved.rsplit_once('/').unwrap_or(("", resolved.as_str()));
@@ -814,7 +814,7 @@ pub(crate) fn create_res_file_target(
     if let Some(found) = existing(&location) {
         return Ok(found);
     }
-    if search_path {
+    if search_path && !request.name.contains(':') {
         let on_boot_volume = crate::process_context::process_volume_for_vfs_path(
             catalog.volumes,
             catalog.directories,
@@ -822,7 +822,7 @@ pub(crate) fn create_res_file_target(
         )
         .is_none();
         if on_boot_volume {
-            let components = hfs_components(request.name)?;
+            let components = [encode_hfs_component_for_vfs(request.name)];
             for folder in ["", SYSTEM_FOLDER_PATH] {
                 if let Some(found) = existing(&join(folder, &components)) {
                     return Ok(found);
@@ -849,7 +849,7 @@ pub(crate) fn resolve_location(
 }
 
 /// [`resolve_location`]; `retry_stale_dir_id` allows its stale-dirID retry.
-fn resolve_location_in(
+pub(crate) fn resolve_location_in(
     catalog: &Catalog<'_>,
     request: &NameRequest<'_>,
     retry_stale_dir_id: bool,
@@ -896,11 +896,9 @@ fn resolve_location_in(
                 .ok_or(NSV_ERR)?;
             catalog.volume_root_path(volume).ok_or(DIR_NF_ERR)?
         };
-        let components = hfs_components(&format!(":{rest}"))?;
-        return Ok(join(root, &components));
+        return walk_hfs_path(catalog, root, root, &format!(":{rest}"));
     }
 
-    let components = hfs_components(name)?;
     let mut dir_id = catalog.requested_directory(request.vref, request.dir_id)?;
     let directory = match catalog.directory_path(dir_id) {
         Some(path) => path,
@@ -916,7 +914,12 @@ fn resolve_location_in(
         }
         None => return Err(DIR_NF_ERR),
     };
-    Ok(join(directory, &components))
+    let root = crate::process_context::process_volume_for_vfs_path(
+        catalog.volumes, catalog.directories, directory,
+    )
+    .and_then(|volume| catalog.volume_root_path(volume))
+    .unwrap_or("");
+    walk_hfs_path(catalog, directory, root, name)
 }
 
 #[cfg(test)]
@@ -1080,6 +1083,8 @@ mod resolver_tests {
             created_date: 0,
             modified_date: 0,
         });
+        assert_eq!(fixture.resolve(-2, 0, "::Readme"), Err(DIR_NF_ERR));
+        assert_eq!(fixture.resolve(0, 0, "Game CD::Readme"), Err(DIR_NF_ERR));
         // A positive vRefNum is a drive number: drive 2 holds volume -2,
         // drive 1 the boot volume.
         assert_eq!(fixture.resolve(2, 0, "Movie"), Ok("CD/Movie".to_string()));
@@ -1142,6 +1147,18 @@ mod resolver_tests {
             Ok("Game/Map".to_string())
         );
         assert_eq!(fixture.resolve(-1, 0x01FF_01FF, "Map"), Err(DIR_NF_ERR));
+        let catalog = Catalog {
+            files: fixture.files.iter().map(String::as_str).collect(),
+            resource_files: Vec::new(),
+            directories: &fixture.directories,
+            volumes: &fixture.volumes,
+            working_directories: &fixture.working,
+            default_dir_id: fixture.default_dir_id,
+        };
+        for vref in [0, -32000] {
+            let stale = NameRequest { vref, dir_id: 0x01FF_01FF, name: "Map" };
+            assert_eq!(rename_target(&catalog, &stale, "Renamed", false), Err(DIR_NF_ERR));
+        }
         // An existing directory without the file is never retried elsewhere.
         assert_eq!(fixture.resolve(0, 21, "Map"), Err(FNF_ERR));
     }
@@ -1156,6 +1173,8 @@ mod resolver_tests {
             ],
             &[(20, "Game"), (21, "Game/Saved Game")],
         );
+        assert_eq!(fixture.resolve(0, 21, "::PR Settings"), Ok("Game/PR Settings".into()));
+        assert_eq!(fixture.resolve(0, 20, ":Absent::PR Settings"), Err(DIR_NF_ERR));
         // Opening a folder by name finds no file (Files, p. 2-171).
         assert_eq!(fixture.resolve(0, 20, "Saved Game"), Err(FNF_ERR));
         // A partial pathname through a folder that doesn't exist finds no
