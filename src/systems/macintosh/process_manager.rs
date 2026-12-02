@@ -125,6 +125,11 @@ pub(crate) enum SingleProcessEnumeration {
 impl ProcessSerialNumber {
     pub(crate) const NONE: Self = Self::new(0, 0);
     pub(crate) const CURRENT: Self = Self::new(0, 2);
+    /// The Finder, which the Process Manager runs beside every application
+    /// (signature 'MACS', type 'FNDR'). Applications locate it with
+    /// GetNextProcess and GetProcessInformation to address Apple events to
+    /// it. Inside Macintosh: Processes (1994), pp. 2-11--2-12 and 2-22--2-24.
+    pub(crate) const FINDER: Self = Self::new(0, 3);
 
     pub(crate) const fn new(high: u32, low: u32) -> Self {
         Self { high, low }
@@ -132,6 +137,24 @@ impl ProcessSerialNumber {
 
     pub(crate) const fn is_current(self) -> bool {
         self.high == Self::CURRENT.high && self.low == Self::CURRENT.low
+    }
+
+    pub(crate) const fn is_finder(self) -> bool {
+        self.high == Self::FINDER.high && self.low == Self::FINDER.low
+    }
+
+    /// GetNextProcess over the current application followed by the Finder.
+    /// `Current` carries the next serial number in the list.
+    pub(crate) const fn next_process_with_finder(self) -> SingleProcessEnumeration {
+        if self.high == Self::NONE.high && self.low == Self::NONE.low {
+            SingleProcessEnumeration::Current(Self::CURRENT)
+        } else if self.is_current() {
+            SingleProcessEnumeration::Current(Self::FINDER)
+        } else if self.is_finder() {
+            SingleProcessEnumeration::End
+        } else {
+            SingleProcessEnumeration::Invalid
+        }
     }
 
     pub(crate) const fn next_single_process(self) -> SingleProcessEnumeration {
@@ -155,6 +178,30 @@ mod tests {
         assert!(ProcessSerialNumber::CURRENT.is_current());
         assert!(!ProcessSerialNumber::NONE.is_current());
         assert!(!ProcessSerialNumber::new(0, 3).is_current());
+    }
+
+    #[test]
+    fn finder_enumeration_lists_the_application_then_the_finder() {
+        let mut psn = ProcessSerialNumber::NONE;
+        let mut listed = Vec::new();
+        while let SingleProcessEnumeration::Current(next) = psn.next_process_with_finder() {
+            listed.push(next);
+            psn = next;
+        }
+        assert_eq!(
+            listed,
+            [ProcessSerialNumber::CURRENT, ProcessSerialNumber::FINDER]
+        );
+        assert_eq!(
+            psn.next_process_with_finder(),
+            SingleProcessEnumeration::End
+        );
+        assert_eq!(
+            ProcessSerialNumber::new(0, 4).next_process_with_finder(),
+            SingleProcessEnumeration::Invalid
+        );
+        assert!(ProcessSerialNumber::FINDER.is_finder());
+        assert!(!ProcessSerialNumber::FINDER.is_current());
     }
 
     #[test]
