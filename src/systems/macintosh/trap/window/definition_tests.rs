@@ -334,14 +334,21 @@ fn draw_grow_icon_has_an_application_definition_draw_the_size_box() {
     let window = f.new_window((40, 40, 140, 240));
     f.bus.write_long(SP, CALLER_PORT);
     f.call(0xA873); // SetPort
-    f.clear_message_log();
-
-    f.bus.write_long(SP, window);
-    f.call(0xA904); // DrawGrowIcon
-
-    assert_eq!(f.message_log(), vec![(WDRAW_GICON, window)]);
-    assert_eq!(f.cpu.read_reg(Register::A7), SP + 4);
-    assert_eq!(f.dispatcher.current_port.get(), CALLER_PORT);
+    // Called directly, and through its saved trap address, whose auto-pop
+    // form returns straight to the JSR's caller.
+    for through_trap_address in [false, true] {
+        f.clear_message_log();
+        f.bus.write_long(SP, window);
+        if through_trap_address {
+            f.call_through_trap_address(0xA904);
+        } else {
+            f.call(0xA904); // DrawGrowIcon
+        }
+        let case = format!("through trap address: {through_trap_address}");
+        assert_eq!(f.message_log(), vec![(WDRAW_GICON, window)], "{case}");
+        assert_eq!(f.cpu.read_reg(Register::A7), SP + 4, "{case}");
+        assert_eq!(f.dispatcher.current_port.get(), CALLER_PORT, "{case}");
+    }
 }
 
 #[test]
