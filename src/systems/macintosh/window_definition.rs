@@ -66,6 +66,12 @@ pub(crate) enum WindowDefinitionEvent {
     /// recalculates its regions at the new position and draws its frame
     /// there.
     Move,
+    /// SizeWindow resizing a visible window: the Window Manager redraws it
+    /// in its new size (Macintosh Toolbox Essentials (1992), p. 4-101), so
+    /// the definition recalculates its regions from the new port rectangle
+    /// and draws its frame. It asks for wCalcRgns only while the window is
+    /// visible (p. 4-123).
+    Resize,
     /// A window brought to the front, or the window SelectWindow
     /// deactivates: the definition draws its frame again.
     Redraw,
@@ -110,7 +116,9 @@ pub(crate) fn messages(event: WindowDefinitionEvent) -> &'static [(i16, u32)] {
             &[(WNEW, 0), (WCALC_RGNS, 0), (WDRAW, 0)]
         }
         WindowDefinitionEvent::Create { draws_frame: false } => &[(WNEW, 0)],
-        WindowDefinitionEvent::Reveal | WindowDefinitionEvent::Move => {
+        WindowDefinitionEvent::Reveal
+        | WindowDefinitionEvent::Move
+        | WindowDefinitionEvent::Resize => {
             &[(WCALC_RGNS, 0), (WDRAW, 0)]
         }
         WindowDefinitionEvent::Redraw => &[(WDRAW, 0)],

@@ -825,6 +825,14 @@ pub(super) fn dispatch_window_import(
                         input,
                         Some(toolbox_startup.uncovered_frames()),
                     );
+                    if was_visible {
+                        ppc_queue_window_definition(
+                            memory,
+                            toolbox_startup,
+                            window,
+                            WindowDefinitionEvent::Resize,
+                        );
+                    }
                 }
             }
             Some(PpcImportAction::ReturnPreserve)

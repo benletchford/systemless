@@ -13004,3 +13004,49 @@ fn nested_find_window_preserves_both_powerpc_whit_answers() {
     assert_eq!(loaded.memory.read_u32_be(log + 4), Some(window));
     assert!(loaded.toolbox_startup.window_hits.is_empty());
 }
+
+#[test]
+fn size_window_has_an_application_definition_recalculate_and_redraw_its_frame() {
+    // SizeWindow redraws the window in its new size (Macintosh Toolbox
+    // Essentials (1992), p. 4-101): the definition recalculates its regions
+    // from the new port rectangle with wCalcRgns, which the Window Manager
+    // sends only to a visible window (p. 4-123), then draws with wDraw.
+    use window_definition::{WCALC_RGNS, WDRAW};
+    let pef = synthetic_pef_with_import(b"NewCWindow");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let window = new_logging_wdef_window(&mut loaded, (60, 60, 100, 160));
+    let before = logging_wdef_call_count(&mut loaded);
+
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::SizeWindow;
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = window;
+    loaded.cpu.gpr[4] = 150;
+    loaded.cpu.gpr[5] = 70;
+    loaded.cpu.gpr[6] = 1;
+    let probe = loaded.run_with_hle_imports(512);
+
+    assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+    assert_eq!(
+        logging_wdef_calls(&mut loaded, before),
+        vec![(WCALC_RGNS as u32, 0), (WDRAW as u32, 0)]
+    );
+    assert_eq!(ppc_read_rect(&mut loaded.memory, window + 16), Some((0, 0, 70, 150)));
+
+    // Moving it likewise recalculates and draws once, at the new position,
+    // not first at the regions it is leaving.
+    let before = logging_wdef_call_count(&mut loaded);
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::MoveWindow;
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = window;
+    loaded.cpu.gpr[4] = 90;
+    loaded.cpu.gpr[5] = 80;
+    loaded.cpu.gpr[6] = 1;
+    let probe = loaded.run_with_hle_imports(512);
+    assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+    assert_eq!(
+        logging_wdef_calls(&mut loaded, before),
+        vec![(WCALC_RGNS as u32, 0), (WDRAW as u32, 0)]
+    );
+}
