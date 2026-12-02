@@ -4004,6 +4004,10 @@ fn gpu_native_deep_masks_match_all_depths_boolean_modes_aliases_and_stores() {
             .memory
             .write_u32_be(src_ctable_handle, src_ctable)
             .unwrap();
+        // An animated copy of the device table keeps the device's ctSeed.
+        let main_ctable = loaded.memory.read_u32_be(PPC_MAIN_CTABLE_HANDLE).unwrap();
+        let device_seed = loaded.memory.read_u32_be(main_ctable).unwrap();
+        loaded.memory.write_u32_be(src_ctable, device_seed).unwrap();
         loaded.memory.write_u16_be(src_ctable + 4, 0x8000).unwrap();
         loaded.memory.write_u16_be(src_ctable + 6, 1).unwrap();
         loaded.memory.write_u16_be(src_ctable + 8, 0).unwrap();
@@ -4025,6 +4029,62 @@ fn gpu_native_deep_masks_match_all_depths_boolean_modes_aliases_and_stores() {
         // A device ColorTable's RGB may change independently during palette
         // animation. The source pixel is already a device index.
         assert_eq!(loaded.memory.read_u8(dst_pixels), Some(1));
+    }
+
+    #[test]
+    fn hle_import_runner_copybits_maps_device_flagged_resource_clut() {
+        let pef = synthetic_pef_with_import(b"CopyBits");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let scratch = PPC_HEAP_BASE + 0x13300;
+        let src_pixels = scratch;
+        let dst_pixels = scratch + 0x10;
+        let src_pixmap = scratch + 0x20;
+        let dst_pixmap = scratch + 0x60;
+        let src_ctable_handle = scratch + 0xa0;
+        let src_ctable = scratch + 0xb0;
+        let rect = scratch + 0xd0;
+        loaded.memory.add_region(scratch, vec![0; 0x100]);
+        ppc_write_pixmap(&mut loaded.memory, src_pixmap, src_pixels, 1, 0, 0, 1, 1, 8).unwrap();
+        ppc_write_pixmap(&mut loaded.memory, dst_pixmap, dst_pixels, 1, 0, 0, 1, 1, 8).unwrap();
+        loaded
+            .memory
+            .write_u32_be(src_pixmap + 42, src_ctable_handle)
+            .unwrap();
+        loaded
+            .memory
+            .write_u32_be(dst_pixmap + 42, PPC_MAIN_CTABLE_HANDLE)
+            .unwrap();
+        loaded
+            .memory
+            .write_u32_be(src_ctable_handle, src_ctable)
+            .unwrap();
+        // A 'clut' resource (Diablo II's clut 3200) may carry the device
+        // flag while being an unrelated GWorld image table with its own seed.
+        loaded.memory.write_u16_be(src_ctable + 4, 0x8000).unwrap();
+        loaded.memory.write_u16_be(src_ctable + 6, 1).unwrap();
+        loaded.memory.write_u16_be(src_ctable + 8, 0).unwrap();
+        loaded.memory.write_u16_be(src_ctable + 10, 0xffff).unwrap();
+        loaded.memory.write_u16_be(src_ctable + 16, 1).unwrap();
+        loaded.memory.write_u16_be(src_ctable + 18, 0xffff).unwrap();
+        loaded.memory.write_u8(src_pixels, 1).unwrap();
+        ppc_write_rect(&mut loaded.memory, rect, 0, 0, 1, 1).unwrap();
+        loaded.cpu.gpr[3] = src_pixmap;
+        loaded.cpu.gpr[4] = dst_pixmap;
+        loaded.cpu.gpr[5] = rect;
+        loaded.cpu.gpr[6] = rect;
+        loaded.cpu.gpr[7] = 0;
+
+        let probe = loaded.run_with_hle_imports(64);
+
+        assert_eq!(probe.handled_import_count, 1);
+        assert_eq!(probe.unsupported_import_index, None);
+        // Its pixels are colour-mapped: entry 1 is pure red, which the
+        // screen table holds at a different index.
+        let screen = ppc_read_ctable_clut(&mut loaded.memory, PPC_MAIN_CTABLE_HANDLE, &[[0; 3]; 256])
+            .unwrap();
+        let red = crate::systems::macintosh::trap::pict::closest_clut_index(0xffff, 0, 0, &screen);
+        assert_ne!(red, 1);
+        assert_eq!(loaded.memory.read_u8(dst_pixels), Some(red));
     }
 
     #[test]

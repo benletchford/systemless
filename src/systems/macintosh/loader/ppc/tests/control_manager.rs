@@ -3115,13 +3115,14 @@ fn control_hit_testing_and_tracking_commands_dispatch_with_canonical_evaluation(
                 0,
                 0,
                 100,
-                0x0033,
+                0x0403,
                 0x9999_8888,
             )
         );
         assert_ne!(handle, 0);
 
-        // 1. GetControlVariant(handle) -> 3 (since proc_id 0x0033 & 0x0F == 3)
+        // 1. GetControlVariant(handle) -> 3 (since proc_id 0x0403 & 0x0F == 3;
+        // 0x0033 would be an Appearance slider with its own hit parts)
         loaded.imports[0].dispatcher_target = dispatcher_target_for_import(lib_str, "GetControlVariant");
         loaded.cpu.pc = loaded.entry_pc;
         loaded.cpu.lr = PPC_HALT_PC;
@@ -5629,4 +5630,264 @@ fn hilite_255_push_button_draws_dimmed_frame() {
     assert_eq!(drawn[0], Some(black));
     assert_ne!(drawn[1], Some(black), "inactive button frame must be dimmed");
     assert_ne!(drawn[1], Some(white), "inactive button frame must still be drawn");
+}
+
+#[test]
+fn user_pane_without_draw_proc_draws_nothing() {
+    // Diablo II's Options dialog (control-hierarchy DLOG 3200) embeds its
+    // controls in User Pane controls (procID 256). A User Pane has no
+    // appearance of its own, but the fallback framed its rectangle, drawing
+    // a box over the banner and through the "Video" group box title.
+    let mut loaded = load_pef_application(&synthetic_pef()).unwrap();
+    let mut last_mem_error = loaded.last_mem_error();
+    let rect = (10, 20, 30, 100);
+    let handle = with_test_controls!(
+        loaded,
+        |controls| ppc_new_control_record_values(
+            None,
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            &mut last_mem_error,
+            test_handles!(loaded),
+            controls,
+            PPC_MAIN_GWORLD,
+            rect,
+            b"",
+            true,
+            0,
+            0,
+            0,
+            256,
+            0,
+        )
+    );
+    assert_ne!(handle, 0);
+    let port = PPC_MAIN_GWORLD;
+    let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, port).unwrap();
+    let white =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_WHITE).unwrap();
+    assert!(ppc_paint_rect_bounds(
+        &mut loaded.memory,
+        &loaded.gworlds,
+        port,
+        (0, 0, 40, 200),
+        PPC_RGB_WHITE,
+        None,
+    ));
+    assert!(ppc_draw_control(
+        &mut loaded.memory,
+        &test_handle_records!(loaded),
+        &loaded.controls.records(),
+        &loaded.gworlds,
+        &loaded.process_file_system.vfs_resources,
+        *loaded.process_file_system.current_resource_file,
+        handle,
+    ));
+    for point in [(60, 10), (20, 20), (99, 29), (60, 29)] {
+        assert_eq!(
+            ppc_quickdraw_read_pixel(&mut loaded.memory, surface.front_buffer, point),
+            Some(white),
+            "user pane must not frame its rectangle at {point:?}"
+        );
+    }
+}
+
+#[test]
+fn group_box_title_sits_inside_bounds_and_breaks_the_top_edge() {
+    // Diablo II's Options dialog has a kControlGroupBoxTextTitleProc group
+    // box titled "Video". The frame was drawn along the control's top edge
+    // with the title straddling it, so the dialog clip cut off the title's
+    // upper half and the frame line ran through the text.
+    let mut loaded = load_pef_application(&synthetic_pef()).unwrap();
+    let mut last_mem_error = loaded.last_mem_error();
+    let rect = (20, 20, 80, 180);
+    let handle = with_test_controls!(
+        loaded,
+        |controls| ppc_new_control_record_values(
+            None,
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            &mut last_mem_error,
+            test_handles!(loaded),
+            controls,
+            PPC_MAIN_GWORLD,
+            rect,
+            b"Video",
+            true,
+            0,
+            0,
+            0,
+            160,
+            0,
+        )
+    );
+    assert_ne!(handle, 0);
+    let port = PPC_MAIN_GWORLD;
+    let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, port).unwrap();
+    let white =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_WHITE).unwrap();
+    assert!(ppc_paint_rect_bounds(
+        &mut loaded.memory,
+        &loaded.gworlds,
+        port,
+        (0, 0, 100, 200),
+        PPC_RGB_WHITE,
+        None,
+    ));
+    assert!(ppc_draw_control(
+        &mut loaded.memory,
+        &test_handle_records!(loaded),
+        &loaded.controls.records(),
+        &loaded.gworlds,
+        &loaded.process_file_system.vfs_resources,
+        *loaded.process_file_system.current_resource_file,
+        handle,
+    ));
+    let layout = ppc_group_box_layout(None, 160, b"Video", rect);
+    let frame_top = i32::from(layout.frame_top);
+    let (gap_left, gap_right) = layout.title_gap.expect("titled group box leaves a gap");
+    assert!(layout.frame_top > rect.0, "frame top edge drops below the title top");
+    let pixel = |loaded: &mut PpcLoadedApp, point: (i32, i32)| {
+        ppc_quickdraw_read_pixel(&mut loaded.memory, surface.front_buffer, point)
+    };
+    // The top edge is drawn on either side of the title...
+    assert_ne!(pixel(&mut loaded, (21, frame_top)), Some(white));
+    assert_ne!(pixel(&mut loaded, (170, frame_top)), Some(white));
+    // ...but nothing is drawn along the control's own top row any more.
+    assert_eq!(pixel(&mut loaded, (170, 20)), Some(white));
+    // Title ink lands within the control rectangle, above the frame line
+    // and below the control top.
+    let mut title_ink = false;
+    for y in 20..frame_top {
+        for x in i32::from(gap_left)..i32::from(gap_right) {
+            if pixel(&mut loaded, (x, y)) != Some(white) {
+                title_ink = true;
+            }
+        }
+    }
+    assert!(title_ink, "upper half of the title is drawn inside the box");
+    for y in 0..20 {
+        for x in 20..180 {
+            assert_eq!(pixel(&mut loaded, (x, y)), Some(white), "ink above control at {x},{y}");
+        }
+    }
+}
+
+#[test]
+fn slider_layout_places_thumb_by_value_and_ticks_below() {
+    let rect = (10, 20, 36, 148);
+    let low = ppc_slider_layout(50, rect, 0, 0, 10);
+    let high = ppc_slider_layout(50, rect, 10, 0, 10);
+    assert!(!low.vertical);
+    assert_eq!(low.thumb, (10, 20, 26, 31));
+    assert_eq!(high.thumb, (10, 137, 26, 148));
+    assert_eq!(low.points_forward, Some(true));
+    assert_eq!(low.ticks.len(), 11);
+    assert_eq!(low.ticks.first(), Some(&25));
+    assert_eq!(low.ticks.last(), Some(&142));
+    // The track runs under the thumb body, inset by half a thumb.
+    assert_eq!(low.track, (13, 25, 18, 143));
+    // Plain slider: no ticks, thumb centred, non-directional variant.
+    let plain = ppc_slider_layout(56, rect, 5, 0, 10);
+    assert!(plain.ticks.is_empty());
+    assert_eq!(plain.points_forward, None);
+    assert_eq!(plain.thumb.0, 15);
+    // Clicking maps back to the value whose thumb centre is nearest.
+    assert_eq!(ppc_slider_value_at_point(50, rect, 0, 10, 20, 20), 0);
+    assert_eq!(ppc_slider_value_at_point(50, rect, 0, 10, 20, 147), 10);
+    assert_eq!(ppc_slider_value_at_point(50, rect, 0, 10, 20, 84), 5);
+}
+
+#[test]
+fn slider_draws_track_and_thumb_instead_of_framed_box() {
+    // Diablo II's Options dialog has a System Volume slider (CNTL procID
+    // 50, kControlSliderProc with tick marks). The PPC fallback framed its
+    // rectangle, leaving an empty box, and a click did not move it.
+    let mut loaded = load_pef_application(&synthetic_pef()).unwrap();
+    let mut last_mem_error = loaded.last_mem_error();
+    let rect = (10, 20, 36, 148);
+    let handle = with_test_controls!(
+        loaded,
+        |controls| ppc_new_control_record_values(
+            None,
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            &mut last_mem_error,
+            test_handles!(loaded),
+            controls,
+            PPC_MAIN_GWORLD,
+            rect,
+            b"",
+            true,
+            10,
+            0,
+            10,
+            50,
+            0,
+        )
+    );
+    assert_ne!(handle, 0);
+    let port = PPC_MAIN_GWORLD;
+    let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, port).unwrap();
+    let white =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_WHITE).unwrap();
+    let black =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_BLACK).unwrap();
+    assert!(ppc_paint_rect_bounds(
+        &mut loaded.memory,
+        &loaded.gworlds,
+        port,
+        (0, 0, 60, 200),
+        PPC_RGB_WHITE,
+        None,
+    ));
+    let draw = |loaded: &mut PpcLoadedApp| {
+        assert!(ppc_draw_control(
+            &mut loaded.memory,
+            &test_handle_records!(loaded),
+            &loaded.controls.records(),
+            &loaded.gworlds,
+            &loaded.process_file_system.vfs_resources,
+            *loaded.process_file_system.current_resource_file,
+            handle,
+        ));
+    };
+    draw(&mut loaded);
+    let pixel =
+        |loaded: &mut PpcLoadedApp, p| ppc_quickdraw_read_pixel(&mut loaded.memory, surface.front_buffer, p);
+    // No frame along the control rectangle's edges.
+    assert_eq!(pixel(&mut loaded, (20, 22)), Some(white));
+    assert_eq!(pixel(&mut loaded, (84, 10)), Some(white));
+    assert_eq!(pixel(&mut loaded, (84, 35)), Some(white));
+    // Track outline and groove; thumb at the maximum with a white body.
+    assert_eq!(pixel(&mut loaded, (60, 13)), Some(black));
+    assert_ne!(pixel(&mut loaded, (60, 15)), Some(white));
+    assert_eq!(pixel(&mut loaded, (137, 15)), Some(black));
+    assert_eq!(pixel(&mut loaded, (142, 15)), Some(white));
+    // A tick mark under the minimum.
+    assert_eq!(pixel(&mut loaded, (25, 28)), Some(black));
+    // A click in the middle moves the thumb there.
+    let part = ppc_track_scroll_control_value(
+        &mut loaded.memory,
+        &test_handle_records!(loaded),
+        &loaded.controls.records(),
+        &loaded.gworlds,
+        &loaded.process_file_system.vfs_resources,
+        *loaded.process_file_system.current_resource_file,
+        handle,
+        20,
+        84,
+    );
+    assert_eq!(part, Some(129));
+    let control = ppc_control_ptr(&mut loaded.memory, handle).unwrap();
+    assert_eq!(
+        loaded.memory.read_u16_be(control + PPC_CONTROL_VALUE_OFFSET),
+        Some(5)
+    );
+    assert_eq!(pixel(&mut loaded, (145, 15)), Some(white), "old thumb erased");
+    assert_ne!(pixel(&mut loaded, (137, 15)), Some(black), "old thumb erased");
+    assert_eq!(pixel(&mut loaded, (78, 15)), Some(black));
 }

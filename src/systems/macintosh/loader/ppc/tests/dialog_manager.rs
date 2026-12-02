@@ -8373,6 +8373,85 @@ fn get_new_dialog_paints_a_visible_dialog_with_its_dctb_content_color() {
 }
 
 #[test]
+fn set_dialog_item_text_erases_with_the_dctb_content_color() {
+    // DialogMgr.a SetIText erases the replaced item through the dialog port,
+    // whose RGBBackColor SetWinColor set to the dctb content color. Antibody's
+    // PPC Registration dialog showed white boxes behind its grey "20.00"
+    // totals because the erase used the theme's white.
+    let mut loaded = load_pef_application_with_config(
+        &synthetic_pef_with_import(b"GetNewDialog"),
+        PpcLoadConfig {
+            screen_depth: 16,
+            ..PpcLoadConfig::default()
+        },
+    )
+    .unwrap();
+    let mut dlog = vec![0; 22];
+    dlog[0..2].copy_from_slice(&60i16.to_be_bytes());
+    dlog[2..4].copy_from_slice(&40i16.to_be_bytes());
+    dlog[4..6].copy_from_slice(&160i16.to_be_bytes());
+    dlog[6..8].copy_from_slice(&240i16.to_be_bytes());
+    dlog[8..10].copy_from_slice(&1i16.to_be_bytes()); // dBoxProc
+    dlog[10] = 1; // visible
+    dlog[18..20].copy_from_slice(&128i16.to_be_bytes());
+    let mut ditl = vec![0; 20];
+    ditl[6..8].copy_from_slice(&10i16.to_be_bytes());
+    ditl[8..10].copy_from_slice(&10i16.to_be_bytes());
+    ditl[10..12].copy_from_slice(&40i16.to_be_bytes());
+    ditl[12..14].copy_from_slice(&150i16.to_be_bytes());
+    ditl[14] = PPC_DIALOG_ITEM_STATIC_TEXT;
+    ditl[15] = 4;
+    ditl[16..20].copy_from_slice(b"WIDE");
+    let dctb = vec![
+        0, 0, 0, 0, // ctSeed
+        0, 0, // ctFlags
+        0, 0, // one entry
+        0, 0, // wContentColor
+        0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    ];
+    for (kind, data) in [(*b"DLOG", dlog), (*b"DITL", ditl), (*b"dctb", dctb)] {
+        loaded
+            .process_file_system
+            .push_vfs_resource(PpcVfsResourceRecord {
+                ref_num: *loaded.process_file_system.current_resource_file,
+                path: String::new(),
+                res_type: u32::from_be_bytes(kind),
+                res_id: 128,
+                name: Vec::new(),
+                data: data.into(),
+                raw_data: None,
+                raw_attrs: None,
+                attrs: 0,
+                handle: 0,
+            });
+    }
+    loaded.cpu.gpr[3] = 128;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = u32::MAX;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::GetNewDialog);
+    let dialog = loaded.cpu.gpr[3];
+    assert_ne!(dialog, 0);
+    let handles = test_handle_records!(loaded);
+    let items = ppc_dialog_items_for_dialog(&mut loaded.memory, &handles, dialog).unwrap();
+    let handle = items[0].handle;
+    let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    let bounds = ppc_dialog_global_bounds(&mut loaded.memory, &loaded.gworlds, dialog).unwrap();
+    let text_ptr = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(text_ptr, vec![0; 256]);
+    write_ppc_pstring(&mut loaded.memory, text_ptr, b"I");
+    loaded.cpu.gpr[3] = handle;
+    loaded.cpu.gpr[4] = text_ptr;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetDialogItemText);
+    let grey = 0xccu16 >> 3;
+    // A cell inside the item rect but right of the one-glyph replacement.
+    let probe = (i32::from(bounds.1) + 120, i32::from(bounds.0) + 25);
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, probe),
+        Some((grey << 10) | (grey << 5) | grey)
+    );
+}
+
+#[test]
 fn select_dialog_item_text_highlights_only_in_a_visible_dialog() {
     for visible in [true, false] {
         let mut loaded = load_pef_application_with_config(
@@ -9408,4 +9487,145 @@ fn dialog_select_update_sends_draw_to_every_custom_definition_control() {
         .rev()
         .collect::<Vec<_>>();
     assert_eq!(drawn, created);
+}
+
+/// Diablo II's Options dialog ('dlgx' kDialogFlagsUseControlHierarchy) reads
+/// its "%s" statText items with GetDialogItemAsControl + GetControlData and
+/// writes the formatted renderer and depth with SetControlData('text').
+#[test]
+fn control_hierarchy_dialog_static_text_items_are_text_controls() {
+    for hierarchy in [true, false] {
+        let mut loaded = load_pef_application_with_config(
+            &synthetic_pef_with_import(b"GetNewDialog"),
+            PpcLoadConfig {
+                screen_depth: 16,
+                ..PpcLoadConfig::default()
+            },
+        )
+        .unwrap();
+        let mut dlog = vec![0; 22];
+        dlog[4..6].copy_from_slice(&100i16.to_be_bytes());
+        dlog[6..8].copy_from_slice(&200i16.to_be_bytes());
+        dlog[10] = 1;
+        dlog[18..20].copy_from_slice(&128i16.to_be_bytes());
+        let mut ditl = vec![0; 18];
+        ditl[6..8].copy_from_slice(&10i16.to_be_bytes());
+        ditl[8..10].copy_from_slice(&10i16.to_be_bytes());
+        ditl[10..12].copy_from_slice(&24i16.to_be_bytes());
+        ditl[12..14].copy_from_slice(&150i16.to_be_bytes());
+        ditl[14] = PPC_DIALOG_ITEM_STATIC_TEXT | 0x80;
+        ditl[15] = 2;
+        ditl[16..18].copy_from_slice(b"%s");
+        // 'dlgx': version 0, flags kDialogFlagsUseControlHierarchy (1 << 1).
+        let flags: u32 = if hierarchy { 1 << 1 } else { 0 };
+        let mut dlgx = vec![0; 2];
+        dlgx.extend_from_slice(&flags.to_be_bytes());
+        for (kind, data) in [(*b"DLOG", dlog), (*b"DITL", ditl), (*b"dlgx", dlgx)] {
+            loaded
+                .process_file_system
+                .push_vfs_resource(PpcVfsResourceRecord {
+                    ref_num: *loaded.process_file_system.current_resource_file,
+                    path: String::new(),
+                    res_type: u32::from_be_bytes(kind),
+                    res_id: 128,
+                    name: Vec::new(),
+                    data: data.into(),
+                    raw_data: None,
+                    raw_attrs: None,
+                    attrs: 0,
+                    handle: 0,
+                });
+        }
+        loaded.cpu.gpr[3] = 128;
+        loaded.cpu.gpr[4] = 0;
+        loaded.cpu.gpr[5] = 0;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::GetNewDialog);
+        let dialog = loaded.cpu.gpr[3];
+        loaded.cpu.gpr[3] = dialog;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::DrawDialog);
+
+        let scratch = PPC_DATA_BASE + 0x1000;
+        loaded.memory.add_region(scratch, vec![0; 256]);
+        let control_out = scratch;
+        let size_out = scratch + 4;
+        let buffer = scratch + 16;
+        loaded.cpu.gpr[3] = dialog;
+        loaded.cpu.gpr[4] = 1;
+        loaded.cpu.gpr[5] = control_out;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::GetDialogItemAsControl);
+        let control = loaded.memory.read_u32_be(control_out).unwrap();
+        if !hierarchy {
+            // Without an embedding hierarchy a statText item is no control.
+            assert_ne!(loaded.cpu.gpr[3], 0);
+            assert_eq!(control, 0);
+            continue;
+        }
+        assert_eq!(loaded.cpu.gpr[3], 0);
+        assert_ne!(control, 0);
+        // Asking again returns the same control.
+        loaded.cpu.gpr[3] = dialog;
+        loaded.cpu.gpr[4] = 1;
+        loaded.cpu.gpr[5] = control_out;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::GetDialogItemAsControl);
+        assert_eq!(loaded.memory.read_u32_be(control_out), Some(control));
+
+        let text_tag = u32::from_be_bytes(*b"text");
+        loaded.cpu.gpr[3] = control;
+        loaded.cpu.gpr[4] = 0;
+        loaded.cpu.gpr[5] = text_tag;
+        loaded.cpu.gpr[6] = 64;
+        loaded.cpu.gpr[7] = buffer;
+        loaded.cpu.gpr[8] = size_out;
+        run_test_import(
+            &mut loaded,
+            PpcImportDispatcherTarget::LegacyControl(PpcLegacyControlOperation::GetControlData),
+        );
+        assert_eq!(loaded.cpu.gpr[3], 0);
+        assert_eq!(loaded.memory.read_u32_be(size_out), Some(2));
+        assert_eq!(loaded.memory.read_u16_be(buffer), Some(u16::from_be_bytes(*b"%s")));
+
+        let bounds = ppc_dialog_global_bounds(&mut loaded.memory, &loaded.gworlds, dialog).unwrap();
+        let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+        let rect = (bounds.0 + 10, bounds.1 + 10, bounds.0 + 24, bounds.1 + 150);
+        ppc_fill_front_rect(
+            &mut loaded.memory,
+            front,
+            rect,
+            PpcRgbColor {
+                red: 0xffff,
+                green: 0,
+                blue: 0,
+            },
+        );
+        loaded.memory.write_bytes(buffer, b"Software").unwrap();
+        loaded.cpu.gpr[3] = control;
+        loaded.cpu.gpr[4] = 0;
+        loaded.cpu.gpr[5] = text_tag;
+        loaded.cpu.gpr[6] = 8;
+        loaded.cpu.gpr[7] = buffer;
+        run_test_import(
+            &mut loaded,
+            PpcImportDispatcherTarget::LegacyControl(PpcLegacyControlOperation::SetControlData),
+        );
+        assert_eq!(loaded.cpu.gpr[3], 0);
+        let handles = test_handle_records!(loaded);
+        let items = ppc_dialog_items_for_dialog(&mut loaded.memory, &handles, dialog).unwrap();
+        assert_eq!(
+            ppc_handle_bytes(&mut loaded.memory, &handles, items[0].handle).as_deref(),
+            Some(b"Software".as_slice())
+        );
+        // SetControlData redraws the item: erased, then the new text inked.
+        let (mut ink, mut white) = (0, 0);
+        for y in rect.0..rect.2 {
+            for x in rect.1..rect.3 {
+                match ppc_quickdraw_read_pixel(&mut loaded.memory, front, (i32::from(x), i32::from(y)))
+                {
+                    Some(0) => ink += 1,
+                    Some(0x7fff) => white += 1,
+                    other => panic!("unexpected pixel {other:?} at ({x}, {y})"),
+                }
+            }
+        }
+        assert!(ink > 0 && white > 0, "ink={ink} white={white}");
+    }
 }

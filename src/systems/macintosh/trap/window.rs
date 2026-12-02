@@ -965,6 +965,33 @@ impl super::TrapDispatcher {
         proc_id: i16,
         messages: &[(i16, u32)],
     ) -> bool {
+        let armed =
+            self.arm_window_def_messages_from(cpu, bus, window_ptr, proc_id, messages, None);
+        // A trap called through its saved address has had its caller's
+        // return address popped by the dispatcher, which would jump there
+        // straight after this handler. The definition chain returns there
+        // instead, once it has run.
+        if armed {
+            if let Some(caller) = self.current_trap_caller {
+                bus.write_long(cpu.read_reg(Register::A7), caller);
+                self.preserve_auto_pop_pc_once = true;
+            }
+        }
+        armed
+    }
+
+    /// As `arm_window_def_messages`, with the first message's trampoline
+    /// supplied by a caller that arms several definitions at once; otherwise
+    /// they would all share the one reusable trampoline.
+    fn arm_window_def_messages_from<C: CpuOps>(
+        &mut self,
+        cpu: &mut C,
+        bus: &mut MacMemoryBus,
+        window_ptr: u32,
+        proc_id: i16,
+        messages: &[(i16, u32)],
+        first_trampoline: Option<u32>,
+    ) -> bool {
         if messages.is_empty() || !window_definition::is_application_definition(proc_id) {
             return false;
         }
@@ -1005,7 +1032,8 @@ impl super::TrapDispatcher {
         let trampolines: Vec<u32> = (0..messages.len())
             .map(|idx| {
                 if idx == 0 {
-                    self.get_or_create_window_def_trampoline(bus)
+                    first_trampoline
+                        .unwrap_or_else(|| self.get_or_create_window_def_trampoline(bus))
                 } else {
                     bus.alloc(Self::WDEF_TRAMPOLINE_SIZE)
                 }
@@ -1240,6 +1268,194 @@ impl super::TrapDispatcher {
         tracking.definition = Some(definition);
         self.go_away_tracking = Some(tracking);
         Ok(())
+    }
+
+    /// A 16-byte stub that stores `value` at `address` and jumps to
+    /// `continuation`: MOVE.L #value,address; JMP continuation.
+    fn frame_redraw_stub(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        address: u32,
+        value: u32,
+        continuation: u32,
+    ) -> u32 {
+        let stub = self
+            .frame_redraw_stub_free
+            .pop()
+            .unwrap_or_else(|| bus.alloc(16));
+        bus.write_word(stub, 0x23FC);
+        bus.write_long(stub + 2, value);
+        bus.write_long(stub + 6, address);
+        bus.write_word(stub + 10, 0x4EF9);
+        bus.write_long(stub + 12, continuation);
+        stub
+    }
+
+    /// ClipAbove for `window` as a region: the desktop less the structure
+    /// regions of the visible windows in front of it (Inside Macintosh
+    /// Volume I, p. I-296).
+    fn clip_above_region(&mut self, bus: &mut MacMemoryBus, window: u32) -> u32 {
+        let clip = self
+            .frame_redraw_clip_free
+            .pop()
+            .unwrap_or_else(|| Self::alloc_rect_region_handle(bus, None));
+        let gray = self.ensure_gray_region(bus);
+        self.write_region_boolean_op(bus, clip, gray, gray, RegionBooleanOp::Intersection);
+        let in_front: Vec<u32> = self.window_list.with_ref(|windows| {
+            windows
+                .iter()
+                .copied()
+                .take_while(|&front| front != window)
+                .collect()
+        });
+        for front in in_front {
+            if self.window_visible(bus, front) {
+                let structure = bus.read_long(front + Self::WINDOW_STRUC_RGN_OFFSET);
+                if structure != 0 {
+                    self.write_region_boolean_op(
+                        bus,
+                        clip,
+                        clip,
+                        structure,
+                        RegionBooleanOp::Difference,
+                    );
+                }
+            }
+        }
+        clip
+    }
+
+    /// After SelectWindow or BringToFront, have application definitions draw
+    /// the frames `window_definition::frames_redrawn_bringing_forward` names,
+    /// each through ClipAbove: the Window Manager port gets that clip for
+    /// the definition's wDraw and its own clip back afterwards. The
+    /// definitions return to the trap, with `stack_ptr` holding its
+    /// arguments again, and `finish_frame_redraws` completes the call.
+    fn arm_frames_redrawn_bringing_forward<C: CpuOps>(
+        &mut self,
+        cpu: &mut C,
+        bus: &mut MacMemoryBus,
+        how: window_definition::BringForward,
+        window: u32,
+        previous_front: Option<u32>,
+        stack_ptr: u32,
+    ) -> bool {
+        // A call through the routine's saved trap address runs the auto-pop
+        // form of the trap, whose return address the dispatcher has already
+        // popped. The trap runs again after the definitions, so that address
+        // goes back into its slot above the parameters for it to pop then.
+        let auto_pop_return = self.current_trap_caller;
+        let redrawn: Vec<u32> =
+            window_definition::frames_redrawn_bringing_forward(how, window, previous_front)
+                .into_iter()
+                .filter(|&redrawn| {
+                    self.window_visible(bus, redrawn)
+                        && self.window_uses_custom_def_proc(bus, redrawn)
+                })
+                .collect();
+        if redrawn.is_empty() {
+            return false;
+        }
+        let port = *self.current_port;
+        let device = *self.current_gdevice;
+        let wmgr_port = self.ensure_color_window_manager_port(bus);
+        let clip_field = wmgr_port + 28;
+        let own_clip = bus.read_long(clip_field);
+        let return_pc = cpu.read_reg(Register::PC);
+        let saved_sp = cpu.read_reg(Register::A7);
+        let entry_sp = match auto_pop_return {
+            Some(caller) => {
+                let slot = stack_ptr.wrapping_sub(4);
+                bus.write_long(slot, caller);
+                slot
+            }
+            None => stack_ptr,
+        };
+        cpu.write_reg(Register::A7, entry_sp);
+        cpu.write_reg(Register::PC, return_pc.wrapping_sub(2));
+        let (mut stubs, mut clips, mut trampolines) = (Vec::new(), Vec::new(), Vec::new());
+        // Arm the last draw first: each draw continues with the one armed
+        // before it, and the first armed returns to the trap.
+        for &frame_window in redrawn.iter().rev() {
+            let continuation = cpu.read_reg(Register::PC);
+            let restore = self.frame_redraw_stub(bus, clip_field, own_clip, continuation);
+            cpu.write_reg(Register::PC, restore);
+            let proc_id = self
+                .window_proc_ids
+                .get(&frame_window)
+                .copied()
+                .unwrap_or(0);
+            let trampoline = self
+                .frame_redraw_trampoline_free
+                .pop()
+                .unwrap_or_else(|| bus.alloc(Self::WDEF_TRAMPOLINE_SIZE));
+            if !self.arm_window_def_messages_from(
+                cpu,
+                bus,
+                frame_window,
+                proc_id,
+                window_definition::messages(WindowDefinitionEvent::Redraw),
+                Some(trampoline),
+            ) {
+                cpu.write_reg(Register::PC, continuation);
+                self.frame_redraw_stub_free.push(restore);
+                self.frame_redraw_trampoline_free.push(trampoline);
+                continue;
+            }
+            trampolines.push(trampoline);
+            let clip = self.clip_above_region(bus, frame_window);
+            let lend = self.frame_redraw_stub(bus, clip_field, clip, cpu.read_reg(Register::PC));
+            cpu.write_reg(Register::PC, lend);
+            stubs.extend([restore, lend]);
+            clips.push(clip);
+        }
+        if stubs.is_empty() {
+            cpu.write_reg(Register::PC, return_pc);
+            cpu.write_reg(Register::A7, saved_sp);
+            self.set_current_port_state(bus, cpu, port, Some(device));
+            return false;
+        }
+        // The definitions run first; the auto-pop return comes when the
+        // trap runs again.
+        if auto_pop_return.is_some() {
+            self.preserve_auto_pop_pc_once = true;
+        }
+        self.frame_redraws.push(super::dispatch::FrameRedraws {
+            stack_ptr,
+            window_ptr: window,
+            stubs,
+            trampolines,
+            clips,
+            port,
+            device,
+        });
+        true
+    }
+
+    /// The trap running again after `arm_frames_redrawn_bringing_forward`'s
+    /// definitions returned: release its stubs and clips and restore the
+    /// caller's port. False when this call armed nothing.
+    fn finish_frame_redraws<C: CpuOps>(
+        &mut self,
+        cpu: &mut C,
+        bus: &mut MacMemoryBus,
+        stack_ptr: u32,
+        window: u32,
+    ) -> bool {
+        let Some(index) = self
+            .frame_redraws
+            .iter()
+            .rposition(|redraws| redraws.stack_ptr == stack_ptr && redraws.window_ptr == window)
+        else {
+            return false;
+        };
+        let redraws = self.frame_redraws.remove(index);
+        self.frame_redraw_stub_free.extend(redraws.stubs);
+        self.frame_redraw_trampoline_free
+            .extend(redraws.trampolines);
+        self.frame_redraw_clip_free.extend(redraws.clips);
+        self.set_current_port_state(bus, cpu, redraws.port, Some(redraws.device));
+        true
     }
 
     /// Read a wHit answer and return its trampoline for reuse.
@@ -5185,6 +5401,11 @@ impl super::TrapDispatcher {
             (true, 0x11F) => {
                 let sp = cpu.read_reg(Register::A7);
                 let the_window = bus.read_long(sp);
+                if self.finish_frame_redraws(cpu, bus, sp, the_window) {
+                    cpu.write_reg(Register::A7, sp + 4);
+                    return Some(Ok(()));
+                }
+                let previous_front = Some(self.front_window).filter(|&front| front != 0);
                 // Dialog activation redraws its own contents. Ordinary windows
                 // need PaintOne for newly exposed areas, just like BringToFront
                 // (Inside Macintosh I-284, I-286, I-296).
@@ -5194,6 +5415,16 @@ impl super::TrapDispatcher {
                 self.activate_as_front_window(bus, the_window);
                 if let Some(old_visible) = old_visible {
                     self.paint_newly_exposed_window(bus, cpu, the_window, old_visible, true, true);
+                }
+                if the_window != 0 {
+                    self.arm_frames_redrawn_bringing_forward(
+                        cpu,
+                        bus,
+                        window_definition::BringForward::Select,
+                        the_window,
+                        previous_front,
+                        sp,
+                    );
                 }
                 Ok(())
             }
@@ -6818,15 +7049,29 @@ impl super::TrapDispatcher {
             (true, 0x120) => {
                 let sp = cpu.read_reg(Register::A7);
                 let the_window = bus.read_long(sp);
+                if self.finish_frame_redraws(cpu, bus, sp, the_window) {
+                    cpu.write_reg(Register::A7, sp + 4);
+                    return Some(Ok(()));
+                }
+                cpu.write_reg(Register::A7, sp + 4);
                 if the_window != 0 {
+                    let previous_front =
+                        Some(self.frontmost_tracked_window(bus)).filter(|&front| front != 0);
                     let old_visible = self.snapshot_window_visibility(bus, the_window);
                     self.track_window_front(bus, the_window);
                     self.paint_newly_exposed_window(bus, cpu, the_window, old_visible, true, true);
                     if let Some(content) = self.window_content_rect(bus, the_window) {
                         self.invalidate_window_rect(bus, the_window, content);
                     }
+                    self.arm_frames_redrawn_bringing_forward(
+                        cpu,
+                        bus,
+                        window_definition::BringForward::BringToFront,
+                        the_window,
+                        previous_front,
+                        sp,
+                    );
                 }
-                cpu.write_reg(Register::A7, sp + 4);
                 Ok(())
             }
 

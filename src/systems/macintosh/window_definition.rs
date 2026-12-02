@@ -76,6 +76,40 @@ pub(crate) enum WindowDefinitionEvent {
     /// and draws its frame. It asks for wCalcRgns only while the window is
     /// visible (p. 4-123).
     Resize,
+    /// A window brought to the front, or the window SelectWindow
+    /// deactivates: the definition draws its frame again.
+    Redraw,
+}
+
+/// What brings a window to the front.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BringForward {
+    /// SelectWindow: the previously active window loses its highlighting and
+    /// the window brought to the front gains it (Macintosh Toolbox Essentials
+    /// (1992), p. 4-87).
+    Select,
+    /// BringToFront: the window is redrawn in front of all others, without a
+    /// change in highlighting (p. 4-90).
+    BringToFront,
+}
+
+/// The windows whose frames are drawn again when `window` comes to the front
+/// of a window list whose front window was `previous_front`, in drawing
+/// order. Each is drawn with wDraw (p. 4-121), clipped to where no window in
+/// front of it covers it, so the window brought forward comes last. Nothing
+/// is drawn when `window` was already in front.
+pub(crate) fn frames_redrawn_bringing_forward(
+    how: BringForward,
+    window: u32,
+    previous_front: Option<u32>,
+) -> Vec<u32> {
+    if previous_front == Some(window) {
+        return Vec::new();
+    }
+    match (how, previous_front) {
+        (BringForward::Select, Some(previous)) if previous != 0 => vec![previous, window],
+        _ => vec![window],
+    }
 }
 
 /// The messages, with their `param` values, the Window Manager sends to a
@@ -91,6 +125,7 @@ pub(crate) fn messages(event: WindowDefinitionEvent) -> &'static [(i16, u32)] {
         | WindowDefinitionEvent::Resize => {
             &[(WCALC_RGNS, 0), (WDRAW, 0)]
         }
+        WindowDefinitionEvent::Redraw => &[(WDRAW, 0)],
     }
 }
 
@@ -160,6 +195,28 @@ pub(crate) fn legacy_port_bounds(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bringing_a_window_forward_redraws_the_frames_whose_state_changes() {
+        use super::{frames_redrawn_bringing_forward, BringForward};
+        // SelectWindow: the deactivated window, then the window brought forward.
+        assert_eq!(
+            frames_redrawn_bringing_forward(BringForward::Select, 2, Some(1)),
+            vec![1, 2]
+        );
+        // BringToFront changes no highlighting.
+        assert_eq!(
+            frames_redrawn_bringing_forward(BringForward::BringToFront, 2, Some(1)),
+            vec![2]
+        );
+        // No front window, or the window was already in front.
+        assert_eq!(
+            frames_redrawn_bringing_forward(BringForward::Select, 2, None),
+            vec![2]
+        );
+        assert!(frames_redrawn_bringing_forward(BringForward::Select, 2, Some(2)).is_empty());
+        assert!(frames_redrawn_bringing_forward(BringForward::BringToFront, 2, Some(2)).is_empty());
+    }
+
     use super::*;
 
     #[test]

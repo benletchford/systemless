@@ -1259,7 +1259,7 @@ impl super::TrapDispatcher {
             Vec::new()
         };
         let uses_styled_runs = !styled_runs.is_empty() && Self::te_is_styled_record(bus, te_ptr);
-        let (font, _, size, _, _, _) = self.te_primary_style(bus, te_handle);
+        let (font, face, size, _, _, _) = self.te_primary_style(bus, te_handle);
         let rect_width = dest_rect.3.saturating_sub(dest_rect.1);
         // Per Inside Macintosh: Text 1993, lines 7320-7323:
         //   teJustLeft   =  0 (flush left — system default for LTR)
@@ -1281,6 +1281,7 @@ impl super::TrapDispatcher {
                     } else {
                         self.te_measure_text_width(
                             font,
+                            face as u8,
                             Self::font_lookup_size(size),
                             &text_bytes,
                             line_start,
@@ -1313,6 +1314,7 @@ impl super::TrapDispatcher {
                 } else {
                     self.te_measure_text_width(
                         font,
+                        face as u8,
                         Self::font_lookup_size(size),
                         &text_bytes,
                         line_start,
@@ -1383,7 +1385,7 @@ impl super::TrapDispatcher {
             Vec::new()
         };
         let uses_styled_runs = !styled_runs.is_empty() && Self::te_is_styled_record(bus, te_ptr);
-        let (font, _, size, _, _, _) = self.te_primary_style(bus, te_handle);
+        let (font, face, size, _, _, _) = self.te_primary_style(bus, te_handle);
         let rect_width = dest_rect.3.saturating_sub(dest_rect.1);
         let left_offset = match just {
             1 | -1 => {
@@ -1397,6 +1399,7 @@ impl super::TrapDispatcher {
                 } else {
                     self.te_measure_text_width(
                         font,
+                        face as u8,
                         Self::font_lookup_size(size),
                         &text_bytes,
                         line_start,
@@ -1423,7 +1426,7 @@ impl super::TrapDispatcher {
                 let style = Self::te_style_at_offset(&styled_runs, index);
                 Self::te_styled_char_width(style, *byte)
             } else {
-                self.te_char_width(font, Self::font_lookup_size(size), *byte)
+                self.te_char_width(font, face as u8, Self::font_lookup_size(size), *byte)
             };
             // Hit-test against the glyph midpoint so a click on the right
             // half of a character lands on the next offset, matching the
@@ -2874,11 +2877,11 @@ impl super::TrapDispatcher {
             + crate::quickdraw::text::QuickDrawTextStyle::from_bits(face).advance_extra() as i16
     }
 
-    fn te_char_width(&self, font: i16, size: i16, byte: u8) -> i16 {
+    fn te_char_width(&self, font: i16, face: u8, size: i16, byte: u8) -> i16 {
         let size = Self::font_lookup_size(size);
         let (_face, scale) = get_font_face_scaled(font, size);
         let ch = byte as char;
-        let (glyph_font, face) = crate::quickdraw::fonts::styled_face(font, size, self.tx_face as u8);
+        let (glyph_font, face) = crate::quickdraw::fonts::styled_face(font, size, face);
         let extra = crate::quickdraw::text::QuickDrawTextStyle::from_bits(face).advance_extra() as i16;
         if let Some((glyph, _)) = crate::quickdraw::text::get_glyph(glyph_font, size, ch) {
             (i16::from(glyph.advance) + extra) * scale
@@ -2890,6 +2893,7 @@ impl super::TrapDispatcher {
     fn te_measure_text_width(
         &self,
         font: i16,
+        face: u8,
         size: i16,
         text_bytes: &[u8],
         start: usize,
@@ -2897,7 +2901,7 @@ impl super::TrapDispatcher {
     ) -> i16 {
         let mut width = 0i16;
         for &b in &text_bytes[start..end] {
-            width += self.te_char_width(font, size, b);
+            width += self.te_char_width(font, face, size, b);
         }
         width
     }
@@ -2909,12 +2913,13 @@ impl super::TrapDispatcher {
     fn te_wrap_lines(
         &self,
         font: i16,
+        face: u8,
         size: i16,
         text_bytes: &[u8],
         box_width: i16,
     ) -> Vec<(usize, usize)> {
         crate::quickdraw::text::wrap_classic_text(text_bytes, box_width, |_, byte| {
-            self.te_char_width(font, size, byte)
+            self.te_char_width(font, face, size, byte)
         })
         .into_iter()
         .map(|line| (line.start, line.next))
@@ -2930,7 +2935,7 @@ impl super::TrapDispatcher {
         let text_bytes = Self::te_text_bytes(bus, te_handle);
         let text_len = text_bytes.len();
         let dest_rect = Self::te_read_rect(bus, te_ptr + Self::TE_DEST_RECT_OFFSET);
-        let (font, _, size, _, line_height, font_ascent) = self.te_primary_style(bus, te_handle);
+        let (font, face, size, _, line_height, font_ascent) = self.te_primary_style(bus, te_handle);
         let styled = Self::te_is_styled_record(bus, te_ptr);
         let style_runs = if styled {
             self.te_style_runs(bus, te_handle, text_len)
@@ -2943,7 +2948,7 @@ impl super::TrapDispatcher {
         } else if uses_styled_runs {
             self.te_wrap_lines_styled(&style_runs, &text_bytes, (dest_rect.3 - dest_rect.1).max(0))
         } else {
-            self.te_wrap_lines(font, size, &text_bytes, (dest_rect.3 - dest_rect.1).max(0))
+            self.te_wrap_lines(font, face as u8, size, &text_bytes, (dest_rect.3 - dest_rect.1).max(0))
         };
         let line_count = lines.len();
         let te_ptr = Self::ensure_te_record_line_capacity(bus, te_handle, line_count);
@@ -3422,7 +3427,7 @@ impl super::TrapDispatcher {
             let line_width = if uses_styled_runs {
                 self.te_measure_text_width_styled(&styled_runs, &text_bytes, *start, trimmed_end)
             } else {
-                self.te_measure_text_width(font, size, &text_bytes, *start, trimmed_end)
+                self.te_measure_text_width(font, face as u8, size, &text_bytes, *start, trimmed_end)
             };
             let x = crate::text_edit::aligned_line_left(
                 dest_rect.1,
@@ -3490,6 +3495,7 @@ impl super::TrapDispatcher {
                     } else {
                         self.te_measure_text_width(
                             font,
+                            face as u8,
                             size,
                             &text_bytes,
                             line_start,
@@ -3555,7 +3561,7 @@ impl super::TrapDispatcher {
                             start,
                         )
                     } else {
-                        self.te_measure_text_width(font, size, &text_bytes, line_start, start)
+                        self.te_measure_text_width(font, face as u8, size, &text_bytes, line_start, start)
                     };
                 let selection_right = line_x
                     + if uses_styled_runs {
@@ -3566,7 +3572,7 @@ impl super::TrapDispatcher {
                             end,
                         )
                     } else {
-                        self.te_measure_text_width(font, size, &text_bytes, line_start, end)
+                        self.te_measure_text_width(font, face as u8, size, &text_bytes, line_start, end)
                     };
                 if start == line_start && matches!(just, 0 | -2) {
                     // BasiliskII/System 7.5.3 `a9d3_teupdate_selection_visual`
@@ -9574,7 +9580,7 @@ impl super::TrapDispatcher {
         // right of the box, such as a descender, is not drawn.
         let clip_width = screen_width.min(right);
         let clip_height = screen_height.min(bottom);
-        let lines = self.te_wrap_lines(font_id, raw_font_size, &text_bytes, max_width);
+        let lines = self.te_wrap_lines(font_id, self.tx_face as u8, raw_font_size, &text_bytes, max_width);
 
         for (start, end) in lines {
             let mut trimmed_end = end;
@@ -9718,7 +9724,7 @@ impl super::TrapDispatcher {
         let clip = (top, left, bottom, right);
         let mut text_y = top + metrics.ascent;
         for (start, end) in
-            self.te_wrap_lines(font_id, raw_font_size, &text_bytes, right.saturating_sub(left))
+            self.te_wrap_lines(font_id, self.tx_face as u8, raw_font_size, &text_bytes, right.saturating_sub(left))
         {
             if text_y - metrics.ascent >= bottom {
                 break;
