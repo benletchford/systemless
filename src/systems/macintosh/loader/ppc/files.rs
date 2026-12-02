@@ -2436,7 +2436,7 @@ fn ppc_resolve_name_from(
     lookup: Option<crate::systems::macintosh::file_manager::Lookup>,
 ) -> Result<String, i16> {
     use crate::systems::macintosh::file_manager::{
-        resolve, resolve_location, Catalog, NameRequest,
+        lookup_location, resolve_location_in, Catalog, NameRequest,
     };
     let NameLocation { vref, dir_id, name } = *location;
     let catalog = Catalog {
@@ -2451,9 +2451,10 @@ fn ppc_resolve_name_from(
         default_dir_id,
     };
     let request = NameRequest { vref, dir_id, name };
+    let path = resolve_location_in(&catalog, &request, false)?;
     match lookup {
-        Some(lookup) => resolve(&catalog, &request, lookup),
-        None => resolve_location(&catalog, &request),
+        Some(lookup) => lookup_location(&catalog, path, lookup),
+        None => Ok(path),
     }
 }
 
