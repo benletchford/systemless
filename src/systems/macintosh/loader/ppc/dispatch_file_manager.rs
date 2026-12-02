@@ -119,8 +119,10 @@ pub(super) fn ppc_dispatch_file_manager(
                 vfs_files,
                 vfs_resource_files,
                 default_dir_id,
+                working_directories,
                 last_resource_error,
                 vfs_volumes,
+                true,
             );
             return PpcImportAction::ReturnPreserve;
         }
