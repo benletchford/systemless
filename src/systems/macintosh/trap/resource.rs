@@ -3807,8 +3807,7 @@ impl super::TrapDispatcher {
             // - Pop 4 bytes (fileName pointer), no function result.
             //
             // Systemless HLE models this with `vfs` (data fork) and `vfs_rsrc`
-            // (resource fork). Search-path edge cases (root/System folder)
-            // are collapsed to the normalized VFS namespace.
+            // (resource fork).
             (true, 0x1B1) => {
                 let sp = cpu.read_reg(Register::A7);
                 let name_ptr = bus.read_long(sp);
@@ -3818,43 +3817,39 @@ impl super::TrapDispatcher {
                     String::new()
                 };
 
-                let res_err: i16 = if name.is_empty() {
-                    -37 // bdNamErr
+                let target = if name.is_empty() {
+                    Err(-37) // bdNamErr
                 } else {
-                    // A new file goes in the default directory, which
-                    // SetVol/HSetVol select (Files 1992, 2-151..2-153).
-                    let vfs_key = self
-                        .find_vfs_rsrc_file(&name)
-                        .or_else(|| self.find_vfs_file(&name))
-                        .or_else(|| self.vfs_key_for_fsspec(0, 0, &name))
-                        .unwrap_or_else(|| super::TrapDispatcher::normalize_vfs_path(&name));
-                    let existing_rsrc_has_map = self
-                        .vfs_rsrc
-                        .get(&vfs_key)
-                        .map(|fork| !fork.is_empty())
-                        .unwrap_or(false);
-                    if let Some(lock_error) = self.vfs_path_lock_error(&vfs_key) {
-                        lock_error
-                    } else if existing_rsrc_has_map {
-                        // MTb 1993 p. 1-57: existing resource fork with a
-                        // resource map -> no-op + dupFNErr.
-                        -48 // dupFNErr
-                    } else {
-                        // If a data fork already exists, add or initialise its
-                        // zero-length resource fork map. Otherwise create both
-                        // forks.
-                        self.vfs.ensure_empty(vfs_key.clone());
-                        self.vfs_rsrc
-                            .insert(vfs_key.clone(), Self::empty_resource_fork_bytes());
-                        self.touch_vfs_entry(&vfs_key);
-                        if let Some(ref dir) = self.output_dir {
-                            let host_path = dir.join(&vfs_key);
-                            if let Some(parent) = host_path.parent() {
-                                let _ = std::fs::create_dir_all(parent);
-                            }
-                            let _ = std::fs::write(host_path, []);
+                    // The rule both CPU sides share: an existing file on
+                    // PBOpenRF's search path, else a new one in the default
+                    // directory.
+                    self.create_res_file_target_by_name(0, 0, &name, true)
+                };
+                let res_err: i16 = match target {
+                    Err(error) => error,
+                    Ok(vfs_key) => {
+                        let existing_rsrc_has_map = self
+                            .vfs_rsrc
+                            .get(&vfs_key)
+                            .map(|fork| !fork.is_empty())
+                            .unwrap_or(false);
+                        if let Some(lock_error) = self.vfs_path_lock_error(&vfs_key) {
+                            lock_error
+                        } else if existing_rsrc_has_map {
+                            // MTb 1993 p. 1-57: existing resource fork with a
+                            // resource map -> no-op + dupFNErr.
+                            -48 // dupFNErr
+                        } else {
+                            // If a data fork already exists, add or initialise its
+                            // zero-length resource fork map. Otherwise create both
+                            // forks.
+                            self.vfs.ensure_empty(vfs_key.clone());
+                            self.vfs_rsrc
+                                .insert(vfs_key.clone(), Self::empty_resource_fork_bytes());
+                            self.touch_vfs_entry(&vfs_key);
+                            self.create_output_data_fork(&vfs_key);
+                            0 // noErr
                         }
-                        0 // noErr
                     }
                 };
 
@@ -5459,12 +5454,6 @@ impl super::TrapDispatcher {
                 let target =
                     self.rename_target_by_name(vref, dir_id, &old_name, &new_name, !is_hfs);
                 let (old_key, new_key) = match target {
-                    // Renaming a directory isn't supported on this side yet.
-                    Ok(target) if target.is_directory => {
-                        bus.write_word(pb + 16, (-43i16) as u16); // fnfErr
-                        cpu.write_reg(Register::D0, (-43i32) as u32);
-                        return Some(Ok(()));
-                    }
                     Ok(target) => (target.old, target.new),
                     Err(error) => {
                         bus.write_word(pb + 16, error as u16);
@@ -5481,45 +5470,16 @@ impl super::TrapDispatcher {
                     return Some(Ok(()));
                 }
 
-                if let Some(data) = self.vfs.remove(&old_key) {
-                    self.vfs.insert(new_key.clone(), data);
-                }
-                if let Some(rsrc) = self.vfs_rsrc.remove(&old_key) {
-                    self.vfs_rsrc.insert(new_key.clone(), rsrc);
-                }
-                if let Some(metadata) = self.vfs_metadata.remove(&old_key) {
-                    self.vfs_metadata.insert(new_key.clone(), metadata);
-                }
-                if self.locked_files.remove(&old_key) {
-                    self.locked_files.insert(new_key.clone());
-                }
-                self.remove_vfs_entry_from_process(&old_key);
-                self.publish_vfs_entry_to_process(&new_key);
-                // Open access paths must follow the rename so a
-                // subsequent FSRead/FSWrite still resolves to the file.
-                let open_refnums: Vec<u16> = self
-                    .open_files
+                // A rename keeps the entry's identity: a folder keeps its
+                // directory ID and parent, and everything beneath it moves
+                // with it (Files 1992, p. 2-118).
+                self.ensure_vfs_catalog();
+                let parent_dir_id = self
+                    .vfs_directories
                     .iter()
-                    .filter_map(|record| {
-                        if record.path == old_key {
-                            u16::try_from(record.ref_num).ok()
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                for refnum in open_refnums {
-                    self.open_files.insert(refnum, new_key.clone());
-                }
-
-                if let Some(ref dir) = self.output_dir {
-                    let old_path = dir.join(&old_key);
-                    let new_path = dir.join(&new_key);
-                    if let Some(parent) = new_path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    let _ = std::fs::rename(old_path, new_path);
-                }
+                    .find(|directory| directory.path.eq_ignore_ascii_case(&old_key))
+                    .map_or(0, |directory| directory.parent_dir_id);
+                self.relink_vfs_catalog_entry(&old_key, &new_key, parent_dir_id);
 
                 bus.write_word(pb + 16, 0); // noErr
                 cpu.write_reg(Register::D0, 0);
@@ -5586,7 +5546,15 @@ impl super::TrapDispatcher {
                 let filename = Self::read_pb_filename(bus, name_ptr);
                 eprintln!("[TRAP] PBSetFLock(\"{}\")", filename);
 
-                if let Some(vfs_name) = self.find_vfs_file(&filename) {
+                // The file is named relative to ioVRefNum and, for the HFS
+                // call, ioDirID (Files 1992, pp. 2-28--2-29).
+                let vref = bus.read_word(pb + 22) as i16;
+                let dir_id = if self.current_trap_word & 0x0200 != 0 {
+                    bus.read_long(pb + 48)
+                } else {
+                    0
+                };
+                if let Ok(vfs_name) = self.file_for_mutation(vref, dir_id, &filename) {
                     if let Some(lock_error) = self.vfs_path_lock_error(&vfs_name) {
                         bus.write_word(pb + 16, lock_error as u16);
                         cpu.write_reg(Register::D0, lock_error as i32 as u32);
@@ -5622,7 +5590,15 @@ impl super::TrapDispatcher {
                 let filename = Self::read_pb_filename(bus, name_ptr);
                 eprintln!("[TRAP] PBRstFLock(\"{}\")", filename);
 
-                if let Some(vfs_name) = self.find_vfs_file(&filename) {
+                // The file is named relative to ioVRefNum and, for the HFS
+                // call, ioDirID (Files 1992, pp. 2-28--2-29).
+                let vref = bus.read_word(pb + 22) as i16;
+                let dir_id = if self.current_trap_word & 0x0200 != 0 {
+                    bus.read_long(pb + 48)
+                } else {
+                    0
+                };
+                if let Ok(vfs_name) = self.file_for_mutation(vref, dir_id, &filename) {
                     if let Some(lock_error) = self.vfs_path_lock_error(&vfs_name) {
                         bus.write_word(pb + 16, lock_error as u16);
                         cpu.write_reg(Register::D0, lock_error as i32 as u32);
@@ -5704,13 +5680,7 @@ impl super::TrapDispatcher {
                 // Files 1992, 1-58 (each file has data + resource fork)
                 self.vfs_rsrc.insert(vfs_key.clone(), Vec::new());
                 self.touch_vfs_entry(&vfs_key);
-                if let Some(ref dir) = self.output_dir {
-                    let host_path = dir.join(&vfs_key);
-                    if let Some(parent) = host_path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    let _ = std::fs::write(host_path, []);
-                }
+                self.create_output_data_fork(&vfs_key);
 
                 bus.write_word(pb + 16, 0);
                 cpu.write_reg(Register::D0, 0);
@@ -5751,25 +5721,17 @@ impl super::TrapDispatcher {
                 );
                 let vref = bus.read_word(pb + 22) as i16;
                 let dir_id = bus.read_long(pb + 48);
-                let parent = self.resolve_directory_id(vref, if is_hfs { dir_id } else { 0 });
-                self.ensure_vfs_catalog();
-                // Qualified deletes must never use archive lookup fallbacks. Those
-                // may open a flattened sibling or a file inside a matching folder.
-                let qualified = filename.contains(':');
-                let requested = self.qualified_delete_path(parent, &filename);
-                let matches_requested = |path: &str| {
-                    requested.as_deref().is_some_and(|key| key.eq_ignore_ascii_case(path))
+                let location = match self.mutation_location_by_name(vref, if is_hfs { dir_id } else { 0 }, &filename) {
+                    Ok(location) => location,
+                    Err(error) => {
+                        bus.write_word(pb + 16, error as u16);
+                        cpu.write_reg(Register::D0, error as i32 as u32);
+                        return Some(Ok(()));
+                    }
                 };
-                let target = if qualified {
-                    self.vfs.keys().chain(self.vfs_rsrc.keys())
-                        .filter(|path| matches_requested(path) && !filename.ends_with(':'))
-                        .min().cloned()
-                } else if is_hfs && dir_id > 1 {
-                    let directory = self.resolve_directory_id(vref, dir_id);
-                    self.find_vfs_file_in_directory(directory, &filename)
-                } else {
-                    self.find_vfs_file(&filename)
-                }
+                let target = self.vfs.keys().chain(self.vfs_rsrc.keys())
+                    .filter(|path| path.eq_ignore_ascii_case(&location) && !filename.ends_with(':'))
+                    .min().cloned()
                 // Delete only the named entry itself: lookup fallbacks that
                 // resolve a name to a file inside a similarly named folder
                 // must never make PBDelete remove that file. A partial or full
@@ -5812,9 +5774,8 @@ impl super::TrapDispatcher {
                         Self::clear_file_fcb(bus, refnum);
                     }
 
-                    if let Some(ref dir) = self.output_dir {
-                        let host_path = dir.join(&vfs_name);
-                        let _ = std::fs::remove_file(host_path);
+                    if let Some(path) = self.output_entry_path(&vfs_name) {
+                        let _ = std::fs::remove_file(path);
                     }
 
                     bus.write_word(pb + 16, 0);
@@ -5823,13 +5784,9 @@ impl super::TrapDispatcher {
                     // PBDelete and PBHDelete also remove an empty directory,
                     // and refuse one that still has entries with fBsyErr
                     // (Files 1992, 2-102 and 2-189).
-                    let directory = if qualified {
-                        self.vfs_directories.iter()
-                            .filter(|dir| matches_requested(&dir.path))
-                            .map(|dir| dir.path.clone()).min()
-                    } else {
-                        self.find_vfs_directory_in_directory(parent, &filename)
-                    };
+                    let directory = self.vfs_directories.iter()
+                        .find(|dir| dir.path.eq_ignore_ascii_case(&location))
+                        .map(|dir| dir.path.clone());
                     let result: i16 = match directory {
                         Some(path) if path.is_empty() || self.vfs_volumes.iter().any(|volume|
                             self.directory_path_for_id(volume.root_dir_id) == Some(path.as_str())
@@ -5851,8 +5808,8 @@ impl super::TrapDispatcher {
                                 lock_error
                             } else {
                                 self.remove_vfs_path(&path);
-                                if let Some(ref dir) = self.output_dir {
-                                    let _ = std::fs::remove_dir(dir.join(&path));
+                                if let Some(path) = self.output_entry_path(&path) {
+                                    let _ = std::fs::remove_dir(path);
                                 }
                                 0
                             }
@@ -5881,7 +5838,13 @@ impl super::TrapDispatcher {
                 let filename = Self::read_pb_filename(bus, name_ptr);
                 let vref = bus.read_word(pb + 22) as i16;
                 let fdir_index = bus.read_word(pb + 28) as i16;
-                let dir_id = bus.read_long(pb + 48);
+                // Only PBHGetFInfo's HParamBlockRec has ioDirID; in
+                // PBGetFInfo's ParamBlockRec byte 48 is ioFlNum, an output.
+                let dir_id = if self.current_trap_word & 0x0200 != 0 {
+                    bus.read_long(pb + 48)
+                } else {
+                    0
+                };
                 eprintln!(
                     "[TRAP] PBGetFInfo(\"{}\", vRefNum={}, dirID={}, fDirIndex={})",
                     filename, vref, dir_id, fdir_index
@@ -5891,15 +5854,7 @@ impl super::TrapDispatcher {
                     self.lookup_file_entry_for_get_finfo(vref, dir_id, &filename, fdir_index)
                         .map(|entry| entry.path)
                 } else {
-                    self.find_vfs_file_for_hfs_lookup(vref, dir_id, &filename)
-                        .or_else(|| {
-                            // HFS by-name requests stay within the specified
-                            // directory. A global basename match can report a
-                            // file that a subsequent HOpen cannot open.
-                            (self.current_trap_word & 0x0200 == 0)
-                                .then(|| self.find_vfs_file(&filename))
-                                .flatten()
-                        })
+                    self.resolve_file_by_name(vref, dir_id, &filename).ok()
                 };
 
                 if let Some(vfs_name) = lookup {
@@ -5957,12 +5912,15 @@ impl super::TrapDispatcher {
                 let name_ptr = bus.read_long(pb + 18);
                 let filename = Self::read_pb_filename(bus, name_ptr);
                 let vref = bus.read_word(pb + 22) as i16;
-                let dir_id = bus.read_long(pb + 48);
+                // Only PBHSetFInfo's HParamBlockRec has ioDirID; in
+                // PBSetFInfo's ParamBlockRec byte 48 is ioFlNum.
+                let dir_id = if self.current_trap_word & 0x0200 != 0 {
+                    bus.read_long(pb + 48)
+                } else {
+                    0
+                };
                 eprintln!("[TRAP] PBSetFInfo(\"{}\")", filename);
-                if let Some(vfs_name) = self
-                    .find_vfs_file_for_hfs_lookup(vref, dir_id, &filename)
-                    .or_else(|| self.find_vfs_file(&filename))
-                {
+                if let Ok(vfs_name) = self.file_for_mutation(vref, dir_id, &filename) {
                     if let Some(lock_error) = self.vfs_path_lock_error(&vfs_name) {
                         bus.write_word(pb + 16, lock_error as u16);
                         cpu.write_reg(Register::D0, lock_error as i32 as u32);
@@ -7137,62 +7095,7 @@ impl super::TrapDispatcher {
                         let filename = read_fsspec_name(bus, spec_ptr);
                         let vref = bus.read_word(spec_ptr) as i16;
                         let dir_id = bus.read_long(spec_ptr + 2);
-                        let mut lock_error = None;
-                        let found_in_vfs = if let Some(vfs_name) =
-                            self.find_vfs_file_for_hfs_lookup(vref, dir_id, &filename)
-                        {
-                            lock_error = self.vfs_path_lock_error(&vfs_name);
-                            if lock_error.is_some() {
-                                false
-                            } else {
-                                self.vfs.remove(&vfs_name);
-                                self.vfs_rsrc.remove(&vfs_name);
-                                // Drop the open-fork backing too, or a file recreated under this
-                                // name would reopen with the deleted resource fork's bytes.
-                                self.vfs.remove(&format!("__rsrc__{vfs_name}"));
-                                self.remove_vfs_entry_metadata(&vfs_name);
-                                true
-                            }
-                        } else if let Some(vfs_name) = self.find_vfs_file(&filename) {
-                            lock_error = self.vfs_path_lock_error(&vfs_name);
-                            if lock_error.is_some() {
-                                false
-                            } else {
-                                self.vfs.remove(&vfs_name);
-                                self.vfs_rsrc.remove(&vfs_name);
-                                // Drop the open-fork backing too, or a file recreated under this
-                                // name would reopen with the deleted resource fork's bytes.
-                                self.vfs.remove(&format!("__rsrc__{vfs_name}"));
-                                self.remove_vfs_entry_metadata(&vfs_name);
-                                true
-                            }
-                        } else {
-                            false
-                        };
-
-                        let host_vfs_key = self.vfs_key_for_fsspec(vref, dir_id, &filename);
-                        let found_on_host = if lock_error.is_none() {
-                            if let Some(ref dir) = self.output_dir {
-                                let host_path = host_vfs_key
-                                    .map(|key| dir.join(key))
-                                    .unwrap_or_else(|| dir.join(&filename));
-                                std::fs::remove_file(&host_path).is_ok()
-                            } else {
-                                false
-                            }
-                        } else {
-                            false
-                        };
-
-                        // fnfErr (-43) when file not found anywhere.
-                        // IM:Files 8603: result code fnfErr.
-                        let err: i16 = if let Some(lock_error) = lock_error {
-                            lock_error
-                        } else if found_in_vfs || found_on_host {
-                            0
-                        } else {
-                            -43
-                        };
+                        let err = self.delete_fsspec_file(vref, dir_id, &filename).err().unwrap_or(0);
                         bus.write_word(sp + 4, err as u16);
                         cpu.write_reg(Register::A7, sp + 4);
                         Ok(())
@@ -7304,16 +7207,9 @@ impl super::TrapDispatcher {
                         let filename = read_fsspec_name(bus, spec_ptr);
                         let vref = bus.read_word(spec_ptr) as i16;
                         let dir_id = bus.read_long(spec_ptr + 2);
-                        let err: i16 = if let Some(vfs_name) =
-                            self.find_vfs_file_for_hfs_lookup(vref, dir_id, &filename)
+                        let err: i16 = if let Ok(vfs_name) =
+                            self.file_for_mutation(vref, dir_id, &filename)
                         {
-                            if let Some(lock_error) = self.vfs_path_lock_error(&vfs_name) {
-                                lock_error
-                            } else {
-                                self.locked_files.insert(vfs_name);
-                                0
-                            }
-                        } else if let Some(vfs_name) = self.find_vfs_file(&filename) {
                             if let Some(lock_error) = self.vfs_path_lock_error(&vfs_name) {
                                 lock_error
                             } else {
@@ -7338,16 +7234,9 @@ impl super::TrapDispatcher {
                         let filename = read_fsspec_name(bus, spec_ptr);
                         let vref = bus.read_word(spec_ptr) as i16;
                         let dir_id = bus.read_long(spec_ptr + 2);
-                        let err: i16 = if let Some(vfs_name) =
-                            self.find_vfs_file_for_hfs_lookup(vref, dir_id, &filename)
+                        let err: i16 = if let Ok(vfs_name) =
+                            self.file_for_mutation(vref, dir_id, &filename)
                         {
-                            if let Some(lock_error) = self.vfs_path_lock_error(&vfs_name) {
-                                lock_error
-                            } else {
-                                self.locked_files.remove(&vfs_name);
-                                0
-                            }
-                        } else if let Some(vfs_name) = self.find_vfs_file(&filename) {
                             if let Some(lock_error) = self.vfs_path_lock_error(&vfs_name) {
                                 lock_error
                             } else {
@@ -7608,13 +7497,7 @@ impl super::TrapDispatcher {
                             }
                             self.set_vfs_entry_finfo(&vfs_key, file_type, creator, 0);
                             self.touch_vfs_entry(&vfs_key);
-                            if let Some(ref dir) = self.output_dir {
-                                let host_path = dir.join(&vfs_key);
-                                if let Some(parent) = host_path.parent() {
-                                    let _ = std::fs::create_dir_all(parent);
-                                }
-                                let _ = std::fs::write(host_path, []);
-                            }
+                            self.create_output_data_fork(&vfs_key);
                         }
                         bus.write_word(0x0A60, 0); // ResErr = noErr
                         cpu.write_reg(Register::A7, sp + 14);
@@ -9440,42 +9323,66 @@ impl super::TrapDispatcher {
         None
     }
 
-    /// Resolve a qualified HFS delete within its volume, including parent
-    /// components. No archive search-path fallbacks are appropriate here.
-    fn qualified_delete_path(&self, parent: u32, name: &str) -> Option<String> {
-        let (volume, tail) = name.split_once(':')?;
-        let (start, root) = if volume.is_empty() {
-            let start = self.directory_path_for_id(parent)?;
-            let vref = self.volume_ref_num_for_vfs_path(start);
-            let root = self.vfs_volume_for_ref_num(vref)
-                .and_then(|record| self.directory_path_for_id(record.root_dir_id))
-                .unwrap_or("");
-            (start, root)
-        } else if volume.eq_ignore_ascii_case(Self::boot_volume_name()) {
-            ("", "")
-        } else {
-            let record = self.vfs_volume_by_name(volume)?;
-            let root = self.directory_path_for_id(record.root_dir_id)?;
-            (root, root)
-        };
-        let mut path = start.to_owned();
-        for part in tail.split_terminator(':') {
-            if part.is_empty() {
-                if path.eq_ignore_ascii_case(root) {
-                    return None;
-                }
-                path.truncate(path.rfind('/').unwrap_or(0));
-            } else {
-                if part == "." || part == ".." {
-                    return None;
-                }
-                if !path.is_empty() {
-                    path.push('/');
-                }
-                path.push_str(&Self::encode_hfs_component_for_vfs(part));
-            }
+    fn delete_fsspec_file(&mut self, vref: i16, dir_id: u32, name: &str) -> std::result::Result<(), i16> {
+        let location = self.mutation_location_by_name(vref, dir_id, name)?;
+        let file = self.vfs.keys().chain(self.vfs_rsrc.keys())
+            .filter(|key| key.eq_ignore_ascii_case(&location))
+            .min().cloned();
+        let key = file.as_deref().unwrap_or(&location);
+        if let Some(error) = self.vfs_path_lock_error(key) {
+            return Err(error);
         }
-        Some(path)
+        let removed_on_host = self.output_entry_path(key)
+            .is_some_and(|path| std::fs::remove_file(path).is_ok());
+        if let Some(file) = file {
+            self.vfs.remove(&file);
+            self.vfs_rsrc.remove(&file);
+            self.vfs.remove(&format!("__rsrc__{file}"));
+            self.remove_vfs_entry_metadata(&file);
+        } else if !removed_on_host {
+            return Err(-43);
+        }
+        Ok(())
+    }
+
+    /// Materialize a new data fork without truncating an existing host file.
+    pub(super) fn create_output_data_fork(&self, key: &str) {
+        use std::path::{Component, Path};
+        let Some(root) = self.output_dir.as_ref() else { return };
+        let root = if root.as_os_str().is_empty() { Path::new(".") } else { root };
+        if std::fs::create_dir_all(root).is_err() {
+            return;
+        }
+        let Ok(root) = root.canonicalize() else { return };
+        let mut directory = root.clone();
+        let mut components = Path::new(key).components().peekable();
+        while let Some(component) = components.next() {
+            let Component::Normal(name) = component else { return };
+            directory.push(name);
+            if components.peek().is_none() {
+                let _ = std::fs::File::create_new(directory);
+                return;
+            }
+            let _ = std::fs::create_dir(&directory);
+            let Ok(parent) = directory.canonicalize() else { return };
+            if !parent.starts_with(&root) {
+                return;
+            }
+            directory = parent;
+        }
+    }
+
+    /// Resolve the parent of a disk-backed catalog entry inside the output directory.
+    fn output_entry_path(&self, key: &str) -> Option<std::path::PathBuf> {
+        use std::path::{Component, Path};
+        let relative = Path::new(key);
+        if !relative.components().all(|part| matches!(part, Component::Normal(_))) {
+            return None;
+        }
+        let leaf = relative.file_name()?;
+        let root = self.output_dir.as_ref()?.canonicalize().ok()?;
+        let parent = root.join(relative.parent()?).canonicalize().ok()?;
+        parent.starts_with(&root).then(|| parent.join(leaf))
     }
 
     pub(crate) fn directory_id_for_vfs_path(&mut self, path: &str) -> Option<u32> {

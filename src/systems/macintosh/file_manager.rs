@@ -517,6 +517,8 @@ pub(crate) const FNF_ERR: i16 = -43;
 pub(crate) const RT_PAR_ID: u32 = 1;
 /// dirNFErr: directory not found or incomplete pathname.
 pub(crate) const DIR_NF_ERR: i16 = -120;
+/// The boot volume's System Folder.
+pub(crate) const SYSTEM_FOLDER_PATH: &str = "System Folder";
 /// dupFNErr: duplicate filename.
 pub(crate) const DUP_FN_ERR: i16 = -48;
 
@@ -695,6 +697,10 @@ pub(crate) enum Lookup {
     ResourceFork,
     /// A file or a folder, as the catalog routines accept.
     Item,
+    /// A file with either fork, as the calls that name a file rather than
+    /// a fork accept (GetFInfo, SetFLock, Delete). A folder is not a file
+    /// (fnfErr).
+    File,
 }
 
 /// The VFS key of the item a by-name request finds, or the File Manager
@@ -711,13 +717,13 @@ pub(crate) fn lookup_location(catalog: &Catalog<'_>, path: String, lookup: Looku
     if catalog.is_directory(&path) {
         return match lookup {
             Lookup::Item => Ok(path),
-            Lookup::DataFork | Lookup::ResourceFork => Err(FNF_ERR),
+            Lookup::DataFork | Lookup::ResourceFork | Lookup::File => Err(FNF_ERR),
         };
     }
     let found = match lookup {
         Lookup::DataFork => catalog.file(&path),
         Lookup::ResourceFork => catalog.resource_file(&path),
-        Lookup::Item => catalog.file(&path).or_else(|| catalog.resource_file(&path)),
+        Lookup::Item | Lookup::File => catalog.file(&path).or_else(|| catalog.resource_file(&path)),
     };
     found.map(str::to_string).ok_or(FNF_ERR)
 }
@@ -845,6 +851,47 @@ pub(crate) fn rename_target(
         new,
         is_directory,
     })
+}
+
+/// The VFS key CreateResFile or HCreateResFile works on: an existing file it
+/// finds, or the place a new file goes. HCreateResFile looks only where its
+/// vRefNum, dirID and name point. CreateResFile creates in the default
+/// directory, but first looks for an existing file the way PBOpenRF does: in
+/// the default directory, then the root directory of the boot volume (when
+/// the default directory is on it), then the System Folder (Inside
+/// Macintosh: More Macintosh Toolbox (1993), p. 1-57).
+pub(crate) fn create_res_file_target(
+    catalog: &Catalog<'_>,
+    request: &NameRequest<'_>,
+    search_path: bool,
+) -> Result<String, i16> {
+    let location = resolve_location_in(catalog, request, false)?;
+    let existing = |path: &str| {
+        catalog
+            .resource_file(path)
+            .or_else(|| catalog.file(path))
+            .map(str::to_string)
+    };
+    if let Some(found) = existing(&location) {
+        return Ok(found);
+    }
+    if search_path && !request.name.contains(':') {
+        let on_boot_volume = crate::process_context::process_volume_for_vfs_path(
+            catalog.volumes,
+            catalog.directories,
+            &location,
+        )
+        .is_none();
+        if on_boot_volume {
+            let components = [encode_hfs_component_for_vfs(request.name)];
+            for folder in ["", SYSTEM_FOLDER_PATH] {
+                if let Some(found) = existing(&join(folder, &components)) {
+                    return Ok(found);
+                }
+            }
+        }
+    }
+    create_target(catalog, request)
 }
 
 /// The VFS key a by-name request names, whether or not anything is there.

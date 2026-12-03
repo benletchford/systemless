@@ -4580,6 +4580,7 @@ pub(super) fn ppc_fsp_create_res_file(
     *last_resource_error = PPC_NO_ERR;
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn ppc_h_create_res_file(
     cpu: &PpcCpu,
     memory: &mut PpcSectionMem,
@@ -4587,31 +4588,57 @@ pub(super) fn ppc_h_create_res_file(
     vfs_files: &mut ProcessVfsFileRecords,
     vfs_resource_files: &mut ProcessVfsResourceFileRecords,
     default_dir_id: u32,
+    working_directories: &HashMap<i16, ProcessWorkingDirectory>,
     last_resource_error: &mut i16,
     vfs_volumes: &[PpcVfsVolumeRecord],
+    search_path: bool,
 ) {
-    let vref = cpu.gpr[3] as u16 as i16;
-    if !matches!(vref, 0 | PPC_BOOT_VOLUME_REF_NUM) {
-        *last_resource_error = PPC_NSV_ERR;
-        return;
-    }
+    use crate::systems::macintosh::file_manager::{create_res_file_target, Catalog, NameRequest};
     let Some(name_bytes) = ppc_read_pstring_bytes(memory, cpu.gpr[5]) else {
         *last_resource_error = PPC_PARAM_ERR;
         return;
     };
-    let name =
-        crate::systems::macintosh::file_manager::normalize_hfs_path(&decode_mac_roman(&name_bytes));
+    let name = decode_mac_roman(&name_bytes);
     if name.is_empty() {
         *last_resource_error = PPC_BD_NAM_ERR;
         return;
     }
-    let dir_id =
-        ppc_resolve_volume_directory_id(vfs_volumes, None, vref, cpu.gpr[4], default_dir_id);
-    let Some(parent_path) = ppc_directory_path_for_id(vfs_directories, dir_id) else {
-        *last_resource_error = PPC_DIR_NF_ERR;
-        return;
+    // The rule both CPU sides share: HCreateResFile looks where its vRefNum,
+    // dirID and name point; CreateResFile (`search_path`) also looks along
+    // PBOpenRF's search path, and creates in the default directory.
+    let target = {
+        let catalog = Catalog {
+            files: vfs_files.iter().map(|file| file.path.as_str()).collect(),
+            resource_files: vfs_resource_files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect(),
+            directories: vfs_directories,
+            volumes: vfs_volumes,
+            working_directories,
+            default_dir_id,
+        };
+        create_res_file_target(
+            &catalog,
+            &NameRequest {
+                vref: cpu.gpr[3] as u16 as i16,
+                dir_id: cpu.gpr[4],
+                name: &name,
+            },
+            search_path,
+        )
     };
-    let path = ppc_join_vfs_path(parent_path, &name);
+    let path = match target {
+        Ok(path) => path,
+        Err(error) => {
+            *last_resource_error = error;
+            return;
+        }
+    };
+    if let Some(error) = ppc_access_path_lock_error(vfs_directories, vfs_volumes, &path) {
+        *last_resource_error = error;
+        return;
+    }
     if ppc_vfs_resource_file_index(vfs_resource_files, &path).is_some() {
         *last_resource_error = PPC_DUP_FN_ERR;
         return;

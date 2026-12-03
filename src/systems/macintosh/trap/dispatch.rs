@@ -5785,6 +5785,48 @@ impl TrapDispatcher {
         resolve(&catalog, &NameRequest { vref, dir_id, name }, lookup)
     }
 
+    /// The file (either fork) a by-name call that names a file reaches.
+    pub(crate) fn resolve_file_by_name(
+        &mut self,
+        vref: i16,
+        dir_id: u32,
+        name: &str,
+    ) -> std::result::Result<String, i16> {
+        self.resolve_by_name(
+            vref,
+            dir_id,
+            name,
+            crate::systems::macintosh::file_manager::Lookup::File,
+        )
+    }
+
+    /// A catalog mutation must use the directory the caller actually supplied.
+    pub(crate) fn mutation_location_by_name(&mut self, vref: i16, dir_id: u32, name: &str) -> std::result::Result<String, i16> {
+        use crate::systems::macintosh::file_manager::{resolve_location_in, NameRequest};
+        self.ensure_vfs_catalog();
+        resolve_location_in(&self.file_manager_catalog(), &NameRequest { vref, dir_id, name }, false)
+    }
+
+    pub(crate) fn file_for_mutation(&mut self, vref: i16, dir_id: u32, name: &str) -> std::result::Result<String, i16> {
+        use crate::systems::macintosh::file_manager::{lookup_location, Lookup};
+        let path = self.mutation_location_by_name(vref, dir_id, name)?;
+        lookup_location(&self.file_manager_catalog(), path, Lookup::File)
+    }
+
+    /// The VFS key CreateResFile (`search_path`) or HCreateResFile works on.
+    pub(crate) fn create_res_file_target_by_name(
+        &mut self,
+        vref: i16,
+        dir_id: u32,
+        name: &str,
+        search_path: bool,
+    ) -> std::result::Result<String, i16> {
+        use crate::systems::macintosh::file_manager::{create_res_file_target, NameRequest};
+        self.ensure_vfs_catalog();
+        let catalog = self.file_manager_catalog();
+        create_res_file_target(&catalog, &NameRequest { vref, dir_id, name }, search_path)
+    }
+
     pub(crate) fn resolve_location_by_name(
         &mut self,
         vref: i16,

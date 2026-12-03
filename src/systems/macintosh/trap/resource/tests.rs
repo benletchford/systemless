@@ -13443,3 +13443,230 @@ fn createresfile_creates_a_new_file_in_the_default_directory() {
     assert!(disp.vfs_rsrc.contains_key("Game/Saves/Slot 1"));
     assert!(!disp.vfs_rsrc.contains_key("Slot 1"));
 }
+
+#[test]
+fn file_calls_by_name_act_on_the_default_directory_file_not_a_namesake() {
+    // A name without colons is relative to ioVRefNum, and vRefNum 0 is the
+    // default directory (Inside Macintosh: Files (1992), pp. 2-28--2-29).
+    // With a file of the same name in another folder, each call acts on the
+    // default directory's file.
+    #[derive(Debug, Clone, Copy)]
+    enum Call {
+        GetFInfo,
+        SetFInfo,
+        SetFLock,
+        Delete,
+        OpenRF,
+    }
+    for call in [
+        Call::GetFInfo,
+        Call::SetFInfo,
+        Call::SetFLock,
+        Call::Delete,
+        Call::OpenRF,
+    ] {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let alpha = disp.ensure_vfs_directory("Alpha");
+        let beta = disp.ensure_vfs_directory("Beta");
+        disp.vfs.insert("Alpha/Prefs".to_string(), vec![1]);
+        disp.vfs.insert("Beta/Prefs".to_string(), vec![2]);
+        disp.set_vfs_entry_metadata("Alpha/Prefs", *b"ALFA", *b"TEST", 0);
+        disp.set_vfs_entry_metadata("Beta/Prefs", *b"BETA", *b"TEST", 0);
+        disp.default_dir_id.with_mut(|dir_id| *dir_id = beta);
+
+        let pb = 0x300000u32;
+        setup_param_block(&mut bus, &mut cpu, pb, b"Prefs");
+        bus.write_word(pb + 22, 0);
+        // These are the basic calls: their ParamBlockRec has no ioDirID, and
+        // byte 48 is ioFlNum. Another folder's ID there must not be read.
+        bus.write_long(pb + 48, alpha);
+        let trap = match call {
+            Call::GetFInfo => 0xA00C,
+            Call::SetFInfo => {
+                bus.write_bytes(pb + 32, b"NEW TEST");
+                0xA00D
+            }
+            Call::SetFLock => 0xA041,
+            Call::Delete => 0xA009,
+            Call::OpenRF => 0xA00A,
+        };
+        call_trap_word(&mut disp, trap, &mut cpu, &mut bus).unwrap();
+        assert_eq!(cpu.read_reg(Register::D0), 0, "{call:?}");
+        match call {
+            Call::GetFInfo => assert_eq!(bus.read_bytes(pb + 32, 4), b"BETA", "{call:?}"),
+            Call::SetFInfo => {
+                assert_eq!(
+                    disp.vfs_file_metadata("Beta/Prefs").unwrap().file_type,
+                    u32::from_be_bytes(*b"NEW ")
+                );
+                assert_eq!(
+                    disp.vfs_file_metadata("Alpha/Prefs").unwrap().file_type,
+                    u32::from_be_bytes(*b"ALFA")
+                );
+            }
+            Call::SetFLock => {
+                assert!(disp.locked_files.contains("Beta/Prefs"), "{call:?}");
+                assert!(!disp.locked_files.contains("Alpha/Prefs"), "{call:?}");
+            }
+            Call::Delete => {
+                assert!(!disp.vfs.contains_key("Beta/Prefs"), "{call:?}");
+                assert!(disp.vfs.contains_key("Alpha/Prefs"), "{call:?}");
+            }
+            Call::OpenRF => {
+                let ref_num = bus.read_word(pb + 24);
+                assert!(
+                    disp.open_files
+                        .get(&ref_num)
+                        .is_some_and(|path| path.ends_with("Beta/Prefs")),
+                    "{call:?}: {:?}",
+                    disp.open_files.get(&ref_num)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn create_res_file_searches_like_pbopenrf_and_creates_in_the_default_directory() {
+    // CreateResFile creates the file in the default directory, but first
+    // looks for an existing one as PBOpenRF does: in the default directory,
+    // the boot volume's root, then the System Folder (Inside Macintosh: More
+    // Macintosh Toolbox (1993), p. 1-57). A file of that name in some other
+    // folder is not on that path.
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.ensure_vfs_directory("Alpha");
+    let beta = disp.ensure_vfs_directory("Beta");
+    disp.ensure_vfs_directory("System Folder");
+    disp.vfs.insert("Alpha/Prefs".to_string(), vec![1]);
+    disp.vfs
+        .insert("System Folder/Shared".to_string(), Vec::new());
+    disp.vfs_rsrc.insert(
+        "System Folder/Shared".to_string(),
+        super::super::TrapDispatcher::empty_resource_fork_bytes(),
+    );
+    disp.default_dir_id.with_mut(|dir_id| *dir_id = beta);
+
+    let name = 0x300100u32;
+    let sp = cpu.read_reg(Register::A7);
+    for (file, expected) in [(&b"Prefs"[..], 0i16), (b"Shared", -48)] {
+        write_pstring(&mut bus, name, file);
+        bus.write_long(sp, name);
+        cpu.write_reg(Register::A7, sp);
+        call(&mut disp, true, 0x1B1, &mut cpu, &mut bus).unwrap();
+        assert_eq!(
+            bus.read_word(0x0A60) as i16,
+            expected,
+            "{}",
+            String::from_utf8_lossy(file)
+        );
+    }
+    assert!(
+        disp.vfs_rsrc.contains_key("Beta/Prefs"),
+        "new file in the default directory"
+    );
+    assert!(
+        !disp.vfs_rsrc.contains_key("Alpha/Prefs"),
+        "the other folder's file is untouched"
+    );
+    assert!(
+        !disp.vfs.contains_key("Beta/Shared"),
+        "the System Folder's file was found"
+    );
+}
+
+#[test]
+fn create_res_file_preserves_the_existing_host_data_fork() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("Player");
+    std::fs::write(&path, b"saved game").unwrap();
+    disp.output_dir = Some(directory.path().to_owned());
+    disp.vfs.insert("Player".to_string(), b"saved game".to_vec());
+
+    let name = 0x300100;
+    write_pstring(&mut bus, name, b"Player");
+    bus.write_long(cpu.read_reg(Register::A7), name);
+    call(&mut disp, true, 0x1B1, &mut cpu, &mut bus).unwrap();
+
+    assert_eq!(bus.read_word(0x0A60), 0);
+    assert!(disp.vfs_rsrc.contains_key("Player"));
+    assert_eq!(std::fs::read(path).unwrap(), b"saved game");
+}
+
+#[test]
+fn fsp_delete_of_a_missing_file_leaves_a_namesake_elsewhere() {
+    // FSpDelete deletes the file its FSSpec names (Inside Macintosh: Files
+    // (1992), p. 2-159). When that file isn't there, the result is fnfErr and
+    // a file of the same name in another folder is untouched.
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.ensure_vfs_directory("Alpha");
+    let beta = disp.ensure_vfs_directory("Beta");
+    disp.vfs.insert("Alpha/Gone".to_string(), vec![1]);
+    let spec_ptr = 0x300000u32;
+    write_fsspec(
+        &mut bus,
+        spec_ptr,
+        super::super::dispatch::BOOT_VOLUME_REF_NUM as u16,
+        beta,
+        b"Gone",
+    );
+    let sp = cpu.read_reg(Register::A7);
+    bus.write_long(sp, spec_ptr);
+    cpu.write_reg(Register::D0, 6); // FSpDelete
+    call(&mut disp, true, 0x252, &mut cpu, &mut bus).unwrap();
+    assert_eq!(bus.read_word(sp + 4) as i16, -43);
+    assert!(disp.vfs.contains_key("Alpha/Gone"));
+}
+
+#[test]
+fn stale_fsspec_delete_preserves_the_default_directory_file() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let saves = disp.ensure_vfs_directory("Saves");
+    disp.default_dir_id.with_mut(|dir_id| *dir_id = saves);
+    disp.vfs.insert("Saves/Player".to_string(), vec![42]);
+
+    let spec = 0x300000;
+    write_fsspec(&mut bus, spec, 0, 0x7fff, b"Player");
+    let sp = cpu.read_reg(Register::A7);
+    bus.write_long(sp, spec);
+    cpu.write_reg(Register::D0, 6);
+    call(&mut disp, true, 0x252, &mut cpu, &mut bus).unwrap();
+    assert_eq!(bus.read_word(sp + 4) as i16, -120);
+    assert_eq!(disp.vfs.get("Saves/Player"), Some(&[42][..]));
+}
+
+#[test]
+fn pbhrename_renames_a_folder_with_everything_in_it() {
+    // PBHRename renames a file or a directory (Inside Macintosh: Files
+    // (1992), pp. 2-198--2-199). A renamed folder keeps its directory ID,
+    // and its files, their forks and open access paths move with it.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let saves = disp.ensure_vfs_directory("Saves");
+    disp.vfs.insert("Saves/Game 1".to_string(), vec![1, 2]);
+    disp.vfs_rsrc.insert("Saves/Game 1".to_string(), vec![3]);
+    let refnum = disp.allocate_data_file_fcb(&mut bus, "Saves/Game 1", false).unwrap();
+    disp.open_files.insert(refnum, "Saves/Game 1".to_string());
+
+    let pb = 0x271400u32;
+    let old_name_addr = pb + 0x100;
+    let new_name_addr = pb + 0x200;
+    write_pstring(&mut bus, old_name_addr, b"Saves");
+    write_pstring(&mut bus, new_name_addr, b"Old Saves");
+    for i in 0u32..64 {
+        bus.write_byte(pb + i, 0);
+    }
+    bus.write_long(pb + 18, old_name_addr);
+    bus.write_word(pb + 22, super::super::dispatch::BOOT_VOLUME_REF_NUM as u16);
+    bus.write_long(pb + 28, new_name_addr);
+    bus.write_long(pb + 48, 2); // fsRtDirID
+    cpu.write_reg(Register::A0, pb);
+    call_trap_word(&mut disp, 0xA20B, &mut cpu, &mut bus).unwrap();
+
+    assert_eq!(cpu.read_reg(Register::D0) as i32, 0);
+    assert_eq!(disp.vfs.get("Old Saves/Game 1"), Some(&vec![1u8, 2][..]));
+    assert_eq!(disp.vfs_rsrc.get("Old Saves/Game 1"), Some(&vec![3u8][..]));
+    assert!(!disp.vfs.contains_key("Saves/Game 1"));
+    assert_eq!(disp.directory_id_for_vfs_path("Old Saves"), Some(saves));
+    assert_eq!(disp.directory_id_for_vfs_path("Saves"), None);
+    assert_eq!(disp.open_files.get(&refnum), Some(&"Old Saves/Game 1".to_string()));
+}
