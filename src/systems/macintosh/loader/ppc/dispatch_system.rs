@@ -1300,8 +1300,10 @@ pub(crate) fn ppc_dispatch_system_compatibility(
         }
         PpcSystemCompatibilityOperation::DiLoad
         | PpcSystemCompatibilityOperation::DiUnload
-        | PpcSystemCompatibilityOperation::Debugger
-        | PpcSystemCompatibilityOperation::InitCrm
-        | PpcSystemCompatibilityOperation::InitCtbUtilities => PpcImportAction::ReturnPreserve,
+        | PpcSystemCompatibilityOperation::Debugger => PpcImportAction::ReturnPreserve,
+        // InitCRM and InitCTBUtilities return CRMErr/CTBUErr; noErr means the
+        // Communications Toolbox managers are ready.
+        PpcSystemCompatibilityOperation::InitCrm
+        | PpcSystemCompatibilityOperation::InitCtbUtilities => PpcImportAction::Return(0),
     }
 }
