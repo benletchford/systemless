@@ -1861,6 +1861,9 @@ pub struct FixtureRunner {
     /// around the PowerPC front buffer. Nothing else writes the host mirror,
     /// so an unchanged matte is not repainted on every sync.
     ppc_host_matte: Option<PpcHostMatte>,
+    /// Whether bus RAM at the PowerPC main screen's address is mapped over
+    /// that screen, so both CPUs draw into the host screen itself.
+    ppc_screen_aliased: bool,
     prefer_powerpc_executables: bool,
     preferred_executable_path: Option<String>,
     /// Launchable applications seen while loading the current media, in load order.
@@ -2176,6 +2179,7 @@ impl FixtureRunner {
             ppc_host_indexed_ctab_handle: 0,
             ppc_host_mirror_base: 0,
             ppc_host_matte: None,
+            ppc_screen_aliased: false,
             ppc_host_mirror_capacity: 0,
             prefer_powerpc_executables: false,
             preferred_executable_path: None,
@@ -5196,6 +5200,8 @@ impl FixtureRunner {
             .reset_apple_event_launch_state_for_launch(high_level_event_aware);
 
         self.bus.detach_guest_address_space();
+        // The previous process's screen mapping went with its address space.
+        self.ppc_screen_aliased = false;
         self.adopt_ppc_process_memory_image(&mut ppc_app);
         self.bus.write_word(
             addr::SYS_VERSION,
@@ -11103,6 +11109,15 @@ impl FixtureRunner {
             height: canvas_height,
             depth: primary_buffer.depth,
         };
+        if self.alias_ppc_main_screen(
+            ppc_app,
+            primary_buffer,
+            canvas_width,
+            canvas_height,
+            &classic_overlays,
+        ) {
+            return;
+        }
         let Some(host_base) = self.ensure_ppc_host_screen_mode(canvas) else {
             return;
         };
@@ -11625,6 +11640,100 @@ impl FixtureRunner {
 
     fn rgb555_channels_to_pixel(red: u16, green: u16, blue: u16) -> u16 {
         ((red & 0x1f) << 10) | ((green & 0x1f) << 5) | (blue & 0x1f)
+    }
+
+    /// Draw a full-canvas PowerPC main screen straight into the host screen:
+    /// map the bus RAM at the screen's own address over it, so the host
+    /// screen and the PowerPC front buffer are the same bytes and nothing is
+    /// copied. Returns false, changing nothing, unless the screen is the
+    /// whole canvas with no matte, classic window overlays or gamma fade.
+    fn alias_ppc_main_screen(
+        &mut self,
+        ppc_app: &mut PpcLoadedApp,
+        front_buffer: PpcFrontBuffer,
+        canvas_width: u32,
+        canvas_height: u32,
+        classic_overlays: &[(i16, i16, i16, i16)],
+    ) -> bool {
+        use crate::loader::ppc::{ppc_main_screen_buffer_size, PPC_MAIN_SCREEN_BASE};
+        let no_gamma_fade = ppc_app
+            .draw_sprocket
+            .last_fade_percent
+            .is_none_or(|percent| percent == 100)
+            && ppc_app.draw_sprocket.last_fade_zero_color.is_none();
+        let capacity = ppc_main_screen_buffer_size();
+        let Some(bytes) = front_buffer.row_bytes.checked_mul(front_buffer.height) else {
+            return false;
+        };
+        if front_buffer.base_addr != PPC_MAIN_SCREEN_BASE
+            || canvas_width != front_buffer.width
+            || canvas_height != front_buffer.height
+            || !matches!(front_buffer.depth, 8 | 16 | 32)
+            || !classic_overlays.is_empty()
+            || !no_gamma_fade
+            || bytes > capacity
+            || PPC_MAIN_SCREEN_BASE
+                .checked_add(capacity)
+                .is_none_or(|end| {
+                    end > self.bus.ram_size()
+                        // The classic heap skips the screen's PowerPC mapping
+                        // (see `share_ppc_process_memory`); without that, a
+                        // block could already live in this bus RAM.
+                        || !self.bus.classic_heap_range_reserved(PPC_MAIN_SCREEN_BASE, end)
+                })
+        {
+            return false;
+        }
+        if !self.ppc_screen_aliased {
+            let mut pixels = vec![0u8; capacity as usize];
+            if ppc_app
+                .memory
+                .read_bytes_into(PPC_MAIN_SCREEN_BASE, &mut pixels)
+                .is_none()
+            {
+                return false;
+            }
+            let Some(region) = self.bus.shared_ram_region(PPC_MAIN_SCREEN_BASE, capacity) else {
+                return false;
+            };
+            // Store through the region itself: until the mapping exists, a bus
+            // store at this address is routed to the PowerPC screen it shadows.
+            // SAFETY: as for the process RAM holes `share_ppc_process_memory`
+            // maps, the runner serializes both CPUs over this bus RAM.
+            unsafe {
+                if region.write_from(0, &pixels).is_none() {
+                    return false;
+                }
+                ppc_app.memory.add_shared_region(PPC_MAIN_SCREEN_BASE, region);
+            }
+            self.ppc_screen_aliased = true;
+        }
+        let (Ok(width), Ok(height), Ok(depth)) = (
+            u16::try_from(front_buffer.width),
+            u16::try_from(front_buffer.height),
+            u16::try_from(front_buffer.depth),
+        ) else {
+            return false;
+        };
+        let mode = (PPC_MAIN_SCREEN_BASE, front_buffer.row_bytes, width, height, depth);
+        if self.dispatcher.screen_mode != mode {
+            self.ppc_host_matte = None;
+            self.dispatcher.screen_mode = mode;
+            self.write_ppc_host_screen_lowmem(
+                PPC_MAIN_SCREEN_BASE,
+                front_buffer.row_bytes,
+                width,
+                height,
+                depth,
+            );
+        }
+        if front_buffer.depth <= 8 {
+            let _ = self.sync_ppc_host_indexed_color_table(
+                front_buffer.depth as u16,
+                &ppc_app.screen_clut,
+            );
+        }
+        true
     }
 
     fn ensure_ppc_host_screen_mode(&mut self, front_buffer: PpcFrontBuffer) -> Option<u32> {
