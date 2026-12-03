@@ -26,6 +26,8 @@ pub(crate) const DEFAULT_UNIT_TABLE_ENTRY_COUNT: u16 = 96;
 
 /// Low-memory global variable addresses
 pub mod addr {
+    /// FinderName, the startup shell's Pascal string (up to 15 Mac Roman bytes).
+    pub const FINDER_NAME: u32 = 0x02E0;
     // System globals
     /// ScreenRow: rowBytes of the active screen (word).
     /// MPW Interfaces/AIncludes/LowMemEqu.a defines `ScreenRow` at $0106.
