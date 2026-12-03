@@ -4779,6 +4779,7 @@ dependencies = [
  "base64 0.22.1",
  "futures-channel",
  "gloo-net",
+ "hfsplus",
  "image",
  "js-sys",
  "leptos",

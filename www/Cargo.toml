@@ -105,3 +105,6 @@ systemless-catalogue-tools = { path = "tools/catalogue" }
 systemless = { path = "..", version = "0.129.2", default-features = false, features = ["wgpu-compute"] }
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "webgpu", "wgsl"] }
 futures-channel = "0.3"
+
+[dev-dependencies]
+hfsplus = { version = "0.2.4", features = ["testutil"] }
