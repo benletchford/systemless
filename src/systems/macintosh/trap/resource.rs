@@ -4094,14 +4094,25 @@ impl super::TrapDispatcher {
                 // HOpen supplies ioDirID and uses HFS names, where slash is
                 // a legal filename character; only colon separates path
                 // components. Files 1992, pp. 2-27 to 2-29, 2-185 to 2-186.
-                let vfs_file = if self.current_trap_word & 0x0200 != 0 {
-                    let vref = bus.read_word(pb + 22) as i16;
-                    let dir_id = bus.read_long(pb + 48);
-                    self.find_vfs_file_for_hfs_lookup(vref, dir_id, &filename)
+                // PBOpen names a file relative to ioVRefNum; PBHOpen adds
+                // ioDirID (Files 1992, pp. 2-185 to 2-186).
+                let vref = bus.read_word(pb + 22) as i16;
+                let dir_id = if self.current_trap_word & 0x0200 != 0 {
+                    bus.read_long(pb + 48)
                 } else {
-                    self.find_vfs_file(&filename)
+                    0
                 };
-                if let Some(vfs_name) = vfs_file {
+                let resolved = match self.resolve_data_fork_by_name(vref, dir_id, &filename) {
+                    Ok(path) => Some(path),
+                    // Not a file: PBOpen may still name a driver.
+                    Err(crate::systems::macintosh::file_manager::FNF_ERR) => None,
+                    Err(error) => {
+                        bus.write_word(pb + 16, error as u16);
+                        cpu.write_reg(Register::D0, error as i32 as u32);
+                        return Some(Ok(()));
+                    }
+                };
+                if let Some(vfs_name) = resolved {
                     // A path can be opened for writing on a locked volume;
                     // the error waits for PBWrite, PBSetEOF or PBAllocate
                     // (Inside Macintosh Volume II (1985), p. II-108).
@@ -5418,8 +5429,7 @@ impl super::TrapDispatcher {
             // Systemless HLE: maintains VFS state in self.vfs / self.vfs_rsrc /
             // self.vfs_metadata / self.locked_files / self.open_files /
             // self.output_dir; the same (false, 0x0B) arm services both
-            // $A00B and $A20B since the HFS variant differs only in the
-            // ioDirID field which Systemless does not branch on.
+            // $A00B and $A20B; only PBHRename reads ioDirID.
             //
             // Regression coverage:
             //   pbhrename_writes_same_oserr_to_d0_and_ioresult_preserving_stack
@@ -5438,46 +5448,36 @@ impl super::TrapDispatcher {
                     return Some(Ok(()));
                 }
 
-                let Some(old_key) = self.find_vfs_file(&old_name) else {
-                    bus.write_word(pb + 16, (-43i16) as u16); // fnfErr
-                    cpu.write_reg(Register::D0, (-43i32) as u32);
-                    return Some(Ok(()));
+                // The rule both CPU sides share: the old name resolves in
+                // ioVRefNum and, for PBHRename, ioDirID.
+                let is_hfs = matches!(
+                    raw_trap_route(self.current_trap_word).os_routine_variant,
+                    OsRoutineVariant::FileHfsSynchronous | OsRoutineVariant::FileHfsAsynchronous
+                );
+                let vref = bus.read_word(pb + 22) as i16;
+                let dir_id = if is_hfs { bus.read_long(pb + 48) } else { 0 };
+                let target =
+                    self.rename_target_by_name(vref, dir_id, &old_name, &new_name, !is_hfs);
+                let (old_key, new_key) = match target {
+                    // Renaming a directory isn't supported on this side yet.
+                    Ok(target) if target.is_directory => {
+                        bus.write_word(pb + 16, (-43i16) as u16); // fnfErr
+                        cpu.write_reg(Register::D0, (-43i32) as u32);
+                        return Some(Ok(()));
+                    }
+                    Ok(target) => (target.old, target.new),
+                    Err(error) => {
+                        bus.write_word(pb + 16, error as u16);
+                        cpu.write_reg(Register::D0, error as i32 as u32);
+                        return Some(Ok(()));
+                    }
                 };
 
-                if let Some(lock_error) = self.vfs_path_lock_error(&old_key) {
-                    bus.write_word(pb + 16, lock_error as u16);
-                    cpu.write_reg(Register::D0, lock_error as i32 as u32);
-                    return Some(Ok(()));
-                }
-
-                // Compute new key by replacing the basename of old_key.
-                // PBHRename cannot move a file to another directory
-                // (Inside Macintosh: Files, 1992, p. 2-199), so even if a
-                // caller passes a colon pathname in ioMisc, only its final
-                // name participates in the rename.
-                let normalized_new = super::TrapDispatcher::normalize_hfs_path(&new_name);
-                let new_leaf = super::TrapDispatcher::vfs_basename(&normalized_new);
-                if new_leaf.is_empty() {
-                    bus.write_word(pb + 16, (-50i16) as u16); // paramErr
-                    cpu.write_reg(Register::D0, (-50i32) as u32);
-                    return Some(Ok(()));
-                }
-                let new_key = match old_key.rsplit_once('/') {
-                    Some((parent, _)) => format!("{parent}/{new_leaf}"),
-                    None => new_leaf.to_string(),
-                };
-
-                if new_key == old_key {
+                if new_key.eq_ignore_ascii_case(&old_key) {
                     // Rename to the same name is a noErr no-op per Files
                     // 1992, 2-118 (the file is unaffected).
                     bus.write_word(pb + 16, 0);
                     cpu.write_reg(Register::D0, 0);
-                    return Some(Ok(()));
-                }
-
-                if self.vfs.contains_key(&new_key) || self.vfs_rsrc.contains_key(&new_key) {
-                    bus.write_word(pb + 16, (-48i16) as u16); // dupFNErr
-                    cpu.write_reg(Register::D0, (-48i32) as u32);
                     return Some(Ok(()));
                 }
 
@@ -5646,9 +5646,7 @@ impl super::TrapDispatcher {
             // The OS-trap dispatcher masks `trap & 0x00FF`, so $A208
             // PBHCreate lands on the same low byte and shares this arm.
             //
-            // Behavioral note: for a $A208 PBHCreate with dirID=999999,
-            // BasiliskII writes dirNFErr per IM:Files 9743 while Systemless
-            // writes noErr because the impl does not validate dirID.
+            // A missing ioDirID is dirNFErr, as BasiliskII also returns.
             //
             // Regression coverage:
             //   pb_create
@@ -5685,30 +5683,16 @@ impl super::TrapDispatcher {
                     cpu.write_reg(Register::D0, (-50i32) as u32);
                     return Some(Ok(()));
                 }
-                let vfs_key = self
-                    .vfs_key_for_fsspec(v_ref, dir_id, &filename)
-                    .unwrap_or_else(|| super::TrapDispatcher::normalize_hfs_path(&filename));
-
-                if let Some(lock_error) = self.vfs_path_lock_error(&vfs_key) {
-                    bus.write_word(pb + 16, lock_error as u16);
-                    cpu.write_reg(Register::D0, lock_error as i32 as u32);
-                    return Some(Ok(()));
-                }
-
-                // Inside Macintosh: Files (1992), PBCreate pp. 2-89--2-90
-                // and PBHCreate pp. 2-191--2-192: an existing name returns
-                // dupFNErr without changing either fork.
-                let existing = self
-                    .vfs
-                    .keys()
-                    .chain(self.vfs_rsrc.keys())
-                    .find(|key| key.eq_ignore_ascii_case(&vfs_key))
-                    .cloned();
-                if existing.is_some() {
-                    bus.write_word(pb + 16, (-48i16) as u16); // dupFNErr
-                    cpu.write_reg(Register::D0, (-48i32) as u32);
-                    return Some(Ok(()));
-                }
+                // The rule both CPU sides share: the parent must exist, the
+                // volume must be unlocked, and the name must be free.
+                let vfs_key = match self.create_target_by_name(v_ref, dir_id, &filename) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        bus.write_word(pb + 16, error as u16);
+                        cpu.write_reg(Register::D0, error as i32 as u32);
+                        return Some(Ok(()));
+                    }
+                };
 
                 self.vfs.insert(vfs_key.clone(), Vec::new());
                 // Real Mac files always have both forks. PBCreate must seed
@@ -8329,25 +8313,22 @@ impl super::TrapDispatcher {
                     } else {
                         "PBOpenDF"
                     };
-                    if vref != 0 && self.working_directory_info(vref).is_none() {
-                        bus.write_word(pb + 16, (-35i16) as u16); // nsvErr
-                        cpu.write_reg(Register::D0, (-35i32) as u32);
-                        return Some(Ok(()));
-                    }
                     // Clear ioRefNum upfront. Files 1992 leaves the output
                     // undefined on failure, but MPW's FSOpen glue writes
                     // `*refNum = pb.ioRefNum` regardless of the result
                     // code — clearing makes the failure path deterministic.
                     bus.write_word(pb + 24, 0);
-                    if filename.is_empty() {
-                        eprintln!("[TRAP] FSDispatch {routine_name}(\"\") -> bdNamErr");
-                        bus.write_word(pb + 16, (-37i16) as u16);
-                        cpu.write_reg(Register::D0, (-37i32) as u32);
-                        return Some(Ok(()));
+                    // The resolver both CPU sides share: nsvErr, bdNamErr,
+                    // dirNFErr and fnfErr come from it.
+                    let resolved = self.resolve_data_fork_by_name(vref, dir_id, &filename);
+                    if let Err(error) = resolved {
+                        if error != crate::systems::macintosh::file_manager::FNF_ERR {
+                            bus.write_word(pb + 16, error as u16);
+                            cpu.write_reg(Register::D0, error as i32 as u32);
+                            return Some(Ok(()));
+                        }
                     }
-                    if let Some(vfs_name) =
-                        self.find_vfs_file_for_hfs_lookup(vref, dir_id, &filename)
-                    {
+                    if let Ok(vfs_name) = resolved {
                         let permission = bus.read_byte(pb + 27);
                         // Files 1992, pp. 2-183 to 2-184: PBHOpenDF uses the same
                         // ioPermssn values as PBOpen. Record the granted
@@ -9307,12 +9288,8 @@ impl super::TrapDispatcher {
         dir_id: u32,
         filename: &str,
     ) -> Option<String> {
-        for candidate_dir_id in self.hfs_lookup_directory_ids(vref, dir_id) {
-            if let Some(path) = self.find_vfs_file_in_directory(candidate_dir_id, filename) {
-                return Some(path);
-            }
-        }
-        None
+        // The resolver both CPU sides share (`file_manager::resolve`).
+        self.resolve_data_fork_by_name(vref, dir_id, filename).ok()
     }
 
     pub(crate) fn find_vfs_rsrc_file_for_hfs_lookup(
@@ -9321,15 +9298,8 @@ impl super::TrapDispatcher {
         dir_id: u32,
         filename: &str,
     ) -> Option<String> {
-        for candidate_dir_id in self.hfs_lookup_directory_ids(vref, dir_id) {
-            if let Some(path) = self.find_vfs_rsrc_file_in_directory(candidate_dir_id, filename) {
-                return Some(path);
-            }
-        }
-        if let Some(path) = self.materialize_named_quilt_resource_file(filename) {
-            return Some(path);
-        }
-        None
+        self.resolve_resource_fork_by_name(vref, dir_id, filename)
+            .ok()
     }
 
     /// Moves one catalogue entry (a file with both forks, or a directory with
@@ -9508,7 +9478,7 @@ impl super::TrapDispatcher {
         Some(path)
     }
 
-    fn directory_id_for_vfs_path(&mut self, path: &str) -> Option<u32> {
+    pub(crate) fn directory_id_for_vfs_path(&mut self, path: &str) -> Option<u32> {
         self.ensure_vfs_catalog();
         let normalized = super::TrapDispatcher::normalize_vfs_path(path);
         if normalized.is_empty() {
@@ -9558,42 +9528,26 @@ impl super::TrapDispatcher {
         ))
     }
 
+    /// The VFS key an FSSpec (or vRefNum, dirID and name) names, whether or
+    /// not anything is there yet, provided its parent directory exists.
+    /// FSSpec routines take the same volume, directory and name as the HFS
+    /// routines, so this is the resolver both CPU sides share.
     pub(crate) fn vfs_key_for_fsspec(
         &mut self,
         vref: i16,
         dir_id: u32,
         filename: &str,
     ) -> Option<String> {
-        let normalized = super::TrapDispatcher::normalize_hfs_lookup_path(filename);
-        if normalized.is_empty() {
-            return None;
-        }
         if super::TrapDispatcher::is_unix_tmp_path(filename) {
             self.ensure_vfs_directory("Temporary Items");
         }
-
-        // IM:Files 1992 pp. 2-28 and 2-34: File Manager pathname input can
-        // be full or partial, but an FSSpec itself stores only vRefNum,
-        // parent dirID, and the final name. If a multi-component pathname's
-        // parent already exists from the volume root, prefer that canonical
-        // VFS parent; otherwise resolve the pathname relative to vRefNum/dirID.
-        if normalized.contains('/') {
-            let absolute_parent = super::TrapDispatcher::vfs_parent_path(&normalized);
-            if self.directory_id_for_vfs_path(absolute_parent).is_some() {
-                return Some(normalized);
-            }
+        let location = self.resolve_location_by_name(vref, dir_id, filename).ok()?;
+        if location.is_empty() {
+            return None;
         }
-
-        let resolved_dir_id = self.resolve_directory_id(vref, dir_id);
-        let dir_path = self.directory_path_for_id(resolved_dir_id)?;
-        let candidate = if dir_path.is_empty() {
-            normalized
-        } else {
-            format!("{dir_path}/{normalized}")
-        };
-        let candidate_parent = super::TrapDispatcher::vfs_parent_path(&candidate);
-        self.directory_id_for_vfs_path(candidate_parent)?;
-        Some(candidate)
+        let parent = super::TrapDispatcher::vfs_parent_path(&location);
+        self.directory_id_for_vfs_path(parent)?;
+        Some(location)
     }
 
     /// Find a file in VFS by name, preserving explicit path components.

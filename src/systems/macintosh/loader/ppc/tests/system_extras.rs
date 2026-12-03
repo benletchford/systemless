@@ -838,3 +838,18 @@ fn init_pack_imports_return_without_halting_the_application() {
         assert_eq!(loaded.cpu.gpr[3], 6, "{symbol}");
     }
 }
+
+#[test]
+fn lm_get_main_device_returns_the_main_screen_gdevice() {
+    // LowMem.h's LMGetMainDevice reads the MainDevice global, the handle
+    // GetMainDevice returns (Inside Macintosh: Imaging With QuickDraw
+    // (1994), p. 5-27).
+    for symbol in [&b"LMGetMainDevice"[..], b"GetMainDevice"] {
+        let mut loaded = loaded_with(symbol);
+        let probe = loaded.run_with_hle_imports(64);
+        let name = String::from_utf8_lossy(symbol);
+        assert_eq!(probe.unsupported_import_index, None, "{name}");
+        assert_eq!(probe.handled_import_count, 1, "{name}");
+        assert_eq!(loaded.cpu.gpr[3], PPC_MAIN_GDEVICE, "{name}");
+    }
+}

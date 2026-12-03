@@ -28,6 +28,9 @@ pub(crate) const W_IN_GO_AWAY: u32 = 4;
 pub(crate) const WCALC_RGNS: i16 = 2;
 /// wNew: perform any additional initialization (p. 4-123).
 pub(crate) const WNEW: i16 = 3;
+/// wDrawGIcon: draw the size box, or whatever shows an inactive window
+/// can't be sized (p. 4-123).
+pub(crate) const WDRAW_GICON: i16 = 6;
 
 /// The first window definition resource ID an application owns.
 pub(crate) const FIRST_APPLICATION_RESOURCE_ID: i16 = 128;
@@ -62,10 +65,21 @@ pub(crate) enum WindowDefinitionEvent {
     /// ShowWindow or ShowHide revealing a hidden window: its frame is drawn
     /// through its definition (boot3 WindowMgr.a ShowHide, DrawNew).
     Reveal,
+    /// DrawGrowIcon: the definition draws the size box (System 7
+    /// WindowMgr.a DrawGrowIcon calls the definition with WGIconMsg in the
+    /// Window Manager port).
+    DrawGrowIcon,
+
     /// MoveWindow or DragWindow moving a visible window: the definition
     /// recalculates its regions at the new position and draws its frame
     /// there.
     Move,
+    /// SizeWindow resizing a visible window: the Window Manager redraws it
+    /// in its new size (Macintosh Toolbox Essentials (1992), p. 4-101), so
+    /// the definition recalculates its regions from the new port rectangle
+    /// and draws its frame. It asks for wCalcRgns only while the window is
+    /// visible (p. 4-123).
+    Resize,
     /// A window brought to the front, or the window SelectWindow
     /// deactivates: the definition draws its frame again.
     Redraw,
@@ -110,9 +124,12 @@ pub(crate) fn messages(event: WindowDefinitionEvent) -> &'static [(i16, u32)] {
             &[(WNEW, 0), (WCALC_RGNS, 0), (WDRAW, 0)]
         }
         WindowDefinitionEvent::Create { draws_frame: false } => &[(WNEW, 0)],
-        WindowDefinitionEvent::Reveal | WindowDefinitionEvent::Move => {
+        WindowDefinitionEvent::Reveal
+        | WindowDefinitionEvent::Move
+        | WindowDefinitionEvent::Resize => {
             &[(WCALC_RGNS, 0), (WDRAW, 0)]
         }
+        WindowDefinitionEvent::DrawGrowIcon => &[(WDRAW_GICON, 0)],
         WindowDefinitionEvent::Redraw => &[(WDRAW, 0)],
     }
 }

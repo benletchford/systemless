@@ -1932,6 +1932,36 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     }
 
     #[test]
+    fn hle_import_runner_resolve_alias_file_accepts_working_directory_vref() {
+        // Powerball: HGetVol's working-directory refnum plus a catalog dirID
+        // in the FSSpec; the folder must still report targetIsFolder.
+        let pef = synthetic_pef_with_import(b"ResolveAliasFile");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let scratch = PPC_HEAP_BASE;
+        let target_is_folder_ptr = scratch + 80;
+        let was_aliased_ptr = scratch + 81;
+        loaded.memory.add_region(scratch, vec![0; 128]);
+        write_ppc_fsspec(
+            &mut loaded.memory,
+            scratch,
+            32,
+            PPC_SYSTEM_FOLDER_DIR_ID,
+            b"Preferences",
+        );
+        loaded.cpu.gpr[3] = scratch;
+        loaded.cpu.gpr[4] = 1;
+        loaded.cpu.gpr[5] = target_is_folder_ptr;
+        loaded.cpu.gpr[6] = was_aliased_ptr;
+
+        let probe = loaded.run_with_hle_imports(64);
+
+        assert_eq!(probe.handled_import_count, 1);
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+        assert_eq!(loaded.memory.read_u8(target_is_folder_ptr), Some(1));
+        assert_eq!(loaded.memory.read_u8(was_aliased_ptr), Some(0));
+    }
+
+    #[test]
     fn hle_import_runner_resolve_alias_file_missing_target_returns_fnf() {
         let pef = synthetic_pef_with_import(b"ResolveAliasFile");
         let mut loaded = load_pef_application(&pef).unwrap();
@@ -2364,7 +2394,9 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     }
 
     #[test]
-    fn hle_import_runner_make_fsspec_canonicalizes_unique_archive_suffix_path() {
+    fn hle_import_runner_make_fsspec_does_not_search_the_volume_for_a_partial_path() {
+        // :audio:song_pangea names a folder under the root that doesn't exist,
+        // so FSMakeFSSpec reports it rather than finding Data:Audio:Song_Pangea.
         let pef = synthetic_pef_with_import(b"FSMakeFSSpec");
         let mut loaded = load_pef_application(&pef).unwrap();
         let data_dir_id = PPC_FIRST_DYNAMIC_DIR_ID;
@@ -2410,15 +2442,9 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
 
         assert_eq!(probe.handled_import_count, 1);
         assert_eq!(probe.unsupported_import_index, None);
-        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
-        assert_eq!(loaded.memory.read_u32_be(spec_ptr + 2), Some(audio_dir_id));
-        assert_eq!(loaded.memory.read_u8(spec_ptr + 6), Some(11));
-        for (offset, byte) in b"Song_Pangea".iter().enumerate() {
-            assert_eq!(
-                loaded.memory.read_u8(spec_ptr + 7 + offset as u32),
-                Some(*byte)
-            );
-        }
+        // dirNFErr: "directory not found or incomplete pathname".
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_DIR_NF_ERR));
+        assert_ne!(loaded.memory.read_u32_be(spec_ptr + 2), Some(audio_dir_id));
     }
 
     #[test]
@@ -2659,7 +2685,8 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
             (&b"SkullCracker:Data:imain.Mov"[..], PPC_NSV_ERR),
             (&b"MacintoshHD:Skullcracker Demo:Local:imain.Mov"[..], PPC_FNF_ERR),
             (&b"MacintoshHD:Skullcracker Demo:Movies:imain.Mov"[..], PPC_NO_ERR),
-            (&b"imain.Mov"[..], PPC_NO_ERR),
+            // A bare name is looked up in the default directory only.
+            (&b"imain.Mov"[..], PPC_FNF_ERR),
         ] {
             write_ppc_pstring(&mut loaded.memory, name_ptr, name);
             loaded.cpu.pc = loaded.entry_pc;
@@ -5488,7 +5515,9 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     }
 
     #[test]
-    fn hle_import_runner_fsp_open_df_resolves_unique_archive_suffix_path() {
+    fn hle_import_runner_fsp_open_df_does_not_search_the_volume_for_a_partial_path() {
+        // :audio:song_pangea names a folder under the root that doesn't exist;
+        // the file under Data is not found by searching the volume.
         let pef = synthetic_pef_with_import(b"FSpOpenDF");
         let mut loaded = load_pef_application(&pef).unwrap();
         let data_dir_id = PPC_FIRST_DYNAMIC_DIR_ID;
@@ -5539,13 +5568,14 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
 
         assert_eq!(probe.handled_import_count, 1);
         assert_eq!(probe.unsupported_import_index, None);
-        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
-        assert_eq!(loaded.files.len(), 1);
-        assert_eq!(loaded.files[0].path, "Data/Audio/Song_Pangea");
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_FNF_ERR));
+        assert!(loaded.files.is_empty());
     }
 
     #[test]
-    fn hle_import_runner_fsp_open_df_prefers_unique_non_empty_file_over_empty_placeholder() {
+    fn hle_import_runner_fsp_open_df_opens_the_named_file_not_a_namesake_elsewhere() {
+        // The FSSpec names a file in the application folder; that file opens,
+        // even when it is empty and a namesake elsewhere has data.
         let pef = synthetic_pef_with_import(b"FSpOpenDF");
         let mut loaded = load_pef_application(&pef).unwrap();
         let app_dir_id = PPC_FIRST_DYNAMIC_DIR_ID;
@@ -5606,10 +5636,7 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         assert_eq!(probe.unsupported_import_index, None);
         assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
         assert_eq!(loaded.files.len(), 1);
-        assert_eq!(
-            loaded.files[0].path,
-            "Gridz Demo/Gridz Data/Gridz Demo Bits"
-        );
+        assert_eq!(loaded.files[0].path, "Gridz Demo/Gridz Demo Bits");
     }
 
     #[test]
@@ -6146,9 +6173,20 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     }
 
     #[test]
-    fn hle_import_runner_handles_open_res_file_by_basename() {
+    fn hle_import_runner_open_res_file_opens_in_the_default_directory() {
+        // OpenResFile opens the named file "in the application's default
+        // directory" (Inside Macintosh: More Macintosh Toolbox (1993),
+        // p. 1-66); a reopen returns the same reference.
         let pef = synthetic_pef_with_import(b"OpenResFile");
         let mut loaded = load_pef_application(&pef).unwrap();
+        // CurDirStore is the default directory every call reads back.
+        loaded
+            .memory
+            .write_u32_be(crate::memory::globals::addr::CUR_DIR_STORE, PPC_PREFERENCES_DIR_ID)
+            .unwrap();
+        loaded
+            .default_dir_id
+            .with_mut(|default_dir_id| *default_dir_id = PPC_PREFERENCES_DIR_ID);
         let name_ptr = PPC_DATA_BASE + 0x1000;
         loaded.memory.add_region(name_ptr, vec![0; 64]);
         write_ppc_pstring(&mut loaded.memory, name_ptr, b"Test App Prefs");
@@ -6198,40 +6236,89 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     }
 
     #[test]
-    fn hle_import_runner_open_res_file_scopes_duplicate_basename_to_launched_app() {
-        let pef = synthetic_pef_with_import(b"OpenResFile");
-        let mut loaded = load_pef_application(&pef).unwrap();
-        let name_ptr = PPC_DATA_BASE + 0x1000;
-        loaded.memory.add_region(name_ptr, vec![0; 64]);
-        write_ppc_pstring(&mut loaded.memory, name_ptr, b"Board.Map");
-        loaded.set_launched_app_path("Demo Install/Game Folder/Gridz Demo");
-        for path in [
-            "Full Install/Game Data/Graphics/Board.Map",
-            "Demo Install/Game Folder/Game Data/Graphics/Board.Map",
+    fn hle_import_runner_open_res_file_ignores_a_namesake_outside_the_default_directory() {
+        // OpenResFile looks only in the default directory (More Macintosh
+        // Toolbox, p. 1-66). An application that keeps its art in a folder
+        // makes that folder the default first; a file of the same name
+        // elsewhere on the volume is never chosen, and without the folder
+        // selected the open fails.
+        for (default_folder, expected) in [
+            (Some("Demo Install/Game Folder/Game Data/Graphics"), Some(1usize)),
+            (None, None),
         ] {
-            loaded.push_vfs_resource_file(PpcVfsResourceFileRecord {
-                path: path.to_string(),
-                creator: u32::from_be_bytes(*b"BABL"),
-                file_type: u32::from_be_bytes(*b"PICT"),
-                finder_flags: 0,
-                resource_len: 0,
-                raw_data: None,
-                map_attrs: 0,
-                dirty: false,
-            });
+            let pef = synthetic_pef_with_import(b"OpenResFile");
+            let mut loaded = load_pef_application(&pef).unwrap();
+            let name_ptr = PPC_DATA_BASE + 0x1000;
+            loaded.memory.add_region(name_ptr, vec![0; 64]);
+            write_ppc_pstring(&mut loaded.memory, name_ptr, b"Board.Map");
+            let paths = [
+                "Full Install/Game Data/Graphics/Board.Map",
+                "Demo Install/Game Folder/Game Data/Graphics/Board.Map",
+            ];
+            let mut directories = initial_ppc_vfs_directories();
+            let mut next_dir_id = PPC_FIRST_DYNAMIC_DIR_ID;
+            for path in paths {
+                let mut parent = PPC_ROOT_DIR_ID;
+                let mut prefix = String::new();
+                let components: Vec<_> = path.split('/').collect();
+                for component in &components[..components.len() - 1] {
+                    if !prefix.is_empty() {
+                        prefix.push('/');
+                    }
+                    prefix.push_str(component);
+                    if let Some(existing) = directories.iter().find(|dir| dir.path == prefix) {
+                        parent = existing.dir_id;
+                        continue;
+                    }
+                    directories.push(PpcVfsDirectory {
+                        dir_id: next_dir_id,
+                        parent_dir_id: parent,
+                        path: prefix.clone(),
+                        creator: PPC_DIRECTORY_CREATOR,
+                        file_type: PPC_DIRECTORY_FILE_TYPE,
+                        finder_flags: 0,
+                        dirty: false,
+                    });
+                    parent = next_dir_id;
+                    next_dir_id += 1;
+                }
+                loaded.push_vfs_resource_file(PpcVfsResourceFileRecord {
+                    path: path.to_string(),
+                    creator: u32::from_be_bytes(*b"BABL"),
+                    file_type: u32::from_be_bytes(*b"PICT"),
+                    finder_flags: 0,
+                    resource_len: 0,
+                    raw_data: None,
+                    map_attrs: 0,
+                    dirty: false,
+                });
+            }
+            let default_dir_id = default_folder
+                .and_then(|folder| directories.iter().find(|dir| dir.path == folder))
+                .map_or(PPC_ROOT_DIR_ID, |dir| dir.dir_id);
+            loaded.seed_vfs_directories(directories, default_dir_id, next_dir_id);
+            loaded
+                .memory
+                .write_u32_be(crate::memory::globals::addr::CUR_DIR_STORE, default_dir_id)
+                .unwrap();
+            loaded.cpu.gpr[3] = name_ptr;
+
+            let probe = loaded.run_with_hle_imports(64);
+
+            assert_eq!(probe.handled_import_count, 1);
+            assert_eq!(probe.unsupported_import_index, None);
+            match expected {
+                Some(index) => {
+                    assert_eq!(loaded.cpu.gpr[3], PPC_FIRST_FILE_REF_NUM as u16 as u32);
+                    assert_eq!(loaded.resource_files.len(), 1);
+                    assert_eq!(loaded.resource_files[0].path, paths[index]);
+                }
+                None => {
+                    assert_eq!(loaded.cpu.gpr[3], u32::from(u16::MAX));
+                    assert!(loaded.resource_files.is_empty());
+                }
+            }
         }
-        loaded.cpu.gpr[3] = name_ptr;
-
-        let probe = loaded.run_with_hle_imports(64);
-
-        assert_eq!(probe.handled_import_count, 1);
-        assert_eq!(probe.unsupported_import_index, None);
-        assert_eq!(loaded.cpu.gpr[3], PPC_FIRST_FILE_REF_NUM as u16 as u32);
-        assert_eq!(loaded.resource_files.len(), 1);
-        assert_eq!(
-            loaded.resource_files[0].path,
-            "Demo Install/Game Folder/Game Data/Graphics/Board.Map"
-        );
     }
 
     #[test]
@@ -6569,36 +6656,6 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
                 && resource.res_type == u32::from_be_bytes(*b"PICT")
                 && resource.data == b"pictdata"
         }));
-    }
-
-    #[test]
-    fn ppc_vfs_file_or_resource_path_matches_path_qualified_parent_basename() {
-        let vfs_files = vec![PpcVfsFileRecord {
-            path: "Gridz Demo/Gridz Data/Control Files/Game Control 2".to_string(),
-            data: (Vec::new()).into(),
-            creator: 0,
-            file_type: 0,
-            finder_flags: 0,
-            dirty: false,
-        }];
-        let vfs_resource_files = Vec::new();
-
-        assert_eq!(
-            ppc_vfs_file_or_resource_path_by_parent_basename(
-                &vfs_files,
-                &vfs_resource_files,
-                "Gridz Demo Mojibake/Gridz Data Mojibake/Control Files/Game Control 2",
-            ),
-            Some("Gridz Demo/Gridz Data/Control Files/Game Control 2".to_string())
-        );
-        assert_eq!(
-            ppc_vfs_file_or_resource_path_by_parent_basename(
-                &vfs_files,
-                &vfs_resource_files,
-                "Gridz Demo Mojibake/Gridz Data Mojibake/Graphics/Common/Game Control 2",
-            ),
-            None
-        );
     }
 
     #[test]
@@ -12968,6 +13025,50 @@ fn pbdircreatesync_creates_nested_directory_and_returns_catalog_id() {
 }
 
 #[test]
+fn pbdircreatesync_resolves_a_full_pathname_from_its_volume_as_68k_does() {
+    // A name that starts with a character other than a colon and contains
+    // one is a full pathname: its volume name overrides ioVRefNum and
+    // ioDirID (Inside Macintosh: Files (1992), p. 2-29).
+    let boot = crate::systems::macintosh::file_manager::BOOT_VOLUME_NAME;
+    let full = format!("{boot}:System Folder:Full");
+    for (path, expected) in [
+        (full.as_bytes(), "System Folder/Full"),
+        (&b":Partial"[..], "System Folder/Preferences/Partial"),
+    ] {
+        let mut loaded =
+            load_pef_application(&synthetic_pef_with_import(b"PBDirCreateSync")).unwrap();
+        let pb = PPC_DATA_BASE + 0x1000;
+        let name = pb + 80;
+        loaded.memory.add_region(pb, vec![0; 512]);
+        write_ppc_pstring(&mut loaded.memory, name, path);
+        loaded.memory.write_u32_be(pb + 18, name).unwrap();
+        loaded
+            .memory
+            .write_u16_be(pb + 22, PPC_BOOT_VOLUME_REF_NUM as u16)
+            .unwrap();
+        loaded
+            .memory
+            .write_u32_be(pb + 48, PPC_PREFERENCES_DIR_ID)
+            .unwrap();
+        loaded.cpu.gpr[3] = pb;
+        run_test_import(
+            &mut loaded,
+            PpcImportDispatcherTarget::FileCompatibility(
+                PpcFileCompatibilityOperation::PbDirCreateSync,
+            ),
+        );
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR), "{expected}");
+        let created = loaded.memory.read_u32_be(pb + 48).unwrap();
+        let directory = loaded
+            .vfs_directories
+            .iter()
+            .find(|dir| dir.dir_id == created)
+            .unwrap();
+        assert_eq!(directory.path, expected);
+    }
+}
+
+#[test]
 fn pbdircreatesync_reports_missing_parent_bad_volume_and_bad_parameter() {
     let mut loaded = load_pef_application(&synthetic_pef_with_import(b"PBDirCreateSync")).unwrap();
     let pb = PPC_DATA_BASE + 0x1000;
@@ -13056,6 +13157,14 @@ fn pb_get_v_info_fills_only_the_64_byte_volume_param() {
 fn pb_get_finfo_reports_the_open_fork_reference_number_or_zero() {
     let pef = synthetic_pef_with_import(b"PBGetFInfoSync");
     let mut loaded = load_pef_application(&pef).unwrap();
+    // CurDirStore is the default directory every call reads back.
+    loaded
+        .memory
+        .write_u32_be(
+            crate::memory::globals::addr::CUR_DIR_STORE,
+            PPC_PREFERENCES_DIR_ID,
+        )
+        .unwrap();
     loaded
         .default_dir_id
         .with_mut(|default_dir_id| *default_dir_id = PPC_PREFERENCES_DIR_ID);
@@ -13087,6 +13196,9 @@ fn pb_get_finfo_reports_the_open_fork_reference_number_or_zero() {
     loaded.memory.write_u16_be(pb + 24, 0x1234).unwrap();
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
+    // GetFInfo returned the volume in ioVRefNum; ask the default directory
+    // again rather than the root of that volume.
+    loaded.memory.write_u16_be(pb + 22, 0).unwrap();
     loaded.cpu.gpr[3] = pb;
     let _ = loaded.run_with_hle_imports(64);
     assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
@@ -13095,6 +13207,9 @@ fn pb_get_finfo_reports_the_open_fork_reference_number_or_zero() {
     assert!(ppc_write_pstring_bytes(&mut loaded.memory, name_ptr, b"BOOT DATA"));
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
+    // GetFInfo returned the volume in ioVRefNum; ask the default directory
+    // again rather than the root of that volume.
+    loaded.memory.write_u16_be(pb + 22, 0).unwrap();
     loaded.cpu.gpr[3] = pb;
     let _ = loaded.run_with_hle_imports(64);
     assert_eq!(
@@ -13730,7 +13845,9 @@ fn h_open_df_of_a_folder_is_not_a_file() {
 
     run_test_import(&mut loaded, PpcImportDispatcherTarget::HOpen);
 
-    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NOT_A_FILE_ERR));
+    // A folder is not a file the open routines can find: their result codes
+    // have no notAFileErr (Inside Macintosh: Files (1992), p. 2-171).
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_FNF_ERR));
     assert!(loaded.files.is_empty());
 }
 
@@ -13751,16 +13868,17 @@ fn pbh_open_df_of_a_folder_is_not_a_file() {
 
     run_test_import(&mut loaded, PpcImportDispatcherTarget::PBHOpenDF);
 
-    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NOT_A_FILE_ERR));
-    assert_eq!(
-        loaded.memory.read_u16_be(pb + 16),
-        Some(PPC_NOT_A_FILE_ERR as u16)
-    );
+    // As for HOpen: the open routines report a folder as fnfErr
+    // (Inside Macintosh: Files (1992), pp. 2-184 and 2-186).
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_FNF_ERR));
+    assert_eq!(loaded.memory.read_u16_be(pb + 16), Some(PPC_FNF_ERR as u16));
     assert!(loaded.files.is_empty());
 }
 
 #[test]
 fn fsp_open_df_of_a_root_folder_is_not_a_file() {
+    // The open routines list no notAFileErr (Inside Macintosh: Files (1992),
+    // pp. 2-155, 2-169--2-172); a folder where a file was named is fnfErr.
     let mut loaded = load_folder_named_like_a_file(b"FSpOpenDF");
     let spec = PPC_DATA_BASE + 0x1000;
     let ref_num_out = spec + 80;
@@ -13777,12 +13895,12 @@ fn fsp_open_df_of_a_root_folder_is_not_a_file() {
 
     run_test_import(&mut loaded, PpcImportDispatcherTarget::FSpOpenDF);
 
-    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NOT_A_FILE_ERR));
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_FNF_ERR));
     assert!(loaded.files.is_empty());
 }
 
 #[test]
-fn h_open_df_still_finds_a_unique_file_by_name() {
+fn h_open_df_never_searches_the_volume_for_a_file_elsewhere() {
     let mut loaded = load_folder_named_like_a_file(b"HOpenDF");
     let name = PPC_DATA_BASE + 0x1000;
     let ref_num_out = name + 64;
@@ -13803,9 +13921,80 @@ fn h_open_df_still_finds_a_unique_file_by_name() {
 
     run_test_import(&mut loaded, PpcImportDispatcherTarget::HOpen);
 
+    // The root directory is named explicitly, and the file isn't in it.
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_FNF_ERR));
+    assert!(loaded.files.is_empty());
+
+    // With no directory named, the default directory is searched, and the
+    // only file of that name elsewhere on the volume is not.
+    loaded.cpu.gpr[3] = 0;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = name;
+    loaded.cpu.gpr[6] = 1;
+    loaded.cpu.gpr[7] = ref_num_out;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::HOpen);
+
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_FNF_ERR));
+    assert!(loaded.files.is_empty());
+}
+
+#[test]
+fn hfs_names_keep_a_literal_slash_as_one_component() {
+    // Only colons separate HFS pathname components; a slash is a legal
+    // filename character (Inside Macintosh: Files (1992), pp. 2-27--2-29).
+    // Both CPU sides keep it as one component, with the shared VFS stand-in,
+    // so a file 68K code created as "F/A-18 Data" opens on PowerPC too.
+    let pef = synthetic_pef_with_import(b"FSOpen");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let key = format!(
+        "Disc/F{}A-18 Data",
+        crate::systems::macintosh::file_manager::VFS_HFS_LITERAL_SLASH
+    );
+    loaded.push_test_vfs_file(PpcVfsFileRecord {
+        path: key.clone(),
+        data: b"jet".to_vec().into(),
+        creator: u32::from_be_bytes(*b"TEST"),
+        file_type: u32::from_be_bytes(*b"DATA"),
+        finder_flags: 0,
+        dirty: false,
+    });
+    let scratch = PPC_DATA_BASE + 0x1000;
+    let name_ptr = scratch + 16;
+    loaded.memory.add_region(scratch, vec![0; 128]);
+    // A partial pathname from the root: full pathnames already kept the
+    // slash; relative names are where the two sides differed.
+    assert!(ppc_write_pstring_bytes(
+        &mut loaded.memory,
+        name_ptr,
+        b":Disc:F/A-18 Data"
+    ));
+    loaded.cpu.gpr[3] = name_ptr;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = scratch;
+
+    let probe = loaded.run_with_hle_imports(64);
+
+    assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
     assert_eq!(loaded.files.len(), 1);
-    assert_eq!(loaded.files[0].path, "Disc/Data File");
+    assert_eq!(loaded.files[0].path, key);
+}
+
+#[test]
+fn h_open_walks_to_a_sibling_via_the_parent_directory() {
+    let mut loaded = load_folder_named_like_a_file(b"HOpenDF");
+    let name = PPC_DATA_BASE + 0x1000;
+    write_ppc_pstring(&mut loaded.memory, name, b"::Disc:Game");
+    loaded.cpu.gpr[3..8].copy_from_slice(&[
+        PPC_BOOT_VOLUME_REF_NUM as u16 as u32,
+        PPC_FIRST_DYNAMIC_DIR_ID,
+        name,
+        1,
+        name + 64,
+    ]);
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::HOpen);
+    assert_eq!(loaded.cpu.gpr[3], 0);
+    assert_eq!(loaded.files.last().unwrap().path, "Disc/Game");
 }
 
 #[test]
@@ -14021,6 +14210,107 @@ fn fs_open_then_write_respects_the_resolved_volume() {
 }
 
 #[test]
+fn hcreate_on_a_mounted_volume_follows_the_shared_create_rule() {
+    // HCreate names the new file with a volume reference, a directory ID and
+    // a name, as 68K PBHCreate does: it is made on that volume, unless the
+    // volume is locked (wPrErr, vLckdErr) or the name is taken (dupFNErr).
+    // Inside Macintosh: Files (1992), pp. 2-186--2-187.
+    const DISC_VREF: i16 = -2;
+    let disc_root = PPC_FIRST_DYNAMIC_DIR_ID + 1;
+    for (attributes, name, expected) in [
+        (0u16, &b"Save"[..], PPC_NO_ERR),
+        (0, b"Game", PPC_DUP_FN_ERR),
+        (0x0080, b"Save", -44),
+        (0x8000, b"Save", -46),
+    ] {
+        let mut loaded = load_folder_named_like_a_file(b"HCreate");
+        loaded.seed_vfs_volumes(vec![PpcVfsVolumeRecord {
+            ref_num: DISC_VREF,
+            name: "Disc".into(),
+            root_dir_id: disc_root,
+            attributes,
+            file_count: 1,
+            allocation_block_count: 1,
+            allocation_block_size: 512,
+            clump_size: 512,
+            free_blocks: 0,
+            bitmap_start: 0,
+            allocation_pointer: 0,
+            allocation_start: 0,
+            next_catalog_id: 100,
+            created_date: 0,
+            modified_date: 0,
+        }]);
+        let scratch = PPC_DATA_BASE + 0x1000;
+        write_ppc_pstring(&mut loaded.memory, scratch, name);
+        let count = loaded.vfs_files.len();
+        loaded.cpu.gpr[3] = DISC_VREF as u16 as u32;
+        loaded.cpu.gpr[4] = 0;
+        loaded.cpu.gpr[5] = scratch;
+        loaded.cpu.gpr[6] = u32::from_be_bytes(*b"TEST");
+        loaded.cpu.gpr[7] = u32::from_be_bytes(*b"SAVE");
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::HCreate);
+        let case = format!("attributes {attributes:#x}");
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(expected), "{case}");
+        let created = loaded.vfs_files.iter().any(|file| file.path == "Disc/Save");
+        assert_eq!(created, expected == PPC_NO_ERR, "{case}");
+        assert_eq!(
+            loaded.vfs_files.len(),
+            count + usize::from(created),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn hrename_on_a_mounted_volume_follows_the_shared_rename_rule() {
+    // HRename names the file with a volume reference, a directory ID and a
+    // name, as 68K PBHRename does: it renames on that volume unless the
+    // volume is locked (wPrErr, vLckdErr). Inside Macintosh: Files (1992),
+    // pp. 2-198--2-199.
+    const DISC_VREF: i16 = -2;
+    let disc_root = PPC_FIRST_DYNAMIC_DIR_ID + 1;
+    for (attributes, expected) in [(0u16, PPC_NO_ERR), (0x0080, -44), (0x8000, -46)] {
+        let mut loaded = load_folder_named_like_a_file(b"HRename");
+        loaded.seed_vfs_volumes(vec![PpcVfsVolumeRecord {
+            ref_num: DISC_VREF,
+            name: "Disc".into(),
+            root_dir_id: disc_root,
+            attributes,
+            file_count: 1,
+            allocation_block_count: 1,
+            allocation_block_size: 512,
+            clump_size: 512,
+            free_blocks: 0,
+            bitmap_start: 0,
+            allocation_pointer: 0,
+            allocation_start: 0,
+            next_catalog_id: 100,
+            created_date: 0,
+            modified_date: 0,
+        }]);
+        let old_name = PPC_DATA_BASE + 0x1000;
+        let new_name = old_name + 64;
+        write_ppc_pstring(&mut loaded.memory, old_name, b"Game");
+        write_ppc_pstring(&mut loaded.memory, new_name, b"Renamed");
+        loaded.cpu.gpr[3] = DISC_VREF as u16 as u32;
+        loaded.cpu.gpr[4] = 0;
+        loaded.cpu.gpr[5] = old_name;
+        loaded.cpu.gpr[6] = new_name;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::HRename);
+        let case = format!("attributes {attributes:#x}");
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(expected), "{case}");
+        let renamed = loaded
+            .vfs_files
+            .iter()
+            .any(|file| file.path == "Disc/Renamed");
+        let original = loaded.vfs_files.iter().any(|file| file.path == "Disc/Game");
+        assert_eq!(renamed, expected == PPC_NO_ERR, "{case}");
+        assert_eq!(original, expected != PPC_NO_ERR, "{case}");
+    }
+}
+
+#[test]
 fn locked_volume_paths_open_for_writing_read_and_refuse_every_mutation() {
     // A path can be opened for writing on a locked volume; the error waits
     // for PBWrite, PBSetEOF or PBAllocate: wPrErr for a hardware lock (vcbAtrb
@@ -14127,4 +14417,105 @@ fn locked_volume_paths_open_for_writing_read_and_refuse_every_mutation() {
             assert!(!file.dirty, "{case} dirty");
         }
     }
+}
+
+#[test]
+fn file_opens_build_fcbs_whose_offsets_are_their_reference_numbers() {
+    // Inside Macintosh: Files (1992), pp. 2-81--2-82: each open builds an FCB
+    // in the FCB buffer, whose first word is its length; the FCB's offset is
+    // the file reference number (2, 96, 190, ...); fcbVPtr (byte 20) points
+    // to the volume control block; closing a file clears its FCB.
+    use crate::memory::globals::addr;
+    const TMFO_ERR: i16 = -42;
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"FSOpen")).unwrap();
+    for (path, data) in [("Data", &b"12345"[..]), ("Other", b"6"), ("Third", b"78")] {
+        loaded.push_test_vfs_file(PpcVfsFileRecord {
+            path: path.to_string(),
+            data: data.to_vec().into(),
+            creator: 0,
+            file_type: u32::from_be_bytes(*b"DATA"),
+            finder_flags: 0,
+            dirty: false,
+        });
+    }
+    let fcb_buffer = PPC_DATA_BASE + 0x2000;
+    let fcb_len: u16 = 2 + 94 * 3;
+    let vcb = PPC_DATA_BASE + 0x3000;
+    let scratch = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(scratch, vec![0; 128]);
+    loaded
+        .memory
+        .add_region(fcb_buffer, vec![0; fcb_len as usize]);
+    loaded.memory.add_region(vcb, vec![0; 178]);
+    loaded.memory.write_u16_be(fcb_buffer, fcb_len).unwrap();
+    // The application's resource fork already holds the FCB at 2.
+    loaded.memory.write_u32_be(fcb_buffer + 2, 1).unwrap();
+    loaded
+        .memory
+        .write_u16_be(vcb + 78, PPC_BOOT_VOLUME_REF_NUM as u16)
+        .unwrap();
+    loaded
+        .memory
+        .write_u32_be(addr::VCB_Q_HDR + 2, vcb)
+        .unwrap();
+    loaded
+        .memory
+        .write_u32_be(addr::FCB_S_PTR, fcb_buffer)
+        .unwrap();
+    // CurDirStore is the default directory every call reads back.
+    loaded
+        .memory
+        .write_u32_be(addr::CUR_DIR_STORE, PPC_ROOT_DIR_ID)
+        .unwrap();
+
+    let ref_num_out = scratch + 64;
+    let mut open = |loaded: &mut PpcLoadedApp, name: &[u8]| {
+        write_ppc_pstring(&mut loaded.memory, scratch, name);
+        loaded.cpu.gpr[3] = scratch;
+        loaded.cpu.gpr[4] = 0;
+        loaded.cpu.gpr[5] = ref_num_out;
+        run_test_import(loaded, PpcImportDispatcherTarget::FSOpen);
+        (
+            loaded.cpu.gpr[3] as u16 as i16,
+            loaded.memory.read_u16_be(ref_num_out).unwrap() as i16,
+        )
+    };
+
+    assert_eq!(open(&mut loaded, b"Data"), (PPC_NO_ERR, 96));
+    let fcb = fcb_buffer + 96;
+    assert_ne!(loaded.memory.read_u32_be(fcb), Some(0), "fcbFlNum");
+    assert_eq!(
+        loaded.memory.read_u16_be(fcb + 4).unwrap() & 0x0200,
+        0,
+        "data fork"
+    );
+    assert_eq!(loaded.memory.read_u32_be(fcb + 8), Some(5), "fcbEOF");
+    assert_eq!(loaded.memory.read_u32_be(fcb + 20), Some(vcb), "fcbVPtr");
+    assert_eq!(
+        loaded.memory.read_u32_be(fcb + 50),
+        Some(u32::from_be_bytes(*b"DATA")),
+        "fcbFType"
+    );
+    assert_eq!(
+        ppc_read_pstring_bytes(&mut loaded.memory, fcb + 62).unwrap(),
+        b"Data"
+    );
+
+    assert_eq!(open(&mut loaded, b"Other"), (PPC_NO_ERR, 190));
+    // A full buffer: tmfoErr, "too many files open".
+    assert_eq!(open(&mut loaded, b"Third").0, TMFO_ERR);
+
+    loaded.cpu.gpr[3] = 96;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::FSClose);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    assert!(
+        (0..94).all(|offset| loaded.memory.read_u8(fcb + offset) == Some(0)),
+        "the closed file's FCB is cleared"
+    );
+    // A close of a reference number nothing opened leaves its FCB alone.
+    loaded.cpu.gpr[3] = 2;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::FSClose);
+    assert_eq!(loaded.memory.read_u32_be(fcb_buffer + 2), Some(1));
+
+    assert_eq!(open(&mut loaded, b"Third"), (PPC_NO_ERR, 96));
 }

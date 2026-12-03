@@ -5340,8 +5340,10 @@ fn fsmakefsspec_decomposes_partial_pathname_to_parent_dir_and_basename() {
     let sp = TEST_SP;
     bus.write_long(sp, spec_ptr);
     bus.write_long(sp + 4, name_ptr);
+    // A partial pathname is relative to the volume and directory given;
+    // vRefNum 0 would mean the default directory, the application's folder.
     bus.write_long(sp + 8, 0);
-    bus.write_word(sp + 12, 0);
+    bus.write_word(sp + 12, super::super::dispatch::BOOT_VOLUME_REF_NUM as u16);
     cpu.write_reg(Register::D0, 1);
 
     call(&mut disp, true, 0x252, &mut cpu, &mut bus).unwrap();
@@ -5384,8 +5386,10 @@ fn fsmakefsspec_pathname_missing_target_does_not_match_same_basename_elsewhere()
     let sp = TEST_SP;
     bus.write_long(sp, spec_ptr);
     bus.write_long(sp + 4, name_ptr);
+    // A partial pathname is relative to the volume and directory given;
+    // vRefNum 0 would mean the default directory, the application's folder.
     bus.write_long(sp + 8, 0);
-    bus.write_word(sp + 12, 0);
+    bus.write_word(sp + 12, super::super::dispatch::BOOT_VOLUME_REF_NUM as u16);
     cpu.write_reg(Register::D0, 1);
 
     call(&mut disp, true, 0x252, &mut cpu, &mut bus).unwrap();
@@ -8393,6 +8397,34 @@ fn pb_create_uses_working_directory_refnum_and_ignores_hfs_dirid_bytes() {
 }
 
 #[test]
+fn pbh_create_in_a_missing_directory_is_dir_nf_err_and_creates_nothing() {
+    // PBHCreate returns dirNFErr for a directory that isn't there (Inside
+    // Macintosh: Files (1992), pp. 2-186--2-187): a missing folder in the
+    // pathname, or an ioDirID no directory has. Neither is retried in
+    // another directory.
+    for (name, dir_id) in [(&b":Absent:New"[..], 0u32), (b"New", 0x7fff_ffff)] {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let saves_dir_id = disp.ensure_vfs_directory("Saves");
+        let wd_ref = disp
+            .open_working_directory(super::super::dispatch::BOOT_VOLUME_REF_NUM, saves_dir_id, 0)
+            .expect("working directory");
+        let before: Vec<String> = disp.vfs.keys().cloned().collect();
+
+        let pb = 0x300000u32;
+        setup_param_block(&mut bus, &mut cpu, pb, name);
+        bus.write_word(pb + 22, wd_ref as u16);
+        bus.write_long(pb + 48, dir_id);
+        call_trap_word(&mut disp, 0xA208, &mut cpu, &mut bus).unwrap();
+
+        let case = String::from_utf8_lossy(name);
+        assert_eq!(cpu.read_reg(Register::D0) as i32, -120, "{case}");
+        assert_eq!(bus.read_word(pb + 16) as i16, -120, "{case}");
+        let after: Vec<String> = disp.vfs.keys().cloned().collect();
+        assert_eq!(after.len(), before.len(), "{case}: {after:?}");
+    }
+}
+
+#[test]
 fn open_df_hfs_bit_alone_selects_the_parameter_block_layout() {
     // Inside Macintosh Volume IV, IV-120: hfsBit (bit 9) tells the File
     // Manager that the parameter block contains the HFS-only ioDirID
@@ -10270,7 +10302,8 @@ fn extracted_volume_paths_open_for_writing_read_and_refuse_every_mutation() {
             disp.vfs_rsrc.insert(file_name.to_string(), b"rsrc".to_vec());
 
             let pb = 0x300000u32;
-            setup_param_block(&mut bus, &mut cpu, pb, b"Legend CD/Legend");
+            // An HFS name relative to the volume ioVRefNum names.
+            setup_param_block(&mut bus, &mut cpu, pb, b"Legend");
             bus.write_word(pb + 22, volume_ref as u16);
             bus.write_byte(pb + 27, 3); // fsRdWrPerm
             call_trap_word(&mut disp, open_trap, &mut cpu, &mut bus).unwrap();
@@ -10797,6 +10830,59 @@ fn pb_rename_existing_file_succeeds() {
 }
 
 #[test]
+fn pbhrename_renames_the_file_in_its_directory_not_a_namesake_elsewhere() {
+    // PBHRename names the file with ioVRefNum, ioDirID and ioNamePtr
+    // (Inside Macintosh: Files (1992), pp. 2-198--2-199). With two files of
+    // that name, only the one in ioDirID is renamed.
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.ensure_vfs_directory("Alpha");
+    let beta = disp.ensure_vfs_directory("Beta");
+    disp.vfs.insert("Alpha/Prefs".to_string(), vec![1]);
+    disp.vfs.insert("Beta/Prefs".to_string(), vec![2]);
+
+    let pb = 0x271400u32;
+    let old_name_addr = pb + 0x100;
+    let new_name_addr = pb + 0x200;
+    write_pstring(&mut bus, old_name_addr, b"Prefs");
+    write_pstring(&mut bus, new_name_addr, b"Prefs Old");
+    for i in 0u32..64 {
+        bus.write_byte(pb + i, 0);
+    }
+    bus.write_long(pb + 18, old_name_addr);
+    bus.write_word(pb + 22, super::super::dispatch::BOOT_VOLUME_REF_NUM as u16);
+    bus.write_long(pb + 28, new_name_addr);
+    bus.write_long(pb + 48, beta);
+    cpu.write_reg(Register::A0, pb);
+    call_trap_word(&mut disp, 0xA20B, &mut cpu, &mut bus).unwrap();
+
+    assert_eq!(cpu.read_reg(Register::D0) as i32, 0);
+    assert_eq!(disp.vfs.get("Alpha/Prefs"), Some(&vec![1u8][..]));
+    assert_eq!(disp.vfs.get("Beta/Prefs Old"), Some(&vec![2u8][..]));
+    assert!(!disp.vfs.contains_key("Beta/Prefs"));
+}
+
+#[test]
+fn pbhrename_walks_to_a_sibling_via_the_parent_directory() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let title = disp.ensure_vfs_directory("Games/Title");
+    disp.vfs.insert("Games/Prefs".to_string(), vec![1]);
+    disp.vfs.insert("Games/Title/Prefs".to_string(), vec![2]);
+
+    let pb = 0x271400u32;
+    write_pstring(&mut bus, pb + 0x100, b"::Prefs");
+    write_pstring(&mut bus, pb + 0x200, b"Old");
+    bus.write_long(pb + 18, pb + 0x100);
+    bus.write_word(pb + 22, 0);
+    bus.write_long(pb + 28, pb + 0x200);
+    bus.write_long(pb + 48, title);
+    cpu.write_reg(Register::A0, pb);
+    call_trap_word(&mut disp, 0xA20B, &mut cpu, &mut bus).unwrap();
+    assert_eq!(cpu.read_reg(Register::D0), 0);
+    assert_eq!(disp.vfs.get("Games/Old"), Some(&[1][..]));
+    assert_eq!(disp.vfs.get("Games/Title/Prefs"), Some(&[2][..]));
+}
+
+#[test]
 fn pbhrename_path_new_name_stays_in_source_directory() {
     let (mut disp, mut cpu, mut bus) = setup();
 
@@ -10819,7 +10905,9 @@ fn pbhrename_path_new_name_stays_in_source_directory() {
     bus.write_long(pb + 18, old_name_addr);
     bus.write_word(pb + 22, super::super::dispatch::BOOT_VOLUME_REF_NUM as u16);
     bus.write_long(pb + 28, new_name_addr);
-    bus.write_long(pb + 48, dir_id);
+    // Both partial pathnames start at the root directory, so they name
+    // App Folder's file (Inside Macintosh: Files (1992), p. 2-29).
+    bus.write_long(pb + 48, 2); // fsRtDirID
 
     cpu.write_reg(Register::A0, pb);
     call_trap_word(&mut disp, 0xA20B, &mut cpu, &mut bus).unwrap();

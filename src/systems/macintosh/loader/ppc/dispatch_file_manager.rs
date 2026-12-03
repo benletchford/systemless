@@ -265,6 +265,8 @@ pub(super) fn ppc_dispatch_file_manager(
                     cpu.gpr[6] as u8,
                     ppc_vfs_path_is_on_locked_volume(vfs_directories, vfs_volumes, &path),
                     cpu.gpr[7],
+                    vfs_directories,
+                    vfs_volumes,
                     vfs_files,
                     vfs_resource_files,
                     vfs_resources,
@@ -592,6 +594,7 @@ fn ppc_catalog_path_by_name(
     dir_id: u32,
     name_ptr: u32,
 ) -> Result<(i16, u32, String, String), i16> {
+    let requested_dir_id = dir_id;
     let (volume, dir_id) = ppc_volume_and_directory(
         vref,
         dir_id,
@@ -601,12 +604,25 @@ fn ppc_catalog_path_by_name(
         working_directories,
     )?;
     let name_bytes = ppc_read_pstring_bytes(memory, name_ptr).ok_or(PPC_PARAM_ERR)?;
-    let name = ppc_normalize_vfs_path(&decode_mac_roman(&name_bytes));
-    if name.is_empty() {
-        return Err(PPC_BD_NAM_ERR);
-    }
-    let parent = ppc_directory_path_for_id(vfs_directories, dir_id).ok_or(PPC_DIR_NF_ERR)?;
-    let full = ppc_join_vfs_path(parent, &name);
+    let name = decode_mac_roman(&name_bytes);
+    // The resolver both CPU sides share: full pathnames and working
+    // directories resolve as they do on 68K (Files (1992), p. 2-29).
+    let catalog = crate::systems::macintosh::file_manager::Catalog {
+        files: Vec::new(),
+        resource_files: Vec::new(),
+        directories: vfs_directories,
+        volumes: vfs_volumes,
+        working_directories,
+        default_dir_id,
+    };
+    let full = crate::systems::macintosh::file_manager::resolve_location(
+        &catalog,
+        &crate::systems::macintosh::file_manager::NameRequest {
+            vref,
+            dir_id: requested_dir_id,
+            name: &name,
+        },
+    )?;
     let (parent, leaf) = full
         .rsplit_once('/')
         .map_or((String::new(), full.clone()), |(parent, leaf)| {
@@ -698,6 +714,8 @@ fn ppc_pb_open_rf(
                 permission,
                 ppc_vfs_path_is_on_locked_volume(vfs_directories, vfs_volumes, &path),
                 pb + 24,
+                vfs_directories,
+                vfs_volumes,
                 vfs_files,
                 vfs_resource_files,
                 vfs_resources,
@@ -1025,7 +1043,9 @@ fn ppc_pbh_copy_file(
             .to_string();
         if new_name_ptr != 0 {
             let bytes = ppc_read_pstring_bytes(memory, new_name_ptr).ok_or(PPC_PARAM_ERR)?;
-            let partial = ppc_normalize_vfs_path(&decode_mac_roman(&bytes));
+            let partial = crate::systems::macintosh::file_manager::normalize_hfs_path(
+                &decode_mac_roman(&bytes),
+            );
             if !partial.is_empty() {
                 dest_dir = ppc_join_vfs_path(&dest_dir, &partial);
             }

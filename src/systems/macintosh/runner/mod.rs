@@ -265,9 +265,13 @@ const APP_LOADER_CLEAR_RESERVE: u32 = 0x40000;
 const APP_HIGH_MEMORY_RESERVE: u32 = 2 * 1024 * 1024;
 const CLASSIC_24_BIT_ADDRESS_SPACE_END: u32 = 0x0100_0000;
 const APPLICATION_RESOURCE_REFNUM: u16 = 2;
-const HFS_FCB_SIZE: u16 = 94;
+const HFS_FCB_SIZE: u16 = crate::systems::macintosh::file_manager::FCB_SIZE;
 const SYSTEM_RESOURCE_REFNUM: u16 = APPLICATION_RESOURCE_REFNUM + HFS_FCB_SIZE;
-const HFS_FCB_BUFFER_SIZE: u16 = SYSTEM_RESOURCE_REFNUM + HFS_FCB_SIZE;
+/// FCBs the buffer starts with. The 68K File Manager grows the buffer when
+/// it fills (Inside Macintosh: Files (1992), p. 2-82); PowerPC opens can't
+/// move a system-heap block, so they use the room the buffer starts with.
+const HFS_INITIAL_FCB_COUNT: u16 = 48;
+const HFS_FCB_BUFFER_SIZE: u16 = 2 + HFS_FCB_SIZE * HFS_INITIAL_FCB_COUNT;
 const HFS_VCB_SIZE: u32 = 178;
 const PPC_SOUND_COMPLETION_CALLBACK_MAX_CYCLES: u64 = 250_000;
 // Doubleback routines may transform and refill a whole buffer, unlike a
@@ -1960,6 +1964,9 @@ pub struct FixtureRunner {
     /// themselves remain non-reentrant. Preserve the foreground return frame.
     suspended_dialog_callback: Option<ActiveInterruptCallback>,
     nested_dialog_calls: Vec<SuspendedDialogCall>,
+    /// How many current-file selections PowerPC code had made when the last
+    /// 68K call it made was started or resumed.
+    powerpc_resource_selections_seen: Option<u64>,
     /// GrafPort state saved while an application-owned dialog userItem draws.
     dialog_draw_port_snapshot: Option<crate::trap::dispatch::PortStateSnapshot>,
     /// Tracking trap PC to re-fire after an asynchronous callback returns.
@@ -2211,6 +2218,7 @@ impl FixtureRunner {
             active_interrupt_callback: None,
             suspended_dialog_callback: None,
             nested_dialog_calls: Vec::new(),
+            powerpc_resource_selections_seen: None,
             dialog_draw_port_snapshot: None,
             deferred_tracking_refire_pc: None,
             audio: None,
@@ -2340,6 +2348,11 @@ impl FixtureRunner {
     /// from halts caused by faults, invalid PCs, or other fatal errors.
     pub fn halted_by_exit_to_shell(&self) -> bool {
         self.halted && self.halted_trap == Some(0xA9F4)
+    }
+
+    /// Returns the guest's power-off or restart request after a Shutdown Manager halt.
+    pub fn shutdown_request(&self) -> Option<crate::trap::ShutdownRequest> {
+        self.dispatcher.shutdown_request.filter(|_| self.halted)
     }
 
     pub fn guest_tick(&self) -> u32 {
@@ -5290,6 +5303,7 @@ impl FixtureRunner {
         self.dispatcher.window_manager_cport = crate::loader::ppc::PPC_MAIN_GWORLD;
 
         self.halted = false;
+        self.dispatcher.shutdown_request = None;
         self.halted_trap = None;
         self.halted_pc = None;
         self.halted_sp = None;
@@ -5454,9 +5468,94 @@ impl FixtureRunner {
         }
     }
 
+    /// Deliver a 68K doubleback a PowerPC application's channel is waiting
+    /// for while no 68K call is running to carry it. The Sound Manager calls
+    /// a doubleback at interrupt time, when its buffer is exhausted (Sound
+    /// (1994), p. 2-72), so it runs now as the application's own
+    /// Mixed Mode call at interrupt level instead of waiting for the
+    /// application's next 68K call. Until then the channel has no ready
+    /// buffer and plays silence.
+    fn fire_pending_m68k_doubleback_for_powerpc(&mut self) {
+        if !self.is_powerpc_app()
+            || self.m68k.has_m68k_execution()
+            || self.active_interrupt_callback.is_some()
+            || self.callback_suspends_guest_clock()
+            || self
+                .dispatcher
+                .sound_manager
+                .with_mut(|sound| sound.pending_callbacks.is_empty())
+        {
+            return;
+        }
+        let Some(mut native_context) = self.native.take(NativeEngineRole::Application) else {
+            return;
+        };
+        let ppc_app = native_context.adapter_mut();
+        let callback = if ppc_app.interrupts_masked() {
+            None
+        } else {
+            self.dispatcher
+                .sound_manager
+                .with_mut(|sound| sound.pending_callbacks.first().cloned())
+        };
+        if let Some(callback) = callback {
+            let exhausted_buffer = self.bus.read_long(
+                callback.header_ptr + 12 + (callback.exhausted_buffer_index as u32) * 4,
+            );
+            if exhausted_buffer != 0 {
+                // The exhausted buffer is not ready until the procedure
+                // refills it and sets dbBufferReady again.
+                let flags = self.bus.read_long(exhausted_buffer + 4);
+                self.bus.write_long(exhausted_buffer + 4, flags & !0x01);
+            }
+            self.prepare_ppc_execution_clock(ppc_app);
+            let probe = if callback.callback_addr == 0 {
+                None
+            } else {
+                self.process_context
+                    .with_memory_and_cfm(|memory_manager, cfm| {
+                        ppc_app.run_m68k_sound_doubleback_with_process_services(
+                            callback.callback_addr,
+                            callback.chan_ptr,
+                            exhausted_buffer,
+                            PPC_SOUND_COMPLETION_CALLBACK_MAX_CYCLES,
+                            false,
+                            false,
+                            memory_manager,
+                            cfm,
+                        )
+                    })
+            };
+            if trace_sound_runner_enabled() {
+                eprintln!(
+                    "[SOUND-DB] doubleback ${:08X} for PowerPC chan=${:08X} buf=${exhausted_buffer:08X} entered={}",
+                    callback.callback_addr,
+                    callback.chan_ptr,
+                    probe.is_some(),
+                );
+            }
+            // Without room for the interrupt frame the doubleback stays queued
+            // for the application's next 68K call.
+            // A channel without a doubleback procedure only loses its buffer.
+            if callback.callback_addr == 0 || probe.is_some() {
+                self.dispatcher
+                    .sound_manager
+                    .with_mut(|sound| sound.pending_callbacks.remove(0));
+                let cycles = probe.map_or(0, |probe| ppc_run_result_cycles(probe.result));
+                self.total_instructions = self.total_instructions.saturating_add(cycles);
+                self.dispatcher.instruction_count = self.total_instructions;
+                let _ = self.advance_ticks_for_ppc_cycles(cycles, None);
+            }
+        }
+        self.native
+            .restore(native_context)
+            .unwrap_or_else(|_| panic!("native context lost its owner"));
+    }
+
     fn mix_host_audio(&mut self, mut remaining_samples: usize) {
         self.service_ppc_double_buffer_playbacks();
         while remaining_samples > 0 {
+            self.fire_pending_m68k_doubleback_for_powerpc();
             self.try_load_pending_double_buffers();
             self.dispatcher.service_guest_sound_queues(&mut self.bus);
             // A sound that finished at the previous split reaches its
@@ -9547,10 +9646,13 @@ impl FixtureRunner {
             return None;
         }
         let current_refnum = ppc_app.current_resource_refnum();
-        if current_refnum > 0 {
+        if current_refnum >= 0 {
             let refnum = current_refnum as u16;
             // 68K code reached through Mixed Mode searches the native
-            // caller's chain: the current file and every file opened before it.
+            // caller's chain: the current file and every file opened before
+            // it (Inside Macintosh Volume I, I-125 to I-126). The
+            // application's own file is refnum 0 in the PowerPC process's
+            // Resource Manager, and is part of that chain too.
             let chain = self.process_context.resource_manager().with_mut(|resources| {
                 let files = &resources.resource_files;
                 let end = files.iter().position(|file| file.ref_num == current_refnum)?;
@@ -9567,11 +9669,28 @@ impl FixtureRunner {
                 &chain.unwrap_or_default(),
                 refnum,
             );
-            if self
-                .dispatcher
-                .resources
-                .as_ref()
-                .is_some_and(|resources| resources.files.contains_key(&refnum))
+            // One current resource file serves both instruction sets. The
+            // PowerPC process's selection reaches the 68K Resource Manager
+            // when a call starts and whenever PowerPC code (such as a
+            // callback that ran while this call was paused) has selected a
+            // file since, even the same one. Resuming the same call otherwise
+            // keeps the file its own 68K code selected, including the System
+            // file (UseResFile(0)).
+            let starting_call = ppc_app
+                .toolbox_startup
+                .execution
+                .calls()
+                .active_m68k()
+                .is_none();
+            let selections = ppc_app.powerpc_resource_selections();
+            let powerpc_selection_changed =
+                self.powerpc_resource_selections_seen.replace(selections) != Some(selections);
+            if (starting_call || powerpc_selection_changed)
+                && self
+                    .dispatcher
+                    .resources
+                    .as_ref()
+                    .is_some_and(|resources| resources.files.contains_key(&refnum))
             {
                 self.dispatcher
                     .set_current_resource_refnum(&mut self.bus, refnum);
@@ -9611,7 +9730,12 @@ impl FixtureRunner {
         let mut executed = 0usize;
         let mut running = true;
         let mut watch_buf = Vec::with_capacity(4);
-        self.deliver_mixed_mode_sound_interrupt();
+        // A sound interrupt is not delivered into 68K code an interrupt-level
+        // task is running, such as a doubleback delivered as a Mixed Mode
+        // call: an interrupt handler is not re-entered by its own interrupt.
+        if !ppc_app.interrupts_masked() {
+            self.deliver_mixed_mode_sound_interrupt();
+        }
         while executed < max_steps {
             if self.debug_finish_step_if_ready() {
                 return Some((executed, true));

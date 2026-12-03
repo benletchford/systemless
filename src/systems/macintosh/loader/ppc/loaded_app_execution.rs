@@ -297,6 +297,7 @@ impl PpcLoadedApp {
         let stack_top = self.stack_base + self.stack_size;
         let mut process_file_system = self.process_file_system.shared_handle();
         let current_resource_refnum = process_file_system.current_resource_file.shared_handle();
+        let selection_counter = process_file_system.resource_manager.shared_handle();
         let mut last_resource_error = self
             .memory
             .read_u16_be(crate::memory::globals::addr::RES_ERR)
@@ -2398,6 +2399,7 @@ impl PpcLoadedApp {
                                                 resource_files,
                                                 vfs_resource_files,
                                                 vfs_resources,
+                                                powerpc_selections,
                                                 ..
                                             } = resource_manager;
                                             current_gworld.with_mut(|current_gworld| {
@@ -2417,6 +2419,10 @@ impl PpcLoadedApp {
                                                 &mut toolbox_startup, current_gworld, current_gdevice, None,
                                             );
                                             let action = if let Some(action) = resumed_control { Some(action) } else {
+                                            let previous_file = *current_resource_refnum;
+                                            let open_maps_before = resource_files.len();
+                                            let closing_current = binding.dispatcher_target == PpcImportDispatcherTarget::CloseResFile
+                                                && ppc_internal_resource_refnum(memory, cpu.gpr[3] as u16 as i16) == previous_file;
                                             let action = dispatch_supported_import(PpcDispatchContext {
                                             binding,
                                             agl: &mut agl,
@@ -2547,6 +2553,18 @@ impl PpcLoadedApp {
                                             }),
                                             draw_sprocket: &mut draw_sprocket,
                                             });
+                                            use PpcImportDispatcherTarget as Target;
+                                            let selected = match binding.dispatcher_target {
+                                                Target::UseResFile | Target::LMSetCurMap => true,
+                                                Target::OpenResFile | Target::OpenResFileCString | Target::OpenRFPerm
+                                                | Target::HOpenResFile => resource_files.len() > open_maps_before,
+                                                Target::FSpOpenResFile => last_resource_error == PPC_NO_ERR,
+                                                Target::CloseResFile => closing_current && resource_files.len() < open_maps_before,
+                                                _ => false,
+                                            };
+                                            if selected {
+                                                *powerpc_selections = powerpc_selections.wrapping_add(1);
+                                            }
                                             action.and_then(|action| ppc_definition_continuation(
                                                 binding, cpu, memory, &mut *process_memory_manager, &mut heap_cursor,
                                                 heap_limit, &mut last_mem_error, controls, &gworlds, window_list,
@@ -2999,6 +3017,7 @@ impl PpcLoadedApp {
                                     refnum,
                                 );
                             });
+                            selection_counter.with_mut(|manager| manager.powerpc_selections += 1);
                         }
                         // VBL and sound records are out of `self` until the
                         // slice ends; finish their work once they are back.

@@ -5891,3 +5891,71 @@ fn slider_draws_track_and_thumb_instead_of_framed_box() {
     assert_ne!(pixel(&mut loaded, (137, 15)), Some(black), "old thumb erased");
     assert_eq!(pixel(&mut loaded, (78, 15)), Some(black));
 }
+
+#[test]
+fn track_control_slider_thumb_follows_the_held_mouse_to_the_release_point() {
+    // Diablo II's System Volume slider (CNTL procID 50): dragging the thumb
+    // used only the mouse-down point, so the value never followed the drag.
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"TrackControl")).unwrap();
+    let bounds = PPC_DATA_BASE + 0x1400;
+    loaded.memory.add_region(bounds, vec![0; 8]);
+    let window = super::window_manager::create_test_cwindow(
+        &mut loaded,
+        bounds,
+        (40, 50, 140, 250),
+        0,
+        true,
+        u32::MAX,
+    );
+    let mut last_mem_error = loaded.last_mem_error();
+    let handle = with_test_controls!(
+        loaded,
+        |controls| ppc_new_control_record_values(
+            None,
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            &mut last_mem_error,
+            test_handles!(loaded),
+            controls,
+            window,
+            (10, 20, 36, 148),
+            b"",
+            true,
+            10,
+            0,
+            10,
+            50,
+            0,
+        )
+    );
+    assert_ne!(handle, 0);
+    let control = ppc_control_ptr(&mut loaded.memory, handle).unwrap();
+    let (origin_h, origin_v) = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, window)
+        .unwrap()
+        .local_point((0, 0));
+    let global = |v: i16, h: i16| (v - origin_v as i16, h - origin_h as i16);
+    let value = |loaded: &mut PpcLoadedApp| loaded.memory.read_u16_be(control + PPC_CONTROL_VALUE_OFFSET);
+    loaded.imports[0].dispatcher_target =
+        PpcImportDispatcherTarget::LegacyControl(PpcLegacyControlOperation::TrackControl);
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.gpr[3] = handle;
+    // Mouse-down on the thumb at the maximum (local point).
+    loaded.cpu.gpr[4] = (20u32 << 16) | 140;
+    loaded.cpu.gpr[5] = 0;
+
+    // Still held, dragged to the middle: the thumb follows.
+    let (v, h) = global(20, 84);
+    loaded.set_input_snapshot(PpcInputSnapshot { mouse_button: true, mouse_v: v, mouse_h: h, ..PpcInputSnapshot::default() });
+    let held = loaded.run_with_hle_imports(64);
+    assert!(!matches!(held.result, PpcRunResult::Halted { .. }));
+    assert_eq!(value(&mut loaded), Some(5));
+
+    // Released left of the control: the thumb pins to the minimum.
+    let (v, h) = global(60, 0);
+    loaded.set_input_snapshot(PpcInputSnapshot { mouse_button: false, mouse_v: v, mouse_h: h, ..PpcInputSnapshot::default() });
+    let released = loaded.run_with_hle_imports(64);
+    assert!(matches!(released.result, PpcRunResult::Halted { .. }));
+    assert_eq!(loaded.cpu.gpr[3], 129);
+    assert_eq!(value(&mut loaded), Some(0));
+}

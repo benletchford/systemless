@@ -725,7 +725,9 @@ pub(crate) fn ppc_dispatch_system_compatibility(
                 memory.read_u32_be(psn).unwrap_or(u32::MAX),
                 memory.read_u32_be(psn + 4).unwrap_or(u32::MAX),
             );
-            match current.next_single_process() {
+            // Inside Macintosh: Processes (1994), p. 2-22: the list holds
+            // every open process, so the Finder follows the application.
+            match current.next_process_with_finder() {
                 SingleProcessEnumeration::Current(current) => {
                     let _ = memory.write_u32_be(psn, current.high);
                     let _ = memory.write_u32_be(psn + 4, current.low);

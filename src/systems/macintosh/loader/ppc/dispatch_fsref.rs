@@ -827,6 +827,7 @@ fn ppc_fs_close_fork(ctx: &mut PpcFsRefContext) -> Result<i16, i16> {
     }
     Ok(ppc_fs_close(
         ctx.cpu,
+        ctx.memory,
         ctx.files,
         ctx.writable_refnums,
         ctx.vfs_files,
@@ -1087,6 +1088,9 @@ fn ppc_fs_rename_unicode(ctx: &mut PpcFsRefContext) -> Result<i16, i16> {
         ctx.resource_files,
         ctx.vfs_resources,
         ctx.default_dir_id,
+        // An FSRef names a real volume and directory, never a working
+        // directory.
+        &std::collections::HashMap::new(),
         ctx.vfs_volumes,
     );
     if result != PPC_NO_ERR {

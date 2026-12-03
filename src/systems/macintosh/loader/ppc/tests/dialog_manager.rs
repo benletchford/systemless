@@ -7613,6 +7613,73 @@ fn get_new_dialog_auto_positions_against_the_live_menu_bar_height() {
 }
 
 #[test]
+fn get_new_dialog_alert_positions_on_the_front_parent_window() {
+    // Xenia's key-assignment DLOG uses alertPositionParentWindow ($B00A)
+    // over its "Xenia Controls" dialog. It must land over that window (as on
+    // 68K), not near the top of the screen where it left a stale white hole.
+    let parent_bounds_ptr = PPC_DATA_BASE + 0x1000;
+    let pef = synthetic_pef_with_import(b"GetNewDialog");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    loaded.memory.add_region(parent_bounds_ptr, vec![0; 32]);
+    window_manager::create_test_cwindow(
+        &mut loaded,
+        parent_bounds_ptr,
+        (180, 200, 420, 600),
+        0,
+        true,
+        u32::MAX,
+    );
+    let mut dlog = vec![0; 24];
+    for (offset, value) in [(0, 80i16), (2, 60), (4, 130), (6, 388)] {
+        dlog[offset..offset + 2].copy_from_slice(&value.to_be_bytes());
+    }
+    dlog[8..10].copy_from_slice(&1i16.to_be_bytes());
+    dlog[10] = 1;
+    dlog[18..20].copy_from_slice(&128i16.to_be_bytes());
+    dlog[20] = 1;
+    dlog[21] = b'K';
+    dlog[22..24].copy_from_slice(&0xB00Au16.to_be_bytes());
+    let mut ditl = vec![0; 22];
+    ditl[6..8].copy_from_slice(&10i16.to_be_bytes());
+    ditl[8..10].copy_from_slice(&10i16.to_be_bytes());
+    ditl[10..12].copy_from_slice(&26i16.to_be_bytes());
+    ditl[12..14].copy_from_slice(&190i16.to_be_bytes());
+    ditl[14] = PPC_DIALOG_ITEM_STATIC_TEXT;
+    ditl[15] = 5;
+    ditl[16..21].copy_from_slice(b"Hello");
+    for (res_type, data) in [(*b"DLOG", dlog), (*b"DITL", ditl)] {
+        let current_resource_refnum = *loaded.process_file_system.current_resource_file;
+        loaded
+            .process_file_system
+            .push_vfs_resource(PpcVfsResourceRecord {
+                ref_num: current_resource_refnum,
+                path: String::new(),
+                res_type: u32::from_be_bytes(res_type),
+                res_id: 128,
+                name: Vec::new(),
+                data: data.into(),
+                raw_data: None,
+                raw_attrs: None,
+                attrs: 0,
+                handle: 0,
+            });
+    }
+    loaded.cpu.gpr[3] = 128;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = u32::MAX;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::GetNewDialog);
+
+    let dialog = loaded.cpu.gpr[3];
+    assert_ne!(dialog, 0);
+    // Centred horizontally on the parent; the 8px dBox frame's top sits a
+    // fifth of the way down the parent's spare height. Same as 68K.
+    assert_eq!(
+        ppc_dialog_global_bounds(&mut loaded.memory, &loaded.gworlds, dialog),
+        Some((222, 236, 272, 564))
+    );
+}
+
+#[test]
 fn get_new_dialog_uses_the_bounds_of_an_already_loaded_dlog() {
     // Five Stones loads its registration 'DLOG' with Get1Resource, centres
     // the template's rect on the screen with OffsetRect, then calls

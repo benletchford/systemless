@@ -827,6 +827,14 @@ pub(super) fn dispatch_window_import(
                         input,
                         Some(toolbox_startup.uncovered_frames()),
                     );
+                    if was_visible {
+                        ppc_queue_window_definition(
+                            window_list,
+                            toolbox_startup,
+                            window,
+                            WindowDefinitionEvent::Resize,
+                        );
+                    }
                 }
             }
             Some(PpcImportAction::ReturnPreserve)
@@ -1458,7 +1466,19 @@ pub(super) fn dispatch_window_import(
             if let Some(params) =
                 crate::window_manager::evaluate_draw_grow_icon_parameters(cpu.gpr[3])
             {
-                ppc_draw_grow_icon(memory, gworlds, window_list, params.window_ptr());
+                let window = params.window_ptr();
+                // An application definition draws its own size box
+                // (wDrawGIcon); see `WindowDefinitionEvent::DrawGrowIcon`.
+                if window_definition::is_application_definition(ppc_window_proc_id(window_list, window)) {
+                    ppc_queue_window_definition(
+                        window_list,
+                        toolbox_startup,
+                        window,
+                        WindowDefinitionEvent::DrawGrowIcon,
+                    );
+                } else {
+                    ppc_draw_grow_icon(memory, gworlds, window_list, window);
+                }
             }
             Some(PpcImportAction::ReturnPreserve)
         }
@@ -2567,8 +2587,18 @@ pub(super) fn ppc_draw_standard_window_frame(
     }
 
     if !title.is_empty() {
+        // Clip the title to the title bar's interior. When the bar is pinned
+        // under the menu bar or pushed off the top of the screen, its glyphs
+        // must not spill into the content region below it.
+        let (bar_top, bar_left, bar_bottom, bar_right) = chrome.background;
+        let title_clip = (
+            bar_top.saturating_add(1),
+            bar_left.saturating_add(1),
+            bar_bottom.saturating_sub(1),
+            bar_right.saturating_sub(1),
+        );
         let _ = ppc_with_unclipped_screen_port(memory, |memory| {
-            ppc_draw_text_bytes(
+            ppc_draw_text_bytes_clipped(
             memory,
             gworlds,
             PPC_MAIN_GWORLD,
@@ -2578,6 +2608,7 @@ pub(super) fn ppc_draw_standard_window_frame(
             PPC_QD_TEXT_MODE_SRC_OR,
             ppc_theme_rgb(palette.frame_dark),
             None,
+            Some(title_clip),
             &title,
             )
         });
@@ -3413,6 +3444,10 @@ pub(super) fn ppc_transition_front_window_chrome(
     }
     let preserve_previous_chrome =
         next_front.is_some_and(|window| ppc_window_proc_id(window_list, window) == 1);
+    // A window that was just closed or disposed is no longer in the list;
+    // its record may still say visible, but it has no frame left to dim.
+    let previous_front =
+        previous_front.filter(|window| window_list.windows().contains(window));
     if let Some(previous) = previous_front {
         if !preserve_previous_chrome {
             let _ = ppc_set_window_hilited(memory, previous, false);
@@ -4154,8 +4189,10 @@ pub(super) fn ppc_calc_vis_behind(
             continue;
         }
 
-        let mbar_height = memory.read_u16_be(PPC_MBAR_HEIGHT_ADDR).unwrap_or(20) as i16;
-        let local_menu_bottom = mbar_height.saturating_add(pixel_top);
+        // visRgns are bounded by GrayRgn, which excludes the menu bar only
+        // while it is still shown and not added to the desktop region.
+        let desktop_top = ppc_menu_bar_excluded_from_gray_rgn(memory).map_or(0, |(bottom, _)| bottom);
+        let local_menu_bottom = desktop_top.saturating_add(pixel_top);
         let local_top = port_top.max(local_menu_bottom);
         let vis_rgn_addr = record.port.wrapping_add(24);
         let mut vis_rgn = memory.read_u32_be(vis_rgn_addr).unwrap_or(0);

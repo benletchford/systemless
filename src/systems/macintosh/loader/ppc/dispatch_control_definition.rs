@@ -128,8 +128,21 @@ pub(super) fn ppc_queue_window_definition(
     if window == 0 || !window_definition::is_application_definition(proc_id) {
         return;
     }
+    let messages = window_definition::messages(event);
+    if messages
+        .iter()
+        .any(|&(message, _)| message == window_definition::WCALC_RGNS)
+    {
+        // The event recalculates the window's regions and then draws its
+        // frame, so a draw queued earlier because the same change uncovered
+        // part of the window would only draw it at its old regions first.
+        let uncovered = (window, window_definition::WDRAW, 0);
+        startup
+            .window_definition_messages
+            .retain(|&queued| queued != uncovered);
+    }
     startup.window_definition_messages.extend(
-        window_definition::messages(event)
+        messages
             .iter()
             .map(|&(message, parameter)| (window, message, parameter)),
     );

@@ -3928,7 +3928,11 @@ pub(crate) fn dispatcher_target_for_import(
         ("InterfaceLib", "GDeviceChanged") => PpcImportDispatcherTarget::GDeviceChanged,
         ("InterfaceLib", "GetDeviceList") => PpcImportDispatcherTarget::GetDeviceList,
         ("InterfaceLib", "GetNextDevice") => PpcImportDispatcherTarget::GetNextDevice,
-        ("InterfaceLib", "GetMainDevice") => PpcImportDispatcherTarget::GetMainDevice,
+        // LowMem.h: LMGetMainDevice reads MainDevice, the handle GetMainDevice
+        // returns (Inside Macintosh: Imaging With QuickDraw (1994), p. 5-27).
+        ("InterfaceLib", "GetMainDevice" | "LMGetMainDevice") => {
+            PpcImportDispatcherTarget::GetMainDevice
+        }
         ("InterfaceLib", "GetMaxDevice") => PpcImportDispatcherTarget::GetMaxDevice,
         ("InterfaceLib", "DeviceLoop") => PpcImportDispatcherTarget::DeviceLoop,
         ("InterfaceLib" | "CarbonLib", "GetSysFont") => PpcImportDispatcherTarget::GetSysFont,

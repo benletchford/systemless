@@ -487,7 +487,13 @@ pub(super) fn dispatch_resource_import(
                 && files.iter().any(|file| file.ref_num == guest_refnum)
             {
                 let _ = ppc_fs_close(
-                    cpu, files, writable_refnums, vfs_files, vfs_resource_files, vfs_resources,
+                    cpu,
+                    memory,
+                    files,
+                    writable_refnums,
+                    vfs_files,
+                    vfs_resource_files,
+                    vfs_resources,
                 );
             }
             Some(PpcImportAction::ReturnPreserve)
