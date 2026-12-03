@@ -11535,6 +11535,82 @@ fn hle_import_runner_uses_typed_parameter_block_create_operation() {
 }
 
 #[test]
+fn fs_delete_resolves_full_pathname_before_create() {
+    // Skull Cracker saves scores with FSDelete then Create on
+    // "MacintoshHD:Skullcracker Demo:Skull.sco" (GetVol vRefNum). A full
+    // pathname names its own volume (Inside Macintosh: Files (1992),
+    // pp. 2-27--2-30); when Delete missed it, Create hit dupFNErr.
+    let pef = synthetic_pef_with_import(b"FSDelete");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let folder_id = PPC_FIRST_DYNAMIC_DIR_ID;
+    loaded.vfs_directories.push(PpcVfsDirectory {
+        dir_id: folder_id,
+        parent_dir_id: PPC_ROOT_DIR_ID,
+        path: "Game Folder".to_string(),
+        creator: PPC_DIRECTORY_CREATOR,
+        file_type: PPC_DIRECTORY_FILE_TYPE,
+        finder_flags: 0,
+        dirty: false,
+    });
+    for path in ["Game Folder/Scores", "Game Folder/Keep"] {
+        loaded.push_test_vfs_file(PpcVfsFileRecord {
+            path: path.to_string(),
+            data: vec![1, 2, 3].into(),
+            creator: 0,
+            file_type: 0,
+            finder_flags: 0,
+            dirty: false,
+        });
+    }
+    let name_ptr = PPC_DATA_BASE + 0x1100;
+    loaded.memory.add_region(name_ptr, vec![0; 64]);
+    write_ppc_pstring(&mut loaded.memory, name_ptr, b"MacintoshHD:Game Folder:Scores");
+
+    assert_eq!(
+        loaded.imports[0].dispatcher_target,
+        PpcImportDispatcherTarget::DeleteByName(PpcDeleteByNameOperation::LegacyHighLevel)
+    );
+    loaded.cpu.gpr[3] = name_ptr;
+    loaded.cpu.gpr[4] = 0;
+    let probe = loaded.run_with_hle_imports(64);
+    assert_eq!(probe.handled_import_count, 1);
+    assert_eq!(probe.unsupported_import_index, None);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    assert!(!loaded
+        .vfs_files
+        .iter()
+        .any(|file| file.path == "Game Folder/Scores"));
+    assert!(loaded
+        .vfs_files
+        .iter()
+        .any(|file| file.path == "Game Folder/Keep"));
+
+    // A second delete of the same full pathname reports fnfErr.
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = name_ptr;
+    loaded.cpu.gpr[4] = 0;
+    loaded.run_with_hle_imports(64);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_FNF_ERR));
+
+    // Create of the same full pathname now succeeds in the named folder.
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::Create;
+    loaded.imports[0].symbol_name = "Create".to_string();
+    loaded.cpu.gpr[3] = name_ptr;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = u32::from_be_bytes(*b"SKUL");
+    loaded.cpu.gpr[6] = u32::from_be_bytes(*b"SCOR");
+    loaded.run_with_hle_imports(64);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    assert!(loaded
+        .vfs_files
+        .iter()
+        .any(|file| file.path == "Game Folder/Scores" && file.file_type == u32::from_be_bytes(*b"SCOR")));
+}
+
+#[test]
 fn hle_import_runner_uses_typed_delete_by_name_operation() {
     let pef = synthetic_pef_with_import(b"PBHDelete");
     let mut loaded = load_pef_application(&pef).unwrap();
