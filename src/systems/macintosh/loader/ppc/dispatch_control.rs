@@ -1112,6 +1112,27 @@ pub(super) fn ppc_dispatch_legacy_control(
             // Arrow/page value changes belong to the action procedure.
             // A nil action only returns the hit part to the caller.
             if part == 129 {
+                // Slider thumbs follow the mouse while the button is held and
+                // settle at the release point. Re-entry keeps the original
+                // start point in r4 so the part stays the thumb.
+                let slider = controls.iter().any(|record| {
+                    record.handle == cpu.gpr[3] && (48..=63).contains(&record.proc_id)
+                });
+                let live = if slider {
+                    ppc_control_ptr(memory, cpu.gpr[3])
+                        .and_then(|control| memory.read_u32_be(control + PPC_CONTROL_OWNER_OFFSET))
+                        .and_then(|owner| ppc_live_quickdraw_surface(memory, gworlds, owner))
+                        .map(|surface| {
+                            let (left, top) = surface.local_point((0, 0));
+                            (
+                                ppc_i32_to_i16_saturating(i32::from(input.mouse_v) + top),
+                                ppc_i32_to_i16_saturating(i32::from(input.mouse_h) + left),
+                            )
+                        })
+                } else {
+                    None
+                };
+                let (track_v, track_h) = live.unwrap_or((v, h));
                 let _ = ppc_track_scroll_control_value(
                     memory,
                     handles,
@@ -1120,9 +1141,12 @@ pub(super) fn ppc_dispatch_legacy_control(
                     vfs_resources,
                     current_resource_refnum,
                     cpu.gpr[3],
-                    v,
-                    h,
+                    track_v,
+                    track_h,
                 );
+                if live.is_some() && input.mouse_button {
+                    return Some(PpcImportAction::Yield(u64::MAX));
+                }
                 return Some(PpcImportAction::Return(ppc_i16_result(part)));
             }
             if part == 0 || action_proc == 0 || action_proc == u32::MAX {
@@ -2899,10 +2923,12 @@ pub(super) fn ppc_track_scroll_control_value(
     if proc_id != 16 && !(48..=63).contains(&proc_id) {
         return None;
     }
-    let part = ppc_control_part_at_point(memory, controls, handle, v, h)?;
     let control = ppc_control_ptr(memory, handle)?;
     let (top, left, bottom, right) = ppc_read_rect(memory, control + PPC_CONTROL_RECT_OFFSET)?;
     if (48..=63).contains(&proc_id) {
+        // A dragged thumb keeps tracking outside the control rectangle and
+        // pins to the nearest end, so no hit test applies here.
+        let part = 129;
         // Move the slider thumb to the point: centre the thumb on it and
         // map the thumb position back to a value.
         let min = memory.read_u16_be(control + PPC_CONTROL_MIN_OFFSET)? as i16;
@@ -2923,6 +2949,7 @@ pub(super) fn ppc_track_scroll_control_value(
         }
         return Some(part);
     }
+    let part = ppc_control_part_at_point(memory, controls, handle, v, h)?;
     let vertical = bottom.saturating_sub(top) >= right.saturating_sub(left);
     let axis_start = if vertical { top } else { left };
     let axis_end = if vertical { bottom } else { right };

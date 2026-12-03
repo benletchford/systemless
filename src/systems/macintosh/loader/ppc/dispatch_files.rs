@@ -66,6 +66,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
         PpcImportDispatcherTarget::FSClose => {
             Some(PpcImportAction::Return(ppc_i16_result(ppc_fs_close(
                 cpu,
+                memory,
                 files,
                 writable_refnums,
                 vfs_files,

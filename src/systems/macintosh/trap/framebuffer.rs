@@ -2230,9 +2230,8 @@ impl super::TrapDispatcher {
         self.front_window != 0
             && (self.dialog_items.contains_key(&self.front_window)
                 || matches!(
-                    self.window_proc_ids
-                        .get(&self.front_window)
-                        .copied()
+                    self.window_list
+                        .window_proc_id(self.front_window)
                         .unwrap_or(self.window_proc_id),
                     1 | 2 | 3 | 5
                 ))
@@ -5726,7 +5725,7 @@ impl super::TrapDispatcher {
         let content_bottom = scr_top + port_bottom;
         let content_right = scr_left + port_right;
 
-        let proc_id = self.window_proc_ids.get(&window_ptr).copied().unwrap_or(0);
+        let proc_id = self.window_list.window_proc_id(window_ptr).unwrap_or(0);
         if !matches!(proc_id, 0 | 8) {
             return;
         }
@@ -5952,7 +5951,7 @@ impl super::TrapDispatcher {
         // plainDBox (2), dBoxProc (1), and altDBoxProc (3) windows have
         // no title bar; dispatch to draw_window_frame rather than
         // draw_window_chrome (which paints title-bar chrome).
-        let proc_id = self.window_proc_ids.get(&window_ptr).copied().unwrap_or(0);
+        let proc_id = self.window_list.window_proc_id(window_ptr).unwrap_or(0);
         // The standard WDEF frames dialog boxes from the strucRgn, which
         // only CalcRgns (Show/Move/SizeWindow) recomputes; an application
         // may grow its contRgn afterwards without moving the frame.
@@ -6412,7 +6411,7 @@ impl super::TrapDispatcher {
                 // WindowList, but their adapter already rendered their WDEF
                 // chrome into the native front buffer. Only repaint windows
                 // whose classic adapter owns the per-window WDEF metadata.
-                if self.process_window_list_attached && !self.window_proc_ids.contains_key(&w) {
+                if self.process_window_list_attached && !self.m68k_framed_windows.contains(&w) {
                     continue;
                 }
                 if bus.read_byte(w + 110u32) == 0 {
@@ -6815,7 +6814,7 @@ mod redraw_chrome_tests {
         disp.window_list.replace(vec![PORT_PTR]);
         disp.window_bounds = (60, 80, 540, 720);
         disp.window_proc_id = 2;
-        disp.window_proc_ids.insert(PORT_PTR, 2);
+        disp.window_list.set_window_proc_id(PORT_PTR, 2);
         disp.menu_bar_hidden = true;
         disp.device_clut.replace([[0xFFFF, 0xFFFF, 0xFFFF]; 256]);
         disp.device_clut.set_entry(37, [0, 0, 0]);
@@ -7076,7 +7075,7 @@ mod redraw_chrome_tests {
                 let title_handle = bus.alloc(4);
                 bus.write_long(title_handle, title);
                 bus.write_long(PORT_PTR + 134, title_handle);
-                disp.window_proc_ids.insert(PORT_PTR, proc_id);
+                disp.window_list.set_window_proc_id(PORT_PTR, proc_id);
                 disp.window_proc_id = proc_id;
                 disp.window_bounds = disp.window_content_global_rect(&bus, PORT_PTR)
                     .unwrap_or_else(|| disp.window_global_port_rect(&bus, PORT_PTR));
@@ -7823,7 +7822,7 @@ mod redraw_chrome_tests {
         disp.window_list.replace(vec![PORT_PTR]);
         disp.window_bounds = (0, 0, screen_h as i16, screen_w as i16);
         disp.window_proc_id = 2;
-        disp.window_proc_ids.insert(PORT_PTR, 2);
+        disp.window_list.set_window_proc_id(PORT_PTR, 2);
         disp.menu_bar_hidden = false;
         disp.fullscreen_locked = true;
         disp.device_clut.replace([[0xFFFF, 0xFFFF, 0xFFFF]; 256]);
@@ -7896,7 +7895,7 @@ mod redraw_chrome_tests {
         disp.window_list.replace(vec![PORT_PTR]);
         disp.window_bounds = (60, 80, 540, 720);
         disp.window_proc_id = 2;
-        disp.window_proc_ids.insert(PORT_PTR, 2);
+        disp.window_list.set_window_proc_id(PORT_PTR, 2);
         disp.menu_bar_hidden = true;
         disp.device_clut.replace([[0xFFFF, 0xFFFF, 0xFFFF]; 256]);
         disp.device_clut.set_entry(37, [0, 0, 0]);
@@ -7926,7 +7925,7 @@ mod redraw_chrome_tests {
         bus.write_byte(PORT_PTR + WINDOW_VISIBLE_OFFSET, 0xFF);
         disp.front_window = PORT_PTR;
         disp.window_list.replace(vec![PORT_PTR]);
-        disp.window_proc_ids.insert(PORT_PTR, 2);
+        disp.window_list.set_window_proc_id(PORT_PTR, 2);
         disp.menu_bar_hidden = true;
         disp.device_clut.replace([[0, 0, 0]; 256]);
 
@@ -7987,7 +7986,7 @@ mod redraw_chrome_tests {
         set_window_structure_rect(&mut bus, PORT_PTR, (185, 232, 414, 568));
         disp.front_window = PORT_PTR;
         disp.window_list.replace(vec![PORT_PTR]);
-        disp.window_proc_ids.insert(PORT_PTR, 1);
+        disp.window_list.set_window_proc_id(PORT_PTR, 1);
         disp.last_screen_copybits_rect = Some(ScreenCopyBitsRect {
             src_top: 0,
             src_left: 0,
@@ -8067,7 +8066,7 @@ mod redraw_chrome_tests {
             set_window_structure_rect(&mut bus, PORT_PTR, structure);
             disp.front_window = PORT_PTR;
             disp.window_list.replace(vec![PORT_PTR]);
-            disp.window_proc_ids.insert(PORT_PTR, proc_id);
+            disp.window_list.set_window_proc_id(PORT_PTR, proc_id);
             disp.last_screen_copybits_rect = Some(ScreenCopyBitsRect {
                 src_top: 0,
                 src_left: 0,
@@ -8119,7 +8118,7 @@ mod redraw_chrome_tests {
         bus.write_byte(PORT_PTR + WINDOW_VISIBLE_OFFSET, 0xFF);
         disp.front_window = PORT_PTR;
         disp.window_list.replace(vec![PORT_PTR]);
-        disp.window_proc_ids.insert(PORT_PTR, 1);
+        disp.window_list.set_window_proc_id(PORT_PTR, 1);
         disp.last_screen_copybits_rect = Some(ScreenCopyBitsRect {
             src_top: 0,
             src_left: 0,
@@ -8155,7 +8154,7 @@ mod redraw_chrome_tests {
         disp.window_list.replace(vec![PORT_PTR]);
         disp.window_bounds = (60, 80, 540, 720);
         disp.window_proc_id = 0;
-        disp.window_proc_ids.insert(PORT_PTR, 0);
+        disp.window_list.set_window_proc_id(PORT_PTR, 0);
         disp.menu_bar_hidden = true;
         disp.device_clut.replace([[0xFFFF, 0xFFFF, 0xFFFF]; 256]);
         disp.device_clut.set_entry(37, [0, 0, 0]);
@@ -8208,7 +8207,7 @@ mod redraw_chrome_tests {
         disp.window_list.replace(vec![PORT_PTR]);
         disp.window_bounds = (0, 0, screen_h as i16, screen_w as i16);
         disp.window_proc_id = 2;
-        disp.window_proc_ids.remove(&PORT_PTR);
+        disp.window_list.forget_window_proc_id(PORT_PTR);
         disp.menu_bar_hidden = true;
         disp.device_clut.replace([[0xFFFF, 0xFFFF, 0xFFFF]; 256]);
         disp.device_clut.set_entry(37, [0, 0, 0]);
@@ -8717,6 +8716,64 @@ mod redraw_chrome_tests {
         );
     }
 
+    #[test]
+    fn redraw_chrome_leaves_powerpc_window_frames_to_their_adapter() {
+        // In a process shared with PowerPC code, the WindowList and each
+        // window's procID are process state, but a PowerPC window's frame
+        // is drawn by the PowerPC adapter. Only frames this adapter's
+        // windows own are repainted here.
+        let (mut disp, mut cpu, mut bus) = super::super::test_helpers::setup();
+        disp.process_window_list_attached = true;
+        let screen_base = bus.alloc(800 * 600);
+        disp.screen_mode = (screen_base, 800, 800, 600, 8);
+        bus.write_long(crate::memory::globals::addr::SCREEN_BITS, screen_base);
+        bus.write_long(crate::memory::globals::addr::SCRN_BASE, screen_base);
+        bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+        let mut window = |top: i16, title: &str| {
+            let window_addr = bus.alloc(256);
+            disp.init_cgraf_window(
+                &mut bus,
+                &mut cpu,
+                window_addr,
+                screen_base,
+                top,
+                30,
+                top + 100,
+                370,
+                title,
+                8,
+                true,
+                true,
+                true,
+                0,
+            );
+            window_addr
+        };
+        let classic = window(60, "Classic");
+        let powerpc = window(300, "PowerPC");
+        // As if the PowerPC adapter had created it: listed, with a procID,
+        // but not framed by this adapter.
+        disp.m68k_framed_windows.remove(&powerpc);
+        assert!(disp.window_list.window_proc_id(powerpc).is_some());
+        for offset in 0..800 * 600 {
+            bus.write_byte(screen_base + offset, 0xAA);
+        }
+
+        disp.redraw_chrome(&mut bus);
+
+        assert_ne!(
+            bus.read_byte(screen_base + 45 * 800 + 50),
+            0xAA,
+            "the classic window's title bar is repainted"
+        );
+        assert_eq!(
+            bus.read_byte(screen_base + 285 * 800 + 50),
+            0xAA,
+            "the PowerPC window's title bar is left to the PowerPC adapter"
+        );
+        let _ = classic;
+    }
+
     /// Counterpart to the kiosk-mode test above: when `menu_bar_hidden
     /// = false` (guest-controlled hosting), `redraw_chrome` MUST paint
     /// the menu bar so menus are reachable.
@@ -9012,7 +9069,7 @@ mod redraw_chrome_tests {
         disp.window_list.replace(vec![PORT_PTR]);
         disp.window_bounds = (100, 180, 208, 620);
         disp.window_proc_id = 5;
-        disp.window_proc_ids.insert(PORT_PTR, 5);
+        disp.window_list.set_window_proc_id(PORT_PTR, 5);
         disp.dialog_items
             .insert(PORT_PTR, vec![DialogItem::default()]);
         bus.write_byte(PORT_PTR + WINDOW_VISIBLE_OFFSET, 1);
@@ -9061,7 +9118,7 @@ mod redraw_chrome_tests {
         disp.window_list.replace(vec![PORT_PTR]);
         disp.window_bounds = (129, 144, 471, 656);
         disp.window_proc_id = 1;
-        disp.window_proc_ids.insert(PORT_PTR, 1);
+        disp.window_list.set_window_proc_id(PORT_PTR, 1);
         bus.write_byte(PORT_PTR + WINDOW_VISIBLE_OFFSET, 1);
         set_window_structure_rect(&mut bus, PORT_PTR, (128, 143, 473, 658));
 
@@ -9109,7 +9166,7 @@ mod redraw_chrome_tests {
         disp.window_list.replace(vec![PORT_PTR]);
         disp.window_bounds = (99, 144, 441, 656);
         disp.window_proc_id = 1;
-        disp.window_proc_ids.insert(PORT_PTR, 1);
+        disp.window_list.set_window_proc_id(PORT_PTR, 1);
         bus.write_byte(PORT_PTR + WINDOW_VISIBLE_OFFSET, 1);
         set_window_structure_rect(&mut bus, PORT_PTR, (91, 136, 449, 664));
 
@@ -9149,7 +9206,7 @@ mod redraw_chrome_tests {
         disp.window_list.replace(vec![PORT_PTR]);
         disp.window_bounds = (99, 144, 441, 656);
         disp.window_proc_id = 1;
-        disp.window_proc_ids.insert(PORT_PTR, 1);
+        disp.window_list.set_window_proc_id(PORT_PTR, 1);
         bus.write_byte(PORT_PTR + WINDOW_VISIBLE_OFFSET, 1);
         set_window_structure_rect(&mut bus, PORT_PTR, (91, 136, 449, 664));
 
@@ -9181,7 +9238,7 @@ mod redraw_chrome_tests {
         disp.window_list.replace(vec![PORT_PTR]);
         disp.window_bounds = (40, 700, 500, 790);
         disp.window_proc_id = 1;
-        disp.window_proc_ids.insert(PORT_PTR, 1);
+        disp.window_list.set_window_proc_id(PORT_PTR, 1);
         bus.write_byte(PORT_PTR + WINDOW_VISIBLE_OFFSET, 1);
         set_window_structure_rect(&mut bus, PORT_PTR, (39, 699, 502, 792));
 
@@ -9274,7 +9331,7 @@ mod redraw_chrome_tests {
         disp.window_list.replace(vec![PORT_PTR]);
         disp.window_bounds = (100, 180, 208, 620);
         disp.window_proc_id = 5;
-        disp.window_proc_ids.insert(PORT_PTR, 5);
+        disp.window_list.set_window_proc_id(PORT_PTR, 5);
         disp.dialog_items
             .insert(PORT_PTR, vec![DialogItem::default()]);
         bus.write_byte(PORT_PTR + WINDOW_VISIBLE_OFFSET, 1);

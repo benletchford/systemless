@@ -1932,6 +1932,36 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     }
 
     #[test]
+    fn hle_import_runner_resolve_alias_file_accepts_working_directory_vref() {
+        // Powerball: HGetVol's working-directory refnum plus a catalog dirID
+        // in the FSSpec; the folder must still report targetIsFolder.
+        let pef = synthetic_pef_with_import(b"ResolveAliasFile");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let scratch = PPC_HEAP_BASE;
+        let target_is_folder_ptr = scratch + 80;
+        let was_aliased_ptr = scratch + 81;
+        loaded.memory.add_region(scratch, vec![0; 128]);
+        write_ppc_fsspec(
+            &mut loaded.memory,
+            scratch,
+            32,
+            PPC_SYSTEM_FOLDER_DIR_ID,
+            b"Preferences",
+        );
+        loaded.cpu.gpr[3] = scratch;
+        loaded.cpu.gpr[4] = 1;
+        loaded.cpu.gpr[5] = target_is_folder_ptr;
+        loaded.cpu.gpr[6] = was_aliased_ptr;
+
+        let probe = loaded.run_with_hle_imports(64);
+
+        assert_eq!(probe.handled_import_count, 1);
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+        assert_eq!(loaded.memory.read_u8(target_is_folder_ptr), Some(1));
+        assert_eq!(loaded.memory.read_u8(was_aliased_ptr), Some(0));
+    }
+
+    #[test]
     fn hle_import_runner_resolve_alias_file_missing_target_returns_fnf() {
         let pef = synthetic_pef_with_import(b"ResolveAliasFile");
         let mut loaded = load_pef_application(&pef).unwrap();
@@ -14446,4 +14476,105 @@ fn locked_volume_paths_open_for_writing_read_and_refuse_every_mutation() {
             assert!(!file.dirty, "{case} dirty");
         }
     }
+}
+
+#[test]
+fn file_opens_build_fcbs_whose_offsets_are_their_reference_numbers() {
+    // Inside Macintosh: Files (1992), pp. 2-81--2-82: each open builds an FCB
+    // in the FCB buffer, whose first word is its length; the FCB's offset is
+    // the file reference number (2, 96, 190, ...); fcbVPtr (byte 20) points
+    // to the volume control block; closing a file clears its FCB.
+    use crate::memory::globals::addr;
+    const TMFO_ERR: i16 = -42;
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"FSOpen")).unwrap();
+    for (path, data) in [("Data", &b"12345"[..]), ("Other", b"6"), ("Third", b"78")] {
+        loaded.push_test_vfs_file(PpcVfsFileRecord {
+            path: path.to_string(),
+            data: data.to_vec().into(),
+            creator: 0,
+            file_type: u32::from_be_bytes(*b"DATA"),
+            finder_flags: 0,
+            dirty: false,
+        });
+    }
+    let fcb_buffer = PPC_DATA_BASE + 0x2000;
+    let fcb_len: u16 = 2 + 94 * 3;
+    let vcb = PPC_DATA_BASE + 0x3000;
+    let scratch = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(scratch, vec![0; 128]);
+    loaded
+        .memory
+        .add_region(fcb_buffer, vec![0; fcb_len as usize]);
+    loaded.memory.add_region(vcb, vec![0; 178]);
+    loaded.memory.write_u16_be(fcb_buffer, fcb_len).unwrap();
+    // The application's resource fork already holds the FCB at 2.
+    loaded.memory.write_u32_be(fcb_buffer + 2, 1).unwrap();
+    loaded
+        .memory
+        .write_u16_be(vcb + 78, PPC_BOOT_VOLUME_REF_NUM as u16)
+        .unwrap();
+    loaded
+        .memory
+        .write_u32_be(addr::VCB_Q_HDR + 2, vcb)
+        .unwrap();
+    loaded
+        .memory
+        .write_u32_be(addr::FCB_S_PTR, fcb_buffer)
+        .unwrap();
+    // CurDirStore is the default directory every call reads back.
+    loaded
+        .memory
+        .write_u32_be(addr::CUR_DIR_STORE, PPC_ROOT_DIR_ID)
+        .unwrap();
+
+    let ref_num_out = scratch + 64;
+    let mut open = |loaded: &mut PpcLoadedApp, name: &[u8]| {
+        write_ppc_pstring(&mut loaded.memory, scratch, name);
+        loaded.cpu.gpr[3] = scratch;
+        loaded.cpu.gpr[4] = 0;
+        loaded.cpu.gpr[5] = ref_num_out;
+        run_test_import(loaded, PpcImportDispatcherTarget::FSOpen);
+        (
+            loaded.cpu.gpr[3] as u16 as i16,
+            loaded.memory.read_u16_be(ref_num_out).unwrap() as i16,
+        )
+    };
+
+    assert_eq!(open(&mut loaded, b"Data"), (PPC_NO_ERR, 96));
+    let fcb = fcb_buffer + 96;
+    assert_ne!(loaded.memory.read_u32_be(fcb), Some(0), "fcbFlNum");
+    assert_eq!(
+        loaded.memory.read_u16_be(fcb + 4).unwrap() & 0x0200,
+        0,
+        "data fork"
+    );
+    assert_eq!(loaded.memory.read_u32_be(fcb + 8), Some(5), "fcbEOF");
+    assert_eq!(loaded.memory.read_u32_be(fcb + 20), Some(vcb), "fcbVPtr");
+    assert_eq!(
+        loaded.memory.read_u32_be(fcb + 50),
+        Some(u32::from_be_bytes(*b"DATA")),
+        "fcbFType"
+    );
+    assert_eq!(
+        ppc_read_pstring_bytes(&mut loaded.memory, fcb + 62).unwrap(),
+        b"Data"
+    );
+
+    assert_eq!(open(&mut loaded, b"Other"), (PPC_NO_ERR, 190));
+    // A full buffer: tmfoErr, "too many files open".
+    assert_eq!(open(&mut loaded, b"Third").0, TMFO_ERR);
+
+    loaded.cpu.gpr[3] = 96;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::FSClose);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    assert!(
+        (0..94).all(|offset| loaded.memory.read_u8(fcb + offset) == Some(0)),
+        "the closed file's FCB is cleared"
+    );
+    // A close of a reference number nothing opened leaves its FCB alone.
+    loaded.cpu.gpr[3] = 2;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::FSClose);
+    assert_eq!(loaded.memory.read_u32_be(fcb_buffer + 2), Some(1));
+
+    assert_eq!(open(&mut loaded, b"Third"), (PPC_NO_ERR, 96));
 }

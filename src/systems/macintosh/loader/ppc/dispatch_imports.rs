@@ -2779,6 +2779,8 @@ pub(crate) fn dispatch_supported_import(
                 heap_limit,
                 files,
                 writable_refnums,
+                vfs_directories,
+                vfs_volumes,
                 vfs_files,
                 next_file_ref_num,
                 stdio_streams,

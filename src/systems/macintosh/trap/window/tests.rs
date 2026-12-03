@@ -659,7 +659,7 @@ fn init_cgraf_window_sets_user_window_kind_independent_of_wdef_proc_id() {
         bus.read_word(window_addr + super::super::TrapDispatcher::WINDOW_KIND_OFFSET),
         super::super::TrapDispatcher::USER_WINDOW_KIND
     );
-    assert_eq!(disp.window_proc_ids.get(&window_addr), Some(&2));
+    assert_eq!(disp.window_list.window_proc_id(window_addr), Some(2));
 }
 
 #[test]
@@ -1033,6 +1033,7 @@ fn getnewcwindow_visible_custom_wdef_arms_wnew_wcalcrgns_then_wdraw_trampoline()
     bus.write_word(sp + 8, 600); // windowID
     bus.write_long(sp + 10, 0);
 
+    let caller_port = *disp.current_port;
     let result = dispatch(&mut disp, 0x246, &mut cpu, &mut bus);
     assert!(result.is_some());
     assert!(result.unwrap().is_ok());
@@ -1121,7 +1122,15 @@ fn getnewcwindow_visible_custom_wdef_arms_wnew_wcalcrgns_then_wdraw_trampoline()
         "final callback should restore chExtra and pnLocHFrac"
     );
     assert_eq!(bus.read_long(draw_tramp + 62), window_ptr + 12);
-    assert_eq!(bus.read_word(draw_tramp + 66), 0x4E75);
+    // Then the port current before the definition returns (WindowMgr.a
+    // SetWPort/RestorePort).
+    assert_eq!(bus.read_word(draw_tramp + 66), 0x2F3C);
+    // NewWindow opened the window's port, so that is the port to return
+    // to, not the one current before the call.
+    assert_ne!(caller_port, window_ptr);
+    assert_eq!(bus.read_long(draw_tramp + 68), window_ptr);
+    assert_eq!(bus.read_word(draw_tramp + 72), 0xA873);
+    assert_eq!(bus.read_word(draw_tramp + 74), 0x4E75);
     assert_eq!(
         *disp.current_port, disp.window_manager_cport,
         "wDraw should run in the color Window Manager port"
@@ -10058,7 +10067,7 @@ fn valid_rgn_clears_region_bbox_from_update_region() {
 // GetWVariant (0x00A) — returns low 4 bits of window's procID per
 // IM:V V-208 + IM:I I-282 (window definition ID = 16*resourceID +
 // variation_code). NewWindow / NewCWindow / GetNewWindow /
-// GetNewCWindow populate the window_proc_ids sidetable; GetWVariant
+// GetNewCWindow record procID in the process window list; GetWVariant
 // recovers procID from it and masks the low 4 bits.
 // ---------------------------------------------------------------
 #[test]
@@ -10073,7 +10082,7 @@ fn getwvariant_returns_variation_code_from_low_four_bits_of_proc_id() {
     ];
     for &(proc_id, expected) in cases {
         let window_ptr = 0x0040_0000u32 + (proc_id as u32) * 0x100;
-        disp.window_proc_ids.insert(window_ptr, proc_id);
+        disp.window_list.set_window_proc_id(window_ptr, proc_id);
         let sp = TEST_SP - 4;
         cpu.write_reg(Register::A7, sp);
         bus.write_long(sp, window_ptr);
@@ -10116,7 +10125,7 @@ fn getwvariant_returns_zero_for_nil_window_ptr() {
 fn getwvariant_function_protocol_pops_windowptr_and_writes_integer_result() {
     let (mut disp, mut cpu, mut bus) = setup();
     let window_ptr = 0x0042_0000u32;
-    disp.window_proc_ids.insert(window_ptr, 8); // zoomDocProc → variant 8
+    disp.window_list.set_window_proc_id(window_ptr, 8); // zoomDocProc → variant 8
     let sp = TEST_SP - 4;
     cpu.write_reg(Register::A7, sp);
     bus.write_long(sp, window_ptr);

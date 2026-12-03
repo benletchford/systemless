@@ -308,9 +308,6 @@ fn open_descriptor(context: &mut dispatch_imports::PpcDispatchContext<'_>) -> Re
         .descriptors
         .available_descriptor()
         .ok_or(24u32)?;
-    // Reserve both identifiers before creating or truncating any file.
-    let ref_num = *context.next_file_ref_num;
-    let next_ref_num = ref_num.checked_add(1).ok_or(24u32)?;
     // MPW's standalone file backend creates nonbinary data files as TEXT/ttxt.
     // O_BINARY changes the creation metadata, not read/write byte translation.
     let (file_type, creator, finder_flags) = if exists(&path, context) {
@@ -324,18 +321,9 @@ fn open_descriptor(context: &mut dispatch_imports::PpcDispatchContext<'_>) -> Re
     } else {
         (0, 0, 0)
     };
-    if ppc_vfs_file_index(context.vfs_files, &path).is_none() {
-        context.vfs_files.push(PpcVfsFileRecord {
-            path: path.clone(),
-            data: Vec::new().into(),
-            creator,
-            file_type,
-            finder_flags,
-            dirty: true,
-        });
-    }
     let ref_num = if mode.resource_fork {
-        if ppc_vfs_resource_file_index(context.vfs_resource_files, &path).is_none() {
+        let new_fork = ppc_vfs_resource_file_index(context.vfs_resource_files, &path).is_none();
+        if new_fork {
             context.vfs_resource_files.push(PpcVfsResourceFileRecord {
                 path: path.clone(),
                 creator,
@@ -348,6 +336,11 @@ fn open_descriptor(context: &mut dispatch_imports::PpcDispatchContext<'_>) -> Re
             });
         }
         ppc_open_resource_fork_access(
+            Some((
+                &mut *context.memory,
+                context.vfs_directories,
+                context.vfs_volumes,
+            )),
             &path,
             if mode.writable { 3 } else { 1 },
             volume_read_only,
@@ -358,8 +351,32 @@ fn open_descriptor(context: &mut dispatch_imports::PpcDispatchContext<'_>) -> Re
             context.writable_refnums,
             context.next_file_ref_num,
         )
-        .map_err(|_| 5u32)?
+        .map_err(|error| {
+            if new_fork {
+                context.vfs_resource_files.retain(|file| file.path != path);
+            }
+            if error == -42 { 24u32 } else { 5u32 }
+        })?
     } else {
+        let eof = ppc_vfs_file_index(context.vfs_files, &path)
+            .map_or(0, |index| context.vfs_files[index].data.len());
+        let fcb = PpcFcbOpen::new(
+            &path,
+            false,
+            mode.writable,
+            eof,
+            file_type,
+            context.vfs_directories,
+            context.vfs_volumes,
+        );
+        let files = &*context.files;
+        let ref_num = ppc_allocate_file_ref_num(
+            context.memory,
+            context.next_file_ref_num,
+            |ref_num| files.iter().any(|file| file.ref_num == ref_num),
+            &fcb,
+        )
+        .map_err(|_| 24u32)?; // EMFILE
         context.files.push(PpcFileRecord {
             ref_num,
             path: path.clone(),
@@ -368,9 +385,18 @@ fn open_descriptor(context: &mut dispatch_imports::PpcDispatchContext<'_>) -> Re
         if mode.writable {
             context.writable_refnums.insert(ref_num as u16);
         }
-        *context.next_file_ref_num = next_ref_num;
         ref_num
     };
+    if ppc_vfs_file_index(context.vfs_files, &path).is_none() {
+        context.vfs_files.push(PpcVfsFileRecord {
+            path: path.clone(),
+            data: Vec::new().into(),
+            creator,
+            file_type,
+            finder_flags,
+            dirty: true,
+        });
+    }
     if mode.truncate {
         let access = context
             .files
@@ -380,6 +406,15 @@ fn open_descriptor(context: &mut dispatch_imports::PpcDispatchContext<'_>) -> Re
         let file = ppc_vfs_file_mut(context.vfs_files, &access.path).unwrap();
         file.data.with_mut(Vec::clear);
         file.dirty = true;
+        if let Some(buffer) = context
+            .memory
+            .read_u32_be(crate::memory::globals::addr::FCB_S_PTR)
+            .filter(|&ptr| ptr != 0)
+        {
+            let fcb = buffer.wrapping_add(ref_num as u16 as u32);
+            let _ = context.memory.write_u32_be(fcb.wrapping_add(8), 0);
+            let _ = context.memory.write_u32_be(fcb.wrapping_add(12), 0);
+        }
     }
     context
         .toolbox_startup
@@ -511,7 +546,7 @@ fn perform(
             context.vfs_resource_files,
             context.vfs_resources,
         );
-        context.files.retain(|file| file.ref_num != record.ref_num);
+        ppc_close_access_path(context.memory, context.files, record.ref_num);
         context.writable_refnums.remove(&(record.ref_num as u16));
         context
             .toolbox_startup

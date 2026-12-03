@@ -428,7 +428,12 @@ fn find_window_uses_global_content_region_after_window_pixmap_rebind() {
     size_cpu.gpr[4] = 294;
     size_cpu.gpr[5] = 243;
     assert_eq!(
-        ppc_size_window(&size_cpu, &mut loaded.memory, &mut loaded.gworlds),
+        ppc_size_window(
+            &size_cpu,
+            &loaded.window_list,
+            &mut loaded.memory,
+            &mut loaded.gworlds
+        ),
         Some(())
     );
     loaded.draw_sprocket.active_context = Some(PPC_DSP_CONTEXT);
@@ -605,7 +610,12 @@ fn hle_import_runner_creates_window_title_and_zoom_state() {
     let mut zoom_cpu = loaded.cpu.clone();
     zoom_cpu.gpr[3] = window;
     zoom_cpu.gpr[4] = 8;
-    let _ = ppc_zoom_window(&zoom_cpu, &mut loaded.memory, &mut loaded.gworlds);
+    let _ = ppc_zoom_window(
+        &zoom_cpu,
+        &loaded.window_list,
+        &mut loaded.memory,
+        &mut loaded.gworlds,
+    );
     assert_eq!(
         ppc_dialog_global_bounds(&mut loaded.memory, &loaded.gworlds, window),
         Some((
@@ -696,8 +706,13 @@ fn carbon_reposition_window_centers_hidden_window_on_main_screen() {
     );
 
     assert_eq!(loaded.cpu.gpr[3], 0);
-    let structure =
-        ppc_window_global_structure_bounds(&mut loaded.memory, &loaded.gworlds, window).unwrap();
+    let structure = ppc_window_global_structure_bounds(
+        &mut loaded.memory,
+        &loaded.window_list,
+        &loaded.gworlds,
+        window,
+    )
+    .unwrap();
     let menu_height = i32::from(loaded.memory.read_u16_be(PPC_MBAR_HEIGHT_ADDR).unwrap());
     assert!(
         (i32::from(structure.1) + i32::from(structure.3) - ppc_main_screen_width() as i32).abs()
@@ -723,7 +738,12 @@ fn carbon_reposition_window_centers_hidden_window_on_main_screen() {
     );
     assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_PARAM_ERR));
     assert_eq!(
-        ppc_window_global_structure_bounds(&mut loaded.memory, &loaded.gworlds, window),
+        ppc_window_global_structure_bounds(
+            &mut loaded.memory,
+            &loaded.window_list,
+            &loaded.gworlds,
+            window
+        ),
         Some(structure)
     );
 }
@@ -1407,6 +1427,61 @@ fn hle_import_runner_new_cwindow_draws_rdocproc_close_box() {
 }
 
 #[test]
+fn hle_import_runner_new_cwindow_clips_title_to_offscreen_title_bar() {
+    // Return of the Incredible Machine: Contraptions hides the menu bar and
+    // moves its documentProc window's content to (0,0), so the title bar
+    // lies above the screen. Its title must not spill into the content.
+    let pef = synthetic_pef_with_import(b"NewCWindow");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    loaded.cpu.gpr[3] = PPC_MAIN_GDEVICE;
+    loaded.cpu.gpr[4] = 8;
+    loaded.cpu.gpr[5] = 1;
+    loaded.cpu.gpr[6] = 1;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetDepth);
+    loaded.memory.write_u16_be(PPC_MBAR_HEIGHT_ADDR, 0).unwrap();
+    let front =
+        ppc_live_front_buffer_for_gworld(&mut loaded.memory, &loaded.gworlds, PPC_MAIN_GWORLD)
+            .unwrap();
+
+    let scratch = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(scratch, vec![0; 64]);
+    ppc_write_rect(&mut loaded.memory, scratch, 60, 40, 260, 340).unwrap();
+    ppc_write_pstring_bytes(&mut loaded.memory, scratch + 8, b"Contraptions Demo");
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::NewCWindow;
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = 0;
+    loaded.cpu.gpr[4] = scratch;
+    loaded.cpu.gpr[5] = scratch + 8;
+    loaded.cpu.gpr[6] = 1;
+    loaded.cpu.gpr[7] = 0;
+    loaded.cpu.gpr[8] = u32::MAX;
+    loaded.cpu.gpr[9] = 1;
+    loaded.cpu.gpr[10] = 0;
+
+    let probe = loaded.run_with_hle_imports(64);
+
+    assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+    let window = loaded.cpu.gpr[3];
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = 0;
+    loaded.cpu.gpr[6] = 1;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::MoveWindow);
+    let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, window).unwrap();
+    let black =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_BLACK).unwrap();
+    for v in 1..16 {
+        for h in 1..299 {
+            assert_ne!(
+                ppc_quickdraw_read_pixel(&mut loaded.memory, front, surface.local_point((h, v))),
+                Some(black),
+                "title glyph spilled into window content at ({h}, {v})",
+            );
+        }
+    }
+}
+
+#[test]
 fn hle_import_runner_new_cwindow_draws_document_frame_at_supported_depths() {
     for depth in [1, 2, 4, 8, 16] {
         let pef = synthetic_pef_with_import(b"NewCWindow");
@@ -1766,6 +1841,7 @@ fn ppc_paint_behind_hidden_menu_uses_classic_desktop_pattern() {
     let mut handles = Vec::new();
     ppc_paint_behind(
         None,
+        &loaded.window_list,
         &mut loaded.memory,
         &loaded.gworlds,
         0,
@@ -2421,6 +2497,29 @@ fn hle_import_runner_drag_window_retains_outline_and_moves_on_valid_release() {
 }
 
 #[test]
+fn draw_grow_icon_has_an_application_definition_draw_the_size_box() {
+    // DrawGrowIcon asks the window's definition to draw the size box with
+    // wDrawGIcon (Macintosh Toolbox Essentials (1992), pp. 4-86 and 4-123).
+    use window_definition::WDRAW_GICON;
+    let pef = synthetic_pef_with_import(b"NewCWindow");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let window = new_logging_wdef_window(&mut loaded, (60, 60, 100, 160));
+    let before = logging_wdef_call_count(&mut loaded);
+
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::DrawGrowIcon;
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = window;
+    let probe = loaded.run_with_hle_imports(512);
+
+    assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+    assert_eq!(
+        logging_wdef_calls(&mut loaded, before),
+        vec![(WDRAW_GICON as u32, 0)]
+    );
+}
+
+#[test]
 fn hle_import_runner_grow_window_retains_clamps_and_uses_release_size() {
     for depth in [1, 2, 4, 8, 16] {
         let pef = synthetic_pef_with_import(b"NewCWindow");
@@ -2595,7 +2694,12 @@ fn new_cwindow_manager_regions_follow_move_and_size() {
     move_cpu.gpr[4] = 30;
     move_cpu.gpr[5] = 40;
     assert_eq!(
-        ppc_move_window(&move_cpu, &mut loaded.memory, &mut loaded.gworlds),
+        ppc_move_window(
+            &move_cpu,
+            &loaded.window_list,
+            &mut loaded.memory,
+            &mut loaded.gworlds
+        ),
         Some(())
     );
     assert_eq!(
@@ -2612,7 +2716,12 @@ fn new_cwindow_manager_regions_follow_move_and_size() {
     size_cpu.gpr[4] = 200;
     size_cpu.gpr[5] = 100;
     assert_eq!(
-        ppc_size_window(&size_cpu, &mut loaded.memory, &mut loaded.gworlds),
+        ppc_size_window(
+            &size_cpu,
+            &loaded.window_list,
+            &mut loaded.memory,
+            &mut loaded.gworlds
+        ),
         Some(())
     );
     assert_eq!(
@@ -4260,6 +4369,62 @@ fn calc_vis_behind_rebuilds_visible_window_regions_below_the_menu_bar() {
 }
 
 #[test]
+fn calc_vis_behind_reaches_a_menu_bar_strip_added_to_gray_rgn() {
+    // Avernum 3 hides the menu bar by unioning its rectangle into GrayRgn,
+    // calling CalcVisBehind, and only then clearing MBarHeight. The window
+    // visRgn must follow GrayRgn so the game's title art covers the strip.
+    let pef = synthetic_pef_with_import(b"CalcVisBehind");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let mut last_mem_error = loaded.last_mem_error();
+    let bounds_ptr = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(bounds_ptr, vec![0; 8]);
+    ppc_write_rect(&mut loaded.memory, bounds_ptr, -6, -6, 606, 806).unwrap();
+
+    let mut window_cpu = loaded.cpu.clone();
+    window_cpu.gpr[3] = 0;
+    window_cpu.gpr[4] = bounds_ptr;
+    window_cpu.gpr[6] = 1;
+    let window = ppc_new_cwindow(
+        &window_cpu,
+        None,
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        &mut last_mem_error,
+        test_handles!(loaded),
+        &mut loaded.gworlds,
+        &mut loaded.window_list,
+    );
+    assert_ne!(window, 0);
+
+    let gray_rgn = loaded.memory.read_u32_be(PPC_GRAY_RGN_ADDR).unwrap();
+    let (_, left, bottom, right) = ppc_read_rgn_bbox(&mut loaded.memory, gray_rgn).unwrap();
+    ppc_write_rgn_bbox(&mut loaded.memory, gray_rgn, 0, left, bottom, right).unwrap();
+    assert_eq!(loaded.memory.read_u16_be(PPC_MBAR_HEIGHT_ADDR), Some(20));
+
+    let clobbered_rgn = ppc_new_rgn(
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        &mut last_mem_error,
+        test_handles!(loaded),
+    );
+    ppc_write_rgn_bbox(&mut loaded.memory, clobbered_rgn, 0, 0, 20, 800).unwrap();
+    loaded.cpu.gpr[3] = window;
+    loaded.cpu.gpr[4] = clobbered_rgn;
+
+    let probe = loaded.run_with_hle_imports(64);
+
+    assert_eq!(probe.handled_import_count, 1);
+    assert_eq!(probe.unsupported_import_index, None);
+    let vis_rgn = loaded.memory.read_u32_be(window + 24).unwrap();
+    assert_eq!(
+        ppc_read_rgn_bbox(&mut loaded.memory, vis_rgn),
+        Some((6, 0, 612, 812))
+    );
+}
+
+#[test]
 fn paint_behind_nil_draws_the_classic_desktop_inside_the_clobbered_region() {
     let pef = synthetic_pef_with_import(b"PaintBehind");
     let mut loaded = load_pef_application(&pef).unwrap();
@@ -5173,7 +5338,7 @@ fn create_new_plain_window_preserves_bounds_and_suppresses_updates() {
     assert_eq!(loaded.cpu.gpr[3], 0);
     let window = loaded.memory.read_u32_be(out_window_ptr).unwrap();
     assert_ne!(window, 0);
-    assert_eq!(ppc_window_proc_id(&mut loaded.memory, window), 2);
+    assert_eq!(ppc_window_proc_id(&loaded.window_list, window), 2);
     assert!(loaded.toolbox_startup.windows_without_updates.contains(&window));
     assert_eq!(ppc_window_structure_bounds(2, (50, 50, 250, 350)), (49, 49, 251, 351));
     let mut queue = VecDeque::new();
@@ -5944,9 +6109,14 @@ fn window_repositioning_methods_and_placement_dispatch_with_canonical_evaluation
             let parent_window = create_test_cwindow(&mut loaded, parent_bounds_ptr, (100, 150, 400, 550), 0, true, u32::MAX);
             let window = create_test_cwindow(&mut loaded, bounds_ptr, (40, 50, 240, 350), 0, false, parent_window);
 
-            let parent_structure = ppc_window_global_structure_bounds(&mut loaded.memory, &loaded.gworlds, parent_window);
+            let parent_structure = ppc_window_global_structure_bounds(
+                &mut loaded.memory,
+                &loaded.window_list,
+                &loaded.gworlds,
+                parent_window,
+            );
             let initial_content = (40, 50, 240, 350);
-            let initial_structure = ppc_window_global_structure_bounds(&mut loaded.memory, &loaded.gworlds, window).unwrap();
+            let initial_structure = ppc_window_global_structure_bounds(&mut loaded.memory, &loaded.window_list, &loaded.gworlds, window).unwrap();
             let menu_h = i32::from(loaded.memory.read_u16_be(PPC_MBAR_HEIGHT_ADDR).unwrap_or(20));
             let screen_w = ppc_main_screen_width() as i32;
             let screen_h = ppc_main_screen_height() as i32;
@@ -5984,7 +6154,7 @@ fn window_repositioning_methods_and_placement_dispatch_with_canonical_evaluation
             let window = create_test_cwindow(&mut loaded, bounds_ptr, (40, 50, 240, 350), 0, false, u32::MAX);
 
             let initial_content = (40, 50, 240, 350);
-            let initial_structure = ppc_window_global_structure_bounds(&mut loaded.memory, &loaded.gworlds, window).unwrap();
+            let initial_structure = ppc_window_global_structure_bounds(&mut loaded.memory, &loaded.window_list, &loaded.gworlds, window).unwrap();
             let menu_h = i32::from(loaded.memory.read_u16_be(PPC_MBAR_HEIGHT_ADDR).unwrap_or(20));
             let screen_w = ppc_main_screen_width() as i32;
             let screen_h = ppc_main_screen_height() as i32;
@@ -7092,7 +7262,7 @@ fn window_hit_testing_clipping_and_region_commands_dispatch_with_canonical_evalu
 
             loaded.current_gworld.with_mut(|cg| *cg = PPC_MAIN_GWORLD);
             let clip_rgn = loaded.memory.read_u32_be(PPC_MAIN_GWORLD + PPC_CGRAF_PORT_CLIP_RGN_OFFSET).unwrap();
-            let win1_struct = ppc_window_global_structure_bounds(&mut loaded.memory, &loaded.gworlds, window1).unwrap();
+            let win1_struct = ppc_window_global_structure_bounds(&mut loaded.memory, &loaded.window_list, &loaded.gworlds, window1).unwrap();
             ppc_write_rgn_bbox(&mut loaded.memory, clip_rgn, win1_struct.0, win1_struct.1, win1_struct.2 + 50, win1_struct.3).unwrap();
 
             loaded.imports[0].dispatcher_target = dispatcher_target_for_import(std::str::from_utf8(lib).unwrap(), "ClipAbove");
@@ -7503,7 +7673,13 @@ fn window_default_cancel_button_focus_and_region_commands_dispatch_with_canonica
             assert_eq!(probe.unsupported_import_index, None);
             assert_eq!(loaded.cpu.gpr[3] as i16, 0);
             let struct_bbox = ppc_read_rgn_bbox(&mut loaded.memory, rgn_handle).unwrap();
-            let expected_struct = ppc_window_global_structure_bounds(&mut loaded.memory, &loaded.gworlds, window).unwrap();
+            let expected_struct = ppc_window_global_structure_bounds(
+                &mut loaded.memory,
+                &loaded.window_list,
+                &loaded.gworlds,
+                window,
+            )
+            .unwrap();
             assert_eq!(struct_bbox, expected_struct);
 
             // Content region (kWindowContentRgn = 33)
@@ -11986,7 +12162,12 @@ fn alt_dbox_window_frames_content_with_one_pixel_border_and_two_pixel_shadow() {
     loaded.memory.add_region(scratch, vec![0; 32]);
     let window = create_test_cwindow(&mut loaded, scratch, (100, 100, 200, 300), 3, true, u32::MAX);
 
-    let structure = ppc_window_global_structure_bounds(&mut loaded.memory, &loaded.gworlds, window);
+    let structure = ppc_window_global_structure_bounds(
+        &mut loaded.memory,
+        &loaded.window_list,
+        &loaded.gworlds,
+        window,
+    );
     assert_eq!(structure, Some((99, 99, 203, 303)));
     let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, window).unwrap();
     let black =
@@ -12028,7 +12209,12 @@ fn plain_dbox_window_frames_content_with_one_pixel_border() {
     loaded.memory.add_region(scratch, vec![0; 32]);
     let window = create_test_cwindow(&mut loaded, scratch, (100, 100, 200, 300), 2, true, u32::MAX);
 
-    let structure = ppc_window_global_structure_bounds(&mut loaded.memory, &loaded.gworlds, window);
+    let structure = ppc_window_global_structure_bounds(
+        &mut loaded.memory,
+        &loaded.window_list,
+        &loaded.gworlds,
+        window,
+    );
     assert_eq!(structure, Some((99, 99, 201, 301)));
     let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, window).unwrap();
     let black =
@@ -12203,10 +12389,11 @@ fn application_definition_structure_regions_follow_their_window() {
 
     let moved = (70, 80, 110, 180);
     assert_eq!(
-        ppc_window_structure_for_content(&mut loaded.memory, window, moved),
+        ppc_window_structure_for_content(&mut loaded.memory, &loaded.window_list, window, moved),
         (59, 79, 113, 183)
     );
-    ppc_update_window_manager_regions(&mut loaded.memory, window, moved).unwrap();
+    ppc_update_window_manager_regions(&mut loaded.memory, &loaded.window_list, window, moved)
+        .unwrap();
     let content_rgn = loaded
         .memory
         .read_u32_be(window + PPC_CWINDOW_CONTENT_RGN_OFFSET)
@@ -12230,10 +12417,20 @@ fn application_definition_structure_regions_follow_their_window() {
     // QuickDraw coordinates are signed words, but a valid rect can span
     // more than i16::MAX pixels.
     let wide = (70, -20000, 110, 20000);
-    ppc_update_window_manager_regions(&mut loaded.memory, window, wide).unwrap();
+    ppc_update_window_manager_regions(&mut loaded.memory, &loaded.window_list, window, wide)
+        .unwrap();
     assert_eq!(ppc_read_rgn_bbox(&mut loaded.memory, content_rgn), Some(wide));
     assert_eq!(
-        ppc_window_structure_for_content(&mut loaded.memory, PPC_MAIN_GWORLD, moved),
+        ppc_read_rgn_bbox(&mut loaded.memory, content_rgn),
+        Some(wide)
+    );
+    assert_eq!(
+        ppc_window_structure_for_content(
+            &mut loaded.memory,
+            &loaded.window_list,
+            PPC_MAIN_GWORLD,
+            moved
+        ),
         ppc_window_structure_bounds(0, moved)
     );
 }
@@ -12892,4 +13089,91 @@ fn nested_find_window_preserves_both_powerpc_whit_answers() {
     assert_eq!(loaded.memory.read_u32_be(log + 8), Some(3));
     assert_eq!(loaded.memory.read_u32_be(log + 4), Some(window));
     assert!(loaded.toolbox_startup.window_hits.is_empty());
+}
+
+#[test]
+fn size_window_has_an_application_definition_recalculate_and_redraw_its_frame() {
+    // SizeWindow redraws the window in its new size (Macintosh Toolbox
+    // Essentials (1992), p. 4-101): the definition recalculates its regions
+    // from the new port rectangle with wCalcRgns, which the Window Manager
+    // sends only to a visible window (p. 4-123), then draws with wDraw.
+    use window_definition::{WCALC_RGNS, WDRAW};
+    let pef = synthetic_pef_with_import(b"NewCWindow");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let window = new_logging_wdef_window(&mut loaded, (60, 60, 100, 160));
+    let before = logging_wdef_call_count(&mut loaded);
+
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::SizeWindow;
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = window;
+    loaded.cpu.gpr[4] = 150;
+    loaded.cpu.gpr[5] = 70;
+    loaded.cpu.gpr[6] = 1;
+    let probe = loaded.run_with_hle_imports(512);
+
+    assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+    assert_eq!(
+        logging_wdef_calls(&mut loaded, before),
+        vec![(WCALC_RGNS as u32, 0), (WDRAW as u32, 0)]
+    );
+    assert_eq!(ppc_read_rect(&mut loaded.memory, window + 16), Some((0, 0, 70, 150)));
+
+    // Moving it likewise recalculates and draws once, at the new position,
+    // not first at the regions it is leaving.
+    let before = logging_wdef_call_count(&mut loaded);
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::MoveWindow;
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = window;
+    loaded.cpu.gpr[4] = 90;
+    loaded.cpu.gpr[5] = 80;
+    loaded.cpu.gpr[6] = 1;
+    let probe = loaded.run_with_hle_imports(512);
+    assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+    assert_eq!(
+        logging_wdef_calls(&mut loaded, before),
+        vec![(WCALC_RGNS as u32, 0), (WDRAW as u32, 0)]
+    );
+}
+
+#[test]
+fn closing_the_front_dialog_leaves_no_title_bar_chrome_above_it() {
+    // Macintosh Toolbox Essentials (1992), p. 4-105: CloseWindow removes the
+    // window from the screen and redraws what was behind it. FiveStones
+    // disposed its dBox dialogs and the closed dialog was then redrawn as the
+    // deactivated "previous front" window, using the default documentProc
+    // frame, leaving a title-bar strip on the desktop above it.
+    let pef = synthetic_pef_with_import(b"NewCWindow");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(scratch, vec![0; 32]);
+    ppc_write_rect(&mut loaded.memory, scratch, 120, 100, 200, 300).unwrap();
+    ppc_write_pstring_bytes(&mut loaded.memory, scratch + 8, b"");
+    let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    let probes = [(110, 99), (110, 200), (105, 150), (101, 250)];
+    let before: Vec<_> = probes
+        .iter()
+        .map(|&(v, h)| ppc_quickdraw_read_pixel(&mut loaded.memory, front, (h, v)))
+        .collect();
+    loaded.cpu.gpr[3] = 0;
+    loaded.cpu.gpr[4] = scratch;
+    loaded.cpu.gpr[5] = scratch + 8;
+    loaded.cpu.gpr[6] = 1;
+    loaded.cpu.gpr[7] = 1; // dBoxProc
+    loaded.cpu.gpr[8] = u32::MAX;
+    loaded.cpu.gpr[9] = 0;
+    loaded.cpu.gpr[10] = 0;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::NewCWindow);
+    let window = loaded.cpu.gpr[3];
+    assert_ne!(window, 0);
+
+    loaded.cpu.gpr[3] = window;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::CloseWindow);
+
+    let after: Vec<_> = probes
+        .iter()
+        .map(|&(v, h)| ppc_quickdraw_read_pixel(&mut loaded.memory, front, (h, v)))
+        .collect();
+    assert_eq!(after, before);
 }

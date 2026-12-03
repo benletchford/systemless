@@ -119,17 +119,30 @@ fn ppc_lend_definition_clip(
 /// definition for `event`; the definition continuation sends them once the
 /// import that queued them completes. Standard definitions are drawn natively.
 pub(super) fn ppc_queue_window_definition(
-    memory: &mut PpcSectionMem,
+    window_list: &SharedProcessWindowList,
     startup: &mut PpcToolboxStartupState,
     window: u32,
     event: WindowDefinitionEvent,
 ) {
-    let proc_id = ppc_window_proc_id(memory, window);
+    let proc_id = ppc_window_proc_id(window_list, window);
     if window == 0 || !window_definition::is_application_definition(proc_id) {
         return;
     }
+    let messages = window_definition::messages(event);
+    if messages
+        .iter()
+        .any(|&(message, _)| message == window_definition::WCALC_RGNS)
+    {
+        // The event recalculates the window's regions and then draws its
+        // frame, so a draw queued earlier because the same change uncovered
+        // part of the window would only draw it at its old regions first.
+        let uncovered = (window, window_definition::WDRAW, 0);
+        startup
+            .window_definition_messages
+            .retain(|&queued| queued != uncovered);
+    }
     startup.window_definition_messages.extend(
-        window_definition::messages(event)
+        messages
             .iter()
             .map(|&(message, parameter)| (window, message, parameter)),
     );
@@ -423,7 +436,7 @@ pub(super) fn ppc_definition_continuation(
                 )
             }
             PpcDefinitionTarget::Window(window) => {
-                let proc_id = ppc_window_proc_id(memory, window);
+                let proc_id = ppc_window_proc_id(window_list, window);
                 let Some(index) =
                     ppc_application_window_definition(memory, resources, resource_file, proc_id)
                 else {

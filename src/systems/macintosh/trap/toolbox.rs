@@ -7528,6 +7528,14 @@ impl super::TrapDispatcher {
                 let sp = cpu.read_reg(Register::A7);
                 let selector = bus.read_word(sp) as i16;
                 let pop_bytes = match selector {
+                    1 | 2 => {
+                        self.shutdown_request = Some(if selector == 1 {
+                            super::ShutdownRequest::PowerOff
+                        } else {
+                            super::ShutdownRequest::Restart
+                        });
+                        return Some(Err(Error::Halted));
+                    }
                     3 => {
                         // ShutDwnInstall(proc: ProcPtr; flags: INTEGER)
                         // SP+0 selector(2), SP+2 flags(2), SP+4 proc(4)
@@ -11174,7 +11182,9 @@ impl super::TrapDispatcher {
                 let sp = cpu.read_reg(Register::A7);
                 let window_ptr = bus.read_long(sp);
                 cpu.write_reg(Register::A7, sp + 4);
-                self.draw_grow_icon(bus, window_ptr);
+                if !self.arm_window_def_grow_icon(cpu, bus, window_ptr) {
+                    self.draw_grow_icon(bus, window_ptr);
+                }
                 Ok(())
             }
 

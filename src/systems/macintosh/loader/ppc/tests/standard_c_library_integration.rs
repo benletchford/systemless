@@ -1230,3 +1230,51 @@ fn stdio_printf_reads_stack_varargs_and_fprintf_handles_large_output() {
     );
     assert_eq!(loaded.cpu.gpr[3], u32::MAX);
 }
+
+#[test]
+fn stdclib_full_fcb_table_preserves_files_and_stream_heap() {
+    use crate::memory::globals::addr;
+
+    let pef = synthetic_pef_with_library_import(b"StdCLib", b"fopen");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let buffer = PPC_DATA_BASE + 0x2000;
+    let path = buffer + 128;
+    let mode = path + 32;
+    loaded.memory.add_region(buffer, vec![0; 256]);
+    loaded.memory.write_u32_be(addr::FCB_S_PTR, buffer).unwrap();
+    loaded.memory.write_u16_be(buffer, 96).unwrap();
+    loaded.memory.write_u32_be(buffer + 2, 1).unwrap();
+    loaded.memory.write_bytes(mode, b"w\0").unwrap();
+    loaded.push_test_vfs_file(PpcVfsFileRecord {
+        path: "Saved".into(),
+        data: b"progress".to_vec().into(),
+        creator: 0,
+        file_type: 0,
+        finder_flags: 0,
+        dirty: false,
+    });
+    let heap = loaded.heap_cursor();
+    for name in [b"Saved\0".as_slice(), b"Missing\0"] {
+        loaded.memory.write_bytes(path, name).unwrap();
+        loaded.cpu.gpr[3..5].copy_from_slice(&[path, mode]);
+        run_test_import(
+            &mut loaded,
+            PpcImportDispatcherTarget::StdIoCompatibility(PpcStdIoOperation::FileOpen),
+        );
+        assert_eq!(loaded.cpu.gpr[3], 0);
+        assert_eq!(loaded.heap_cursor(), heap);
+        for fork_flag in [0, 16] {
+            loaded.cpu.gpr[3..5].copy_from_slice(&[path, 2 | 256 | 512 | fork_flag]);
+            run_test_import(
+                &mut loaded,
+                PpcImportDispatcherTarget::StdDescriptor(PpcDescriptorOperation::Open),
+            );
+            assert_eq!(loaded.cpu.gpr[3], u32::MAX);
+            assert_eq!(loaded.memory.read_u32_be(PPC_IMPORT_STD_ERRNO), Some(24));
+        }
+    }
+    assert_eq!(loaded.vfs_files.len(), 1);
+    assert_eq!(loaded.vfs_files[0].data.as_slice(), b"progress");
+    assert!(!loaded.vfs_files[0].dirty);
+    assert!(loaded.vfs_resource_files.is_empty());
+}

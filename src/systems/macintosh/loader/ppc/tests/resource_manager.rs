@@ -512,10 +512,12 @@ fn launched_application_resource_reference_is_usable_by_file_manager() {
     let name = PPC_DATA_BASE + 0x2000;
     reopen.memory.add_region(name, b"\x08Test App".to_vec());
     reopen.cpu.gpr[3] = name;
+    let selections = reopen.powerpc_resource_selections();
     let probe = reopen.run_with_hle_imports(64);
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(reopen.cpu.gpr[3], u32::from(app_ref));
     assert_eq!(reopen.current_resource_refnum(), 130);
+    assert_eq!(reopen.powerpc_resource_selections(), selections);
 
     let mut home = load_pef_application(&synthetic_pef_with_import(b"HomeResFile")).unwrap();
     home.seed_vfs_files_and_resources(Vec::new(), Vec::new(), vec![PpcVfsResourceRecord {
@@ -977,4 +979,40 @@ fn hle_import_runner_lm_get_drvq_hdr_returns_low_memory_queue_address() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], crate::memory::globals::addr::DRV_Q_HDR);
+}
+
+#[test]
+fn powerpc_resource_file_selections_are_counted_and_reads_are_not() {
+    // A paused 68K call learns of a PowerPC selection from this count, so
+    // a selection counts even when it names the current file again, and a
+    // call that only reads the selection does not.
+    for (symbol, counts) in [
+        (&b"UseResFile"[..], true),
+        (b"CurResFile", false),
+        (b"OpenResFile", false),
+        (b"CloseResFile", false),
+    ] {
+        let mut loaded = load_pef_application(&synthetic_pef_with_import(symbol)).unwrap();
+        let before = loaded.powerpc_resource_selections();
+        loaded.cpu.gpr[3] = match symbol {
+            b"OpenResFile" => {
+                let name = PPC_DATA_BASE + 0x2000;
+                loaded.memory.add_region(name, b"\x07Missing".to_vec());
+                name
+            }
+            b"CloseResFile" => 123,
+            _ => 0,
+        };
+        let probe = loaded.run_with_hle_imports(64);
+        assert_eq!(probe.unsupported_import_index, None);
+        if symbol == b"OpenResFile" {
+            assert_eq!(loaded.cpu.gpr[3] as i16, -1);
+        }
+        assert_eq!(
+            loaded.powerpc_resource_selections(),
+            before + u64::from(counts),
+            "{}",
+            String::from_utf8_lossy(symbol)
+        );
+    }
 }
