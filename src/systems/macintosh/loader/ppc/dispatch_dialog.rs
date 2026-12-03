@@ -1188,6 +1188,18 @@ pub(super) fn dispatch_dialog_import(
                 if created == 0 {
                     return Some(PpcImportAction::Return(ppc_i16_result(-1)));
                 }
+                // StopAlert/NoteAlert/CautionAlert plot their standard icon
+                // (ID 0/1/2) at ICRect; plain Alert plots none. ROM
+                // DialogMgr.a DoAlert; Inside Macintosh Volume I, I-418.
+                if let Some(icon_id) = params.kind().icon_id() {
+                    let _ = memory.write_u16_be(
+                        window_list.dialog_private_address(
+                            created,
+                            crate::dialog_manager::DIALOG_ALERT_ICON_OFFSET,
+                        ),
+                        (icon_id as u16).wrapping_add(1),
+                    );
+                }
                 *current_gworld = created;
                 *current_gdevice = ppc_gworld_device(gworlds, created).unwrap_or(*current_gdevice);
                 let _ = ppc_draw_dialog(
@@ -5516,6 +5528,20 @@ fn ppc_draw_dialog_items(
     // items, controls, text, and user-item callbacks. It does not erase the
     // dialog surface: applications may have already drawn custom contents
     // outside those items. Window creation supplies the initial background.
+    if text_handle.is_none() {
+        let icon = memory
+            .read_u16_be(window_list.dialog_private_address(
+                dialog,
+                crate::dialog_manager::DIALOG_ALERT_ICON_OFFSET,
+            ))
+            .unwrap_or(0);
+        if let Some(image) = icon.checked_sub(1).and_then(|id| {
+            ppc_dialog_icon_item_image(vfs_resources, current_resource_refnum, id as i16)
+        }) {
+            let rect = ppc_dialog_rect_to_global(bounds, crate::dialog_manager::ALERT_ICON_RECT);
+            let _ = ppc_draw_front_icon_image(memory, front, rect, &image);
+        }
+    }
     let palette = ppc_ui_theme(gworlds).provider().palette();
     let default_item = memory
         .read_u16_be(dialog.wrapping_add(DIALOG_DEFAULT_ITEM_OFFSET))
