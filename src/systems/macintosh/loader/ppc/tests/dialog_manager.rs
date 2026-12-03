@@ -9791,3 +9791,84 @@ fn control_hierarchy_dialog_static_text_items_are_text_controls() {
         assert!(ink > 0 && white > 0, "ink={ink} white={white}");
     }
 }
+
+/// Run a resource alert of `kind` whose DITL holds only an OK button, leaving
+/// it modal, and return whether the alert icon's top-row pixel at local
+/// (32, 10) is black and its corner at (20, 10) is still white.
+fn alert_icon_corner_pixels(name: &[u8], kind: crate::dialog_manager::AlertKind) -> (bool, bool) {
+    let pef = synthetic_pef_with_import(name);
+    let mut loaded = load_pef_application(&pef).unwrap();
+    assert!(matches!(
+        loaded.imports[0].dispatcher_target,
+        PpcImportDispatcherTarget::AlertReturnDefault(found) if found == kind
+    ));
+    let alert_id = 200i16;
+    let mut alert = vec![0; 12];
+    for (offset, value) in [(0, 100i16), (2, 120), (4, 220), (6, 420)] {
+        alert[offset..offset + 2].copy_from_slice(&value.to_be_bytes());
+    }
+    alert[8..10].copy_from_slice(&alert_id.to_be_bytes());
+    alert[10..12].copy_from_slice(&0x4444u16.to_be_bytes());
+    let mut ditl = vec![0; 18];
+    for (offset, value) in [(6, 90i16), (8, 210), (10, 110), (12, 280)] {
+        ditl[offset..offset + 2].copy_from_slice(&value.to_be_bytes());
+    }
+    ditl[14] = PPC_DIALOG_ITEM_BUTTON;
+    ditl[15] = 2;
+    ditl[16..18].copy_from_slice(b"OK");
+    for (res_type, data) in [(*b"ALRT", alert), (*b"DITL", ditl)] {
+        let current_resource_refnum = *loaded.process_file_system.current_resource_file;
+        loaded.process_file_system.push_vfs_resource(PpcVfsResourceRecord {
+            ref_num: current_resource_refnum,
+            path: String::new(),
+            res_type: u32::from_be_bytes(res_type),
+            res_id: alert_id,
+            name: Vec::new(),
+            data: data.into(),
+            raw_data: None,
+            raw_attrs: None,
+            attrs: 0,
+            handle: 0,
+        });
+    }
+    loaded.cpu.gpr[3] = alert_id as u16 as u32;
+    loaded.cpu.gpr[4] = 0;
+
+    let probe = loaded.run_with_hle_imports(128);
+
+    assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+    let dialog = *loaded.current_gworld;
+    let (top, left, _, _) =
+        ppc_dialog_global_bounds(&mut loaded.memory, &loaded.gworlds, dialog).unwrap();
+    let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, dialog).unwrap();
+    let black = ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_BLACK).unwrap();
+    let mut pixel = |h: i32, v: i32| {
+        ppc_quickdraw_read_pixel(
+            &mut loaded.memory,
+            surface.front_buffer,
+            (i32::from(left) + h, i32::from(top) + v),
+        )
+        .unwrap()
+    };
+    (pixel(32, 10) == black, pixel(20, 10) != black)
+}
+
+#[test]
+fn stop_note_and_caution_alerts_plot_their_standard_icon() {
+    use crate::dialog_manager::AlertKind;
+    // ROM DialogMgr.a DoAlert plots icon 0/1/2 at ICRect (10,20,42,52);
+    // Inside Macintosh Volume I, I-418. The Stop octagon's top row is set
+    // at h=32 but clear at its corner; the Note icon's top row is solid.
+    assert_eq!(
+        alert_icon_corner_pixels(b"StopAlert", AlertKind::Stop),
+        (true, true),
+        "StopAlert drew no Stop icon"
+    );
+    assert_eq!(
+        alert_icon_corner_pixels(b"NoteAlert", AlertKind::Note),
+        (true, false),
+        "NoteAlert drew no Note icon"
+    );
+    // Plain Alert plots no icon.
+    assert_eq!(alert_icon_corner_pixels(b"Alert", AlertKind::Alert).0, false);
+}
