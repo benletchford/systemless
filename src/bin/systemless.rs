@@ -3312,6 +3312,19 @@ fn detect_centered_content_rect_8bpp(
         .rev()
         .find(|&row| row_has_content(row))?
         .saturating_add(1);
+    // Reject on the vertical margins before scanning columns. A full-screen
+    // game whose HUD reaches the top or bottom edge would otherwise walk
+    // every column of a sparse playfield on each new frame, only to fail
+    // the same test below.
+    let bottom_margin = height - bottom;
+    let vertical_tolerance = (height / 100).max(4);
+    if top < 4
+        || bottom_margin < 4
+        || top.abs_diff(bottom_margin) > vertical_tolerance
+        || bottom - top < height / 2
+    {
+        return None;
+    }
 
     let column_threshold = ((bottom - top) / 64).max(8);
     let column_has_content = |column: usize| {
@@ -3328,19 +3341,13 @@ fn detect_centered_content_rect_8bpp(
         .saturating_add(1);
 
     let right_margin = width - right;
-    let bottom_margin = height - bottom;
     let horizontal_tolerance = (width / 100).max(4);
-    let vertical_tolerance = (height / 100).max(4);
     let content_width = right - left;
     let content_height = bottom - top;
     if left < 4
         || right_margin < 4
-        || top < 4
-        || bottom_margin < 4
         || left.abs_diff(right_margin) > horizontal_tolerance
-        || top.abs_diff(bottom_margin) > vertical_tolerance
         || content_width < width / 2
-        || content_height < height / 2
     {
         return None;
     }

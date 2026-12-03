@@ -4645,7 +4645,7 @@ pub(crate) fn ppc_resolve_pixmap_bits_with_provenance(
         .copied()
     {
         if record.port == bits_ptr || record.port.checked_add(2) == Some(bits_ptr) {
-            let surface = ppc_live_quickdraw_surface(memory, gworlds, record.port)?;
+            let surface = ppc_live_quickdraw_surface_pixels(memory, gworlds, record.port)?;
             let front = surface.front_buffer;
             let bits = PpcPixMapBits {
                 base_addr: front.base_addr,
@@ -5714,6 +5714,118 @@ pub(crate) fn ppc_copy_bits(
             reason = "depth";
             return None;
         }
+        let (src_top, src_left, src_bottom, src_right) = if src_rect_ptr != 0 {
+            ppc_read_rect(memory, src_rect_ptr).unwrap_or((
+                src_bits.top,
+                src_bits.left,
+                src_bits.bottom,
+                src_bits.right,
+            ))
+        } else {
+            (src_bits.top, src_bits.left, src_bits.bottom, src_bits.right)
+        };
+        let (dst_top, dst_left, dst_bottom, dst_right) = if dst_rect_ptr != 0 {
+            ppc_read_rect(memory, dst_rect_ptr).unwrap_or((
+                dst_bits.top,
+                dst_bits.left,
+                dst_bits.bottom,
+                dst_bits.right,
+            ))
+        } else {
+            (dst_bits.top, dst_bits.left, dst_bits.bottom, dst_bits.right)
+        };
+        trace_details = Some((
+            src_bits,
+            dst_bits,
+            (src_top, src_left, src_bottom, src_right),
+            (dst_top, dst_left, dst_bottom, dst_right),
+        ));
+
+        let src_width = i64::from(src_right) - i64::from(src_left);
+        let src_height = i64::from(src_bottom) - i64::from(src_top);
+        let dst_width = i64::from(dst_right) - i64::from(dst_left);
+        let dst_height = i64::from(dst_bottom) - i64::from(dst_top);
+        if src_width <= 0 || src_height <= 0 || dst_width <= 0 || dst_height <= 0 {
+            reason = "empty-rect";
+            return None;
+        }
+
+        let mut copy_left = i32::from(dst_left).max(i32::from(dst_bits.left));
+        let mut copy_top = i32::from(dst_top).max(i32::from(dst_bits.top));
+        let mut copy_right = i32::from(dst_right).min(i32::from(dst_bits.right));
+        let mut copy_bottom = i32::from(dst_bottom).min(i32::from(dst_bits.bottom));
+        if copy_left >= copy_right || copy_top >= copy_bottom {
+            reason = "clipped-empty";
+            return None;
+        }
+
+        let mut mask_storage = if mask_rgn == 0 {
+            None
+        } else {
+            let Some(storage) = ppc_region_storage(memory, mask_rgn) else {
+                reason = "mask-rgn";
+                return None;
+            };
+            Some(storage)
+        };
+
+        // A copy into the current port is also clipped to its visRgn and
+        // clipRgn. Imaging With QuickDraw (1994), p. 3-116; Apple's CopyBits
+        // (QuickDraw BitMaps.a) treats dstBits as the port when its baseAddr
+        // and bounds.topLeft match the port's, and draws through StdBits,
+        // which passes visRgn and clipRgn to the blit.
+        if let Some(port_clip) =
+            ppc_copy_bits_current_port_clip(memory, gworlds, current_gworld, dst_bits)
+        {
+            let clip = match mask_storage.take() {
+                Some(mask) => ppc_region_storage_boolean(
+                    &mask,
+                    &port_clip,
+                    PpcRegionBooleanOp::Intersection,
+                )
+                .ok()?,
+                None => port_clip,
+            };
+            let Some((top, left, bottom, right)) = ppc_region_storage_bbox(&clip) else {
+                reason = "port-clip-empty";
+                return Some(());
+            };
+            copy_top = copy_top.max(i32::from(top));
+            copy_left = copy_left.max(i32::from(left));
+            copy_bottom = copy_bottom.min(i32::from(bottom));
+            copy_right = copy_right.min(i32::from(right));
+            if copy_left >= copy_right || copy_top >= copy_bottom {
+                reason = "port-clip-empty";
+                return Some(());
+            }
+            // A rectangular clip is fully expressed by the narrowed copy
+            // bounds, which keeps whole-row copies on their fast path.
+            if clip.len() > 10 || mask_rgn != 0 {
+                mask_storage = Some(clip);
+            }
+        } else if let Some(mask) = mask_storage.as_deref() {
+            let Some((top, left, bottom, right)) = ppc_region_storage_bbox(mask) else {
+                if transparent || boolean {
+                    return Some(());
+                }
+                reason = "no-pixels";
+                return None;
+            };
+            copy_top = copy_top.max(i32::from(top));
+            copy_left = copy_left.max(i32::from(left));
+            copy_bottom = copy_bottom.min(i32::from(bottom));
+            copy_right = copy_right.min(i32::from(right));
+            if copy_left >= copy_right || copy_top >= copy_bottom {
+                if transparent || boolean {
+                    return Some(());
+                }
+                reason = "no-pixels";
+                return None;
+            }
+        }
+
+        // Resolve the color tables only for a transfer that draws: empty and
+        // fully clipped copies return above without reading them.
         let src_ctable_resolution =
             ppc_resolve_pixmap_ctable_handle_with_provenance(memory, gworlds, src_bits_ptr);
         let dst_ctable_resolution =
@@ -5867,116 +5979,6 @@ pub(crate) fn ppc_copy_bits(
         } else {
             None
         };
-        let (src_top, src_left, src_bottom, src_right) = if src_rect_ptr != 0 {
-            ppc_read_rect(memory, src_rect_ptr).unwrap_or((
-                src_bits.top,
-                src_bits.left,
-                src_bits.bottom,
-                src_bits.right,
-            ))
-        } else {
-            (src_bits.top, src_bits.left, src_bits.bottom, src_bits.right)
-        };
-        let (dst_top, dst_left, dst_bottom, dst_right) = if dst_rect_ptr != 0 {
-            ppc_read_rect(memory, dst_rect_ptr).unwrap_or((
-                dst_bits.top,
-                dst_bits.left,
-                dst_bits.bottom,
-                dst_bits.right,
-            ))
-        } else {
-            (dst_bits.top, dst_bits.left, dst_bits.bottom, dst_bits.right)
-        };
-        trace_details = Some((
-            src_bits,
-            dst_bits,
-            (src_top, src_left, src_bottom, src_right),
-            (dst_top, dst_left, dst_bottom, dst_right),
-        ));
-
-        let src_width = i64::from(src_right) - i64::from(src_left);
-        let src_height = i64::from(src_bottom) - i64::from(src_top);
-        let dst_width = i64::from(dst_right) - i64::from(dst_left);
-        let dst_height = i64::from(dst_bottom) - i64::from(dst_top);
-        if src_width <= 0 || src_height <= 0 || dst_width <= 0 || dst_height <= 0 {
-            reason = "empty-rect";
-            return None;
-        }
-
-        let mut copy_left = i32::from(dst_left).max(i32::from(dst_bits.left));
-        let mut copy_top = i32::from(dst_top).max(i32::from(dst_bits.top));
-        let mut copy_right = i32::from(dst_right).min(i32::from(dst_bits.right));
-        let mut copy_bottom = i32::from(dst_bottom).min(i32::from(dst_bits.bottom));
-        if copy_left >= copy_right || copy_top >= copy_bottom {
-            reason = "clipped-empty";
-            return None;
-        }
-
-        let mut mask_storage = if mask_rgn == 0 {
-            None
-        } else {
-            let Some(storage) = ppc_region_storage(memory, mask_rgn) else {
-                reason = "mask-rgn";
-                return None;
-            };
-            Some(storage)
-        };
-
-        // A copy into the current port is also clipped to its visRgn and
-        // clipRgn. Imaging With QuickDraw (1994), p. 3-116; Apple's CopyBits
-        // (QuickDraw BitMaps.a) treats dstBits as the port when its baseAddr
-        // and bounds.topLeft match the port's, and draws through StdBits,
-        // which passes visRgn and clipRgn to the blit.
-        if let Some(port_clip) =
-            ppc_copy_bits_current_port_clip(memory, gworlds, current_gworld, dst_bits)
-        {
-            let clip = match mask_storage.take() {
-                Some(mask) => ppc_region_storage_boolean(
-                    &mask,
-                    &port_clip,
-                    PpcRegionBooleanOp::Intersection,
-                )
-                .ok()?,
-                None => port_clip,
-            };
-            let Some((top, left, bottom, right)) = ppc_region_storage_bbox(&clip) else {
-                reason = "port-clip-empty";
-                return Some(());
-            };
-            copy_top = copy_top.max(i32::from(top));
-            copy_left = copy_left.max(i32::from(left));
-            copy_bottom = copy_bottom.min(i32::from(bottom));
-            copy_right = copy_right.min(i32::from(right));
-            if copy_left >= copy_right || copy_top >= copy_bottom {
-                reason = "port-clip-empty";
-                return Some(());
-            }
-            // A rectangular clip is fully expressed by the narrowed copy
-            // bounds, which keeps whole-row copies on their fast path.
-            if clip.len() > 10 || mask_rgn != 0 {
-                mask_storage = Some(clip);
-            }
-        } else if let Some(mask) = mask_storage.as_deref() {
-            let Some((top, left, bottom, right)) = ppc_region_storage_bbox(mask) else {
-                if transparent || boolean {
-                    return Some(());
-                }
-                reason = "no-pixels";
-                return None;
-            };
-            copy_top = copy_top.max(i32::from(top));
-            copy_left = copy_left.max(i32::from(left));
-            copy_bottom = copy_bottom.min(i32::from(bottom));
-            copy_right = copy_right.min(i32::from(right));
-            if copy_left >= copy_right || copy_top >= copy_bottom {
-                if transparent || boolean {
-                    return Some(());
-                }
-                reason = "no-pixels";
-                return None;
-            }
-        }
-
         // The mask snapshot cannot change during this transfer. Decode its
         // scanline intervals once, rather than allocating them per pixel.
         let mut mask_rows = regions::PpcRegionRowCache::for_band(
