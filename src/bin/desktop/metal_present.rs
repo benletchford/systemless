@@ -23,11 +23,11 @@ use objc2::runtime::{NSObject, ProtocolObject};
 use objc2::{msg_send, msg_send_id};
 use objc2_foundation::{ns_string, CGRect, MainThreadMarker};
 use objc2_metal::{
-    MTLBuffer, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLCreateSystemDefaultDevice,
-    MTLDevice, MTLDrawable, MTLLibrary, MTLLoadAction, MTLPixelFormat, MTLPrimitiveType, MTLRegion,
-    MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
-    MTLRenderPipelineState, MTLResourceOptions, MTLStorageMode, MTLStoreAction, MTLTexture,
-    MTLTextureDescriptor, MTLTextureUsage, MTLViewport,
+    MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
+    MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable, MTLLibrary, MTLLoadAction,
+    MTLPixelFormat, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
+    MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResourceOptions, MTLStorageMode,
+    MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage, MTLViewport,
 };
 use objc2_quartz_core::{
     kCAGravityBottom, CAAutoresizingMask, CALayer, CAMetalDrawable, CAMetalLayer,
@@ -673,6 +673,7 @@ impl GuestRenderWorker {
                     drawable,
                     uniforms,
                     false,
+                    frame,
                 );
             }
         };
@@ -837,7 +838,8 @@ impl MetalPresenter {
         unsafe {
             layer.setDevice(Some(&device));
             layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
-            layer.setFramebufferOnly(true);
+            // A drawable is readable only for the GPU verification diagnostic.
+            layer.setFramebufferOnly(!gpu_verify_enabled());
             layer.setMaximumDrawableCount(FRAME_RESOURCE_COUNT);
             layer.setPresentsWithTransaction(false);
             layer.setDisplaySyncEnabled(true);
@@ -1310,6 +1312,7 @@ impl MetalPresenter {
                 &drawable,
                 &uniforms,
                 true,
+                frame,
             )?;
         } else {
             self.async_guest_presenter
@@ -1583,6 +1586,7 @@ fn encode_compact_frame(
     drawable: &ProtocolObject<dyn CAMetalDrawable>,
     uniforms: &CompactFrameUniforms,
     transactional: bool,
+    frame: &CompactPresentation,
 ) -> Result<(), String> {
     let texture = unsafe { drawable.texture() };
     let pass = unsafe { MTLRenderPassDescriptor::new() };
@@ -1626,8 +1630,188 @@ fn encode_compact_frame(
     };
     encoder.endEncoding();
 
+    let size = (texture.width() as u32, texture.height() as u32);
+    let readback = if gpu_verify_due(size) {
+        Some(encode_drawable_readback(
+            command_queue,
+            &command_buffer,
+            &texture,
+            size,
+        )?)
+    } else {
+        None
+    };
     finish_presentation(&command_buffer, drawable, transactional);
+    if let Some(readback) = readback {
+        unsafe { command_buffer.waitUntilCompleted() };
+        verify_compact_readback(frame, uniforms, size, &readback);
+    }
     Ok(())
+}
+
+/// Diagnostic only: `SYSTEMLESS_GPU_VERIFY` reads presented compact frames
+/// back and compares them with the CPU coverage oracle, as the Direct3D
+/// presenter does. The readback is synchronous; never set it while
+/// measuring performance.
+fn gpu_verify_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("SYSTEMLESS_GPU_VERIFY").is_some())
+}
+
+/// Whether to verify the frame now: at each new drawable size, then every
+/// 240th compact frame.
+fn gpu_verify_due(size: (u32, u32)) -> bool {
+    static STATE: std::sync::Mutex<(Option<(u32, u32)>, u64)> = std::sync::Mutex::new((None, 0));
+    if !gpu_verify_enabled() {
+        return false;
+    }
+    let mut state = STATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let due = state.0 != Some(size) || state.1 % 240 == 0;
+    state.0 = Some(size);
+    state.1 += 1;
+    due
+}
+
+/// Copy the drawable into a CPU-visible buffer at the end of the frame's
+/// command buffer.
+fn encode_drawable_readback(
+    command_queue: &ProtocolObject<dyn MTLCommandQueue>,
+    command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
+    texture: &ProtocolObject<dyn MTLTexture>,
+    size: (u32, u32),
+) -> Result<Retained<ProtocolObject<dyn MTLBuffer>>, String> {
+    let bytes_per_row = size.0 as usize * 4;
+    let buffer = command_queue
+        .device()
+        .newBufferWithLength_options(
+            bytes_per_row * size.1 as usize,
+            MTLResourceOptions::MTLResourceStorageModeShared,
+        )
+        .ok_or_else(|| "Metal failed to create the verification buffer".to_string())?;
+    let blit = command_buffer
+        .blitCommandEncoder()
+        .ok_or_else(|| "Metal failed to create a blit encoder".to_string())?;
+    unsafe {
+        blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
+            texture,
+            0,
+            0,
+            objc2_metal::MTLOrigin { x: 0, y: 0, z: 0 },
+            objc2_metal::MTLSize {
+                width: size.0 as usize,
+                height: size.1 as usize,
+                depth: 1,
+            },
+            &buffer,
+            0,
+            bytes_per_row,
+            bytes_per_row * size.1 as usize,
+        );
+    }
+    blit.endEncoding();
+    Ok(buffer)
+}
+
+fn verify_compact_readback(
+    frame: &CompactPresentation,
+    uniforms: &CompactFrameUniforms,
+    size: (u32, u32),
+    readback: &ProtocolObject<dyn MTLBuffer>,
+) {
+    let pixels = (size.0 * size.1) as usize;
+    // BGRA8Unorm bytes read as little-endian words are 0xAARRGGBB.
+    let actual: Vec<u32> = unsafe {
+        std::slice::from_raw_parts(readback.contents().as_ptr().cast::<u32>(), pixels).to_vec()
+    };
+    let expected = compact_oracle(frame, uniforms, size);
+    let mismatches: Vec<usize> = (0..pixels).filter(|&i| actual[i] != expected[i]).collect();
+    if let Some(&first) = mismatches.first() {
+        let channel_delta = |a: u32, b: u32| {
+            (0..3)
+                .map(|shift| ((a >> (shift * 8)) & 0xff).abs_diff((b >> (shift * 8)) & 0xff))
+                .max()
+                .unwrap_or(0)
+        };
+        let worst = mismatches
+            .iter()
+            .map(|&i| channel_delta(actual[i], expected[i]))
+            .max()
+            .unwrap_or(0);
+        eprintln!(
+            "[GPU-VERIFY] size={}x{} viewport=({},{} {}x{}) scale={} MISMATCH: {} of {} pixels, worst channel delta {}; first ({},{}) got {:08x}, expected {:08x}",
+            size.0, size.1, uniforms.ox, uniforms.oy, uniforms.dw, uniforms.dh, frame.scale,
+            mismatches.len(), pixels, worst,
+            first % size.0 as usize, first / size.0 as usize, actual[first], expected[first],
+        );
+    } else {
+        eprintln!(
+            "[GPU-VERIFY] size={}x{} viewport=({},{} {}x{}) scale={} exact",
+            size.0, size.1, uniforms.ox, uniforms.oy, uniforms.dw, uniforms.dh, frame.scale,
+        );
+    }
+    if let Some(directory) = std::env::var_os("SYSTEMLESS_GPU_CAPTURE_DIR") {
+        static CAPTURES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let index = CAPTURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let rgba: Vec<u8> = actual
+            .iter()
+            .flat_map(|&p| [(p >> 16) as u8, (p >> 8) as u8, p as u8, 255])
+            .collect();
+        let path = std::path::PathBuf::from(directory)
+            .join(format!("metal-{index}-{}x{}.png", size.0, size.1));
+        if let Err(error) =
+            image::save_buffer(&path, &rgba, size.0, size.1, image::ColorType::Rgba8)
+        {
+            eprintln!("[GPU-VERIFY] capture {} failed: {error}", path.display());
+        }
+    }
+}
+
+/// The drawable the compact shader should produce, computed on the CPU: the
+/// crop expanded to device pixels from its cells and detail blocks, resampled
+/// by area coverage into the viewport (`display::resize_argb_coverage`, the
+/// presenters' shared oracle), and opaque black elsewhere.
+fn compact_oracle(
+    frame: &CompactPresentation,
+    uniforms: &CompactFrameUniforms,
+    size: (u32, u32),
+) -> Vec<u32> {
+    let scale = frame.scale;
+    let (sw, sh) = (uniforms.crop_width * scale, uniforms.crop_height * scale);
+    let mut full = Vec::with_capacity((sw * sh) as usize);
+    for y in 0..sh {
+        for x in 0..sw {
+            let cell = frame.cells[((uniforms.crop_top + y / scale) * frame.width
+                + uniforms.crop_left
+                + x / scale) as usize];
+            let rgb = if cell >> 31 == 0 {
+                cell
+            } else {
+                frame.detail
+                    [(cell & 0x7fff_ffff) as usize + ((y % scale) * scale + x % scale) as usize]
+            };
+            full.push(rgb | 0xff00_0000);
+        }
+    }
+    let mut resampled = Vec::new();
+    systemless::systems::macintosh::display::resize_argb_coverage(
+        &full,
+        (sw, sh),
+        (uniforms.dw, uniforms.dh),
+        &mut resampled,
+    );
+    let (ox, oy, dw, dh) = (uniforms.ox, uniforms.oy, uniforms.dw, uniforms.dh);
+    (0..size.1)
+        .flat_map(|y| (0..size.0).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            if x >= ox && x < ox + dw && y >= oy && y < oy + dh {
+                resampled[((y - oy) * dw + x - ox) as usize]
+            } else {
+                0xff00_0000
+            }
+        })
+        .collect()
 }
 
 /// The integer aspect-fit rectangle `(left, top, width, height)` of `source`
@@ -1999,6 +2183,47 @@ fn copy_guest_visible_pixels_to_ptr(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn compact_oracle_expands_the_crop_and_letterboxes_it() {
+        use systemless::systems::macintosh::memory::CompactPresentation;
+        // Logical 4x2 at scale 2. Cell (2,0) is a detail block; the rest are
+        // flat colours. The crop is the middle two columns.
+        let mut frame = CompactPresentation {
+            width: 4,
+            height: 2,
+            scale: 2,
+            ..Default::default()
+        };
+        for cell in 0..8u32 {
+            if cell == 2 {
+                frame.cells.push(0x8000_0000 | frame.detail.len() as u32);
+                frame
+                    .detail
+                    .extend([0x0000_11, 0x0000_22, 0x0000_33, 0x0000_44]);
+            } else {
+                frame.cells.push(0x0010_0000 * (cell + 1));
+            }
+        }
+        let uniforms = super::compact_frame_uniforms(&frame, (1, 0, 2, 2), (6, 4)).unwrap();
+        // A 2x2 logical crop fits the 6x4 drawable as 4x4 at x = 1: one
+        // device pixel per source pixel, black on either side.
+        assert_eq!(
+            (uniforms.ox, uniforms.oy, uniforms.dw, uniforms.dh),
+            (1, 0, 4, 4)
+        );
+        let oracle = super::compact_oracle(&frame, &uniforms, (6, 4));
+        let black = 0xff00_0000;
+        let flat = |cell: u32| 0xff00_0000 | (0x0010_0000 * (cell + 1));
+        let detail = |sub: u32| 0xff00_0000 | (0x11 * (sub + 1));
+        let expected = [
+            [black, flat(1), flat(1), detail(0), detail(1), black],
+            [black, flat(1), flat(1), detail(2), detail(3), black],
+            [black, flat(5), flat(5), flat(6), flat(6), black],
+            [black, flat(5), flat(5), flat(6), flat(6), black],
+        ];
+        assert_eq!(oracle, expected.concat());
+    }
+
     use super::{
         argb_bytes, aspect_fit_viewport, copy_guest_visible_pixels, guest_cursor_data,
         guest_packed_content_left, guest_visible_byte_layout, guest_visible_pixels_equal,
