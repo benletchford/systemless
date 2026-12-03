@@ -247,6 +247,61 @@ fn move_window_carries_visible_content_bits_to_the_new_location() {
 }
 
 #[test]
+fn drag_window_carries_visible_content_bits_to_the_new_location() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"NewCWindow")).unwrap();
+    loaded.cpu.gpr[3] = PPC_MAIN_GDEVICE;
+    loaded.cpu.gpr[4] = 8;
+    loaded.cpu.gpr[5] = 1;
+    loaded.cpu.gpr[6] = 1;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetDepth);
+    let scratch = PPC_DATA_BASE + 0x1400;
+    loaded.memory.add_region(scratch, vec![0; 0x100]);
+    let window = create_test_cwindow(&mut loaded, scratch, (100, 100, 200, 300), 0, true, u32::MAX);
+    let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    ppc_quickdraw_write_pixel(&mut loaded.memory, front, (150, 150), PPC_RGB_BLACK);
+    let drawn = ppc_quickdraw_read_pixel(&mut loaded.memory, front, (150, 150));
+    ppc_quickdraw_write_pixel(&mut loaded.memory, front, (151, 150), PPC_RGB_WHITE);
+    let plain = ppc_quickdraw_read_pixel(&mut loaded.memory, front, (151, 150));
+    assert_ne!(drawn, plain);
+    // Stale screen pixel where the dragged content will land.
+    ppc_quickdraw_write_pixel(&mut loaded.memory, front, (251, 200), PPC_RGB_BLACK);
+    let bounds = scratch + 0x80;
+    ppc_write_rect(&mut loaded.memory, bounds, 20, 0, 480, 640).unwrap();
+    loaded.set_event_queue(std::iter::empty());
+
+    loaded.imports[0].dispatcher_target =
+        PpcImportDispatcherTarget::LegacyWindow(PpcLegacyWindowOperation::DragWindow);
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = window;
+    loaded.cpu.gpr[4] = (90u32 << 16) | 150;
+    loaded.cpu.gpr[5] = bounds;
+    loaded.set_input_snapshot(PpcInputSnapshot {
+        mouse_button: true,
+        mouse_v: 90,
+        mouse_h: 150,
+        ..PpcInputSnapshot::default()
+    });
+    let probe = loaded.run_with_hle_imports(64);
+    assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+    loaded.set_input_snapshot(PpcInputSnapshot {
+        mouse_button: false,
+        mouse_v: 140,
+        mouse_h: 250,
+        ..PpcInputSnapshot::default()
+    });
+    let probe = loaded.run_with_hle_imports(64);
+    assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+    assert_eq!(
+        ppc_dialog_global_bounds(&mut loaded.memory, &loaded.gworlds, window),
+        Some((150, 200, 250, 400)),
+    );
+
+    assert_eq!(ppc_quickdraw_read_pixel(&mut loaded.memory, front, (250, 200)), drawn);
+    assert_eq!(ppc_quickdraw_read_pixel(&mut loaded.memory, front, (251, 200)), plain);
+}
+
+#[test]
 fn carbon_get_port_bounds_copies_window_local_rect() {
     let pef = synthetic_pef_with_library_import(b"CarbonLib", b"GetPortBounds");
     let mut loaded = load_pef_application(&pef).unwrap();
