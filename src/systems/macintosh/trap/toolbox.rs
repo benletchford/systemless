@@ -10961,13 +10961,7 @@ impl super::TrapDispatcher {
                             self.vfs_rsrc
                                 .insert(vfs_key.clone(), Self::empty_resource_fork_bytes());
                             self.touch_vfs_entry(&vfs_key);
-                            if let Some(ref dir) = self.output_dir {
-                                let host_path = dir.join(&vfs_key);
-                                if let Some(parent) = host_path.parent() {
-                                    let _ = std::fs::create_dir_all(parent);
-                                }
-                                let _ = std::fs::write(host_path, []);
-                            }
+                            self.create_output_data_fork(&vfs_key);
                             bus.write_word(0x0A60, 0); // ResErr = noErr
                         }
                     }

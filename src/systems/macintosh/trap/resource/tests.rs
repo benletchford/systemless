@@ -13575,6 +13575,25 @@ fn create_res_file_searches_like_pbopenrf_and_creates_in_the_default_directory()
 }
 
 #[test]
+fn create_res_file_preserves_the_existing_host_data_fork() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("Player");
+    std::fs::write(&path, b"saved game").unwrap();
+    disp.output_dir = Some(directory.path().to_owned());
+    disp.vfs.insert("Player".to_string(), b"saved game".to_vec());
+
+    let name = 0x300100;
+    write_pstring(&mut bus, name, b"Player");
+    bus.write_long(cpu.read_reg(Register::A7), name);
+    call(&mut disp, true, 0x1B1, &mut cpu, &mut bus).unwrap();
+
+    assert_eq!(bus.read_word(0x0A60), 0);
+    assert!(disp.vfs_rsrc.contains_key("Player"));
+    assert_eq!(std::fs::read(path).unwrap(), b"saved game");
+}
+
+#[test]
 fn fsp_delete_of_a_missing_file_leaves_a_namesake_elsewhere() {
     // FSpDelete deletes the file its FSSpec names (Inside Macintosh: Files
     // (1992), p. 2-159). When that file isn't there, the result is fnfErr and

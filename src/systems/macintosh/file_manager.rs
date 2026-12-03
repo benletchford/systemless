@@ -891,11 +891,7 @@ pub(crate) fn create_res_file_target(
             }
         }
     }
-    let parent = location.rsplit_once('/').map_or("", |(parent, _)| parent);
-    if location.is_empty() || !catalog.is_directory(parent) {
-        return Err(DIR_NF_ERR);
-    }
-    Ok(location)
+    create_target(catalog, request)
 }
 
 /// The VFS key a by-name request names, whether or not anything is there.
