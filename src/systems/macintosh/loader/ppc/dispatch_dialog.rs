@@ -5000,13 +5000,13 @@ const PPC_DIALOG_COLOR_TABLE_HANDLE_OFFSET: u32 =
     crate::dialog_manager::DIALOG_COLOR_TABLE_HANDLE_OFFSET;
 
 #[derive(Clone, Copy, Debug)]
-struct PpcDialogItemTextStyle {
-    font: i16,
-    size: i16,
-    face: u8,
-    mode: i16,
-    foreground: PpcRgbColor,
-    background: Option<PpcRgbColor>,
+pub(super) struct PpcDialogItemTextStyle {
+    pub(super) font: i16,
+    pub(super) size: i16,
+    pub(super) face: u8,
+    pub(super) mode: i16,
+    pub(super) foreground: PpcRgbColor,
+    pub(super) background: Option<PpcRgbColor>,
 }
 
 /// Without an item color table, the Dialog Manager draws statText and
@@ -5173,7 +5173,7 @@ fn ppc_dialog_item_text_style(
     })
 }
 
-fn ppc_draw_styled_dialog_text(
+pub(super) fn ppc_draw_styled_dialog_text(
     memory: &mut PpcSectionMem,
     gworlds: &[PpcGWorldRecord],
     rect: (i16, i16, i16, i16),
@@ -5183,13 +5183,29 @@ fn ppc_draw_styled_dialog_text(
 ) {
     let (face, numerator, denominator) = get_font_face_scale_ratio(style.font, style.size);
     let metrics = face.metrics;
-    let ascent = ppc_scale_font_value(i32::from(metrics.ascent), numerator, denominator);
-    let line_height = ppc_scale_font_value(
-        i32::from(metrics.ascent) + i32::from(metrics.descent) + i32::from(metrics.leading),
-        numerator,
-        denominator,
-    )
-    .max(1);
+    // TETextBox lays text out in a monostyled edit record, whose line height
+    // is the port font's ascent, descent and leading (Inside Macintosh: Text
+    // (1993), pp. 2-26 and 2-89): GetFontInfo's values, a built-in family's
+    // measured classic metrics where they apply, as on the 68K side.
+    let classic = crate::quickdraw::fonts::classic_font_info(style.font, style.size, style.face);
+    let ascent = classic.map_or_else(
+        || ppc_scale_font_value(i32::from(metrics.ascent), numerator, denominator),
+        |classic| classic.ascent,
+    );
+    let line_height = classic
+        .map_or_else(
+            || {
+                ppc_scale_font_value(
+                    i32::from(metrics.ascent)
+                        + i32::from(metrics.descent)
+                        + i32::from(metrics.leading),
+                    numerator,
+                    denominator,
+                )
+            },
+            |classic| classic.ascent + classic.descent + classic.leading,
+        )
+        .max(1);
     let (glyph_font, face_bits) =
         crate::quickdraw::fonts::styled_face(style.font, style.size, style.face);
     let text_style = QuickDrawTextStyle::from_bits(face_bits);

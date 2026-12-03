@@ -9562,7 +9562,12 @@ impl super::TrapDispatcher {
             .and_then(|value| value.foreground)
             .or(port_foreground);
         let _mode = style.map(|value| value.mode).unwrap_or(self.tx_mode);
-        let metrics = get_font_metrics(font_id, font_size);
+        // TETextBox lays text out in a monostyled edit record, whose line
+        // height is the port font's ascent, descent and leading (Inside
+        // Macintosh: Text (1993), pp. 2-26 and 2-89): GetFontInfo's values,
+        // a built-in family's measured classic metrics where they apply.
+        let metrics = crate::quickdraw::fonts::classic_font_info(font_id, font_size, face)
+            .unwrap_or_else(|| get_font_metrics(font_id, font_size));
         let line_height = metrics.ascent + metrics.descent + metrics.leading;
         let max_width = (right - left).saturating_sub(Self::TE_LINE_LEFT_INSET);
         let mut y = top + metrics.ascent;
