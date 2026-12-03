@@ -181,7 +181,7 @@ fn init_app_seeds_current_application_fcb_low_memory_state() {
         runner.dispatcher.dispatch(0xA994, &mut runner.m68k.cpu, &mut runner.bus).unwrap();
         assert_eq!(runner.bus.read_word(stack), system_ref);
     }
-    // Opening another data fork grows the array and preserves the System
+    // Opening another data fork takes a free FCB and preserves the System
     // access path, including its volume pointer.
     let additional = runner.dispatcher.allocate_data_file_fcb(&mut runner.bus, "Other", false).unwrap();
     assert_ne!(additional, system_ref);

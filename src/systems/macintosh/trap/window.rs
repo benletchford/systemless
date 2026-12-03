@@ -837,7 +837,7 @@ impl super::TrapDispatcher {
         if window_ptr == 0 {
             return false;
         }
-        let proc_id = self.window_proc_ids.get(&window_ptr).copied().unwrap_or(0);
+        let proc_id = self.window_list.window_proc_id(window_ptr).unwrap_or(0);
         window_definition::is_application_definition(proc_id)
             && bus.read_long(window_ptr + Self::WINDOW_DEF_PROC_OFFSET) != 0
     }
@@ -955,6 +955,28 @@ impl super::TrapDispatcher {
                 bus.write_word(at, 0x4E75); // RTS
             }
         }
+    }
+
+    /// DrawGrowIcon on a window with an application definition: the
+    /// definition draws the size box with wDrawGIcon. False for any other
+    /// window, which gets the standard size box.
+    pub(super) fn arm_window_def_grow_icon<C: CpuOps>(
+        &mut self,
+        cpu: &mut C,
+        bus: &mut MacMemoryBus,
+        window_ptr: u32,
+    ) -> bool {
+        if window_ptr == 0 || !self.window_uses_custom_def_proc(bus, window_ptr) {
+            return false;
+        }
+        let proc_id = self.window_list.window_proc_id(window_ptr).unwrap_or(0);
+        self.arm_window_def_messages(
+            cpu,
+            bus,
+            window_ptr,
+            proc_id,
+            window_definition::messages(WindowDefinitionEvent::DrawGrowIcon),
+        )
     }
 
     fn arm_window_def_messages<C: CpuOps>(
@@ -1079,7 +1101,7 @@ impl super::TrapDispatcher {
         window_ptr: u32,
         point: (i16, i16),
     ) -> Option<u32> {
-        let proc_id = self.window_proc_ids.get(&window_ptr).copied().unwrap_or(0);
+        let proc_id = self.window_list.window_proc_id(window_ptr).unwrap_or(0);
         if !window_definition::is_application_definition(proc_id) {
             return None;
         }
@@ -1166,7 +1188,7 @@ impl super::TrapDispatcher {
             port: *self.current_port,
             device: *self.current_gdevice,
         };
-        let proc_id = self.window_proc_ids.get(&window_ptr).copied().unwrap_or(0);
+        let proc_id = self.window_list.window_proc_id(window_ptr).unwrap_or(0);
         cpu.write_reg(Register::PC, return_pc.wrapping_sub(2));
         if self.arm_window_def_messages(
             cpu,
@@ -1203,7 +1225,7 @@ impl super::TrapDispatcher {
     ) -> Result<()> {
         let mut definition = tracking.definition.take().expect("definition tracking");
         let window_ptr = tracking.window_ptr;
-        let proc_id = self.window_proc_ids.get(&window_ptr).copied().unwrap_or(0);
+        let proc_id = self.window_list.window_proc_id(window_ptr).unwrap_or(0);
         let trap_pc = cpu.read_reg(Register::PC).wrapping_sub(2);
         // Each definition call ran in the Window Manager port.
         self.set_current_port_state(bus, cpu, definition.port, Some(definition.device));
@@ -1380,11 +1402,7 @@ impl super::TrapDispatcher {
             let continuation = cpu.read_reg(Register::PC);
             let restore = self.frame_redraw_stub(bus, clip_field, own_clip, continuation);
             cpu.write_reg(Register::PC, restore);
-            let proc_id = self
-                .window_proc_ids
-                .get(&frame_window)
-                .copied()
-                .unwrap_or(0);
+            let proc_id = self.window_list.window_proc_id(frame_window).unwrap_or(0);
             let trampoline = self
                 .frame_redraw_trampoline_free
                 .pop()
@@ -1486,7 +1504,7 @@ impl super::TrapDispatcher {
         bus: &mut MacMemoryBus,
         window_ptr: u32,
     ) -> bool {
-        let proc_id = self.window_proc_ids.get(&window_ptr).copied().unwrap_or(0);
+        let proc_id = self.window_list.window_proc_id(window_ptr).unwrap_or(0);
         self.arm_window_def_messages(
             cpu,
             bus,
@@ -1521,7 +1539,7 @@ impl super::TrapDispatcher {
         if window_ptr == 0 || !self.window_uses_custom_def_proc(bus, window_ptr) {
             return false;
         }
-        let proc_id = self.window_proc_ids.get(&window_ptr).copied().unwrap_or(0);
+        let proc_id = self.window_proc_id(window_ptr);
         let return_pc = cpu.read_reg(Register::PC);
         let saved_sp = cpu.read_reg(Register::A7);
         // A call through the routine's saved trap address runs the auto-pop
@@ -1586,7 +1604,7 @@ impl super::TrapDispatcher {
         {
             return false;
         }
-        let proc_id = self.window_proc_ids.get(&window_ptr).copied().unwrap_or(0);
+        let proc_id = self.window_list.window_proc_id(window_ptr).unwrap_or(0);
         self.arm_window_def_messages(
             cpu,
             bus,
@@ -1935,7 +1953,7 @@ impl super::TrapDispatcher {
         window_ptr: u32,
         content_rect: (i16, i16, i16, i16),
     ) -> (i16, i16, i16, i16) {
-        let proc_id = self.window_proc_ids.get(&window_ptr).copied().unwrap_or(0);
+        let proc_id = self.window_list.window_proc_id(window_ptr).unwrap_or(0);
         self.window_structure_global_rect_for_proc(bus, content_rect, proc_id)
     }
 
@@ -2428,7 +2446,7 @@ impl super::TrapDispatcher {
         {
             return None;
         }
-        let proc_id = self.window_proc_ids.get(&window_ptr).copied().unwrap_or(0);
+        let proc_id = self.window_list.window_proc_id(window_ptr).unwrap_or(0);
         if !Self::window_is_document_proc(proc_id) {
             return None;
         }
@@ -2467,7 +2485,7 @@ impl super::TrapDispatcher {
         {
             return None;
         }
-        let proc_id = self.window_proc_ids.get(&window_ptr).copied().unwrap_or(0);
+        let proc_id = self.window_list.window_proc_id(window_ptr).unwrap_or(0);
         if !matches!(proc_id, 0 | 8) {
             return None;
         }
@@ -2492,7 +2510,7 @@ impl super::TrapDispatcher {
         {
             return None;
         }
-        let proc_id = self.window_proc_ids.get(&window_ptr).copied().unwrap_or(0);
+        let proc_id = self.window_list.window_proc_id(window_ptr).unwrap_or(0);
         if !matches!(proc_id, 8 | 12) {
             return None;
         }
@@ -2566,9 +2584,8 @@ impl super::TrapDispatcher {
 
     fn save_window_under_pixels(&mut self, bus: &MacMemoryBus, window_ptr: u32) {
         let proc_id = self
-            .window_proc_ids
-            .get(&window_ptr)
-            .copied()
+            .window_list
+            .window_proc_id(window_ptr)
             .unwrap_or(self.window_proc_id);
         self.save_window_under_pixels_for_proc(bus, window_ptr, proc_id);
     }
@@ -3677,7 +3694,7 @@ impl super::TrapDispatcher {
     }
 
     fn window_proc_id(&self, window_ptr: u32) -> i16 {
-        self.window_proc_ids.get(&window_ptr).copied().unwrap_or(0)
+        self.window_list.window_proc_id(window_ptr).unwrap_or(0)
     }
 
     fn window_is_custom_utility_layer_candidate(
@@ -4050,7 +4067,8 @@ impl super::TrapDispatcher {
         self.sync_window_list_links(bus);
         self.dialog_visible_snapshots.remove(&window_ptr);
         self.saved_vis_regions.remove(&window_ptr);
-        self.window_proc_ids.remove(&window_ptr);
+        self.window_list.forget_window_proc_id(window_ptr);
+        self.m68k_framed_windows.remove(&window_ptr);
         self.window_theme_brushes.remove(&window_ptr);
         self.windows_placed_offscreen.remove(&window_ptr);
         self.hidden_fullscreen_windows.remove(&window_ptr);
@@ -4107,11 +4125,7 @@ impl super::TrapDispatcher {
         }
 
         self.window_bounds = self.window_global_port_rect(bus, front_window);
-        self.window_proc_id = self
-            .window_proc_ids
-            .get(&front_window)
-            .copied()
-            .unwrap_or(0);
+        self.window_proc_id = self.window_list.window_proc_id(front_window).unwrap_or(0);
         self.go_away_flag = bus.read_byte(front_window + Self::WINDOW_GO_AWAY_FLAG_OFFSET) != 0;
 
         let title_handle = bus.read_long(front_window + Self::WINDOW_TITLE_HANDLE_OFFSET);
@@ -4525,7 +4539,9 @@ impl super::TrapDispatcher {
         // which lost the first row of every one of them.
         // Inside Macintosh Volume I, I-273 (content region);
         // Inside Macintosh Volume V, V-245 (visRgn excludes the menu bar).
-        self.window_proc_ids.insert(window_ptr, wind_proc_id);
+        self.window_list
+            .set_window_proc_id(window_ptr, wind_proc_id);
+        self.m68k_framed_windows.insert(window_ptr);
         self.init_window_manager_fields(
             bus,
             window_ptr,
@@ -7237,11 +7253,11 @@ impl super::TrapDispatcher {
             // windowDefProc directly under 32-bit-clean addressing.
             //
             // Systemless's NewWindow / NewCWindow / GetNewWindow / GetNewCWindow
-            // (window.rs:762) record the original procID in the side-table
-            // `window_proc_ids: HashMap<window_ptr, i16>`, indexed by the
-            // WindowPtr directly (windows are pointers, not handles, so no
-            // dereference is needed). GetWVariant recovers the variation
-            // code by reading procID from that side table and masking the
+            // record the original procID in the process window list, which
+            // PowerPC callers share, indexed by the WindowPtr directly
+            // (windows are pointers, not handles, so no dereference is
+            // needed). GetWVariant recovers the variation code by reading
+            // procID from that shared entry and masking the
             // low 4 bits — the canonical IM:I I-282 definition. Same
             // formula independent of WDEF resource ID:
             //   documentProc=0      → variant 0
@@ -7265,7 +7281,7 @@ impl super::TrapDispatcher {
                 let sp = cpu.read_reg(Register::A7);
                 let window_ptr = bus.read_long(sp);
                 let variant: i16 = if window_ptr != 0 {
-                    let proc_id = self.window_proc_ids.get(&window_ptr).copied().unwrap_or(0);
+                    let proc_id = self.window_list.window_proc_id(window_ptr).unwrap_or(0);
                     proc_id & 0xF
                 } else {
                     0

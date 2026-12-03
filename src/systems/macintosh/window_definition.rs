@@ -32,6 +32,9 @@ pub(crate) const WCALC_RGNS: i16 = 2;
 pub(crate) const WDISPOSE: i16 = 4;
 /// wNew: perform any additional initialization (p. 4-123).
 pub(crate) const WNEW: i16 = 3;
+/// wDrawGIcon: draw the size box, or whatever shows an inactive window
+/// can't be sized (p. 4-123).
+pub(crate) const WDRAW_GICON: i16 = 6;
 
 /// The first window definition resource ID an application owns.
 pub(crate) const FIRST_APPLICATION_RESOURCE_ID: i16 = 128;
@@ -66,6 +69,11 @@ pub(crate) enum WindowDefinitionEvent {
     /// ShowWindow or ShowHide revealing a hidden window: its frame is drawn
     /// through its definition (boot3 WindowMgr.a ShowHide, DrawNew).
     Reveal,
+    /// DrawGrowIcon: the definition draws the size box (System 7
+    /// WindowMgr.a DrawGrowIcon calls the definition with WGIconMsg in the
+    /// Window Manager port).
+    DrawGrowIcon,
+
     /// MoveWindow or DragWindow moving a visible window: the definition
     /// recalculates its regions at the new position and draws its frame
     /// there.
@@ -125,6 +133,7 @@ pub(crate) fn messages(event: WindowDefinitionEvent) -> &'static [(i16, u32)] {
         | WindowDefinitionEvent::Resize => {
             &[(WCALC_RGNS, 0), (WDRAW, 0)]
         }
+        WindowDefinitionEvent::DrawGrowIcon => &[(WDRAW_GICON, 0)],
         WindowDefinitionEvent::Redraw => &[(WDRAW, 0)],
     }
 }

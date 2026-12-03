@@ -66,6 +66,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
         PpcImportDispatcherTarget::FSClose => {
             Some(PpcImportAction::Return(ppc_i16_result(ppc_fs_close(
                 cpu,
+                memory,
                 files,
                 writable_refnums,
                 vfs_files,
@@ -146,7 +147,9 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 memory,
                 vfs_directories,
                 vfs_files,
+                vfs_resource_files,
                 default_dir_id,
+                working_directories,
                 vfs_volumes,
             ))))
         }
@@ -155,7 +158,12 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
         ))),
         PpcImportDispatcherTarget::HCreate => Some(PpcImportAction::Return(ppc_i16_result(
             ppc_h_create(
-                cpu, memory, vfs_directories, vfs_files, default_dir_id,
+                cpu,
+                memory,
+                vfs_directories,
+                vfs_files,
+                vfs_resource_files,
+                default_dir_id,
                 working_directories,
                 vfs_volumes,
             ),
@@ -172,6 +180,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 resource_files,
                 vfs_resources,
                 default_dir_id,
+                working_directories,
                 vfs_volumes,
             ))))
         }
@@ -187,6 +196,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 resource_files,
                 vfs_resources,
                 default_dir_id,
+                working_directories,
                 vfs_volumes,
             ))))
         }
@@ -210,6 +220,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 resource_files,
                 vfs_resources,
                 default_dir_id,
+                working_directories,
                 vfs_volumes,
             ))))
         }
@@ -226,6 +237,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 resource_files,
                 vfs_resources,
                 default_dir_id,
+                working_directories,
                 vfs_volumes,
             ))))
         }
@@ -235,6 +247,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 memory,
                 vfs_directories,
                 vfs_files,
+                vfs_resource_files,
                 default_dir_id,
                 working_directories,
                 vfs_volumes,
@@ -392,6 +405,8 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 files,
                 writable_refnums,
                 next_file_ref_num,
+                default_dir_id,
+                working_directories,
                 matches!(binding.dispatcher_target, PpcImportDispatcherTarget::PBHOpenDeny),
             ))))
         }
@@ -430,6 +445,8 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
             let refnum = ppc_open_res_file(
                 cpu,
                 memory,
+                vfs_directories,
+                vfs_volumes,
                 vfs_files,
                 vfs_resource_files,
                 resource_files,
@@ -437,7 +454,8 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 next_file_ref_num,
                 current_resource_refnum,
                 last_resource_error,
-                launched_app_path,
+                working_directories,
+                default_dir_id,
             );
             ppc_p2cstr(cpu, memory);
             Some(PpcImportAction::Return(refnum as u16 as u32))
@@ -445,6 +463,8 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
         PpcImportDispatcherTarget::OpenResFile => Some(PpcImportAction::Return(ppc_open_res_file(
             cpu,
             memory,
+            vfs_directories,
+            vfs_volumes,
             vfs_files,
             vfs_resource_files,
             resource_files,
@@ -452,7 +472,8 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
             next_file_ref_num,
             current_resource_refnum,
             last_resource_error,
-            launched_app_path,
+            working_directories,
+            default_dir_id,
         ) as u16
             as u32)),
         PpcImportDispatcherTarget::OpenRFPerm => {

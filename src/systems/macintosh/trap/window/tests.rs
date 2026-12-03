@@ -659,7 +659,7 @@ fn init_cgraf_window_sets_user_window_kind_independent_of_wdef_proc_id() {
         bus.read_word(window_addr + super::super::TrapDispatcher::WINDOW_KIND_OFFSET),
         super::super::TrapDispatcher::USER_WINDOW_KIND
     );
-    assert_eq!(disp.window_proc_ids.get(&window_addr), Some(&2));
+    assert_eq!(disp.window_list.window_proc_id(window_addr), Some(2));
 }
 
 #[test]
@@ -10067,7 +10067,7 @@ fn valid_rgn_clears_region_bbox_from_update_region() {
 // GetWVariant (0x00A) — returns low 4 bits of window's procID per
 // IM:V V-208 + IM:I I-282 (window definition ID = 16*resourceID +
 // variation_code). NewWindow / NewCWindow / GetNewWindow /
-// GetNewCWindow populate the window_proc_ids sidetable; GetWVariant
+// GetNewCWindow record procID in the process window list; GetWVariant
 // recovers procID from it and masks the low 4 bits.
 // ---------------------------------------------------------------
 #[test]
@@ -10082,7 +10082,7 @@ fn getwvariant_returns_variation_code_from_low_four_bits_of_proc_id() {
     ];
     for &(proc_id, expected) in cases {
         let window_ptr = 0x0040_0000u32 + (proc_id as u32) * 0x100;
-        disp.window_proc_ids.insert(window_ptr, proc_id);
+        disp.window_list.set_window_proc_id(window_ptr, proc_id);
         let sp = TEST_SP - 4;
         cpu.write_reg(Register::A7, sp);
         bus.write_long(sp, window_ptr);
@@ -10125,7 +10125,7 @@ fn getwvariant_returns_zero_for_nil_window_ptr() {
 fn getwvariant_function_protocol_pops_windowptr_and_writes_integer_result() {
     let (mut disp, mut cpu, mut bus) = setup();
     let window_ptr = 0x0042_0000u32;
-    disp.window_proc_ids.insert(window_ptr, 8); // zoomDocProc → variant 8
+    disp.window_list.set_window_proc_id(window_ptr, 8); // zoomDocProc → variant 8
     let sp = TEST_SP - 4;
     cpu.write_reg(Register::A7, sp);
     bus.write_long(sp, window_ptr);

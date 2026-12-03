@@ -86,6 +86,7 @@ impl PpcLoadedApp {
                 file_system.writable_refnums.with_mut(|writable| {
                     file_system.files.with_mut(|files| {
                         ppc_open_resource_fork_access(
+                            None,
                             &path,
                             1,
                             false,

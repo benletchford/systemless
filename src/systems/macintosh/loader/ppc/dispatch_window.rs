@@ -461,7 +461,7 @@ pub(super) fn dispatch_window_import(
             if window != 0 {
                 let draws_frame = ppc_window_is_visible(memory, window);
                 ppc_queue_window_definition(
-                    memory,
+                    window_list,
                     toolbox_startup,
                     window,
                     WindowDefinitionEvent::Create { draws_frame },
@@ -542,7 +542,7 @@ pub(super) fn dispatch_window_import(
             if window != 0 {
                 let draws_frame = ppc_window_is_visible(memory, window);
                 ppc_queue_window_definition(
-                    memory,
+                    window_list,
                     toolbox_startup,
                     window,
                     WindowDefinitionEvent::Create { draws_frame },
@@ -773,9 +773,10 @@ pub(super) fn dispatch_window_import(
             ) {
                 let window = params.window_ptr();
                 let was_visible = ppc_window_is_visible(memory, window);
-                let previous_structure = ppc_window_global_structure_bounds(memory, gworlds, window);
+                let previous_structure =
+                    ppc_window_global_structure_bounds(memory, window_list, gworlds, window);
                 let previous_content = ppc_window_global_content_bounds(memory, gworlds, window);
-                if ppc_size_window(cpu, memory, gworlds).is_some() {
+                if ppc_size_window(cpu, window_list, memory, gworlds).is_some() {
                     ppc_recalculate_window_vis_regions(
                         process_memory_manager,
                         memory,
@@ -785,7 +786,8 @@ pub(super) fn dispatch_window_import(
                         last_mem_error,
                         handles,
                     );
-                    let next_structure = ppc_window_global_structure_bounds(memory, gworlds, window);
+                    let next_structure =
+                        ppc_window_global_structure_bounds(memory, window_list, gworlds, window);
                     // SizeWindow ends with PaintOne on the grown window,
                     // which erases the newly added part of its content
                     // region with the content color before the update
@@ -827,7 +829,7 @@ pub(super) fn dispatch_window_import(
                     );
                     if was_visible {
                         ppc_queue_window_definition(
-                            memory,
+                            window_list,
                             toolbox_startup,
                             window,
                             WindowDefinitionEvent::Resize,
@@ -848,9 +850,10 @@ pub(super) fn dispatch_window_import(
                 let was_visible = ppc_window_is_visible(memory, window);
                 let previous_front = ppc_front_visible_process_window(memory, window_list);
                 let bring_to_front = params.bring_to_front();
-                let previous_structure = ppc_window_global_structure_bounds(memory, gworlds, window);
+                let previous_structure =
+                    ppc_window_global_structure_bounds(memory, window_list, gworlds, window);
                 let previous_content = ppc_window_global_content_bounds(memory, gworlds, window);
-                if ppc_move_window(cpu, memory, gworlds).is_some() {
+                if ppc_move_window(cpu, window_list, memory, gworlds).is_some() {
                     if was_visible {
                         if let Some(previous) = previous_content {
                             ppc_move_window_content_bits(
@@ -863,7 +866,7 @@ pub(super) fn dispatch_window_import(
                             );
                         }
                         ppc_queue_window_definition(
-                            memory,
+                            window_list,
                             toolbox_startup,
                             window,
                             WindowDefinitionEvent::Move,
@@ -881,7 +884,8 @@ pub(super) fn dispatch_window_import(
                         last_mem_error,
                         handles,
                     );
-                    let next_structure = ppc_window_global_structure_bounds(memory, gworlds, window);
+                    let next_structure =
+                        ppc_window_global_structure_bounds(memory, window_list, gworlds, window);
                     ppc_repaint_window_geometry_transition(
                         memory,
                         gworlds,
@@ -964,7 +968,7 @@ pub(super) fn dispatch_window_import(
                 );
                 if !was_visible {
                     ppc_queue_window_definition(
-                        memory,
+                        window_list,
                         toolbox_startup,
                         window,
                         WindowDefinitionEvent::Reveal,
@@ -1066,7 +1070,7 @@ pub(super) fn dispatch_window_import(
                 );
                 if visible && !was_visible {
                     ppc_queue_window_definition(
-                        memory,
+                        window_list,
                         toolbox_startup,
                         window,
                         WindowDefinitionEvent::Reveal,
@@ -1207,6 +1211,7 @@ pub(super) fn dispatch_window_import(
             };
             ppc_paint_behind(
                 Some(&mut allocator),
+                window_list,
                 memory,
                 gworlds,
                 params.window_ptr(),
@@ -1271,7 +1276,7 @@ pub(super) fn dispatch_window_import(
                         window,
                         previous_front,
                     ) {
-                        ppc_queue_application_frame(memory, toolbox_startup, redrawn);
+                        ppc_queue_application_frame(memory, window_list, toolbox_startup, redrawn);
                     }
                 }
                 ppc_expose_window_brought_forward(
@@ -1405,7 +1410,19 @@ pub(super) fn dispatch_window_import(
             if let Some(params) =
                 crate::window_manager::evaluate_draw_grow_icon_parameters(cpu.gpr[3])
             {
-                ppc_draw_grow_icon(memory, gworlds, window_list, params.window_ptr());
+                let window = params.window_ptr();
+                // An application definition draws its own size box
+                // (wDrawGIcon); see `WindowDefinitionEvent::DrawGrowIcon`.
+                if window_definition::is_application_definition(ppc_window_proc_id(window_list, window)) {
+                    ppc_queue_window_definition(
+                        window_list,
+                        toolbox_startup,
+                        window,
+                        WindowDefinitionEvent::DrawGrowIcon,
+                    );
+                } else {
+                    ppc_draw_grow_icon(memory, gworlds, window_list, window);
+                }
             }
             Some(PpcImportAction::ReturnPreserve)
         }
@@ -1448,6 +1465,7 @@ pub(super) fn dispatch_window_import(
                         let front = ppc_front_visible_process_window(memory, window_list);
                         let part = ppc_standard_window_part(
                             memory,
+                            window_list,
                             gworlds,
                             front,
                             hit.window,
@@ -1526,7 +1544,7 @@ pub(super) fn dispatch_window_import(
         PpcImportDispatcherTarget::GetWVariant => {
             let window = cpu.gpr[3];
             let proc_id = if window != 0 {
-                Some(ppc_window_proc_id(memory, window))
+                Some(ppc_window_proc_id(window_list, window))
             } else {
                 None
             };
@@ -1555,9 +1573,12 @@ pub(super) fn dispatch_window_import(
                                     if !ppc_window_is_visible(memory, front) {
                                         continue;
                                     }
-                                    if let Some(front_rect) =
-                                        ppc_window_global_structure_bounds(memory, gworlds, front)
-                                    {
+                                    if let Some(front_rect) = ppc_window_global_structure_bounds(
+                                        memory,
+                                        window_list,
+                                        gworlds,
+                                        front,
+                                    ) {
                                         clip_rect = ppc_rect_difference_bbox(clip_rect, front_rect)
                                             .unwrap_or((0, 0, 0, 0));
                                         if clip_rect == (0, 0, 0, 0) {
@@ -1727,24 +1748,21 @@ pub(super) fn ppc_window_structure_bounds(
     }
 }
 
-// Built-in WDEF chrome is drawn by the Window Manager. Direct guest calls
-// use the same 68K Pascal shim as the classic adapter, followed by the procID
-// used by the native Window Manager to select the frame style.
+// Built-in WDEF chrome is drawn by the Window Manager. A PowerPC window's
+// windowDefProc holds a handle to this 68K Pascal shim, as in the classic
+// adapter, so direct guest calls through it return without drawing. The
+// window's procID is kept in the process window list.
 const PPC_SYSTEM_WDEF_SHIM: [u8; 10] = [0x20, 0x5F, 0xDE, 0xFC, 0, 12, 0x42, 0x97, 0x4E, 0xD0];
 
-pub(super) fn ppc_window_proc_id(memory: &mut PpcSectionMem, window: u32) -> i16 {
-    memory
-        .read_u32_be(window.wrapping_add(PPC_CWINDOW_DEF_PROC_OFFSET))
-        .filter(|handle| *handle != 0)
-        .and_then(|handle| memory.read_u32_be(handle))
-        .filter(|data| *data != 0)
-        .and_then(|data| data.checked_add(PPC_SYSTEM_WDEF_SHIM.len() as u32))
-        .and_then(|proc_id| memory.read_u16_be(proc_id))
-        .unwrap_or(0) as i16
+/// The procID `window` was created with, by either adapter. Macintosh
+/// Toolbox Essentials (1992), p. 4-120.
+pub(super) fn ppc_window_proc_id(window_list: &SharedProcessWindowList, window: u32) -> i16 {
+    window_list.window_proc_id(window).unwrap_or(0)
 }
 
 pub(super) fn ppc_update_window_manager_regions(
     memory: &mut PpcSectionMem,
+    window_list: &SharedProcessWindowList,
     window: u32,
     content: (i16, i16, i16, i16),
 ) -> Option<()> {
@@ -1757,8 +1775,8 @@ pub(super) fn ppc_update_window_manager_regions(
     let (Some(content_rgn), Some(structure_rgn)) = (content_rgn, structure_rgn) else {
         return Some(());
     };
-    let structure = ppc_window_structure_for_content(memory, window, content);
-    let previous = ppc_application_window_regions(memory, window);
+    let structure = ppc_window_structure_for_content(memory, window_list, window, content);
+    let previous = ppc_application_window_regions(memory, window_list, window);
     ppc_write_rgn_bbox(
         memory,
         content_rgn,
@@ -1801,11 +1819,13 @@ pub(super) fn ppc_update_window_manager_regions(
 /// Essentials (1992), p. 4-124), when both are non-empty.
 fn ppc_application_window_regions(
     memory: &mut PpcSectionMem,
+    window_list: &SharedProcessWindowList,
     window: u32,
 ) -> Option<((i16, i16, i16, i16), (i16, i16, i16, i16))> {
-    if !crate::systems::macintosh::window_definition::is_application_definition(
-        ppc_window_proc_id(memory, window),
-    ) {
+    if !crate::systems::macintosh::window_definition::is_application_definition(ppc_window_proc_id(
+        window_list,
+        window,
+    )) {
         return None;
     }
     let non_empty = |rect: (i16, i16, i16, i16)| rect.0 < rect.2 && rect.1 < rect.3;
@@ -1826,10 +1846,12 @@ fn ppc_application_window_regions(
 /// margins around the content are kept as the window moves or grows.
 pub(super) fn ppc_window_structure_for_content(
     memory: &mut PpcSectionMem,
+    window_list: &SharedProcessWindowList,
     window: u32,
     content: (i16, i16, i16, i16),
 ) -> (i16, i16, i16, i16) {
-    if let Some((structure, current)) = ppc_application_window_regions(memory, window) {
+    if let Some((structure, current)) = ppc_application_window_regions(memory, window_list, window)
+    {
         return (
             content.0.saturating_sub(current.0.saturating_sub(structure.0)),
             content.1.saturating_sub(current.1.saturating_sub(structure.1)),
@@ -1837,7 +1859,7 @@ pub(super) fn ppc_window_structure_for_content(
             content.3.saturating_add(structure.3.saturating_sub(current.3)),
         );
     }
-    ppc_window_structure_bounds(ppc_window_proc_id(memory, window), content)
+    ppc_window_structure_bounds(ppc_window_proc_id(window_list, window), content)
 }
 
 pub(super) struct PpcNewCWindowParameters {
@@ -2225,8 +2247,6 @@ pub(super) fn ppc_new_cwindow_with_storage(
         last_mem_error,
         handles,
     );
-    let mut def_proc_bytes = PPC_SYSTEM_WDEF_SHIM.to_vec();
-    def_proc_bytes.extend_from_slice(&proc_id.to_be_bytes());
     let def_proc = ppc_allocator_view_allocate_handle_with_bytes(
         allocator.as_deref_mut(),
         memory,
@@ -2234,7 +2254,7 @@ pub(super) fn ppc_new_cwindow_with_storage(
         heap_limit,
         last_mem_error,
         handles,
-        &def_proc_bytes,
+        &PPC_SYSTEM_WDEF_SHIM,
     );
     if pixmap == 0
         || pixmap_handle == 0
@@ -2350,6 +2370,7 @@ pub(super) fn ppc_new_cwindow_with_storage(
         pixels_no_purge: true,
         private_gdevice: false,
     });
+    window_list.set_window_proc_id(port, proc_id);
     ppc_reorder_window(gworlds, window_list, port, behind, false);
     window_list.set_window_class(
         port,
@@ -2419,6 +2440,7 @@ pub(super) fn ppc_new_cwindow_with_storage(
 
 pub(super) fn ppc_draw_standard_window_frame(
     memory: &mut PpcSectionMem,
+    window_list: &SharedProcessWindowList,
     gworlds: &[PpcGWorldRecord],
     window: u32,
     _width: i16,
@@ -2431,7 +2453,7 @@ pub(super) fn ppc_draw_standard_window_frame(
         .read_u8(window.wrapping_add(PPC_CWINDOW_HILITED_OFFSET))
         .unwrap_or(0)
         != 0;
-    let proc_id = ppc_window_proc_id(memory, window);
+    let proc_id = ppc_window_proc_id(window_list, window);
     let Some(content) = memory
         .read_u32_be(window + PPC_CWINDOW_CONTENT_RGN_OFFSET)
         .and_then(|region| ppc_read_rgn_bbox(memory, region))
@@ -2497,8 +2519,18 @@ pub(super) fn ppc_draw_standard_window_frame(
     }
 
     if !title.is_empty() {
+        // Clip the title to the title bar's interior. When the bar is pinned
+        // under the menu bar or pushed off the top of the screen, its glyphs
+        // must not spill into the content region below it.
+        let (bar_top, bar_left, bar_bottom, bar_right) = chrome.background;
+        let title_clip = (
+            bar_top.saturating_add(1),
+            bar_left.saturating_add(1),
+            bar_bottom.saturating_sub(1),
+            bar_right.saturating_sub(1),
+        );
         let _ = ppc_with_unclipped_screen_port(memory, |memory| {
-            ppc_draw_text_bytes(
+            ppc_draw_text_bytes_clipped(
             memory,
             gworlds,
             PPC_MAIN_GWORLD,
@@ -2508,6 +2540,7 @@ pub(super) fn ppc_draw_standard_window_frame(
             PPC_QD_TEXT_MODE_SRC_OR,
             ppc_theme_rgb(palette.frame_dark),
             None,
+            Some(title_clip),
             &title,
             )
         });
@@ -2520,7 +2553,7 @@ pub(super) fn ppc_draw_grow_icon(
     window_list: &SharedProcessWindowList,
     window: u32,
 ) {
-    if window == 0 || !matches!(ppc_window_proc_id(memory, window), 0 | 8) {
+    if window == 0 || !matches!(ppc_window_proc_id(window_list, window), 0 | 8) {
         return;
     }
     let Some(content) = memory
@@ -2570,7 +2603,7 @@ pub(super) fn ppc_draw_existing_window_frame(
     };
     let height = bottom.saturating_sub(top);
     let width = right.saturating_sub(left);
-    let proc_id = ppc_window_proc_id(memory, window);
+    let proc_id = ppc_window_proc_id(window_list, window);
     // Macintosh Toolbox Essentials (1992), pp. 4-10--4-12: the standard
     // WDEF owns document-window frame pixels. Kiosk presentation suppresses
     // those host-synthesized pixels without changing the guest's window
@@ -2586,7 +2619,15 @@ pub(super) fn ppc_draw_existing_window_frame(
             .read_u8(window.wrapping_add(PPC_CWINDOW_GO_AWAY_OFFSET))
             .unwrap_or(0)
             != 0;
-        ppc_draw_standard_window_frame(memory, gworlds, window, width, height, go_away);
+        ppc_draw_standard_window_frame(
+            memory,
+            window_list,
+            gworlds,
+            window,
+            width,
+            height,
+            go_away,
+        );
     } else if proc_id == 1 {
         ppc_draw_dialog_box_frame(memory, gworlds, window, height, width);
     } else if matches!(proc_id, 2 | 3) {
@@ -2652,7 +2693,8 @@ pub(super) fn ppc_front_window_occlusion_pixels_within(
         ppc_u32_to_i16_saturating(front_buffer.height),
         ppc_u32_to_i16_saturating(front_buffer.width),
     );
-    let target_structure = ppc_window_global_structure_bounds(memory, gworlds, window)?;
+    let target_structure =
+        ppc_window_global_structure_bounds(memory, window_list, gworlds, window)?;
     let paint = crate::window_manager::rect_intersection(target_structure, screen);
     let paint = match limit {
         Some(limit) => paint.and_then(|p| crate::window_manager::rect_intersection(p, limit)),
@@ -2676,7 +2718,7 @@ pub(super) fn ppc_front_window_occlusion_pixels_within(
     });
     let fronts = occluders
         .into_iter()
-        .filter_map(|front| ppc_window_global_structure_bounds(memory, gworlds, front))
+        .filter_map(|front| ppc_window_global_structure_bounds(memory, window_list, gworlds, front))
         .chain(menu_bar)
         .collect::<Vec<_>>();
     let rects = crate::window_manager::occluded_paint_rects(&[paint], fronts)
@@ -2721,11 +2763,17 @@ pub(super) fn ppc_redraw_visible_window_frame(
 
 pub(super) fn ppc_window_global_structure_bounds(
     memory: &mut PpcSectionMem,
+    window_list: &SharedProcessWindowList,
     gworlds: &[PpcGWorldRecord],
     window: u32,
 ) -> Option<(i16, i16, i16, i16)> {
     let content = ppc_window_global_content_bounds(memory, gworlds, window)?;
-    Some(ppc_window_structure_for_content(memory, window, content))
+    Some(ppc_window_structure_for_content(
+        memory,
+        window_list,
+        window,
+        content,
+    ))
 }
 
 pub(super) fn ppc_union_bounds(
@@ -3099,7 +3147,7 @@ pub(super) fn ppc_restore_window_removal_exposure(
         let Some(content) = ppc_window_global_content_bounds(memory, gworlds, window) else {
             continue;
         };
-        let structure = ppc_window_structure_for_content(memory, window, content);
+        let structure = ppc_window_structure_for_content(memory, window_list, window, content);
         let intersects = structure.0 < exposed.2
             && exposed.0 < structure.2
             && structure.1 < exposed.3
@@ -3112,7 +3160,8 @@ pub(super) fn ppc_restore_window_removal_exposure(
         // Toolbox Essentials (1992), p. 4-121), clipped to the window's part
         // of the screen that no window in front of it covers.
         if let Some(frames) = uncovered_frames.as_mut() {
-            if window_definition::is_application_definition(ppc_window_proc_id(memory, window)) {
+            if window_definition::is_application_definition(ppc_window_proc_id(window_list, window))
+            {
                 frames.queue(window);
             }
         }
@@ -3254,7 +3303,7 @@ pub(super) fn ppc_window_content_covered_by_front_windows(
         let Some(front_content) = ppc_window_global_content_bounds(memory, gworlds, front) else {
             continue;
         };
-        let structure = ppc_window_structure_for_content(memory, front, front_content);
+        let structure = ppc_window_structure_for_content(memory, window_list, front, front_content);
         let overlap = (
             content.0.max(structure.0),
             content.1.max(structure.1),
@@ -3274,12 +3323,13 @@ pub(super) fn ppc_window_content_covered_by_front_windows(
 /// drawn by `ppc_redraw_visible_window_frame`.
 fn ppc_queue_application_frame(
     memory: &mut PpcSectionMem,
+    window_list: &SharedProcessWindowList,
     startup: &mut PpcToolboxStartupState,
     window: u32,
 ) {
     if ppc_window_is_visible(memory, window)
         && crate::systems::macintosh::window_definition::is_application_definition(
-            ppc_window_proc_id(memory, window),
+            ppc_window_proc_id(window_list, window),
         )
     {
         startup.uncovered_frames().queue(window);
@@ -3325,7 +3375,11 @@ pub(super) fn ppc_transition_front_window_chrome(
         return;
     }
     let preserve_previous_chrome =
-        next_front.is_some_and(|window| ppc_window_proc_id(memory, window) == 1);
+        next_front.is_some_and(|window| ppc_window_proc_id(window_list, window) == 1);
+    // A window that was just closed or disposed is no longer in the list;
+    // its record may still say visible, but it has no frame left to dim.
+    let previous_front =
+        previous_front.filter(|window| window_list.windows().contains(window));
     if let Some(previous) = previous_front {
         if !preserve_previous_chrome {
             let _ = ppc_set_window_hilited(memory, previous, false);
@@ -3678,6 +3732,7 @@ pub(super) fn ppc_get_new_cwindow(
 
 pub(super) fn ppc_size_window_dimensions(
     memory: &mut PpcSectionMem,
+    window_list: &SharedProcessWindowList,
     gworlds: &mut [PpcGWorldRecord],
     window_ptr: u32,
     width: u32,
@@ -3718,6 +3773,7 @@ pub(super) fn ppc_size_window_dimensions(
     }
     ppc_update_window_manager_regions(
         memory,
+        window_list,
         window_ptr,
         (
             global_top,
@@ -3738,6 +3794,7 @@ pub(super) fn ppc_size_window_dimensions(
 
 pub(super) fn ppc_size_window(
     cpu: &PpcCpu,
+    window_list: &SharedProcessWindowList,
     memory: &mut PpcSectionMem,
     gworlds: &mut [PpcGWorldRecord],
 ) -> Option<()> {
@@ -3748,11 +3805,19 @@ pub(super) fn ppc_size_window(
         cpu.gpr[6] != 0,
     )?;
     let (width, height) = params.clamped_dimensions();
-    ppc_size_window_dimensions(memory, gworlds, params.window_ptr(), width, height)
+    ppc_size_window_dimensions(
+        memory,
+        window_list,
+        gworlds,
+        params.window_ptr(),
+        width,
+        height,
+    )
 }
 
 pub(super) fn ppc_move_window_coordinates(
     memory: &mut PpcSectionMem,
+    window_list: &SharedProcessWindowList,
     _gworlds: &mut [PpcGWorldRecord],
     window_ptr: u32,
     new_left: i16,
@@ -3788,6 +3853,7 @@ pub(super) fn ppc_move_window_coordinates(
     )?;
     ppc_update_window_manager_regions(
         memory,
+        window_list,
         window_ptr,
         (
             new_top,
@@ -3843,6 +3909,7 @@ pub(super) fn ppc_move_window_coordinates(
 
 pub(super) fn ppc_move_window(
     cpu: &PpcCpu,
+    window_list: &SharedProcessWindowList,
     memory: &mut PpcSectionMem,
     gworlds: &mut [PpcGWorldRecord],
 ) -> Option<()> {
@@ -3854,6 +3921,7 @@ pub(super) fn ppc_move_window(
     )?;
     ppc_move_window_coordinates(
         memory,
+        window_list,
         gworlds,
         params.window_ptr(),
         params.h_global(),
@@ -3878,6 +3946,7 @@ pub(super) fn ppc_paint_one(
     if window == 0 {
         ppc_paint_behind(
             allocator.as_deref_mut(),
+            window_list,
             memory,
             gworlds,
             0,
@@ -4052,8 +4121,10 @@ pub(super) fn ppc_calc_vis_behind(
             continue;
         }
 
-        let mbar_height = memory.read_u16_be(PPC_MBAR_HEIGHT_ADDR).unwrap_or(20) as i16;
-        let local_menu_bottom = mbar_height.saturating_add(pixel_top);
+        // visRgns are bounded by GrayRgn, which excludes the menu bar only
+        // while it is still shown and not added to the desktop region.
+        let desktop_top = ppc_menu_bar_excluded_from_gray_rgn(memory).map_or(0, |(bottom, _)| bottom);
+        let local_menu_bottom = desktop_top.saturating_add(pixel_top);
         let local_top = port_top.max(local_menu_bottom);
         let vis_rgn_addr = record.port.wrapping_add(24);
         let mut vis_rgn = memory.read_u32_be(vis_rgn_addr).unwrap_or(0);
@@ -4095,6 +4166,7 @@ pub(super) fn ppc_calc_vis_behind(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ppc_paint_behind(
     mut allocator: Option<&mut PpcProcessAllocatorView<'_>>,
+    window_list: &SharedProcessWindowList,
     memory: &mut PpcSectionMem,
     gworlds: &[PpcGWorldRecord],
     start_window: u32,
@@ -4205,7 +4277,7 @@ pub(super) fn ppc_paint_behind(
                 {
                     return None;
                 }
-                ppc_window_global_structure_bounds(memory, gworlds, record.port)
+                ppc_window_global_structure_bounds(memory, window_list, gworlds, record.port)
             })
             .collect::<Vec<_>>();
         let desktop = if host_menu_bar_hidden {
@@ -4337,9 +4409,16 @@ pub(super) fn ppc_find_window_at_point(
 ) -> (i16, u32) {
     let front_window = ppc_front_visible_process_window(memory, window_list);
     for window in window_list.windows() {
-        if let Some(part) =
-            ppc_standard_window_part(memory, gworlds, front_window, window, v, h, menu_bar_height)
-        {
+        if let Some(part) = ppc_standard_window_part(
+            memory,
+            window_list,
+            gworlds,
+            front_window,
+            window,
+            v,
+            h,
+            menu_bar_height,
+        ) {
             return (part, window);
         }
     }
@@ -4379,7 +4458,7 @@ pub(super) fn ppc_find_window_step(
         if !ppc_window_is_visible(memory, window) {
             continue;
         }
-        if ppc_application_window_regions(memory, window).is_some() {
+        if ppc_application_window_regions(memory, window_list, window).is_some() {
             let structure = memory
                 .read_u32_be(window.wrapping_add(PPC_CWINDOW_STRUCTURE_RGN_OFFSET))
                 .unwrap_or(0);
@@ -4388,9 +4467,16 @@ pub(super) fn ppc_find_window_step(
             }
             continue;
         }
-        if let Some(part) =
-            ppc_standard_window_part(memory, gworlds, front_window, window, v, h, menu_bar_height)
-        {
+        if let Some(part) = ppc_standard_window_part(
+            memory,
+            window_list,
+            gworlds,
+            front_window,
+            window,
+            v,
+            h,
+            menu_bar_height,
+        ) {
             return PpcFindWindowStep::Found(part, window);
         }
     }
@@ -4401,6 +4487,7 @@ pub(super) fn ppc_find_window_step(
 /// or `None` when the point is outside the window.
 pub(super) fn ppc_standard_window_part(
     memory: &mut PpcSectionMem,
+    window_list: &SharedProcessWindowList,
     gworlds: &[PpcGWorldRecord],
     front_window: Option<u32>,
     window: u32,
@@ -4417,7 +4504,7 @@ pub(super) fn ppc_standard_window_part(
         return None;
     };
     let is_front = front_window == Some(window);
-    let proc_id = ppc_window_proc_id(memory, window);
+    let proc_id = ppc_window_proc_id(window_list, window);
     if is_front && matches!(proc_id, 0 | 8) {
         if v >= bottom.saturating_sub(15)
             && v < bottom
@@ -4615,7 +4702,7 @@ fn ppc_window_paint_one_color(
     color_table
         .and_then(|handle| ppc_window_content_color(memory, handle))
         .or_else(|| {
-            ppc_window_proc_has_system_content_region(ppc_window_proc_id(memory, window)).then(
+            ppc_window_proc_has_system_content_region(ppc_window_proc_id(window_list, window)).then(
                 || ppc_theme_rgb(ppc_ui_theme(gworlds).provider().palette().window_background),
             )
         })
@@ -4713,7 +4800,7 @@ fn ppc_move_window_content_bits(
         .take_while(|&other| other != window)
         .filter_map(|other| {
             ppc_window_is_visible(memory, other)
-                .then(|| ppc_window_global_structure_bounds(memory, gworlds, other))
+                .then(|| ppc_window_global_structure_bounds(memory, window_list, gworlds, other))
                 .flatten()
         })
         .any(|other| {
@@ -4997,7 +5084,7 @@ pub(super) fn ppc_dispatch_legacy_window(
             if window != 0 {
                 let draws_frame = ppc_window_is_visible(memory, window);
                 ppc_queue_window_definition(
-                    memory,
+                    window_list,
                     toolbox_startup,
                     window,
                     WindowDefinitionEvent::Create { draws_frame },
@@ -5133,13 +5220,14 @@ pub(super) fn ppc_dispatch_legacy_window(
             let Some(content) = ppc_window_global_content_bounds(memory, gworlds, window) else {
                 return Some(PpcImportAction::Return(ppc_i16_result(PPC_PARAM_ERR)));
             };
-            let Some(structure) = ppc_window_global_structure_bounds(memory, gworlds, window)
+            let Some(structure) =
+                ppc_window_global_structure_bounds(memory, window_list, gworlds, window)
             else {
                 return Some(PpcImportAction::Return(ppc_i16_result(PPC_PARAM_ERR)));
             };
             let parent_structure = if parent_window != 0 {
                 let Some(parent_bounds) =
-                    ppc_window_global_structure_bounds(memory, gworlds, parent_window)
+                    ppc_window_global_structure_bounds(memory, window_list, gworlds, parent_window)
                 else {
                     return Some(PpcImportAction::Return(ppc_i16_result(PPC_PARAM_ERR)));
                 };
@@ -5167,7 +5255,7 @@ pub(super) fn ppc_dispatch_legacy_window(
             let mut move_cpu = cpu.clone();
             move_cpu.gpr[4] = new_left as u16 as u32;
             move_cpu.gpr[5] = new_top as u16 as u32;
-            if ppc_move_window(&move_cpu, memory, gworlds).is_none() {
+            if ppc_move_window(&move_cpu, window_list, memory, gworlds).is_none() {
                 return Some(PpcImportAction::Return(ppc_i16_result(PPC_PARAM_ERR)));
             }
             ppc_recalculate_window_vis_regions(
@@ -5179,7 +5267,8 @@ pub(super) fn ppc_dispatch_legacy_window(
                 last_mem_error,
                 handles,
             );
-            let next_structure = ppc_window_global_structure_bounds(memory, gworlds, window);
+            let next_structure =
+                ppc_window_global_structure_bounds(memory, window_list, gworlds, window);
             ppc_repaint_window_geometry_transition(
                 memory,
                 gworlds,
@@ -5258,7 +5347,7 @@ pub(super) fn ppc_dispatch_legacy_window(
             if window != 0 {
                 let draws_frame = ppc_window_is_visible(memory, window);
                 ppc_queue_window_definition(
-                    memory,
+                    window_list,
                     toolbox_startup,
                     window,
                     WindowDefinitionEvent::Create { draws_frame },
@@ -5530,7 +5619,7 @@ pub(super) fn ppc_dispatch_legacy_window(
                     window,
                     previous_front,
                 ) {
-                    ppc_queue_application_frame(memory, toolbox_startup, redrawn);
+                    ppc_queue_application_frame(memory, window_list, toolbox_startup, redrawn);
                 }
                 ppc_expose_window_brought_forward(
                     memory,
@@ -5606,6 +5695,7 @@ pub(super) fn ppc_dispatch_legacy_window(
         )),
         PpcLegacyWindowOperation::GrowWindow => Some(ppc_dispatch_grow_window(
             cpu,
+            window_list,
             memory,
             gworlds,
             toolbox_startup,
@@ -5650,8 +5740,9 @@ pub(super) fn ppc_dispatch_legacy_window(
                 let window = params.window_ptr();
                 let was_visible = ppc_window_is_visible(memory, window);
                 let previous_front = ppc_front_visible_process_window(memory, window_list);
-                let previous_structure = ppc_window_global_structure_bounds(memory, gworlds, window);
-                if ppc_zoom_window(cpu, memory, gworlds).is_some() {
+                let previous_structure =
+                    ppc_window_global_structure_bounds(memory, window_list, gworlds, window);
+                if ppc_zoom_window(cpu, window_list, memory, gworlds).is_some() {
                     if params.front() {
                         ppc_reorder_window(gworlds, window_list, window, 0, true);
                     }
@@ -5664,7 +5755,8 @@ pub(super) fn ppc_dispatch_legacy_window(
                         last_mem_error,
                         handles,
                     );
-                    let next_structure = ppc_window_global_structure_bounds(memory, gworlds, window);
+                    let next_structure =
+                        ppc_window_global_structure_bounds(memory, window_list, gworlds, window);
                     ppc_repaint_window_geometry_transition(
                         memory,
                         gworlds,
@@ -5837,11 +5929,17 @@ pub(super) fn ppc_dispatch_legacy_window(
                 io_rgn,
             ) {
                 Ok(params) => {
-                    let bounds = if params.region_code() == crate::window_manager::WINDOW_STRUCTURE_RGN {
-                        ppc_window_global_structure_bounds(memory, gworlds, params.window_ptr())
-                    } else {
-                        ppc_window_global_content_bounds(memory, gworlds, params.window_ptr())
-                    };
+                    let bounds =
+                        if params.region_code() == crate::window_manager::WINDOW_STRUCTURE_RGN {
+                            ppc_window_global_structure_bounds(
+                                memory,
+                                window_list,
+                                gworlds,
+                                params.window_ptr(),
+                            )
+                        } else {
+                            ppc_window_global_content_bounds(memory, gworlds, params.window_ptr())
+                        };
                     let (top, left, bottom, right) = bounds.unwrap_or((0, 0, 100, 100));
                     let _ = ppc_write_rgn_bbox(memory, params.io_rgn(), top, left, bottom, right);
                     PPC_NO_ERR
@@ -6251,14 +6349,15 @@ pub(super) fn ppc_dispatch_legacy_window(
             let Some(content) = ppc_window_global_content_bounds(memory, gworlds, window) else {
                 return Some(PpcImportAction::Return(ppc_i16_result(PPC_PARAM_ERR)));
             };
-            let Some(structure) = ppc_window_global_structure_bounds(memory, gworlds, window)
+            let Some(structure) =
+                ppc_window_global_structure_bounds(memory, window_list, gworlds, window)
             else {
                 return Some(PpcImportAction::Return(ppc_i16_result(PPC_PARAM_ERR)));
             };
             let region = match region_code {
                 32 | 35 => structure,
                 33 | 40 => content,
-                0 if ppc_window_proc_has_title_bar(ppc_window_proc_id(memory, window)) => {
+                0 if ppc_window_proc_has_title_bar(ppc_window_proc_id(window_list, window)) => {
                     (structure.0, structure.1, content.0, structure.3)
                 }
                 34 => {
@@ -6356,11 +6455,13 @@ pub(super) fn ppc_dispatch_legacy_window(
                 ppc_i32_to_i16_saturating(i32::from(new_content.2) + dy),
                 ppc_i32_to_i16_saturating(i32::from(new_content.3) + dx),
             );
-            let new_structure = ppc_window_structure_for_content(memory, window, new_content);
+            let new_structure =
+                ppc_window_structure_for_content(memory, window_list, window, new_content);
             if options & 8 == 0 && new_content != content {
                 let visible = ppc_window_is_visible(memory, window);
                 if ppc_move_window_coordinates(
                     memory,
+                    window_list,
                     gworlds,
                     window,
                     new_content.1,
@@ -6373,6 +6474,7 @@ pub(super) fn ppc_dispatch_legacy_window(
                             != i32::from(content.2) - i32::from(content.0))
                         && ppc_size_window_dimensions(
                             memory,
+                            window_list,
                             gworlds,
                             window,
                             (i32::from(new_content.3) - i32::from(new_content.1)) as u32,
@@ -6434,12 +6536,19 @@ pub(super) fn ppc_dispatch_legacy_window(
                 can_write,
             ) {
                 Ok(params) => {
-                    let bounds = if params.region_code() == crate::window_manager::WINDOW_STRUCTURE_RGN {
-                        ppc_window_global_structure_bounds(memory, gworlds, params.window_ptr())
-                    } else {
-                        ppc_window_global_content_bounds(memory, gworlds, params.window_ptr())
-                    };
-                    let (top, left, bottom, right) = bounds.unwrap_or(crate::window_manager::DEFAULT_WINDOW_USER_STATE);
+                    let bounds =
+                        if params.region_code() == crate::window_manager::WINDOW_STRUCTURE_RGN {
+                            ppc_window_global_structure_bounds(
+                                memory,
+                                window_list,
+                                gworlds,
+                                params.window_ptr(),
+                            )
+                        } else {
+                            ppc_window_global_content_bounds(memory, gworlds, params.window_ptr())
+                        };
+                    let (top, left, bottom, right) =
+                        bounds.unwrap_or(crate::window_manager::DEFAULT_WINDOW_USER_STATE);
                     let _ = ppc_write_rect(memory, params.out_rect_ptr(), top, left, bottom, right);
                     PPC_NO_ERR
                 }
@@ -6463,10 +6572,28 @@ pub(super) fn ppc_dispatch_legacy_window(
                         let width = (right.saturating_sub(left)).max(1) as u32;
                         let height = (bottom.saturating_sub(top)).max(1) as u32;
                         let was_visible = ppc_window_is_visible(memory, params.window_ptr());
-                        let previous_structure =
-                            ppc_window_global_structure_bounds(memory, gworlds, params.window_ptr());
-                        let _ = ppc_move_window_coordinates(memory, gworlds, params.window_ptr(), left, top);
-                        let _ = ppc_size_window_dimensions(memory, gworlds, params.window_ptr(), width, height);
+                        let previous_structure = ppc_window_global_structure_bounds(
+                            memory,
+                            window_list,
+                            gworlds,
+                            params.window_ptr(),
+                        );
+                        let _ = ppc_move_window_coordinates(
+                            memory,
+                            window_list,
+                            gworlds,
+                            params.window_ptr(),
+                            left,
+                            top,
+                        );
+                        let _ = ppc_size_window_dimensions(
+                            memory,
+                            window_list,
+                            gworlds,
+                            params.window_ptr(),
+                            width,
+                            height,
+                        );
                         ppc_recalculate_window_vis_regions(
                             process_memory_manager,
                             memory,
@@ -6476,8 +6603,12 @@ pub(super) fn ppc_dispatch_legacy_window(
                             last_mem_error,
                             handles,
                         );
-                        let next_structure =
-                            ppc_window_global_structure_bounds(memory, gworlds, params.window_ptr());
+                        let next_structure = ppc_window_global_structure_bounds(
+                            memory,
+                            window_list,
+                            gworlds,
+                            params.window_ptr(),
+                        );
                         ppc_repaint_window_geometry_transition(
                             memory,
                             gworlds,
@@ -6784,9 +6915,10 @@ pub(super) fn ppc_dispatch_legacy_window(
                 windows.iter().copied().find(|window| {
                     ppc_window_is_visible(memory, *window)
                         && window_list.window_class(*window).unwrap_or_else(|| {
-                            crate::window_manager::window_class_for_legacy_proc(
-                                ppc_window_proc_id(memory, *window),
-                            )
+                            crate::window_manager::window_class_for_legacy_proc(ppc_window_proc_id(
+                                window_list,
+                                *window,
+                            ))
                         }) != 5
                 })
             });
@@ -7133,7 +7265,7 @@ pub(super) fn ppc_dispatch_legacy_window(
         PpcLegacyWindowOperation::GetWVariant => {
             let window = cpu.gpr[3];
             let proc_id = if window != 0 {
-                Some(ppc_window_proc_id(memory, window))
+                Some(ppc_window_proc_id(window_list, window))
             } else {
                 None
             };
@@ -7552,6 +7684,7 @@ pub(super) fn ppc_close_window(
                 || gworld.port == PPC_DSP_BACK_GWORLD
                 || gworld.port != window
         });
+        window_list.forget_window_proc_id(window);
         window_list.with_mut(|windows| windows.retain(|candidate| *candidate != window));
         ppc_recalculate_window_vis_regions(
             process_memory_manager,
@@ -7703,6 +7836,7 @@ pub(super) fn ppc_dispose_window(
     if let Some(private_storage) = window_list.take_caller_dialog_private_storage(window) {
         allocator.memory_manager.release_native_scratch(private_storage);
     }
+    window_list.forget_window_proc_id(window);
     window_list.with_mut(|windows| windows.retain(|candidate| *candidate != window));
     if *current_gworld == window {
         *current_gworld =
@@ -8015,9 +8149,9 @@ pub(super) fn ppc_dispatch_drag_window(
                 .saturating_add(release.0.wrapping_sub(start.0))
                 as u16 as u32;
             move_cpu.gpr[6] = 1;
-            if ppc_move_window(&move_cpu, memory, gworlds).is_some() {
+            if ppc_move_window(&move_cpu, window_list, memory, gworlds).is_some() {
                 ppc_queue_window_definition(
-                    memory,
+                    window_list,
                     startup,
                     call.window,
                     WindowDefinitionEvent::Move,
@@ -8034,7 +8168,7 @@ pub(super) fn ppc_dispatch_drag_window(
                     handles,
                 );
                 let next_structure =
-                    ppc_window_global_structure_bounds(memory, gworlds, call.window);
+                    ppc_window_global_structure_bounds(memory, window_list, gworlds, call.window);
                 ppc_repaint_window_geometry_transition(
                     memory,
                     gworlds,
@@ -8079,7 +8213,7 @@ pub(super) fn ppc_dispatch_drag_window(
         return PpcImportAction::ReturnPreserve;
     }
     let original_structure =
-        ppc_window_structure_for_content(memory, call.window, original_content);
+        ppc_window_structure_for_content(memory, window_list, call.window, original_content);
     let mut state = PpcDragWindowTrackingState {
         call,
         front_buffer,
@@ -8127,6 +8261,7 @@ pub(super) fn ppc_restore_grow_window_outline(
 
 pub(super) fn ppc_refresh_grow_window_outline(
     memory: &mut PpcSectionMem,
+    window_list: &SharedProcessWindowList,
     screen_clut: &[[u16; 3]; 256],
     state: &mut PpcGrowWindowTrackingState,
     mouse: (i16, i16),
@@ -8146,7 +8281,8 @@ pub(super) fn ppc_refresh_grow_window_outline(
         state.original_content.0.saturating_add(height),
         state.original_content.1.saturating_add(width),
     );
-    let outline = ppc_window_structure_for_content(memory, state.call.window, proposed_content);
+    let outline =
+        ppc_window_structure_for_content(memory, window_list, state.call.window, proposed_content);
     if !state.saved_pixels.is_empty() && state.outline == outline {
         return;
     }
@@ -8191,6 +8327,7 @@ pub(super) fn ppc_refresh_grow_window_outline(
 
 pub(super) fn ppc_dispatch_grow_window(
     cpu: &PpcCpu,
+    window_list: &SharedProcessWindowList,
     memory: &mut PpcSectionMem,
     gworlds: &[PpcGWorldRecord],
     startup: &mut PpcToolboxStartupState,
@@ -8231,6 +8368,7 @@ pub(super) fn ppc_dispatch_grow_window(
             let mut state = startup.grow_window_tracking.take().unwrap();
             ppc_refresh_grow_window_outline(
                 memory,
+                window_list,
                 screen_clut,
                 &mut state,
                 (input.mouse_v, input.mouse_h),
@@ -8290,6 +8428,7 @@ pub(super) fn ppc_dispatch_grow_window(
         size_limits,
         outline: ppc_window_structure_for_content(
             memory,
+            window_list,
             params.window_ptr(),
             original_content,
         ),
@@ -8297,6 +8436,7 @@ pub(super) fn ppc_dispatch_grow_window(
     };
     ppc_refresh_grow_window_outline(
         memory,
+        window_list,
         screen_clut,
         &mut state,
         (input.mouse_v, input.mouse_h),
@@ -8395,7 +8535,7 @@ pub(super) fn ppc_go_away_window_is_trackable(
     window_list: &SharedProcessWindowList,
     window: u32,
 ) -> bool {
-    let proc_id = ppc_window_proc_id(memory, window);
+    let proc_id = ppc_window_proc_id(window_list, window);
     gworlds.iter().any(|record| record.port == window)
         && ppc_front_visible_window(memory, gworlds, window_list) == Some(window)
         && ppc_window_is_visible(memory, window)
@@ -8561,7 +8701,7 @@ pub(super) fn ppc_dispatch_track_go_away(
     if startup.execution.menu().is_none()
         && input.mouse_button
         && ppc_window_is_visible(memory, window)
-        && ppc_application_window_regions(memory, window).is_some()
+        && ppc_application_window_regions(memory, window_list, window).is_some()
     {
         // The caller's FindWindow reported this close box through wHit. The
         // definition highlights it (wDraw with wInGoAway, Macintosh Toolbox
@@ -8618,6 +8758,7 @@ pub(super) fn ppc_dispatch_track_go_away(
 
 pub(super) fn ppc_zoom_window(
     cpu: &PpcCpu,
+    window_list: &SharedProcessWindowList,
     memory: &mut PpcSectionMem,
     gworlds: &mut [PpcGWorldRecord],
 ) -> Option<()> {
@@ -8634,10 +8775,10 @@ pub(super) fn ppc_zoom_window(
     let mut move_cpu = cpu.clone();
     move_cpu.gpr[4] = left as u16 as u32;
     move_cpu.gpr[5] = top as u16 as u32;
-    ppc_move_window(&move_cpu, memory, gworlds)?;
+    ppc_move_window(&move_cpu, window_list, memory, gworlds)?;
     let mut size_cpu = cpu.clone();
     size_cpu.gpr[4] = right.saturating_sub(left) as u16 as u32;
     size_cpu.gpr[5] = bottom.saturating_sub(top) as u16 as u32;
-    ppc_size_window(&size_cpu, memory, gworlds)?;
+    ppc_size_window(&size_cpu, window_list, memory, gworlds)?;
     Some(())
 }

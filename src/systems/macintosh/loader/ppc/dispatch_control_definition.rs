@@ -119,12 +119,12 @@ fn ppc_lend_definition_clip(
 /// definition for `event`; the definition continuation sends them once the
 /// import that queued them completes. Standard definitions are drawn natively.
 pub(super) fn ppc_queue_window_definition(
-    memory: &mut PpcSectionMem,
+    window_list: &SharedProcessWindowList,
     startup: &mut PpcToolboxStartupState,
     window: u32,
     event: WindowDefinitionEvent,
 ) {
-    let proc_id = ppc_window_proc_id(memory, window);
+    let proc_id = ppc_window_proc_id(window_list, window);
     if window == 0 || !window_definition::is_application_definition(proc_id) {
         return;
     }
@@ -405,7 +405,7 @@ pub(super) fn ppc_definition_continuation(
         let window = cpu.gpr[3];
         if closes_window
             && window != 0
-            && window_definition::is_application_definition(ppc_window_proc_id(memory, window))
+            && window_definition::is_application_definition(ppc_window_proc_id(window_list, window))
         {
             pending.push_back((
                 PpcDefinitionTarget::Window(window),
@@ -463,7 +463,7 @@ pub(super) fn ppc_definition_continuation(
                             heap_limit, last_mem_error, &mut handles, controls, control);
                     }
                 }
-                let proc_id = ppc_window_proc_id(memory, window);
+                let proc_id = ppc_window_proc_id(window_list, window);
                 let Some(index) =
                     ppc_application_window_definition(memory, resources, resource_file, proc_id)
                 else {

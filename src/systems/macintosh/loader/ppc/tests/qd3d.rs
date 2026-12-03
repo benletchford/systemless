@@ -660,46 +660,73 @@ fn hle_import_runner_handles_q3_fsspec_storage_from_vfs_data_fork() {
 }
 
 #[test]
-fn hle_import_runner_q3_fsspec_storage_resolves_stale_alias_dir_ids() {
-    let pef = synthetic_pef_with_library_import(b"QuickDraw\xaa 3D", b"Q3FSSpecStorage_New");
-    let mut loaded = load_pef_application(&pef).unwrap();
-    let spec_ptr = PPC_DATA_BASE + 0x1000;
+fn hle_import_runner_q3_fsspec_storage_reads_the_file_its_fsspec_names() {
+    // Q3FSSpecStorage_New reads the file the FSSpec names: its volume, parent
+    // directory and name. A parent directory ID that doesn't exist finds no
+    // file; the volume is not searched for one of the same name.
     let storage_bytes = b"3DMFmodel".to_vec();
-    loaded.memory.add_region(spec_ptr, vec![0; 0x100]);
-    write_ppc_fsspec(
-        &mut loaded.memory,
-        spec_ptr,
-        PPC_BOOT_VOLUME_REF_NUM,
-        13720,
-        b"New T-REX_Finished.3df",
-    );
-    loaded.push_test_vfs_file(PpcVfsFileRecord {
-        path: "Data/Skeletons/New T-REX_Finished.3df".to_string(),
-        data: (storage_bytes.clone()).into(),
-        creator: 0,
-        file_type: u32::from_be_bytes(*b"3DMF"),
-        finder_flags: 0,
-        dirty: false,
-    });
-    loaded.cpu.gpr[3] = spec_ptr;
-
-    let probe = loaded.run_with_hle_imports(64);
-
-    assert_eq!(probe.handled_import_count, 1);
-    assert_eq!(probe.unsupported_import_index, None);
-    let storage = loaded.cpu.gpr[3];
-    assert_eq!(storage, PPC_Q3_OBJECT_BASE);
-    assert_eq!(
-        loaded.q3_objects[0].data_size,
-        u32::try_from(storage_bytes.len()).unwrap()
-    );
-    for (offset, byte) in storage_bytes.iter().copied().enumerate() {
-        assert_eq!(
-            loaded
-                .memory
-                .read_u8(PPC_HEAP_BASE + u32::try_from(offset).unwrap()),
-            Some(byte)
+    for stale in [false, true] {
+        let pef = synthetic_pef_with_library_import(b"QuickDraw\xaa 3D", b"Q3FSSpecStorage_New");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let spec_ptr = PPC_DATA_BASE + 0x1000;
+        loaded.memory.add_region(spec_ptr, vec![0; 0x100]);
+        let skeletons_dir_id = PPC_FIRST_DYNAMIC_DIR_ID + 1;
+        let mut directories = initial_ppc_vfs_directories();
+        for (dir_id, parent_dir_id, path) in [
+            (PPC_FIRST_DYNAMIC_DIR_ID, PPC_ROOT_DIR_ID, "Data"),
+            (skeletons_dir_id, PPC_FIRST_DYNAMIC_DIR_ID, "Data/Skeletons"),
+        ] {
+            directories.push(PpcVfsDirectory {
+                dir_id,
+                parent_dir_id,
+                path: path.to_string(),
+                creator: PPC_DIRECTORY_CREATOR,
+                file_type: PPC_DIRECTORY_FILE_TYPE,
+                finder_flags: 0,
+                dirty: false,
+            });
+        }
+        loaded.seed_vfs_directories(directories, PPC_ROOT_DIR_ID, skeletons_dir_id + 1);
+        loaded.push_test_vfs_file(PpcVfsFileRecord {
+            path: "Data/Skeletons/New T-REX_Finished.3df".to_string(),
+            data: (storage_bytes.clone()).into(),
+            creator: 0,
+            file_type: u32::from_be_bytes(*b"3DMF"),
+            finder_flags: 0,
+            dirty: false,
+        });
+        let parent = if stale { 13720 } else { skeletons_dir_id };
+        write_ppc_fsspec(
+            &mut loaded.memory,
+            spec_ptr,
+            PPC_BOOT_VOLUME_REF_NUM,
+            parent,
+            b"New T-REX_Finished.3df",
         );
+        loaded.cpu.gpr[3] = spec_ptr;
+
+        let probe = loaded.run_with_hle_imports(64);
+
+        assert_eq!(probe.handled_import_count, 1);
+        assert_eq!(probe.unsupported_import_index, None);
+        let storage = loaded.cpu.gpr[3];
+        if stale {
+            assert_eq!(storage, 0);
+            continue;
+        }
+        assert_eq!(storage, PPC_Q3_OBJECT_BASE);
+        assert_eq!(
+            loaded.q3_objects[0].data_size,
+            u32::try_from(storage_bytes.len()).unwrap()
+        );
+        for (offset, byte) in storage_bytes.iter().copied().enumerate() {
+            assert_eq!(
+                loaded
+                    .memory
+                    .read_u8(PPC_HEAP_BASE + u32::try_from(offset).unwrap()),
+                Some(byte)
+            );
+        }
     }
 }
 
