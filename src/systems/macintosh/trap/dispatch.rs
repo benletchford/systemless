@@ -1860,7 +1860,9 @@ pub struct TrapDispatcher {
     /// each window's actual procID instead of the globally-tracked
     /// front-window one — otherwise plainDBox (procID=2) windows get a
     /// document-style title bar. Inside Macintosh Volume I, I-274 / I-299.
-    pub(crate) window_proc_ids: FastHashMap<u32, i16>,
+    /// Windows this 68K adapter created, whose frames it draws. PowerPC
+    /// windows share the process WindowList but draw their own frames.
+    pub(crate) m68k_framed_windows: FastHashSet<u32>,
     /// Windows whose `NewWindow` bounds lay entirely outside the screen.
     ///
     /// Real hardware draws such a window's frame where the application asked
@@ -2133,6 +2135,7 @@ pub struct TrapDispatcher {
     /// A-line traps dispatched from game code only (PC < 0x800000).
     /// Excludes ROM/system traps for cross-emulator deterministic sync.
     pub game_trap_count: u64,
+    pub(crate) shutdown_request: Option<super::ShutdownRequest>,
     /// Per-trap dispatch counter, populated only when
     /// `SYSTEMLESS_TRACE_TRAP_COUNTS=1` is set. Indexed by the low 12 bits of
     /// the trap word. Dump via `print_trap_histogram`.
@@ -4197,7 +4200,7 @@ impl TrapDispatcher {
             window_title: String::new(),
             window_bounds: (0, 0, 342, 512),
             window_proc_id: 0,
-            window_proc_ids: HashMap::default(),
+            m68k_framed_windows: Default::default(),
             windows_placed_offscreen: std::collections::HashSet::default(),
             hidden_fullscreen_windows: std::collections::HashSet::default(),
             window_aux_records: HashMap::default(),
@@ -4302,6 +4305,7 @@ impl TrapDispatcher {
             cursor_state: SharedProcessCursorState::default(),
             trap_count: 0,
             game_trap_count: 0,
+            shutdown_request: None,
             trap_histogram: Box::new([0u64; 4096]),
             trap_time_ns: Box::new([0u64; 4096]),
             copybits_screen_count: 0,
@@ -7002,7 +7006,8 @@ impl TrapDispatcher {
         writable: bool,
     ) -> std::result::Result<u16, i16> {
         use crate::memory::globals::addr;
-        const FCB_SIZE: u16 = 94;
+        use crate::systems::macintosh::file_manager::FCB_SIZE;
+        // "an absolute limit of 342 FCBs" (Files (1992), p. 2-82).
         const MAX_FCBS: u16 = 342;
         let old_buffer = bus.read_long(addr::FCB_S_PTR);
         let old_size = if old_buffer == 0 {
@@ -7053,22 +7058,19 @@ impl TrapDispatcher {
         } else {
             self.vfs.get(path).map_or(0, |data| data.len() as u32)
         };
-        let fcb = buffer + refnum as u32;
-        bus.fill_bytes(fcb, FCB_SIZE as u32, 0);
-        bus.write_long(fcb, metadata.map_or(0, |file| file.file_id));
-        let flags = (if resource_fork { 0x0200 } else { 0 })
-            | (if writable { 0x0100 } else { 0 });
-        bus.write_word(fcb + 4, flags);
-        bus.write_long(fcb + 8, len);
-        bus.write_long(fcb + 12, len);
-        bus.write_long(fcb + 20, vcb);
-        bus.write_long(fcb + 50, metadata.map_or(0, |file| file.file_type));
-        bus.write_long(
-            fcb + 58,
-            metadata.map_or(2, |file| self.hfs_dir_id(volume_ref, file.parent_dir_id)),
-        );
+        // The FCB layout both CPU sides share.
         let name = Self::hfs_name_from_vfs_component(Self::vfs_basename(path));
-        Self::write_pstring(bus, fcb + 62, &name.chars().take(31).collect::<String>());
+        let fcb = crate::systems::macintosh::file_manager::FileControlBlock {
+            file_id: metadata.map_or(0, |file| file.file_id),
+            resource_fork,
+            writable,
+            eof: len,
+            vcb,
+            file_type: metadata.map_or(0, |file| file.file_type),
+            dir_id: metadata.map_or(2, |file| self.hfs_dir_id(volume_ref, file.parent_dir_id)),
+            name: &name,
+        };
+        bus.write_bytes(buffer + refnum as u32, &fcb.to_bytes());
         Ok(refnum)
     }
 

@@ -148,6 +148,35 @@ impl Fixture {
 }
 
 #[test]
+fn draw_grow_icon_has_an_application_definition_draw_the_size_box() {
+    // DrawGrowIcon asks the window's definition to draw the size box with
+    // wDrawGIcon (Macintosh Toolbox Essentials (1992), pp. 4-86 and 4-123;
+    // System 7 WindowMgr.a DrawGrowIcon), in the Window Manager port, and
+    // returns to the caller's port.
+    use crate::systems::macintosh::window_definition::WDRAW_GICON;
+    let mut f = Fixture::new();
+    f.install_message_logging_wdef();
+    let window = f.new_window((40, 40, 140, 240));
+    f.bus.write_long(SP, CALLER_PORT);
+    f.call(0xA873); // SetPort
+    // Called directly, and through its saved trap address, whose auto-pop
+    // form returns straight to the JSR's caller.
+    for through_trap_address in [false, true] {
+        f.clear_message_log();
+        f.bus.write_long(SP, window);
+        if through_trap_address {
+            f.call_through_trap_address(0xA904);
+        } else {
+            f.call(0xA904); // DrawGrowIcon
+        }
+        let case = format!("through trap address: {through_trap_address}");
+        assert_eq!(f.message_log(), vec![(WDRAW_GICON, window)], "{case}");
+        assert_eq!(f.cpu.read_reg(Register::A7), SP + 4, "{case}");
+        assert_eq!(f.dispatcher.current_port.get(), CALLER_PORT, "{case}");
+    }
+}
+
+#[test]
 fn findwindow_inside_a_definitions_whit_keeps_the_outer_search() {
     // A window definition may call the Window Manager while answering wHit
     // (Macintosh Toolbox Essentials (1992), p. 4-122). A nested FindWindow
@@ -185,6 +214,42 @@ fn findwindow_inside_a_definitions_whit_keeps_the_outer_search() {
     );
     assert_eq!(f.bus.read_long(NESTED_WINDOW), inner);
     assert_eq!(f.dispatcher.current_port.get(), CALLER_PORT);
+}
+
+/// Where the message-logging WDEF appends each call's message and window.
+const MESSAGE_LOG_END: u32 = 0x191000;
+const MESSAGE_LOG: u32 = 0x191004;
+
+impl Fixture {
+    /// Installs WDEF 128 as a definition that appends each call's message
+    /// (word) and window (long) to `MESSAGE_LOG` and returns 0.
+    fn install_message_logging_wdef(&mut self) {
+        let long = |value: u32| [(value >> 16) as u16, value as u16];
+        let mut words: Vec<u16> = vec![0x4E56, 0x0000, 0x2079]; // LINK A6,#0; MOVEA.L END,A0
+        words.extend(long(MESSAGE_LOG_END));
+        words.extend([0x30EE, 0x000C]); // MOVE.W 12(A6),(A0)+: message
+        words.extend([0x20EE, 0x000E]); // MOVE.L 14(A6),(A0)+: theWindow
+        words.push(0x23C8); // MOVE.L A0,MESSAGE_LOG_END
+        words.extend(long(MESSAGE_LOG_END));
+        words.extend([0x42AE, 0x0014]); // CLR.L 20(A6): result
+        words.extend([0x4E5E, 0x205F, 0x4FEF, 0x000C, 0x4ED0]); // UNLK A6; return, popping 12
+        let code: Vec<u8> = words.into_iter().flat_map(u16::to_be_bytes).collect();
+        self.dispatcher
+            .install_test_resource(&mut self.bus, *b"WDEF", 128, &code);
+        self.clear_message_log();
+    }
+
+    fn clear_message_log(&mut self) {
+        self.bus.write_long(MESSAGE_LOG_END, MESSAGE_LOG);
+    }
+
+    fn message_log(&self) -> Vec<(i16, u32)> {
+        let end = self.bus.read_long(MESSAGE_LOG_END);
+        (MESSAGE_LOG..end)
+            .step_by(6)
+            .map(|entry| (self.bus.read_word(entry) as i16, self.bus.read_long(entry + 2)))
+            .collect()
+    }
 }
 
 /// Where the logging WDEF records each call: the next free entry's address,
@@ -231,6 +296,59 @@ impl Fixture {
             })
             .collect()
     }
+}
+
+#[test]
+fn size_window_has_an_application_definition_recalculate_and_redraw_its_frame() {
+    // SizeWindow redraws the window in its new size (Macintosh Toolbox
+    // Essentials (1992), p. 4-101): the definition recalculates its regions
+    // from the new port rectangle with wCalcRgns, which the Window Manager
+    // sends only to a visible window (p. 4-123), then draws with wDraw.
+    use crate::systems::macintosh::window_definition::{WCALC_RGNS, WDRAW};
+    let mut f = Fixture::new();
+    f.install_message_logging_wdef();
+    let window = f.new_window((40, 40, 140, 240));
+    // SizeWindow called directly, or through its saved trap address, whose
+    // auto-pop form returns straight to the JSR's caller.
+    let size = |f: &mut Fixture, through_trap_address: bool, width: i16| {
+        f.clear_message_log();
+        f.bus.write_word(SP, 0x0100); // fUpdate
+        f.bus.write_word(SP + 2, 70); // h
+        f.bus.write_word(SP + 4, width as u16); // w
+        f.bus.write_long(SP + 6, window);
+        if through_trap_address {
+            f.call_through_trap_address(0xA91D);
+        } else {
+            f.call(0xA91D); // SizeWindow
+        }
+        assert_eq!(f.cpu.read_reg(Register::A7), SP + 10, "parameters popped");
+    };
+
+    f.bus.write_long(SP, CALLER_PORT);
+    f.call(0xA873); // SetPort
+    for (through_trap_address, width) in [(false, 150), (true, 160)] {
+        size(&mut f, through_trap_address, width);
+        assert_eq!(
+            f.message_log(),
+            vec![(WCALC_RGNS, window), (WDRAW, window)],
+            "through trap address: {through_trap_address}"
+        );
+        assert_eq!(
+            f.dispatcher.current_port.get(),
+            CALLER_PORT,
+            "the definition runs in the Window Manager port, then the caller's port returns"
+        );
+        assert_eq!(
+            [16, 18, 20, 22].map(|offset| f.bus.read_word(window + offset)),
+            [0, 0, 70, width as u16]
+        );
+    }
+
+    // A hidden window is resized without its definition.
+    f.bus.write_long(SP, window);
+    f.call(0xA916); // HideWindow
+    size(&mut f, false, 150);
+    assert_eq!(f.message_log(), vec![]);
 }
 
 #[test]

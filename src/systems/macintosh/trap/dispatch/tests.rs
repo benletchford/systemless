@@ -3206,7 +3206,7 @@
         disp.front_window = dialog_ptr;
         disp.window_bounds = bounds;
         disp.dialog_items.insert(dialog_ptr, Vec::new());
-        disp.window_proc_ids.insert(dialog_ptr, 1);
+        disp.window_list.set_window_proc_id(dialog_ptr, 1);
         bus.write_byte(dialog_ptr + 110, 1);
         bus.write_long(dialog_ptr + 2, 0x0010_1000);
         bus.write_word(dialog_ptr + 6, 0);

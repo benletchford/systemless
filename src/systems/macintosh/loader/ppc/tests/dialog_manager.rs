@@ -7613,6 +7613,73 @@ fn get_new_dialog_auto_positions_against_the_live_menu_bar_height() {
 }
 
 #[test]
+fn get_new_dialog_alert_positions_on_the_front_parent_window() {
+    // Xenia's key-assignment DLOG uses alertPositionParentWindow ($B00A)
+    // over its "Xenia Controls" dialog. It must land over that window (as on
+    // 68K), not near the top of the screen where it left a stale white hole.
+    let parent_bounds_ptr = PPC_DATA_BASE + 0x1000;
+    let pef = synthetic_pef_with_import(b"GetNewDialog");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    loaded.memory.add_region(parent_bounds_ptr, vec![0; 32]);
+    window_manager::create_test_cwindow(
+        &mut loaded,
+        parent_bounds_ptr,
+        (180, 200, 420, 600),
+        0,
+        true,
+        u32::MAX,
+    );
+    let mut dlog = vec![0; 24];
+    for (offset, value) in [(0, 80i16), (2, 60), (4, 130), (6, 388)] {
+        dlog[offset..offset + 2].copy_from_slice(&value.to_be_bytes());
+    }
+    dlog[8..10].copy_from_slice(&1i16.to_be_bytes());
+    dlog[10] = 1;
+    dlog[18..20].copy_from_slice(&128i16.to_be_bytes());
+    dlog[20] = 1;
+    dlog[21] = b'K';
+    dlog[22..24].copy_from_slice(&0xB00Au16.to_be_bytes());
+    let mut ditl = vec![0; 22];
+    ditl[6..8].copy_from_slice(&10i16.to_be_bytes());
+    ditl[8..10].copy_from_slice(&10i16.to_be_bytes());
+    ditl[10..12].copy_from_slice(&26i16.to_be_bytes());
+    ditl[12..14].copy_from_slice(&190i16.to_be_bytes());
+    ditl[14] = PPC_DIALOG_ITEM_STATIC_TEXT;
+    ditl[15] = 5;
+    ditl[16..21].copy_from_slice(b"Hello");
+    for (res_type, data) in [(*b"DLOG", dlog), (*b"DITL", ditl)] {
+        let current_resource_refnum = *loaded.process_file_system.current_resource_file;
+        loaded
+            .process_file_system
+            .push_vfs_resource(PpcVfsResourceRecord {
+                ref_num: current_resource_refnum,
+                path: String::new(),
+                res_type: u32::from_be_bytes(res_type),
+                res_id: 128,
+                name: Vec::new(),
+                data: data.into(),
+                raw_data: None,
+                raw_attrs: None,
+                attrs: 0,
+                handle: 0,
+            });
+    }
+    loaded.cpu.gpr[3] = 128;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = u32::MAX;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::GetNewDialog);
+
+    let dialog = loaded.cpu.gpr[3];
+    assert_ne!(dialog, 0);
+    // Centred horizontally on the parent; the 8px dBox frame's top sits a
+    // fifth of the way down the parent's spare height. Same as 68K.
+    assert_eq!(
+        ppc_dialog_global_bounds(&mut loaded.memory, &loaded.gworlds, dialog),
+        Some((222, 236, 272, 564))
+    );
+}
+
+#[test]
 fn get_new_dialog_uses_the_bounds_of_an_already_loaded_dlog() {
     // Five Stones loads its registration 'DLOG' with Get1Resource, centres
     // the template's rect on the screen with OffsetRect, then calls
@@ -8370,6 +8437,85 @@ fn get_new_dialog_paints_a_visible_dialog_with_its_dctb_content_color() {
     // RGBBackColor, so the app's TETextBox/EraseRect calls erase to it.
     let (_, back) = ppc_port_rgb_colors(&mut loaded.memory, dialog).unwrap();
     assert_eq!((back.red, back.green, back.blue), (0xffff, 0xffff, 0xcccc));
+}
+
+#[test]
+fn set_dialog_item_text_erases_with_the_dctb_content_color() {
+    // DialogMgr.a SetIText erases the replaced item through the dialog port,
+    // whose RGBBackColor SetWinColor set to the dctb content color. Antibody's
+    // PPC Registration dialog showed white boxes behind its grey "20.00"
+    // totals because the erase used the theme's white.
+    let mut loaded = load_pef_application_with_config(
+        &synthetic_pef_with_import(b"GetNewDialog"),
+        PpcLoadConfig {
+            screen_depth: 16,
+            ..PpcLoadConfig::default()
+        },
+    )
+    .unwrap();
+    let mut dlog = vec![0; 22];
+    dlog[0..2].copy_from_slice(&60i16.to_be_bytes());
+    dlog[2..4].copy_from_slice(&40i16.to_be_bytes());
+    dlog[4..6].copy_from_slice(&160i16.to_be_bytes());
+    dlog[6..8].copy_from_slice(&240i16.to_be_bytes());
+    dlog[8..10].copy_from_slice(&1i16.to_be_bytes()); // dBoxProc
+    dlog[10] = 1; // visible
+    dlog[18..20].copy_from_slice(&128i16.to_be_bytes());
+    let mut ditl = vec![0; 20];
+    ditl[6..8].copy_from_slice(&10i16.to_be_bytes());
+    ditl[8..10].copy_from_slice(&10i16.to_be_bytes());
+    ditl[10..12].copy_from_slice(&40i16.to_be_bytes());
+    ditl[12..14].copy_from_slice(&150i16.to_be_bytes());
+    ditl[14] = PPC_DIALOG_ITEM_STATIC_TEXT;
+    ditl[15] = 4;
+    ditl[16..20].copy_from_slice(b"WIDE");
+    let dctb = vec![
+        0, 0, 0, 0, // ctSeed
+        0, 0, // ctFlags
+        0, 0, // one entry
+        0, 0, // wContentColor
+        0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    ];
+    for (kind, data) in [(*b"DLOG", dlog), (*b"DITL", ditl), (*b"dctb", dctb)] {
+        loaded
+            .process_file_system
+            .push_vfs_resource(PpcVfsResourceRecord {
+                ref_num: *loaded.process_file_system.current_resource_file,
+                path: String::new(),
+                res_type: u32::from_be_bytes(kind),
+                res_id: 128,
+                name: Vec::new(),
+                data: data.into(),
+                raw_data: None,
+                raw_attrs: None,
+                attrs: 0,
+                handle: 0,
+            });
+    }
+    loaded.cpu.gpr[3] = 128;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = u32::MAX;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::GetNewDialog);
+    let dialog = loaded.cpu.gpr[3];
+    assert_ne!(dialog, 0);
+    let handles = test_handle_records!(loaded);
+    let items = ppc_dialog_items_for_dialog(&mut loaded.memory, &handles, dialog).unwrap();
+    let handle = items[0].handle;
+    let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    let bounds = ppc_dialog_global_bounds(&mut loaded.memory, &loaded.gworlds, dialog).unwrap();
+    let text_ptr = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(text_ptr, vec![0; 256]);
+    write_ppc_pstring(&mut loaded.memory, text_ptr, b"I");
+    loaded.cpu.gpr[3] = handle;
+    loaded.cpu.gpr[4] = text_ptr;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetDialogItemText);
+    let grey = 0xccu16 >> 3;
+    // A cell inside the item rect but right of the one-glyph replacement.
+    let probe = (i32::from(bounds.1) + 120, i32::from(bounds.0) + 25);
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, probe),
+        Some((grey << 10) | (grey << 5) | grey)
+    );
 }
 
 #[test]
