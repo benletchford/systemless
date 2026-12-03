@@ -6135,47 +6135,54 @@ pub(super) fn ppc_delete_by_name(
     } else {
         (cpu.gpr[4] as u16 as i16, 0, cpu.gpr[3], None)
     };
-    let (vref, dir_id) = ppc_working_directory_location(working_directories, vref, dir_id);
-
     // Inside Macintosh: Files (1992), 2-102 and 2-189: PBDelete/PBHDelete
-    // identify both forks by name; HDelete's high-level ABI is on 2-173.
-    let result = if !matches!(vref, 0 | PPC_BOOT_VOLUME_REF_NUM) {
-        PPC_NSV_ERR
-    } else if let Some(name_bytes) = ppc_read_pstring_bytes(memory, name_ptr) {
-        let name = crate::systems::macintosh::file_manager::normalize_hfs_path(&decode_mac_roman(
-            &name_bytes,
-        ));
-        if name.is_empty() {
-            PPC_PARAM_ERR
-        } else {
-            let effective_dir_id =
-                ppc_resolve_volume_directory_id(vfs_volumes, None, vref, dir_id, default_dir_id);
-            if let Some(parent_path) = ppc_directory_path_for_id(vfs_directories, effective_dir_id)
-            {
-                let requested_path = ppc_join_vfs_path(parent_path, &name);
-                // Only the named file in the requested directory is deleted.
-                let path =
-                    ppc_vfs_file_or_resource_path(vfs_files, vfs_resource_files, &requested_path);
-                if let Some(path) = path {
-                    ppc_delete_vfs_path(
-                        memory,
-                        &path,
-                        vfs_files,
-                        deleted_vfs_file_paths,
-                        files,
-                        vfs_resource_files,
-                        resource_files,
-                        vfs_resources,
-                    )
-                } else {
-                    PPC_FNF_ERR
-                }
-            } else {
-                PPC_DIR_NF_ERR
+    // identify both forks by name; HDelete's high-level ABI is on 2-173. The
+    // name may be a full pathname ("Volume:Folder:File"), which names its
+    // volume itself (2-27--2-30), so resolve it the way 68K Delete does.
+    let result = match ppc_read_pstring_bytes(memory, name_ptr) {
+        None => PPC_PARAM_ERR,
+        Some(name_bytes) if name_bytes.is_empty() => PPC_PARAM_ERR,
+        Some(name_bytes) => {
+            use crate::systems::macintosh::file_manager::{
+                lookup_location, resolve_location_in, Catalog, Lookup, NameRequest,
+            };
+            let name = decode_mac_roman(&name_bytes);
+            let catalog = Catalog {
+                files: vfs_files.iter().map(|file| file.path.as_str()).collect(),
+                resource_files: vfs_resource_files
+                    .iter()
+                    .map(|file| file.path.as_str())
+                    .collect(),
+                directories: vfs_directories,
+                volumes: vfs_volumes,
+                working_directories,
+                default_dir_id,
+            };
+            // A delete must stay in the directory the caller named.
+            let target = resolve_location_in(
+                &catalog,
+                &NameRequest {
+                    vref,
+                    dir_id,
+                    name: &name,
+                },
+                false,
+            )
+            .and_then(|path| lookup_location(&catalog, path, Lookup::File));
+            match target {
+                Ok(path) => ppc_delete_vfs_path(
+                    memory,
+                    &path,
+                    vfs_files,
+                    deleted_vfs_file_paths,
+                    files,
+                    vfs_resource_files,
+                    resource_files,
+                    vfs_resources,
+                ),
+                Err(error) => error,
             }
         }
-    } else {
-        PPC_PARAM_ERR
     };
     pb.map_or(result, |pb| ppc_complete_pb(memory, pb, result))
 }
