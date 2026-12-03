@@ -742,6 +742,10 @@ pub(super) fn ppc_region_storage(memory: &mut PpcSectionMem, rgn_handle: u32) ->
     if size < 10 || !ppc_memory_can_read_bytes(memory, ptr, size) {
         return None;
     }
+    let mut storage = vec![0; size as usize];
+    if memory.read_bytes_into(ptr, &mut storage).is_some() {
+        return Some(storage);
+    }
     (0..size)
         .map(|offset| memory.read_u8(ptr + offset))
         .collect()
