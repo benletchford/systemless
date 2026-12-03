@@ -431,6 +431,27 @@ pub(crate) fn ppc_live_quickdraw_surface(
     gworlds: &[PpcGWorldRecord],
     gworld: u32,
 ) -> Option<PpcQuickDrawSurface> {
+    ppc_live_quickdraw_surface_with(memory, gworlds, gworld, true)
+}
+
+/// The live surface's pixels and origin, without its color table. Its
+/// `ctable_handle` is the PixMap's own pmTable, not the device table a
+/// device-indexed PixMap draws through; use this only when the table is
+/// not read.
+pub(crate) fn ppc_live_quickdraw_surface_pixels(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    gworld: u32,
+) -> Option<PpcQuickDrawSurface> {
+    ppc_live_quickdraw_surface_with(memory, gworlds, gworld, false)
+}
+
+fn ppc_live_quickdraw_surface_with(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    gworld: u32,
+    device_ctable: bool,
+) -> Option<PpcQuickDrawSurface> {
     let record = gworlds.iter().find(|record| record.port == gworld);
     // Color QuickDraw permits callers to replace a CGrafPort's portPixMap
     // after OpenCPort. Resolve that live Handle on every drawing operation;
@@ -449,6 +470,7 @@ pub(crate) fn ppc_live_quickdraw_surface(
                 .filter(|handle| *handle != 0);
             let ctable_handle = ctable_handle.map(|handle| {
                 record
+                    .filter(|_| device_ctable)
                     .and_then(|record| {
                         ppc_device_ctable_for_device_indexed_pixmap(
                             memory, handle, record, bits.depth,
@@ -471,6 +493,7 @@ pub(crate) fn ppc_live_quickdraw_surface(
                 .filter(|handle| *handle != 0)
                 .map(|handle| {
                     record
+                        .filter(|_| device_ctable)
                         .and_then(|record| {
                             ppc_device_ctable_for_device_indexed_pixmap(
                                 memory, handle, record, bits.depth,

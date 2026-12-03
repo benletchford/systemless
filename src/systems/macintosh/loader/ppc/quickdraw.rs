@@ -4645,7 +4645,7 @@ pub(crate) fn ppc_resolve_pixmap_bits_with_provenance(
         .copied()
     {
         if record.port == bits_ptr || record.port.checked_add(2) == Some(bits_ptr) {
-            let surface = ppc_live_quickdraw_surface(memory, gworlds, record.port)?;
+            let surface = ppc_live_quickdraw_surface_pixels(memory, gworlds, record.port)?;
             let front = surface.front_buffer;
             let bits = PpcPixMapBits {
                 base_addr: front.base_addr,
