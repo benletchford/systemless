@@ -3919,48 +3919,43 @@ impl super::TrapDispatcher {
                     };
 
                     let tick = self.current_tick();
-                    let callback_due = if let Some(tracking) = self.control_tracking.as_mut() {
-                        tracking.scrollbar_idle_refires =
-                            tracking.scrollbar_idle_refires.saturating_add(1);
-                        if self.yield_for_ui {
-                            tracking.scrollbar_idle_refires
-                                >= Self::SCROLLBAR_ACTION_REPEAT_TICKS as u8
-                        } else {
-                            tick.wrapping_sub(tracking.scrollbar_last_action_tick)
-                                >= Self::SCROLLBAR_ACTION_REPEAT_TICKS
-                        }
+                    let tracking = self.control_tracking.as_mut().unwrap();
+                    let expected_part = tracking.scrollbar_part;
+                    let callback_part = if current_part == expected_part { current_part } else { 0 };
+                    let elapsed = tick.wrapping_sub(tracking.scrollbar_last_action_tick);
+                    let callback_due = if simple_part == 0 {
+                        // System 7.5.5 repeats an armed arrow or page after
+                        // 12, 5, 4, then 3 ticks. Between parts the action
+                        // keeps running with part zero until release.
+                        let delay = [12, 5, 4, 3][tracking.scrollbar_repeat_stage as usize];
+                        callback_part == 0 || elapsed >= delay
                     } else {
-                        false
+                        tracking.scrollbar_idle_refires = tracking.scrollbar_idle_refires.saturating_add(1);
+                        callback_part != 0 && if self.yield_for_ui {
+                            tracking.scrollbar_idle_refires >= Self::SCROLLBAR_ACTION_REPEAT_TICKS as u8
+                        } else {
+                            elapsed >= Self::SCROLLBAR_ACTION_REPEAT_TICKS
+                        }
                     };
-                    let expected_part = self
-                        .control_tracking
-                        .as_ref()
-                        .map(|tracking| tracking.scrollbar_part)
-                        .unwrap_or(0);
-                    if callback_due && current_part == expected_part {
-                        let (ctrl_handle, action_proc, stack_ptr) = self
-                            .control_tracking
-                            .as_ref()
-                            .map(|tracking| {
-                                (
-                                    tracking.ctrl_handle,
-                                    tracking.scrollbar_action_proc,
-                                    tracking.stack_ptr,
-                                )
-                            })
-                            .unwrap_or((0, 0, 0));
+                    if callback_due {
+                        let ctrl_handle = tracking.ctrl_handle;
+                        let action_proc = tracking.scrollbar_action_proc;
+                        let stack_ptr = tracking.stack_ptr;
                         let callback_return_pc = cpu.read_reg(Register::PC).wrapping_sub(2);
                         if self.arm_control_action_proc(
                             cpu,
                             bus,
                             ctrl_handle,
-                            expected_part,
+                            callback_part,
                             action_proc,
                             stack_ptr,
                             callback_return_pc,
                         ) {
                             if let Some(tracking) = self.control_tracking.as_mut() {
-                                tracking.scrollbar_last_action_tick = tick;
+                                if callback_part != 0 {
+                                    tracking.scrollbar_last_action_tick = tick;
+                                    tracking.scrollbar_repeat_stage = (tracking.scrollbar_repeat_stage + 1).min(3);
+                                }
                                 tracking.scrollbar_idle_refires = 0;
                                 tracking.scrollbar_callback_pending = true;
                             }
@@ -4208,6 +4203,7 @@ impl super::TrapDispatcher {
                                                 scrollbar_action_proc: action_proc,
                                                 scrollbar_part: part,
                                                 scrollbar_last_action_tick: self.current_tick(),
+                                                scrollbar_repeat_stage: 0,
                                                 scrollbar_idle_refires: 0,
                                                 scrollbar_callback_pending: true,
                                             });
@@ -4326,6 +4322,7 @@ impl super::TrapDispatcher {
                                             scrollbar_action_proc: 0,
                                             scrollbar_part: 0,
                                             scrollbar_last_action_tick: 0,
+                                            scrollbar_repeat_stage: 0,
                                             scrollbar_idle_refires: 0,
                                             scrollbar_callback_pending: false,
                                         });
@@ -4381,6 +4378,7 @@ impl super::TrapDispatcher {
                                         scrollbar_action_proc: action_proc,
                                         scrollbar_part: part,
                                         scrollbar_last_action_tick: self.current_tick(),
+                                        scrollbar_repeat_stage: 0,
                                         scrollbar_idle_refires: 0,
                                         scrollbar_callback_pending: false,
                                     });

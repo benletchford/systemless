@@ -2486,6 +2486,7 @@
             scrollbar_action_proc: 0,
             scrollbar_part: 0,
             scrollbar_last_action_tick: 0,
+            scrollbar_repeat_stage: 0,
             scrollbar_idle_refires: 0,
             scrollbar_callback_pending: false,
         });

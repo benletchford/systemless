@@ -1841,29 +1841,39 @@ fn track_control_scrollbar_arrow_calls_action_proc_with_part_code() {
     );
     assert_eq!(cpu.read_reg(Register::A7), sp);
 
-    // A held arrow repeats at the classic 20 Hz cadence.
-    let next_tick = disp
-        .current_tick()
-        .wrapping_add(TrapDispatcher::SCROLLBAR_ACTION_REPEAT_TICKS);
-    disp.set_tick_count_for_test(&mut bus, next_tick);
-    cpu.write_reg(Register::PC, trap_pc + 2);
-    disp.dispatch_control(true, 0x168, &mut cpu, &mut bus)
-        .unwrap()
-        .unwrap();
-    assert!(
-        disp.control_tracking
-            .as_ref()
-            .unwrap()
-            .scrollbar_callback_pending
-    );
-    assert_eq!(cpu.read_reg(Register::PC), trampoline);
+    // A retained trap may refire many times within one guest tick.
+    disp.yield_for_ui = true;
+    let mut tick = disp.current_tick();
+    for delay in [12, 5, 4, 3, 3] {
+        for elapsed in 0..delay {
+            disp.set_tick_count_for_test(&mut bus, tick.wrapping_add(elapsed));
+            cpu.write_reg(Register::PC, trap_pc + 2);
+            disp.dispatch_control(true, 0x168, &mut cpu, &mut bus).unwrap().unwrap();
+            assert!(!disp.control_tracking.as_ref().unwrap().scrollbar_callback_pending);
+        }
+        tick = tick.wrapping_add(delay);
+        disp.set_tick_count_for_test(&mut bus, tick);
+        cpu.write_reg(Register::PC, trap_pc + 2);
+        disp.dispatch_control(true, 0x168, &mut cpu, &mut bus).unwrap().unwrap();
+        assert_eq!(cpu.read_reg(Register::PC), trampoline);
+        assert_eq!(bus.read_word(trampoline + 12), 21);
+        cpu.write_reg(Register::PC, trap_pc + 2);
+        cpu.write_reg(Register::A7, sp);
+        disp.dispatch_control(true, 0x168, &mut cpu, &mut bus).unwrap().unwrap();
+    }
 
-    // Once that callback returns, mouse-up completes the retained trap.
-    cpu.write_reg(Register::PC, trap_pc + 2);
-    cpu.write_reg(Register::A7, sp);
-    disp.dispatch_control(true, 0x168, &mut cpu, &mut bus)
-        .unwrap()
-        .unwrap();
+    // Move to the opposite arrow. The action continues with part zero.
+    disp.input_state.set_mouse_position_for_test((65, 248));
+    for _ in 0..2 {
+        cpu.write_reg(Register::PC, trap_pc + 2);
+        disp.dispatch_control(true, 0x168, &mut cpu, &mut bus).unwrap().unwrap();
+        assert_eq!(cpu.read_reg(Register::PC), trampoline);
+        assert_eq!(bus.read_word(trampoline + 12), 0);
+        cpu.write_reg(Register::PC, trap_pc + 2);
+        cpu.write_reg(Register::A7, sp);
+        disp.dispatch_control(true, 0x168, &mut cpu, &mut bus).unwrap().unwrap();
+    }
+    disp.input_state.set_mouse_position_for_test((210, 248));
     disp.input_state.set_mouse_button_for_test(false);
     cpu.write_reg(Register::PC, trap_pc + 2);
     disp.dispatch_control(true, 0x168, &mut cpu, &mut bus)
