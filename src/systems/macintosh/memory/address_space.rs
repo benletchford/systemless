@@ -2160,17 +2160,35 @@ impl GuestAddressSpace {
         self.copy_detail_spans(&spans, pixels, palette)
     }
 
+    /// Whether every (source, destination, length) span's destination is
+    /// nonempty and `plain_writable`. The rows of one transfer lie in one
+    /// destination buffer, and a plain writable range has only plain
+    /// writable subranges, so one check of the envelope stands for every
+    /// span; per-span checks remain for an envelope that is not plain (for
+    /// example, one crossing a mapping between rows).
+    fn spans_plain_writable(&mut self, spans: &[(u32, u32, usize)]) -> bool {
+        if spans.is_empty() || spans.iter().any(|&(_, _, len)| len == 0) {
+            return false;
+        }
+        let envelope = spans.iter().try_fold((u32::MAX, 0u32), |(low, high), &(_, destination, len)| {
+            let end = destination.checked_add(u32::try_from(len).ok()?)?;
+            Some((low.min(destination), high.max(end)))
+        });
+        if envelope.is_some_and(|(low, high)| self.plain_writable(low, (high - low) as usize)) {
+            return true;
+        }
+        spans
+            .iter()
+            .all(|&(_, destination, len)| self.plain_writable(destination, len))
+    }
+
     pub(crate) fn copy_detail_spans(
         &mut self,
         spans: &[(u32, u32, usize)],
         pixels: &[u8],
         palette: Option<&[u8; 256]>,
     ) -> bool {
-        if spans.is_empty()
-            || spans
-                .iter()
-                .any(|&(_, destination, len)| len == 0 || !self.plain_writable(destination, len))
-        {
+        if !self.spans_plain_writable(spans) {
             return false;
         }
         let presentation = self.presentation();
@@ -2991,6 +3009,23 @@ pub(crate) mod write_log {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn detail_span_writability_checks_rows_apart_when_their_envelope_is_not_plain() {
+        let mut memory = GuestAddressSpace::new();
+        memory.add_region(0x10000, vec![0; 0x100]);
+        memory.add_region(0x20000, vec![0; 0x100]);
+        // Rows of one buffer: the envelope is plain.
+        assert!(memory.spans_plain_writable(&[(0, 0x10000, 16), (0, 0x10040, 16)]));
+        // Each row is plain, but the envelope spans the unmapped gap.
+        assert!(memory.spans_plain_writable(&[(0, 0x10000, 16), (0, 0x20000, 16)]));
+        // A row outside every mapping.
+        assert!(!memory.spans_plain_writable(&[(0, 0x10000, 16), (0, 0x30000, 16)]));
+        // A row running off the end of its region.
+        assert!(!memory.spans_plain_writable(&[(0, 0x100F8, 16)]));
+        assert!(!memory.spans_plain_writable(&[(0, 0x10000, 0)]));
+        assert!(!memory.spans_plain_writable(&[]));
+    }
     use super::{
         direct_read_run, mapping_pages_holding, shared_lookup_at, GuestAddressSpace, GuestIsa, SharedLookup, SharedRamRegion,
         CODE_PAGE_SHIFT, INSTRUCTION_TOKEN_CACHE_MASK, INSTRUCTION_TOKEN_CACHE_SLOTS,
