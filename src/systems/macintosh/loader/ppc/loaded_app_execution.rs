@@ -2412,6 +2412,21 @@ impl PpcLoadedApp {
                                                     || port == dsp_front_buffer
                                                     || window_list.contains_window(port)
                                             };
+                                            let window = cpu.gpr[3];
+                                            if matches!(binding.dispatcher_target,
+                                                PpcImportDispatcherTarget::CloseWindow | PpcImportDispatcherTarget::CloseDialog
+                                                | PpcImportDispatcherTarget::DisposeDialog
+                                                | PpcImportDispatcherTarget::LegacyWindow(PpcLegacyWindowOperation::DisposeWindow))
+                                                && !ppc_definition_resume_pending(&toolbox_startup, cpu)
+                                                && ppc_window_is_visible(memory, window)
+                                                && crate::systems::macintosh::window_definition::is_application_definition(ppc_window_proc_id(window_list, window))
+                                            {
+                                                let mut handles = process_memory_manager.native_handle_records().to_vec();
+                                                ppc_hide_window(window, memory, &mut *process_memory_manager, window_list,
+                                                    &gworlds, &mut heap_cursor, heap_limit, &mut last_mem_error, &mut handles,
+                                                    &mut toolbox_startup, event_queue, import_tick_count, input, current_gdevice,
+                                                    screen_clut, color_manager_clut);
+                                            }
                                             let resumed_control = ppc_definition_continuation(
                                                 binding, cpu, memory, &mut *process_memory_manager, &mut heap_cursor,
                                                 heap_limit, &mut last_mem_error, controls, &gworlds, window_list,

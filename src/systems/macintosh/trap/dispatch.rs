@@ -1535,6 +1535,10 @@ pub struct TrapDispatcher {
     /// original jump-table entry and resumes at that patched entry, not
     /// at the auto-pop return address.
     pub(crate) preserve_auto_pop_pc_once: bool,
+    /// (parameter stack pointer, window) for each CloseWindow or
+    /// DisposeWindow whose application definition is receiving wDispose; the
+    /// trap runs again afterwards and then removes the window.
+    pub(crate) pending_window_disposals: Vec<(u32, u32)>,
     /// Address of the lazily-allocated trampoline used by DeviceLoop
     /// to call a guest drawing procedure for the current device.
     pub(crate) device_loop_trampoline: u32,
@@ -4096,6 +4100,7 @@ impl TrapDispatcher {
             resource_checkload_stack: Vec::new(),
             resource_checkload_trampoline: None,
             preserve_auto_pop_pc_once: false,
+            pending_window_disposals: Vec::new(),
             device_loop_trampoline: 0,
             list_def_trampoline: 0,
             window_def_trampoline: 0,

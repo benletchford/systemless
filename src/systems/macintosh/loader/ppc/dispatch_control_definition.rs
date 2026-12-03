@@ -252,7 +252,7 @@ pub(super) fn ppc_definition_continuation(
     heap_cursor: &mut u32,
     heap_limit: u32,
     last_mem_error: &mut i16,
-    controls: &mut [PpcControlRecord],
+    controls: &mut Vec<PpcControlRecord>,
     gworlds: &[PpcGWorldRecord],
     window_list: &SharedProcessWindowList,
     resources: &mut [PpcVfsResourceRecord],
@@ -361,13 +361,17 @@ pub(super) fn ppc_definition_continuation(
             clip_above,
         }
     } else {
-        if !matches!(
+        let closes_window = matches!(
             binding.dispatcher_target,
-            PpcImportDispatcherTarget::LegacyControl(PpcLegacyControlOperation::DisposeControl)
+            PpcImportDispatcherTarget::CloseWindow
                 | PpcImportDispatcherTarget::CloseDialog
                 | PpcImportDispatcherTarget::DisposeDialog
                 | PpcImportDispatcherTarget::LegacyWindow(PpcLegacyWindowOperation::DisposeWindow)
-        ) {
+        );
+        if !closes_window
+            && binding.dispatcher_target
+                != PpcImportDispatcherTarget::LegacyControl(PpcLegacyControlOperation::DisposeControl)
+        {
             return None;
         }
         let mut pending = VecDeque::new();
@@ -376,7 +380,8 @@ pub(super) fn ppc_definition_continuation(
                 PpcImportDispatcherTarget::LegacyControl(
                     PpcLegacyControlOperation::DisposeControl,
                 ) => control.handle == cpu.gpr[3],
-                PpcImportDispatcherTarget::CloseDialog
+                PpcImportDispatcherTarget::CloseWindow
+                | PpcImportDispatcherTarget::CloseDialog
                 | PpcImportDispatcherTarget::DisposeDialog
                 | PpcImportDispatcherTarget::LegacyWindow(
                     PpcLegacyWindowOperation::DisposeWindow,
@@ -393,6 +398,20 @@ pub(super) fn ppc_definition_continuation(
             {
                 pending.push_back((PpcDefinitionTarget::Control(control.handle), 4, 0));
             }
+        }
+        // After its controls' definitions, a window being closed sends its
+        // own definition wDispose while the window record is still whole
+        // (System 7 WindowMgr.a CloseWindow: KillControls, then WDisposeMsg).
+        let window = cpu.gpr[3];
+        if closes_window
+            && window != 0
+            && window_definition::is_application_definition(ppc_window_proc_id(window_list, window))
+        {
+            pending.push_back((
+                PpcDefinitionTarget::Window(window),
+                window_definition::WDISPOSE as u16,
+                0,
+            ));
         }
         if pending.is_empty() {
             return None;
@@ -436,6 +455,14 @@ pub(super) fn ppc_definition_continuation(
                 )
             }
             PpcDefinitionTarget::Window(window) => {
+                if message == window_definition::WDISPOSE as u16 {
+                    let mut handles = manager.native_handle_records().to_vec();
+                    let mut allocator = PpcProcessAllocatorView { memory_manager: manager };
+                    for control in ppc_window_control_handles(memory, window) {
+                        ppc_dispose_control(Some(&mut allocator), None, memory, heap_cursor,
+                            heap_limit, last_mem_error, &mut handles, controls, control);
+                    }
+                }
                 let proc_id = ppc_window_proc_id(window_list, window);
                 let Some(index) =
                     ppc_application_window_definition(memory, resources, resource_file, proc_id)

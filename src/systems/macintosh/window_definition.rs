@@ -26,6 +26,10 @@ pub(crate) const WHIT: i16 = 1;
 pub(crate) const W_IN_GO_AWAY: u32 = 4;
 /// wCalcRgns: calculate the structure and content regions (p. 4-123).
 pub(crate) const WCALC_RGNS: i16 = 2;
+/// wDispose: release the definition's private data for a window being
+/// closed (p. 4-123). System 7 WindowMgr.a CloseWindow sends it after hiding
+/// the window and disposing of its controls, before freeing anything else.
+pub(crate) const WDISPOSE: i16 = 4;
 /// wNew: perform any additional initialization (p. 4-123).
 pub(crate) const WNEW: i16 = 3;
 /// wDrawGIcon: draw the size box, or whatever shows an inactive window

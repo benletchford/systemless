@@ -406,6 +406,24 @@ fn select_window_has_application_definitions_redraw_both_frames_through_clip_abo
 const SAVED_TRAP_ADDRESS: u32 = 0x1E0000;
 
 impl Fixture {
+    // Capture the message and the record fields as the guest definition sees them.
+    fn install_disposal_probe(&mut self) {
+        let mut words = vec![
+            0x4e56, 0,                 // LINK A6,#0
+            0x226e, 14,                // MOVEA.L 14(A6),A1: theWindow
+            0x207c, 0x0019, 0x1004,    // MOVEA.L #MESSAGE_LOG,A0
+            0x30ee, 12,                // MOVE.W 12(A6),(A0)+: message
+            0x20c9,                    // MOVE.L A1,(A0)+: window
+            0x23c8, 0x0019, 0x1000,    // MOVE.L A0,MESSAGE_LOG_END
+            0x13e9, 110, 0x0019, 0x0ffc, // MOVE.B visible(A1),MESSAGE_LOG-8
+            0x23e9, 140, 0x0019, 0x0ff8, // MOVE.L controlList(A1),MESSAGE_LOG-12
+            0x42ae, 20,                // CLR.L 20(A6): result
+        ];
+        words.extend([0x4e5e, 0x205f, 0x4fef, 12, 0x4ed0]); // Pascal return
+        let code: Vec<u8> = words.into_iter().flat_map(u16::to_be_bytes).collect();
+        self.dispatcher.install_test_resource(&mut self.bus, *b"WDEF", 128, &code);
+    }
+
     /// Call a Window Manager routine through its saved trap address: the
     /// caller's JSR leaves its return address above the parameters, and the
     /// auto-pop trap returns there.
@@ -436,6 +454,53 @@ impl Fixture {
             }
         }
         panic!("the call exceeded its instruction budget");
+    }
+}
+
+#[test]
+fn closing_a_window_sends_its_application_definition_wdispose_first() {
+    // CloseWindow and DisposeWindow send the definition wDispose before the
+    // window is removed (Macintosh Toolbox Essentials (1992), p. 4-123;
+    // System 7 WindowMgr.a CloseWindow), then close it and return to the
+    // caller's port, whether called directly or through the trap address.
+    use crate::systems::macintosh::window_definition::WDISPOSE;
+    for (trap, through_trap_address) in [(0xA92D, false), (0xA914, true)] {
+        let mut f = Fixture::new();
+        f.install_disposal_probe();
+        let window = f.new_window((40, 40, 140, 240));
+        f.bus.write_long(SP, CALLER_PORT);
+        f.call(0xA873); // SetPort
+        f.clear_message_log();
+        // A definition that has returned comes back to the trap, which runs
+        // again.
+        f.bus.write_word(RETURN_PC - 2, trap);
+
+        let control = f.bus.alloc(4);
+        let record = f.bus.alloc(32);
+        f.bus.write_long(control, record);
+        f.bus.write_long(record, 0);
+        f.bus.write_long(window + 140, control);
+        assert_ne!(f.bus.read_byte(window + TrapDispatcher::WINDOW_VISIBLE_OFFSET), 0);
+        f.bus.write_byte(MESSAGE_LOG - 8, 0xff);
+        f.bus.write_long(MESSAGE_LOG - 12, control);
+        f.bus.write_long(SP, window);
+        if through_trap_address {
+            f.call_through_trap_address(trap);
+        } else {
+            f.call(trap);
+        }
+
+        assert_eq!(f.bus.read_byte(MESSAGE_LOG - 8), 0, "WDEF saw a visible window");
+        assert_eq!(f.bus.read_long(MESSAGE_LOG - 12), 0, "WDEF saw a control");
+        assert_eq!(f.message_log(), vec![(WDISPOSE, window)], "{trap:04X}");
+        assert!(
+            !f.dispatcher.window_list.windows().contains(&window),
+            "{trap:04X} still closes the window"
+        );
+        assert_eq!(f.cpu.read_reg(Register::PC), RETURN_PC);
+        assert_eq!(f.cpu.read_reg(Register::A7), SP + 4, "{trap:04X}");
+        assert_eq!(f.dispatcher.current_port.get(), CALLER_PORT, "{trap:04X}");
+        assert!(f.dispatcher.pending_window_disposals.is_empty());
     }
 }
 

@@ -1441,6 +1441,28 @@ impl super::TrapDispatcher {
         (handle, ctrl_ptr)
     }
 
+    pub(crate) fn dispose_window_controls(&mut self, bus: &mut MacMemoryBus, window_ptr: u32) {
+        if window_ptr != 0 {
+            // Walk the control list starting at window+140
+            let mut ctrl_handle = bus.read_long(window_ptr + 140);
+            while ctrl_handle != 0 {
+                let ctrl_ptr = bus.read_long(ctrl_handle);
+                if ctrl_ptr == 0 {
+                    bus.free(ctrl_handle);
+                    break;
+                }
+                let next = bus.read_long(ctrl_ptr);
+                self.release_control_aux_record(bus, ctrl_handle);
+                self.control_manager.remove_pointer(ctrl_ptr);
+                bus.free(ctrl_ptr);
+                bus.free(ctrl_handle);
+                ctrl_handle = next;
+            }
+            // Nil out the window's control list head
+            bus.write_long(window_ptr + 140, 0);
+        }
+    }
+
     pub(crate) fn dispose_control_handle(&mut self, bus: &mut MacMemoryBus, ctrl_handle: u32) {
         if ctrl_handle == 0 {
             return;
@@ -3247,25 +3269,7 @@ impl super::TrapDispatcher {
                 let sp = cpu.read_reg(Register::A7);
                 let window_ptr = bus.read_long(sp);
                 cpu.write_reg(Register::A7, sp + 4);
-                if window_ptr != 0 {
-                    // Walk the control list starting at window+140
-                    let mut ctrl_handle = bus.read_long(window_ptr + 140);
-                    while ctrl_handle != 0 {
-                        let ctrl_ptr = bus.read_long(ctrl_handle);
-                        if ctrl_ptr == 0 {
-                            bus.free(ctrl_handle);
-                            break;
-                        }
-                        let next = bus.read_long(ctrl_ptr);
-                        self.release_control_aux_record(bus, ctrl_handle);
-                        self.control_manager.remove_pointer(ctrl_ptr);
-                        bus.free(ctrl_ptr);
-                        bus.free(ctrl_handle);
-                        ctrl_handle = next;
-                    }
-                    // Nil out the window's control list head
-                    bus.write_long(window_ptr + 140, 0);
-                }
+                self.dispose_window_controls(bus, window_ptr);
                 Ok(())
             }
 

@@ -4152,6 +4152,52 @@ fn hle_import_runner_handles_select_window() {
 }
 
 #[test]
+fn closing_a_window_sends_its_application_definition_wdispose_first() {
+    // CloseWindow and DisposeWindow send the definition wDispose while the
+    // window record is still whole, so it can release its private data
+    // (Macintosh Toolbox Essentials (1992), p. 4-123; System 7 WindowMgr.a
+    // CloseWindow), then close the window.
+    use window_definition::WDISPOSE;
+    for target in [
+        PpcImportDispatcherTarget::CloseWindow,
+        PpcImportDispatcherTarget::LegacyWindow(PpcLegacyWindowOperation::DisposeWindow),
+    ] {
+        let pef = synthetic_pef_with_import(b"NewCWindow");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let window = new_logging_wdef_window(&mut loaded, (60, 60, 100, 160));
+        let mut last_mem_error = loaded.last_mem_error();
+        let control = with_test_controls!(loaded, |controls| ppc_new_control_record_values(
+            None, &mut loaded.memory, test_heap_cursor!(loaded), test_heap_limit!(loaded),
+            &mut last_mem_error, test_handles!(loaded), controls, window, (0, 0, 20, 20),
+            b"", true, 0, 0, 1, 0, 0,
+        ));
+        assert_ne!(control, 0);
+        assert_eq!(loaded.memory.read_u32_be(window + PPC_CWINDOW_CONTROL_LIST_OFFSET), Some(control));
+        assert!(ppc_window_is_visible(&mut loaded.memory, window));
+        let before = logging_wdef_call_count(&mut loaded);
+
+        loaded.imports[0].dispatcher_target = target;
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = PPC_HALT_PC;
+        loaded.cpu.gpr[3] = window;
+        let probe = loaded.run_with_hle_imports(512);
+
+        assert!(matches!(probe.result, PpcRunResult::Halted { .. }), "{target:?}");
+        assert_eq!(
+            logging_wdef_calls(&mut loaded, before),
+            vec![(WDISPOSE as u32, 0)],
+            "{target:?}"
+        );
+        assert_eq!(loaded.memory.read_u32_be(LOGGING_WDEF_LOG + 4), Some(0), "visible at wDispose");
+        assert_eq!(loaded.memory.read_u32_be(LOGGING_WDEF_LOG + 8), Some(0), "control list at wDispose");
+        assert!(
+            !loaded.window_list.windows().contains(&window),
+            "{target:?} still closes the window"
+        );
+    }
+}
+
+#[test]
 fn hle_import_runner_handles_close_window() {
     let pef = synthetic_pef_with_import(b"CloseWindow");
     let mut loaded = load_pef_application(&pef).unwrap();
@@ -12487,6 +12533,10 @@ fn install_logging_wdef(loaded: &mut PpcLoadedApp) {
             0x90ca_0024,    // stw r6, 36(r10): param
             0x396b_0001,    // addi r11, r11, 1
             0x916c_0010,    // stw r11, 16(r12)
+            0x8924_006e,    // lbz r9, 110(r4): window.visible
+            0x912c_0004,    // stw r9, 4(r12)
+            0x8124_008c,    // lwz r9, 140(r4): window.controlList
+            0x912c_0008,    // stw r9, 8(r12)
             0x806c_0000,    // lwz r3, 0(r12): the answer
             0x4e80_0020,    // blr
         ],
