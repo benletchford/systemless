@@ -8595,6 +8595,101 @@ fn select_dialog_item_text_highlights_only_in_a_visible_dialog() {
 }
 
 #[test]
+fn hide_dialog_item_erases_a_visible_checkbox_and_moves_its_control_offscreen() {
+    // Blizzard Startup Options tabs hide one pane's checkboxes and show the
+    // next; leftover labels overprinted the new pane (StarCraft PPC).
+    let mut loaded = load_pef_application_with_config(
+        &synthetic_pef_with_import(b"GetNewDialog"),
+        PpcLoadConfig {
+            screen_depth: 16,
+            ..PpcLoadConfig::default()
+        },
+    )
+    .unwrap();
+    let mut dlog = vec![0; 22];
+    dlog[4..6].copy_from_slice(&100i16.to_be_bytes());
+    dlog[6..8].copy_from_slice(&200i16.to_be_bytes());
+    dlog[10] = 1;
+    dlog[18..20].copy_from_slice(&128i16.to_be_bytes());
+    let mut ditl = vec![0; 20];
+    ditl[6..8].copy_from_slice(&10i16.to_be_bytes());
+    ditl[8..10].copy_from_slice(&10i16.to_be_bytes());
+    ditl[10..12].copy_from_slice(&28i16.to_be_bytes());
+    ditl[12..14].copy_from_slice(&150i16.to_be_bytes());
+    ditl[14] = 5; // ctrlItem + chkCtrl
+    ditl[15] = 4;
+    ditl[16..20].copy_from_slice(b"WIDE");
+    for (kind, data) in [(*b"DLOG", dlog), (*b"DITL", ditl)] {
+        loaded
+            .process_file_system
+            .push_vfs_resource(PpcVfsResourceRecord {
+                ref_num: *loaded.process_file_system.current_resource_file,
+                path: String::new(),
+                res_type: u32::from_be_bytes(kind),
+                res_id: 128,
+                name: Vec::new(),
+                data: data.into(),
+                raw_data: None,
+                raw_attrs: None,
+                attrs: 0,
+                handle: 0,
+            });
+    }
+    loaded.cpu.gpr[3] = 128;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = 0;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::GetNewDialog);
+    let dialog = loaded.cpu.gpr[3];
+    loaded.cpu.gpr[3] = dialog;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::DrawDialog);
+    let handles = test_handle_records!(loaded);
+    let items = ppc_dialog_items_for_dialog(&mut loaded.memory, &handles, dialog).unwrap();
+    let control_handle = items[0].handle;
+    assert_ne!(control_handle, 0);
+    let control = loaded.memory.read_u32_be(control_handle).unwrap();
+    let bounds = ppc_dialog_global_bounds(&mut loaded.memory, &loaded.gworlds, dialog).unwrap();
+    let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    let rect = (bounds.0 + 10, bounds.1 + 10, bounds.0 + 28, bounds.1 + 150);
+    let ink = |loaded: &mut PpcLoadedApp| {
+        let mut count = 0;
+        for y in rect.0..rect.2 {
+            for x in rect.1..rect.3 {
+                if ppc_quickdraw_read_pixel(&mut loaded.memory, front, (i32::from(x), i32::from(y)))
+                    != Some(0x7fff)
+                {
+                    count += 1;
+                }
+            }
+        }
+        count
+    };
+    assert!(ink(&mut loaded) > 0, "checkbox must draw before hiding");
+
+    loaded.cpu.gpr[3] = dialog;
+    loaded.cpu.gpr[4] = 1;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::DialogCompatibility(PpcDialogCompatibilityOperation::HideDialogItem),
+    );
+    assert_eq!(ink(&mut loaded), 0, "hidden checkbox must be erased");
+    let left = |loaded: &mut PpcLoadedApp| {
+        loaded
+            .memory
+            .read_u16_be(control + PPC_CONTROL_RECT_OFFSET + 2)
+            .map(|v| v as i16)
+    };
+    assert_eq!(left(&mut loaded), Some(10 + 16384));
+
+    loaded.cpu.gpr[3] = dialog;
+    loaded.cpu.gpr[4] = 1;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::DialogCompatibility(PpcDialogCompatibilityOperation::ShowDialogItem),
+    );
+    assert_eq!(left(&mut loaded), Some(10));
+}
+
+#[test]
 fn set_dialog_item_text_redraws_only_its_visible_item_and_erases_shorter_text() {
     for item_type in [PPC_DIALOG_ITEM_STATIC_TEXT, PPC_DIALOG_ITEM_EDIT_TEXT] {
         let mut loaded = load_pef_application_with_config(

@@ -2079,6 +2079,50 @@ fn ppc_dispatch_dialog_compatibility(
                                 item_addr + crate::dialog_manager::DITL_ITEM_RECT_OFFSET + 6,
                                 change.new_rect().3 as u16,
                             );
+                            // A Dialog Manager control follows its item offscreen
+                            // and back, so DrawControls/UpdateDialog skip it.
+                            if matches!(
+                                dialog_item_base_type(item.item_type),
+                                DIALOG_ITEM_BUTTON
+                                    | DIALOG_ITEM_CHECKBOX
+                                    | DIALOG_ITEM_RADIO
+                                    | DIALOG_ITEM_RESOURCE_CONTROL
+                            ) && item.handle != 0
+                                && controls.iter().any(|record| record.handle == item.handle)
+                            {
+                                if let Some(control) = ppc_control_ptr(memory, item.handle) {
+                                    let rect = change.new_rect();
+                                    let base = control + PPC_CONTROL_RECT_OFFSET;
+                                    let _ = memory.write_u16_be(base, rect.0 as u16);
+                                    let _ = memory.write_u16_be(base + 2, rect.1 as u16);
+                                    let _ = memory.write_u16_be(base + 4, rect.2 as u16);
+                                    let _ = memory.write_u16_be(base + 6, rect.3 as u16);
+                                }
+                            }
+                            // HideDItem erases the item's enclosing rectangle and
+                            // both calls add it to the update region (IM IV-59;
+                            // MTE 1992, 6-123/6-124).
+                            if ppc_window_is_visible(memory, params.dialog_ptr()) {
+                                if hide {
+                                    let palette = ppc_ui_theme(gworlds).provider().palette();
+                                    let background = window_list
+                                        .dialog_color_table(params.dialog_ptr())
+                                        .and_then(|handle| ppc_window_content_color(memory, handle))
+                                        .unwrap_or_else(|| ppc_theme_rgb(palette.window_background));
+                                    let _ = ppc_paint_window_background_bounds(
+                                        memory,
+                                        gworlds,
+                                        params.dialog_ptr(),
+                                        change.enclosing_rect(),
+                                        background,
+                                    );
+                                }
+                                ppc_invalidate_window_local_rect(
+                                    memory,
+                                    params.dialog_ptr(),
+                                    change.enclosing_rect(),
+                                );
+                            }
                         }
                     }
                 }
