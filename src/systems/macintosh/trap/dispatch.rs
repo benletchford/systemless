@@ -879,6 +879,7 @@ pub(crate) struct ControlTrackingState {
     pub scrollbar_action_proc: u32,
     pub scrollbar_part: u16,
     pub scrollbar_last_action_tick: u32,
+    pub scrollbar_repeat_stage: u8,
     pub scrollbar_idle_refires: u8,
     pub scrollbar_callback_pending: bool,
 }

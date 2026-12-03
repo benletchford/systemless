@@ -8806,15 +8806,19 @@ impl FixtureRunner {
                                 // $016A on each re-fire, which consumes ticks at a
                                 // different rate than real hardware where ModalDialog's
                                 // WNE loop paces against the VBL.
+                                let timed_scrollbar = opcode & !0x0400 == 0xA968
+                                    && self.dispatcher.control_tracking.as_ref().is_some_and(|tracking|
+                                        tracking.simple_part == 0 && tracking.scrollbar_action_proc != 0);
+                                let freeze_ticks = tracking_refire_should_freeze_ticks(opcode) && !timed_scrollbar;
                                 if yield_for_ui
                                     && self.frozen_ticks.is_none()
-                                    && tracking_refire_should_freeze_ticks(opcode)
+                                    && freeze_ticks
                                 {
                                     self.frozen_ticks = Some(self.guest_tick());
                                 }
                                 if yield_for_ui
                                     && self.frozen_ticks.is_some()
-                                    && !tracking_refire_should_freeze_ticks(opcode)
+                                    && !freeze_ticks
                                 {
                                     self.unfreeze_ticks_to(real_tick_cap);
                                 }
@@ -8853,7 +8857,7 @@ impl FixtureRunner {
                                     && !fired_draw_proc
                                     && !fired_filter_proc
                                 {
-                                    if tracking_refire_advances_gui_idle_tick(opcode)
+                                    if (timed_scrollbar || tracking_refire_advances_gui_idle_tick(opcode))
                                         && !self.service_gui_retained_idle_tick(tick_cap)
                                     {
                                         continue;
