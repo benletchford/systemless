@@ -8186,6 +8186,19 @@ pub(super) fn ppc_dispatch_drag_window(
                 as u16 as u32;
             move_cpu.gpr[6] = 1;
             if ppc_move_window(&move_cpu, window_list, memory, gworlds).is_some() {
+                // DragWindow ends in MoveWindow, which carries the visible
+                // content bits along (Inside Macintosh Volume I (1985),
+                // I-289). Without this the moved window kept whatever was on
+                // the screen at its new position until the application
+                // redrew (Diablo Startup Options showed its old controls).
+                ppc_move_window_content_bits(
+                    memory,
+                    gworlds,
+                    window_list,
+                    handles,
+                    call.window,
+                    state.original_content,
+                );
                 ppc_queue_window_definition(
                     window_list,
                     startup,
