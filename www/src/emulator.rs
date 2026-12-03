@@ -447,15 +447,18 @@ impl Machine {
             runner.import_vfs_file_relative_to_launched_app(&plugin.mount_path, &plugin.file)?;
         }
         let archive_vfs_stats = vfs_stats(&mut runner);
-        let restored_saves = save_store::load_saved_files(game_id)
-            .await
-            .unwrap_or_else(|error| {
-                save_store::report_save_error(
-                    game_id,
-                    format!("Could not load saved files: {error}"),
-                );
-                Vec::new()
-            });
+        let mut restored_saves =
+            save_store::load_saved_files(game_id)
+                .await
+                .unwrap_or_else(|error| {
+                    save_store::report_save_error(
+                        game_id,
+                        format!("Could not load saved files: {error}"),
+                    );
+                    Vec::new()
+                });
+        // Keep saved copies in IndexedDB when their paths are hidden by locked media.
+        restored_saves.retain(|file| !runner.dispatcher().vfs_path_is_read_only(&file.path));
         let persisted_save_paths = restored_saves
             .iter()
             .map(|file| file.path.clone())
@@ -930,7 +933,9 @@ impl Machine {
     }
 
     pub fn import_save_file(&mut self, file: VfsFileSnapshot) -> Result<(), String> {
-        if !is_user_save_path(&file.path) {
+        if !is_user_save_path(&file.path)
+            || self.runner.dispatcher().vfs_path_is_read_only(&file.path)
+        {
             return Err("Imported file is not a save file".to_string());
         }
         self.runner.import_vfs_file(&file);
@@ -945,7 +950,7 @@ impl Machine {
     }
 
     pub fn delete_save_file(&mut self, path: &str) -> Result<(), String> {
-        if !is_user_save_path(path) {
+        if !is_user_save_path(path) || self.runner.dispatcher().vfs_path_is_read_only(path) {
             return Err("Selected file is not a save file".to_string());
         }
 
@@ -1344,7 +1349,7 @@ impl Machine {
     }
 
     fn sync_save_files_now(&mut self) {
-        let stats = self.runner.vfs_file_stats_where(is_user_save_path);
+        let stats = writable_save_stats(&mut self.runner);
         let mut current_fingerprints = HashMap::new();
         let previous_fingerprints = self.last_vfs_fingerprints.clone();
         let previous_persisted_paths = self.persisted_save_paths.clone();
@@ -1396,7 +1401,9 @@ impl Machine {
         }
 
         for path in self.persisted_save_paths.difference(&next_persisted_paths) {
-            save_store::delete_save_file(self.game_id.clone(), path.clone());
+            if !self.runner.dispatcher().vfs_path_is_read_only(path) {
+                save_store::delete_save_file(self.game_id.clone(), path.clone());
+            }
         }
 
         save_files.sort_by_key(|file| file.name.to_ascii_lowercase());
@@ -1419,8 +1426,8 @@ impl Machine {
     }
 
     fn save_import_path_prefix(&mut self) -> String {
-        let summaries = self.runner.vfs_file_summaries();
-        save_import_path_prefix_for_summaries(&summaries)
+        let stats = writable_save_stats(&mut self.runner);
+        save_import_path_prefix_for_paths(stats.iter().map(|file| file.path.as_str()))
     }
 }
 
@@ -1482,6 +1489,12 @@ fn new_web_runner(
     };
     runner.set_ui_theme(UiThemeId::ClassicSystem7);
     runner
+}
+
+fn writable_save_stats(runner: &mut FixtureRunner) -> Vec<VfsFileStat> {
+    let mut stats = runner.vfs_file_stats_where(is_user_save_path);
+    stats.retain(|file| !runner.dispatcher().vfs_path_is_read_only(&file.path));
+    stats
 }
 
 fn vfs_stats(runner: &mut FixtureRunner) -> HashMap<String, VfsFileStat> {
@@ -1564,11 +1577,11 @@ fn is_user_save_path(path: &str) -> bool {
     !matches!(name, "desktop db" | "desktop df" | "thevolume")
 }
 
-fn save_import_path_prefix_for_summaries(summaries: &[VfsFileSummary]) -> String {
-    let mut candidates = summaries
-        .iter()
-        .filter(|summary| is_user_save_path(&summary.path))
-        .filter_map(|summary| pilots_parent_path(&summary.path))
+fn save_import_path_prefix_for_paths<'a>(paths: impl IntoIterator<Item = &'a str>) -> String {
+    let mut candidates = paths
+        .into_iter()
+        .filter(|path| is_user_save_path(path))
+        .filter_map(pilots_parent_path)
         .collect::<Vec<_>>();
     candidates.sort_by(|left, right| {
         path_depth(right)
@@ -2476,6 +2489,35 @@ mod tests {
     }
 
     #[test]
+    fn save_scan_excludes_media_mounted_after_the_archive_snapshot() {
+        let mut runner = game::new_runner();
+        let baseline = vfs_stats(&mut runner);
+        let mut disc = hfsplus::testutil::HfsPlusImageBuilder::new();
+        disc.add_file("logo.mov", b"movie", 0o100644);
+        let volume = game::mount_locked_volume_image(&mut runner, &disc.build()).unwrap();
+        let pilot = VfsFileSnapshot {
+            path: "Pilots/Ace".to_string(),
+            data_fork: vec![1],
+            resource_fork: vec![],
+            file_type: 0,
+            creator: 0,
+            finder_flags: 0,
+            created_date: 0,
+            modified_date: 0,
+        };
+        runner.import_vfs_file(&pilot);
+        assert!(runner
+            .vfs_file_summary(&format!("{}/logo.mov", volume.name))
+            .is_some());
+        let paths: Vec<_> = writable_save_stats(&mut runner)
+            .into_iter()
+            .map(|file| file.path)
+            .filter(|path| !baseline.contains_key(path))
+            .collect();
+        assert_eq!(paths, ["Pilots/Ace"]);
+    }
+
+    #[test]
     fn save_candidates_skip_classic_system_support_files() {
         assert!(is_user_save_path("Pilots/Rick Hardslab"));
         assert!(is_user_save_path("Games/My Saved Game"));
@@ -2497,28 +2539,28 @@ mod tests {
 
     #[test]
     fn save_import_prefix_prefers_nested_pilots_directory() {
-        let summaries = vec![
-            vfs_summary("System Folder/Preferences/Pilots/License"),
-            vfs_summary("Pilots/Root Pilot"),
-            vfs_summary("EV Override 1.0.1/Pilots/Ben"),
+        let paths = [
+            "System Folder/Preferences/Pilots/License",
+            "Pilots/Root Pilot",
+            "EV Override 1.0.1/Pilots/Ben",
         ];
 
         assert_eq!(
-            save_import_path_prefix_for_summaries(&summaries),
+            save_import_path_prefix_for_paths(paths),
             "EV Override 1.0.1/Pilots"
         );
     }
 
     #[test]
     fn save_import_prefix_falls_back_to_pilots_without_anchor_file() {
-        let summaries = vec![vfs_summary("Games/My Saved Game")];
+        let paths = ["Games/My Saved Game"];
 
-        assert_eq!(save_import_path_prefix_for_summaries(&summaries), "Pilots");
+        assert_eq!(save_import_path_prefix_for_paths(paths), "Pilots");
     }
 
     #[test]
     fn save_import_prefix_places_macbinary_in_nested_pilots_directory() {
-        let summaries = vec![vfs_summary("EV Override 1.0.1/Pilots/Ben")];
+        let paths = ["EV Override 1.0.1/Pilots/Ben"];
         let exported = VfsFileSnapshot {
             path: "Pilots/Rick Hardslab".to_string(),
             data_fork: vec![1, 2, 3],
@@ -2530,7 +2572,7 @@ mod tests {
             modified_date: 456,
         };
         let macbinary = save_store::downloadable_save_file(&exported).macbinary;
-        let prefix = save_import_path_prefix_for_summaries(&summaries);
+        let prefix = save_import_path_prefix_for_paths(paths);
         let imported = save_store::decode_macbinary_save_file(&prefix, &macbinary).unwrap();
 
         assert_eq!(imported.path, "EV Override 1.0.1/Pilots/Rick Hardslab");
@@ -2694,21 +2736,6 @@ mod tests {
             modified_date: 456,
         };
         save_store::downloadable_save_file(&snapshot)
-    }
-
-    fn vfs_summary(path: &str) -> VfsFileSummary {
-        VfsFileSummary {
-            path: path.to_string(),
-            data_len: 0,
-            resource_len: 0,
-            data_hash: 0,
-            resource_hash: 0,
-            file_type: 0,
-            creator: 0,
-            finder_flags: 0,
-            created_date: 0,
-            modified_date: 0,
-        }
     }
 }
 

@@ -5161,8 +5161,11 @@ impl TrapDispatcher {
             .or_else(|| path.strip_prefix(crate::loader::ppc::PPC_OPEN_RESOURCE_FORK_PREFIX))
     }
 
-    /// Return whether the path's mounted volume has its hardware-lock bit.
-    pub(crate) fn vfs_path_is_read_only(&self, path: &str) -> bool {
+    /// Return whether the path belongs to a hardware- or software-locked volume.
+    pub fn vfs_path_is_read_only(&self, path: &str) -> bool {
+        if self.vfs_volumes.is_empty() {
+            return false;
+        }
         let path = Self::resource_fork_backing_path(path).unwrap_or(path);
         self.vfs_volume_for_path(path).is_some_and(|volume| {
             crate::systems::macintosh::file_manager::volume_is_locked(volume.attributes)
