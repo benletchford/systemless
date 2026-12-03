@@ -3509,3 +3509,22 @@ fn ppc_launchapplication_rejects_invalid_parameter_blocks() {
         assert!(loaded.toolbox_startup.pending_launch.is_none());
     }
 }
+
+#[test]
+fn communications_toolbox_init_routines_return_no_err() {
+    // Gridz checks the CTBUErr from InitCTBUtilities and reported a stale r3
+    // ("Error Code: 15760. From: InitCTB:InitCTBUtilities.") on PowerPC.
+    for operation in [
+        PpcSystemCompatibilityOperation::InitCrm,
+        PpcSystemCompatibilityOperation::InitCtbUtilities,
+    ] {
+        let pef = synthetic_pef_with_import(b"TestImport");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        loaded.cpu.gpr[3] = 15760;
+        run_test_import(
+            &mut loaded,
+            PpcImportDispatcherTarget::SystemCompatibility(operation),
+        );
+        assert_eq!(loaded.cpu.gpr[3], 0, "{operation:?}");
+    }
+}
