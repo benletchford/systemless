@@ -4041,6 +4041,7 @@ impl FixtureRunner {
             replacement.ppc_host_mirror_base = base;
             replacement.ppc_host_mirror_capacity = ppc_host_mirror_capacity;
         }
+        replacement.bus.write_bytes(addr::FINDER_NAME, &self.bus.read_bytes(addr::FINDER_NAME, 16));
         replacement.bus.write_long(addr::TICKS, launch_tick);
         replacement.bus.write_long(addr::TIME, launch_time);
         replacement.bus.write_long(addr::RND_SEED, launch_rnd_seed);
@@ -4083,6 +4084,27 @@ impl FixtureRunner {
             self.halted_d0 = Some((-43i32) as u32);
         }
         true
+    }
+
+    // Inside Macintosh II-59: ExitToShell launches the application designated
+    // by FinderName. The startup volume can hold the shell in its System
+    // Folder or at its root (flat disks).
+    fn configured_shell_path(&self) -> Option<String> {
+        use crate::memory::globals::addr::FINDER_NAME;
+        let len = self.bus.read_byte(FINDER_NAME);
+        if !(1..=15).contains(&len) {
+            return None;
+        }
+        let name = crate::mac_roman::decode_mac_roman(&self.bus.read_bytes(FINDER_NAME + 1, len.into()));
+        let leaf = crate::systems::macintosh::file_manager::encode_hfs_component_for_vfs(&name);
+        for candidate in [format!("System Folder/{leaf}"), leaf] {
+            if let Some(path) = self.dispatcher.vfs_rsrc.keys().find(|key| key.eq_ignore_ascii_case(&candidate)) {
+                return Some(path.clone()).filter(|path| {
+                    !self.dispatcher.launched_app_path().is_some_and(|app| app.eq_ignore_ascii_case(path))
+                });
+            }
+        }
+        None
     }
 
     fn service_installer_handoff(&mut self) -> bool {
@@ -8920,6 +8942,13 @@ impl FixtureRunner {
                             {
                                 continue;
                             }
+                            if opcode == 0xA9F4 {
+                                if let Some(shell) = self.configured_shell_path() {
+                                    if self.switch_to_launched_application(&shell).is_ok() {
+                                        continue;
+                                    }
+                                }
+                            }
                             // Surface the auto-pop caller PC if the
                             // halted trap was called via JSR through a
                             // trampoline. Without this, the halt log
@@ -9592,15 +9621,18 @@ impl FixtureRunner {
             }
         }
 
-        let launch_path = if foreground
-            && ppc_app.toolbox_startup.pending_launch.as_ref().is_some_and(|launch| launch.ready)
-        {
-            ppc_app.prepare_vfs_resource_forks_for_native_export();
-            self.persist_ppc_vfs_to_host(&mut ppc_app);
-            ppc_app.toolbox_startup.pending_launch.take().map(|launch| launch.path)
+        let mut launch_path = if foreground {
+            ppc_app.toolbox_startup.pending_launch.take_if(|launch| launch.ready).map(|launch| launch.path)
         } else {
             None
         };
+        if launch_path.is_none() && foreground && exited_via_ppc_exit_to_shell {
+            launch_path = self.configured_shell_path();
+        }
+        if launch_path.is_some() {
+            ppc_app.prepare_vfs_resource_forks_for_native_export();
+            self.persist_ppc_vfs_to_host(&mut ppc_app);
+        }
         self.native
             .restore(native_context)
             .unwrap_or_else(|_| panic!("native context lost its owner"));

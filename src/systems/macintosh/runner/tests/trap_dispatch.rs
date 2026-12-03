@@ -285,6 +285,55 @@ fn exit_to_shell_activates_launch_target_queued_until_event_yield() {
 }
 
 #[test]
+fn finder_name_survives_handoff_and_returns_to_shell_once() {
+    use crate::memory::globals::addr::FINDER_NAME;
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let code = minimal_code0(0, 0x2000, 0, 0);
+    let fork = make_resource_fork_bytes(&[(*b"CODE", 0, &code)]);
+    for app in ["Apps/Game", "System Folder/Desk"] {
+        runner.dispatcher.vfs.insert(app.to_owned(), Vec::new());
+        runner.dispatcher.vfs_rsrc.insert(app.to_owned(), fork.clone());
+    }
+    runner.dispatcher.ensure_vfs_catalog();
+    runner.dispatcher.set_launched_app_path("System Folder/Desk");
+    runner.bus.write_bytes(FINDER_NAME, b"\x04Desk");
+    runner.dispatcher.queue_pending_launch_application("Apps/Game", true);
+    for expected in [Some("Apps/Game"), Some("System Folder/Desk"), None] {
+        let pc = 0x18000;
+        runner.bus.write_word(pc, 0xA9F4);
+        runner.m68k.cpu.write_reg(Register::PC, pc);
+        runner.m68k.cpu.write_reg(Register::A7, 0x100000);
+        assert_eq!(runner.run_steps(1, None).1, expected.is_some());
+        if let Some(expected) = expected {
+            assert_eq!(runner.dispatcher.launched_app_path(), Some(expected));
+            assert_eq!(runner.bus.read_bytes(FINDER_NAME, 5), b"\x04Desk");
+        }
+    }
+}
+
+#[test]
+fn ppc_exit_to_shell_activates_finder_name() {
+    use crate::memory::globals::addr::FINDER_NAME;
+    let mut app = halted_ppc_app_with_sound(PpcSoundState::default());
+    let ppc = app.ppc.as_mut().unwrap();
+    ppc.memory.write_u32_be(PPC_CODE_BASE, ppc_test_relative_branch(PPC_CODE_BASE, PPC_IMPORT_TRAP_BASE)).unwrap();
+    let mut exit = test_ppc_import_binding(0, "InterfaceLib", "ExitToShell");
+    exit.trap_pc = PPC_IMPORT_TRAP_BASE;
+    exit.dispatcher_target = PpcImportDispatcherTarget::ExitToShell;
+    ppc.import_count = 1;
+    ppc.imports = vec![exit];
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.init_app(&app);
+    let code = minimal_code0(0, 0x2000, 0, 0);
+    runner.dispatcher.vfs_rsrc.insert("Desk".into(), make_resource_fork_bytes(&[(*b"CODE", 0, &code)]));
+    runner.dispatcher.vfs.insert("Desk".into(), Vec::new());
+    runner.dispatcher.ensure_vfs_catalog();
+    runner.bus.write_bytes(FINDER_NAME, b"\x04Desk");
+    assert!(runner.run_steps(64, None).1);
+    assert_eq!(runner.dispatcher.launched_app_path(), Some("Desk"));
+}
+
+#[test]
 fn exit_to_shell_launches_best_application_created_by_installer() {
     let app_code0 = minimal_code0(0, 0x2000, 0, 0);
     let app_fork = make_resource_fork_bytes(&[(*b"CODE", 0, &app_code0)]);
