@@ -9,7 +9,10 @@ use super::super::{
     ppc_write_pixmap_raw_pixel, PPC_CGRAF_PORT_RGB_BK_COLOR_OFFSET, PPC_RGB_BLACK, PPC_RGB_WHITE,
 };
 use super::*;
-use crate::systems::macintosh::trap::{qtrle::QtRleDecoder, smc::SmcDecoder};
+use crate::systems::macintosh::trap::{
+    qtrle::{QtRleDecoder, QtRleDirectDecoder},
+    smc::SmcDecoder,
+};
 
 const BAD_DATA: i16 = -8969; // codecBadDataErr, Universal Interfaces MacErrors.h.
 const NO_CODEC: i16 = -8961; // noCodecErr.
@@ -194,6 +197,7 @@ pub(crate) enum Decoder {
     Cinepak(PpcQuickTimeCinepakDecoder),
     Smc(SmcDecoder),
     Animation(QtRleDecoder),
+    DirectAnimation(QtRleDirectDecoder),
     Still(u32),
     Raw,
 }
@@ -212,6 +216,13 @@ impl Decoder {
                 return Ok(Self::Animation(QtRleDecoder::new(
                     description.width, description.height,
                 )));
+            }
+        }
+        if description.codec == u32::from_be_bytes(*b"rle ") {
+            if let Some(decoder) =
+                QtRleDirectDecoder::new(description.width, description.height, description.depth)
+            {
+                return Ok(Self::DirectAnimation(decoder));
             }
         }
         if description.codec == u32::from_be_bytes(*b"cvid") {
@@ -264,6 +275,16 @@ impl Decoder {
                 let image = indexed_image(description, indices)?;
                 *decoder = next;
                 image
+            }
+            Self::DirectAnimation(decoder) => {
+                let mut next = decoder.clone();
+                let rgba = next.decode(data).map_err(|_| BAD_DATA)?.to_vec();
+                *decoder = next;
+                PpcQtGraphicsImage {
+                    width: description.width as u32,
+                    height: description.height as u32,
+                    rgba,
+                }
             }
             Self::Still(codec) => ppc_qt_decode_graphics_image(*codec, data).ok_or(BAD_DATA)?,
             Self::Raw => decode_raw(description, data)?,

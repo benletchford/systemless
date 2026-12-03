@@ -5928,6 +5928,27 @@ fn quicktime_controller_draw_handles_only_its_movie_window() {
 }
 
 #[test]
+fn quicktime_controller_with_empty_rect_keeps_movie_size_and_plays() {
+    // Bad Mojo's trailer: NewMovieController(movie, {0,0,0,0},
+    // mcTopLeftMovie|mcScaleMovieToFit|mcNotVisible), then mcActionPlay.
+    let (mut loaded, _gworld, _pixels) = cinepak_movie_draw_fixture();
+    let box_before = loaded.quicktime.movie_box;
+    let rect = PPC_DATA_BASE + 0x4000;
+    loaded.memory.add_region(rect, vec![0; 8]);
+    let controller =
+        call_movie_toolbox(&mut loaded, "NewMovieController", &[PPC_QT_MOVIE, rect, 0x0B]);
+    assert_ne!(controller, 0);
+    let height = box_before.2 - box_before.0;
+    let width = box_before.3 - box_before.1;
+    assert_eq!(loaded.quicktime.movie_box, (0, 0, height, width));
+    assert_eq!(
+        call_movie_toolbox(&mut loaded, "MCDoAction", &[controller, 8, 0x0001_0000]),
+        0
+    );
+    assert!(loaded.quicktime.movie_started);
+}
+
+#[test]
 fn quicktime_detached_controller_bounds_do_not_resize_the_movie() {
     let (mut loaded, gworld, pixels) = cinepak_movie_draw_fixture();
     loaded.quicktime.movie_gworld = gworld;
@@ -7248,6 +7269,35 @@ fn quicktime_animation_movie_delta_updates_only_its_scanline_band() {
     movie.movie_task_count = 0;
     let frame = ppc_qt_decode_current_movie_video_frame(&mut movie).unwrap();
     assert_eq!(described_frame_rgb(&frame, 4, 1), [0, 255, 0]);
+}
+
+#[test]
+fn quicktime_animation_movie_decodes_24_bit_direct_colour_frames() {
+    // Bad Mojo's TRAILER.MOV is 24-bit Animation; an 8-bit-only decoder left
+    // the movie undecoded and MoviesTask painted an invented gradient.
+    let row = [1, (-8i8) as u8, 0x12, 0x34, 0x56, 255];
+    let first = described_animation_sample(0, 4, &row.repeat(4));
+    let delta = described_animation_sample(2, 1, &[3, 1, 0xFF, 0, 0x80, 255]);
+    let unchanged = vec![0, 0, 0, 7, 0, 0, 0]; // header-only "no change" sample
+    let mut movie = described_movie_fixture(b"rle ", false, &[first, delta, unchanged]);
+    let codec = movie
+        .movie_data
+        .windows(4)
+        .position(|window| window == b"rle ")
+        .unwrap();
+    movie.movie_data[codec + 78..codec + 80].copy_from_slice(&24u16.to_be_bytes());
+    movie.movie_data[codec + 80..codec + 82].copy_from_slice(&(-1i16).to_be_bytes());
+    let frame = ppc_qt_decode_current_movie_video_frame(&mut movie).unwrap();
+    assert_eq!((frame.width, frame.height), (8, 4));
+    assert_eq!(described_frame_rgb(&frame, 7, 3), [0x12, 0x34, 0x56]);
+    movie.movie_task_count = 1;
+    let frame = ppc_qt_decode_current_movie_video_frame(&mut movie).unwrap();
+    assert_eq!(described_frame_rgb(&frame, 2, 2), [0xFF, 0, 0x80]);
+    assert_eq!(described_frame_rgb(&frame, 1, 2), [0x12, 0x34, 0x56]);
+    assert_eq!(described_frame_rgb(&frame, 2, 1), [0x12, 0x34, 0x56]);
+    movie.movie_task_count = 2;
+    let frame = ppc_qt_decode_current_movie_video_frame(&mut movie).unwrap();
+    assert_eq!(described_frame_rgb(&frame, 2, 2), [0xFF, 0, 0x80]);
 }
 
 #[test]
