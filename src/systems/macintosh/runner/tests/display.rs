@@ -197,6 +197,42 @@ fn paused_draw_sprocket_pointer_coordinates_preserve_context_display() {
 }
 
 #[test]
+fn ppc_pointer_outside_screen_is_pinned_to_screen_edge() {
+    // A pointer below or beside a 640x480 DrawSprocket display reports the
+    // nearest screen pixel, as the cursor task pins Mouse to CrsrPin. Star
+    // Wars DroidWorks restores its software cursor at the raw position but
+    // draws it clamped, so unpinned points left cursor trails.
+    let app = halted_ppc_app_with_sound(PpcSoundState::default());
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.init_app(&app);
+    let native = runner.native.application_mut().unwrap();
+    native.gworlds.push(PpcGWorldRecord {
+        ui_theme: UiThemeId::ClassicSystem7,
+        port: PPC_MAIN_GWORLD,
+        pixmap_handle: 0,
+        pixmap: 0,
+        base_addr: 0,
+        gdevice: PPC_MAIN_GDEVICE,
+        width: 640,
+        height: 480,
+        depth: 8,
+        row_bytes: 640,
+        pixels_locked: false,
+        pixels_no_purge: false,
+        private_gdevice: false,
+    });
+    native.draw_sprocket.context_state = PpcDspContextPlayState::Active;
+    native.draw_sprocket.active_context = Some(PPC_DSP_CONTEXT);
+    assert_eq!(runner.canonical_mouse_position(240, 320), (240, 320));
+    assert_eq!(runner.canonical_mouse_position(505, 405), (479, 405));
+    assert_eq!(runner.canonical_mouse_position(300, 775), (300, 639));
+    assert_eq!(runner.canonical_mouse_position(-12, -3), (0, 0));
+
+    runner.set_mouse_position(560, 700);
+    assert_eq!(runner.dispatcher.input_state.mouse_position(), (479, 639));
+}
+
+#[test]
 fn ppc_host_canvas_presents_draw_sprocket_context_without_matte() {
     let context_buffer = PpcFrontBuffer {
         base_addr: 0x1000,
