@@ -10386,7 +10386,23 @@ impl FixtureRunner {
         // centered matte is host presentation, not part of that coordinate
         // system. Inside Macintosh Volume I, I-259.
         let (offset_v, offset_h) = self.ppc_viewport_offset();
-        (v.saturating_sub(offset_v), h.saturating_sub(offset_h))
+        let (v, h) = (v.saturating_sub(offset_v), h.saturating_sub(offset_h));
+        // The cursor never leaves the screen: the cursor task pins the mouse
+        // to CrsrPin, the main screen's bounds, so a pointer over the host
+        // matte reports the nearest screen edge. Inside Macintosh Volume V
+        // (1986), V-366; Macintosh Toolbox Essentials (1992), p. 2-7.
+        match self.ppc_screen_pin_bounds() {
+            Some((height, width)) => (v.clamp(0, height - 1), h.clamp(0, width - 1)),
+            None => (v, h),
+        }
+    }
+
+    /// Height and width of the presented PowerPC screen, when one exists.
+    fn ppc_screen_pin_bounds(&self) -> Option<(i16, i16)> {
+        let front_buffer = self.native.application()?.presented_front_buffer()?;
+        let height = i16::try_from(front_buffer.height).ok().filter(|h| *h > 0)?;
+        let width = i16::try_from(front_buffer.width).ok().filter(|w| *w > 0)?;
+        Some((height, width))
     }
 
     fn ppc_viewport_offset(&self) -> (i16, i16) {
