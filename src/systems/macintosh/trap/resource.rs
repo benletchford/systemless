@@ -3847,13 +3847,7 @@ impl super::TrapDispatcher {
                             self.vfs_rsrc
                                 .insert(vfs_key.clone(), Self::empty_resource_fork_bytes());
                             self.touch_vfs_entry(&vfs_key);
-                            if let Some(ref dir) = self.output_dir {
-                                let host_path = dir.join(&vfs_key);
-                                if let Some(parent) = host_path.parent() {
-                                    let _ = std::fs::create_dir_all(parent);
-                                }
-                                let _ = std::fs::write(host_path, []);
-                            }
+                            self.create_output_data_fork(&vfs_key);
                             0 // noErr
                         }
                     }
@@ -5686,13 +5680,7 @@ impl super::TrapDispatcher {
                 // Files 1992, 1-58 (each file has data + resource fork)
                 self.vfs_rsrc.insert(vfs_key.clone(), Vec::new());
                 self.touch_vfs_entry(&vfs_key);
-                if let Some(ref dir) = self.output_dir {
-                    let host_path = dir.join(&vfs_key);
-                    if let Some(parent) = host_path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    let _ = std::fs::write(host_path, []);
-                }
+                self.create_output_data_fork(&vfs_key);
 
                 bus.write_word(pb + 16, 0);
                 cpu.write_reg(Register::D0, 0);
@@ -7509,13 +7497,7 @@ impl super::TrapDispatcher {
                             }
                             self.set_vfs_entry_finfo(&vfs_key, file_type, creator, 0);
                             self.touch_vfs_entry(&vfs_key);
-                            if let Some(ref dir) = self.output_dir {
-                                let host_path = dir.join(&vfs_key);
-                                if let Some(parent) = host_path.parent() {
-                                    let _ = std::fs::create_dir_all(parent);
-                                }
-                                let _ = std::fs::write(host_path, []);
-                            }
+                            self.create_output_data_fork(&vfs_key);
                         }
                         bus.write_word(0x0A60, 0); // ResErr = noErr
                         cpu.write_reg(Register::A7, sp + 14);
@@ -9361,6 +9343,33 @@ impl super::TrapDispatcher {
             return Err(-43);
         }
         Ok(())
+    }
+
+    /// Materialize a new data fork without truncating an existing host file.
+    pub(super) fn create_output_data_fork(&self, key: &str) {
+        use std::path::{Component, Path};
+        let Some(root) = self.output_dir.as_ref() else { return };
+        let root = if root.as_os_str().is_empty() { Path::new(".") } else { root };
+        if std::fs::create_dir_all(root).is_err() {
+            return;
+        }
+        let Ok(root) = root.canonicalize() else { return };
+        let mut directory = root.clone();
+        let mut components = Path::new(key).components().peekable();
+        while let Some(component) = components.next() {
+            let Component::Normal(name) = component else { return };
+            directory.push(name);
+            if components.peek().is_none() {
+                let _ = std::fs::File::create_new(directory);
+                return;
+            }
+            let _ = std::fs::create_dir(&directory);
+            let Ok(parent) = directory.canonicalize() else { return };
+            if !parent.starts_with(&root) {
+                return;
+            }
+            directory = parent;
+        }
     }
 
     /// Resolve the parent of a disk-backed catalog entry inside the output directory.

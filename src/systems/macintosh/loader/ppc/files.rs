@@ -4607,6 +4607,10 @@ pub(super) fn ppc_h_create_res_file(
             return;
         }
     };
+    if let Some(error) = ppc_access_path_lock_error(vfs_directories, vfs_volumes, &path) {
+        *last_resource_error = error;
+        return;
+    }
     if ppc_vfs_resource_file_index(vfs_resource_files, &path).is_some() {
         *last_resource_error = PPC_DUP_FN_ERR;
         return;

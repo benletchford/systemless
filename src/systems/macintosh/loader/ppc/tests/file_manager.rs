@@ -14050,7 +14050,7 @@ fn create_res_file_calls_follow_the_shared_rule() {
     const DISC_VREF: i16 = -2;
     let disc_root = PPC_FIRST_DYNAMIC_DIR_ID + 1;
     let mut loaded = load_folder_named_like_a_file(b"HCreateResFile");
-    loaded.seed_vfs_volumes(vec![PpcVfsVolumeRecord {
+    let mut disc = PpcVfsVolumeRecord {
         ref_num: DISC_VREF,
         name: "Disc".into(),
         root_dir_id: disc_root,
@@ -14066,7 +14066,8 @@ fn create_res_file_calls_follow_the_shared_rule() {
         next_catalog_id: 100,
         created_date: 0,
         modified_date: 0,
-    }]);
+    };
+    loaded.seed_vfs_volumes(vec![disc.clone()]);
     loaded.push_vfs_resource_file(PpcVfsResourceFileRecord {
         path: "System Folder/Shared".to_string(),
         creator: 0,
@@ -14097,6 +14098,17 @@ fn create_res_file_calls_follow_the_shared_rule() {
         PpcImportDispatcherTarget::FileManager(PpcFileManagerOperation::CreateResFile),
     );
     assert_eq!(loaded.test_resource_error(), PPC_DUP_FN_ERR);
+
+    disc.attributes = crate::systems::macintosh::file_manager::VOLUME_HARDWARE_LOCK;
+    loaded.seed_vfs_volumes(vec![disc]);
+    write_ppc_pstring(&mut loaded.memory, name, b"Locked");
+    loaded.cpu.gpr[3] = DISC_VREF as u16 as u32;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = name;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::HCreateResFile);
+    assert_eq!(loaded.test_resource_error(), -44);
+    assert!(!loaded.vfs_resource_files.iter().any(|file| file.path == "Disc/Locked"));
+
 }
 
 #[test]
