@@ -219,6 +219,16 @@ fn descriptor_path(
     Ok(parts.join("/"))
 }
 
+pub(super) fn stream_open_path(requested: &str, context: &dispatch_imports::PpcDispatchContext<'_>) -> Option<(String, bool)> {
+    let path = descriptor_path(requested, true, context).ok()?;
+    let path = descriptor_resolve_alias(path, context).ok()?;
+    if ppc_directory_id_for_path(context.vfs_directories, &path).is_some() {
+        return None;
+    }
+    let locked = ppc_vfs_path_is_on_locked_volume(context.vfs_directories, context.vfs_volumes, &path);
+    Some((path, locked))
+}
+
 fn open_descriptor(context: &mut dispatch_imports::PpcDispatchContext<'_>) -> Result<u32, u32> {
     let mode = DescriptorMode::from_mpw_flags(context.cpu.gpr[4])?;
     let source = context.cpu.gpr[3];
