@@ -631,3 +631,35 @@ fn ppc_front_buffer_sync_preserves_top_row_detail_and_copies_plain_rows_below() 
         }
     }
 }
+
+#[test]
+fn ppc_main_screen_is_the_host_screen_after_the_first_sync() {
+    // A full-canvas PowerPC main screen and the host screen are one buffer,
+    // as on a Macintosh: a store from either CPU is the other's pixel, and
+    // the host sync has nothing to copy.
+    let ppc_app = crate::loader::ppc::load_pef_application(
+        &crate::loader::ppc::tests::synthetic_pef_with_import(b"DrawText"),
+    )
+    .unwrap();
+    let mut runner = FixtureRunner::new(64 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.init_app(&LoadedApp::from_ppc(ppc_app));
+    // A pixel drawn before the first sync is still there afterwards.
+    let early_pixel = PPC_MAIN_SCREEN_BASE + 3;
+    let app = runner.native.application_mut().unwrap();
+    app.memory.write_u8(early_pixel, 0xa5).unwrap();
+    runner.sync_ppc_deferred_host_state();
+
+    let (base, row_bytes, _, height, _) = runner.dispatcher.screen_mode;
+    assert_eq!(base, PPC_MAIN_SCREEN_BASE);
+    assert_eq!(runner.bus.ram_slice(early_pixel, 1), [0xa5]);
+    let ppc_pixel = PPC_MAIN_SCREEN_BASE + row_bytes * (u32::from(height) - 1) + 5;
+    let host_pixel = PPC_MAIN_SCREEN_BASE + 7;
+    let app = runner.native.application_mut().unwrap();
+    app.memory.write_u8(ppc_pixel, 0x5a).unwrap();
+    // The frontend reads the host screen from RAM directly, not through the
+    // bus's routing into PowerPC memory.
+    assert_eq!(runner.bus.ram_slice(ppc_pixel, 1), [0x5a]);
+    runner.bus.write_byte(host_pixel, 0x33);
+    let app = runner.native.application_mut().unwrap();
+    assert_eq!(app.memory.read_u8(host_pixel), Some(0x33));
+}
