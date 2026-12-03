@@ -4152,6 +4152,90 @@ fn hle_import_runner_handles_select_window() {
 }
 
 #[test]
+fn hle_import_runner_handles_close_window() {
+    let pef = synthetic_pef_with_import(b"CloseWindow");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let underlying_window = PPC_DATA_BASE + 0x0800;
+    let window_ptr = PPC_DATA_BASE + 0x1000;
+    let gdevice = PPC_DATA_BASE + 0x2000;
+    loaded
+        .memory
+        .add_region(underlying_window, vec![0; PPC_CGRAF_PORT_SIZE as usize]);
+    loaded
+        .memory
+        .add_region(window_ptr, vec![0; PPC_CGRAF_PORT_SIZE as usize]);
+    loaded
+        .memory
+        .write_u8(underlying_window + PPC_CWINDOW_VISIBLE_OFFSET, 1)
+        .unwrap();
+    loaded
+        .memory
+        .write_u8(window_ptr + PPC_CWINDOW_VISIBLE_OFFSET, 1)
+        .unwrap();
+    loaded.gworlds.push(PpcGWorldRecord {
+        ui_theme: crate::ui_theme::UiThemeId::ClassicSystem7,
+        port: underlying_window,
+        pixmap_handle: PPC_DATA_BASE + 0x0900,
+        pixmap: PPC_DATA_BASE + 0x0a00,
+        base_addr: PPC_DATA_BASE + 0x4000,
+        gdevice,
+        width: 320,
+        height: 240,
+        depth: PPC_MAIN_PIXEL_DEPTH,
+        row_bytes: 640,
+        pixels_locked: false,
+        pixels_no_purge: false,
+        private_gdevice: false,
+    });
+    loaded.gworlds.push(PpcGWorldRecord {
+        ui_theme: crate::ui_theme::UiThemeId::ClassicSystem7,
+        port: window_ptr,
+        pixmap_handle: PPC_DATA_BASE + 0x1100,
+        pixmap: PPC_DATA_BASE + 0x1200,
+        base_addr: PPC_DATA_BASE + 0x3000,
+        gdevice,
+        width: 320,
+        height: 240,
+        depth: PPC_MAIN_PIXEL_DEPTH,
+        row_bytes: 640,
+        pixels_locked: false,
+        pixels_no_purge: false,
+        private_gdevice: false,
+    });
+    loaded.window_list.extend([window_ptr, underlying_window]);
+    loaded
+        .current_gworld
+        .with_mut(|current_gworld| *current_gworld = window_ptr);
+    loaded
+        .current_gdevice
+        .with_mut(|current_gdevice| *current_gdevice = gdevice);
+    loaded.cpu.gpr[3] = window_ptr;
+
+    let probe = loaded.run_with_hle_imports(64);
+
+    assert_eq!(probe.handled_import_count, 1);
+    assert_eq!(probe.unsupported_import_index, None);
+    assert!(loaded
+        .gworlds
+        .iter()
+        .any(|record| record.port == PPC_MAIN_GWORLD));
+    assert!(loaded
+        .gworlds
+        .iter()
+        .any(|record| record.port == PPC_DSP_BACK_GWORLD));
+    assert!(!loaded
+        .gworlds
+        .iter()
+        .any(|record| record.port == window_ptr));
+    assert_eq!(*loaded.current_gworld, underlying_window);
+    assert_eq!(*loaded.current_gdevice, gdevice);
+    assert!(loaded
+        .event_queue()
+        .iter()
+        .any(|event| event.what == 6 && event.message == underlying_window));
+}
+
+#[test]
 fn dispose_window_frees_the_definition_handle_the_window_manager_allocated() {
     // windowDefProc holds a handle to the window's definition (Macintosh
     // Toolbox Essentials (1992), p. 4-120); an application may store its own
@@ -4239,90 +4323,6 @@ fn close_window_releases_its_shim_and_preserves_caller_storage() {
             assert!(loaded.handles().iter().any(|record| record.handle == expected_field));
         }
     }
-}
-
-#[test]
-fn hle_import_runner_handles_close_window() {
-    let pef = synthetic_pef_with_import(b"CloseWindow");
-    let mut loaded = load_pef_application(&pef).unwrap();
-    let underlying_window = PPC_DATA_BASE + 0x0800;
-    let window_ptr = PPC_DATA_BASE + 0x1000;
-    let gdevice = PPC_DATA_BASE + 0x2000;
-    loaded
-        .memory
-        .add_region(underlying_window, vec![0; PPC_CGRAF_PORT_SIZE as usize]);
-    loaded
-        .memory
-        .add_region(window_ptr, vec![0; PPC_CGRAF_PORT_SIZE as usize]);
-    loaded
-        .memory
-        .write_u8(underlying_window + PPC_CWINDOW_VISIBLE_OFFSET, 1)
-        .unwrap();
-    loaded
-        .memory
-        .write_u8(window_ptr + PPC_CWINDOW_VISIBLE_OFFSET, 1)
-        .unwrap();
-    loaded.gworlds.push(PpcGWorldRecord {
-        ui_theme: crate::ui_theme::UiThemeId::ClassicSystem7,
-        port: underlying_window,
-        pixmap_handle: PPC_DATA_BASE + 0x0900,
-        pixmap: PPC_DATA_BASE + 0x0a00,
-        base_addr: PPC_DATA_BASE + 0x4000,
-        gdevice,
-        width: 320,
-        height: 240,
-        depth: PPC_MAIN_PIXEL_DEPTH,
-        row_bytes: 640,
-        pixels_locked: false,
-        pixels_no_purge: false,
-        private_gdevice: false,
-    });
-    loaded.gworlds.push(PpcGWorldRecord {
-        ui_theme: crate::ui_theme::UiThemeId::ClassicSystem7,
-        port: window_ptr,
-        pixmap_handle: PPC_DATA_BASE + 0x1100,
-        pixmap: PPC_DATA_BASE + 0x1200,
-        base_addr: PPC_DATA_BASE + 0x3000,
-        gdevice,
-        width: 320,
-        height: 240,
-        depth: PPC_MAIN_PIXEL_DEPTH,
-        row_bytes: 640,
-        pixels_locked: false,
-        pixels_no_purge: false,
-        private_gdevice: false,
-    });
-    loaded.window_list.extend([window_ptr, underlying_window]);
-    loaded
-        .current_gworld
-        .with_mut(|current_gworld| *current_gworld = window_ptr);
-    loaded
-        .current_gdevice
-        .with_mut(|current_gdevice| *current_gdevice = gdevice);
-    loaded.cpu.gpr[3] = window_ptr;
-
-    let probe = loaded.run_with_hle_imports(64);
-
-    assert_eq!(probe.handled_import_count, 1);
-    assert_eq!(probe.unsupported_import_index, None);
-    assert!(loaded
-        .gworlds
-        .iter()
-        .any(|record| record.port == PPC_MAIN_GWORLD));
-    assert!(loaded
-        .gworlds
-        .iter()
-        .any(|record| record.port == PPC_DSP_BACK_GWORLD));
-    assert!(!loaded
-        .gworlds
-        .iter()
-        .any(|record| record.port == window_ptr));
-    assert_eq!(*loaded.current_gworld, underlying_window);
-    assert_eq!(*loaded.current_gdevice, gdevice);
-    assert!(loaded
-        .event_queue()
-        .iter()
-        .any(|event| event.what == 6 && event.message == underlying_window));
 }
 
 #[test]
