@@ -464,24 +464,42 @@ pub(super) fn ppc_definition_continuation(
                     }
                 }
                 let proc_id = ppc_window_proc_id(window_list, window);
-                let Some(index) =
-                    ppc_application_window_definition(memory, resources, resource_file, proc_id)
-                else {
+                if !window_definition::is_application_definition(proc_id) {
                     continue;
+                }
+                // The Window Manager calls whatever definition windowDefProc
+                // holds. The first call loads the WDEF resource and stores
+                // its handle there (Macintosh Toolbox Essentials (1992),
+                // p. 4-120).
+                let def_proc_field = window.wrapping_add(PPC_CWINDOW_DEF_PROC_OFFSET);
+                let mut handle = memory.read_u32_be(def_proc_field).unwrap_or(0);
+                let resource = if handle == 0 {
+                    ppc_application_window_definition(memory, resources, resource_file, proc_id)
+                } else if memory.read_u32_be(handle) == Some(0) {
+                    // A purged WDEF resource is read back in, as
+                    // LoadResource would.
+                    resources.iter().position(|record| record.handle == handle)
+                } else {
+                    None
                 };
-                let mut handles = manager.native_handle_records().to_vec();
-                let handle = ppc_materialize_vfs_resource_handle(
-                    manager,
-                    memory,
-                    heap_cursor,
-                    heap_limit,
-                    last_mem_error,
-                    &mut handles,
-                    resources,
-                    index,
-                    true,
-                    last_resource_error,
-                );
+                if let Some(index) = resource {
+                    let mut handles = manager.native_handle_records().to_vec();
+                    handle = ppc_materialize_vfs_resource_handle(
+                        manager,
+                        memory,
+                        heap_cursor,
+                        heap_limit,
+                        last_mem_error,
+                        &mut handles,
+                        resources,
+                        index,
+                        true,
+                        last_resource_error,
+                    );
+                    if handle != 0 {
+                        let _ = memory.write_u32_be(def_proc_field, handle);
+                    }
+                }
                 // Definitions draw in the Window Manager port, in global
                 // coordinates (Toolbox Essentials (1992), p. 4-121).
                 (

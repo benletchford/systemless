@@ -4282,6 +4282,96 @@ fn hle_import_runner_handles_close_window() {
 }
 
 #[test]
+fn dispose_window_frees_the_definition_handle_the_window_manager_allocated() {
+    // windowDefProc holds a handle to the window's definition (Macintosh
+    // Toolbox Essentials (1992), p. 4-120); an application may store its own
+    // there. DisposeWindow frees the stand-in definition the Window Manager
+    // allocated for a standard window, and no handle the application owns,
+    // even one holding the same bytes.
+    let def_proc_offset = crate::window_manager::WINDOW_DEF_PROC_HANDLE_OFFSET;
+    let pef = synthetic_pef_with_import(b"DisposeWindow");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let bounds_ptr = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(bounds_ptr, vec![0; 32]);
+    let live = |loaded: &PpcLoadedApp, handle: u32| {
+        loaded.handles().iter().any(|record| record.handle == handle)
+    };
+    let standard = create_test_cwindow(&mut loaded, bounds_ptr, (40, 40, 140, 240), 0, true, u32::MAX);
+    let shim = loaded.memory.read_u32_be(standard + def_proc_offset).unwrap();
+    assert!(live(&loaded, shim));
+    let shim_data = loaded.memory.read_u32_be(shim).unwrap();
+    let shim_bytes: Vec<u8> = (0..10)
+        .map(|index| loaded.memory.read_u8(shim_data + index).unwrap())
+        .collect();
+    // An application handle with the same bytes as the Window Manager's.
+    let mut look_alike = || {
+        loaded.cpu.gpr[3] = shim_bytes.len() as u32;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::NewHandle { clear: false });
+        let handle = loaded.cpu.gpr[3];
+        let data = loaded.memory.read_u32_be(handle).unwrap();
+        for (index, byte) in shim_bytes.iter().enumerate() {
+            loaded.memory.write_u8(data + index as u32, *byte).unwrap();
+        }
+        handle
+    };
+    let replacement = look_alike();
+    let installed = look_alike();
+    let application = create_test_cwindow(
+        &mut loaded,
+        bounds_ptr,
+        (60, 60, 160, 260),
+        128 * 16,
+        false,
+        u32::MAX,
+    );
+    for (window, handle) in [(standard, replacement), (application, installed)] {
+        loaded.memory.write_u32_be(window + def_proc_offset, handle).unwrap();
+        loaded.cpu.gpr[3] = window;
+        run_test_import(
+            &mut loaded,
+            PpcImportDispatcherTarget::LegacyWindow(PpcLegacyWindowOperation::DisposeWindow),
+        );
+    }
+
+    assert!(!live(&loaded, shim), "the Window Manager's own handle is freed");
+    assert!(live(&loaded, replacement), "a replacement handle stays the application's");
+    assert!(live(&loaded, installed), "an installed handle stays the application's");
+}
+
+#[test]
+fn close_window_releases_its_shim_and_preserves_caller_storage() {
+    for replace in [false, true] {
+        let (mut loaded, window, tail) = caller_storage_window_with_black_wctab_tail();
+        let field = window + crate::window_manager::WINDOW_DEF_PROC_HANDLE_OFFSET;
+        let shim = loaded.memory.read_u32_be(field).unwrap();
+        assert!(loaded.handles().iter().any(|record| record.handle == shim));
+        let expected_field = if replace {
+            loaded.cpu.gpr[3] = 10;
+            run_test_import(&mut loaded, PpcImportDispatcherTarget::NewHandle { clear: true });
+            let replacement = loaded.cpu.gpr[3];
+            let original_data = loaded.memory.read_u32_be(shim).unwrap();
+            let replacement_data = loaded.memory.read_u32_be(replacement).unwrap();
+            for offset in 0..10 {
+                let byte = loaded.memory.read_u8(original_data + offset).unwrap();
+                loaded.memory.write_u8(replacement_data + offset, byte).unwrap();
+            }
+            loaded.memory.write_u32_be(field, replacement).unwrap();
+            replacement
+        } else {
+            0
+        };
+        loaded.cpu.gpr[3] = window;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::CloseWindow);
+        assert!(!loaded.handles().iter().any(|record| record.handle == shim));
+        assert_eq!(loaded.memory.read_u32_be(field), Some(expected_field));
+        assert_eq!(loaded.memory.read_u32_be(window + 164), Some(tail));
+        if replace {
+            assert!(loaded.handles().iter().any(|record| record.handle == expected_field));
+        }
+    }
+}
+
+#[test]
 fn hle_import_runner_new_cwindow_heap_full_does_not_partially_allocate() {
     let pef = synthetic_pef_with_import(b"NewCWindow");
     let mut loaded = load_pef_application(&pef).unwrap();

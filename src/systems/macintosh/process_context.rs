@@ -2345,6 +2345,10 @@ struct ProcessWindowListState {
     // holds only the definition's handle (same page). 68K and PowerPC
     // callers read the same entry, whichever adapter created the window.
     proc_ids: HashMap<u32, i16>,
+    // The windowDefProc handle the Window Manager allocated for a window it
+    // created (a standard definition's shim). Disposal frees this handle,
+    // not whatever the application has since stored in the field.
+    owned_def_procs: HashMap<u32, u32>,
 }
 pub(crate) struct SharedProcessInputState(SharedProcessValue<ProcessInputState>);
 /// Detached-by-default attachment handle for Time Manager tasks.
@@ -5148,6 +5152,7 @@ impl SharedProcessWindowList {
             dialog_color_tables: HashMap::new(),
             window_color_tables: HashMap::new(),
             proc_ids: HashMap::new(),
+            owned_def_procs: HashMap::new(),
         }))
     }
 
@@ -5258,6 +5263,20 @@ impl SharedProcessWindowList {
         self.0.with_mut(|state| {
             state.proc_ids.remove(&window);
         });
+    }
+
+    /// Record the windowDefProc handle the Window Manager allocated for
+    /// `window`.
+    pub(crate) fn set_window_owned_def_proc(&self, window: u32, handle: u32) {
+        self.0.with_mut(|state| {
+            state.owned_def_procs.insert(window, handle);
+        });
+    }
+
+    /// The windowDefProc handle the Window Manager allocated for `window`,
+    /// removing the record.
+    pub(crate) fn take_window_owned_def_proc(&self, window: u32) -> Option<u32> {
+        self.0.with_mut(|state| state.owned_def_procs.remove(&window))
     }
 
     pub(crate) fn set_window_class(&self, window: u32, class: u32) {

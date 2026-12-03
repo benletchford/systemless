@@ -1748,10 +1748,11 @@ pub(super) fn ppc_window_structure_bounds(
     }
 }
 
-// Built-in WDEF chrome is drawn by the Window Manager. A PowerPC window's
-// windowDefProc holds a handle to this 68K Pascal shim, as in the classic
-// adapter, so direct guest calls through it return without drawing. The
-// window's procID is kept in the process window list.
+// Built-in WDEF chrome is drawn by the Window Manager. A PowerPC window
+// with a standard procID holds a handle to this 68K Pascal shim in
+// windowDefProc, as in the classic adapter, so direct guest calls through
+// it return without drawing. The window's procID is kept in the process
+// window list.
 const PPC_SYSTEM_WDEF_SHIM: [u8; 10] = [0x20, 0x5F, 0xDE, 0xFC, 0, 12, 0x42, 0x97, 0x4E, 0xD0];
 
 /// The procID `window` was created with, by either adapter. Macintosh
@@ -2247,15 +2248,23 @@ pub(super) fn ppc_new_cwindow_with_storage(
         last_mem_error,
         handles,
     );
-    let def_proc = ppc_allocator_view_allocate_handle_with_bytes(
-        allocator.as_deref_mut(),
-        memory,
-        heap_cursor,
-        heap_limit,
-        last_mem_error,
-        handles,
-        &PPC_SYSTEM_WDEF_SHIM,
-    );
+    // An application definition's handle is the WDEF resource's own,
+    // installed when the definition is first called (wNew); the Window
+    // Manager allocates only the standard definitions' shim.
+    let application_definition = window_definition::is_application_definition(proc_id);
+    let def_proc = if application_definition {
+        0
+    } else {
+        ppc_allocator_view_allocate_handle_with_bytes(
+            allocator.as_deref_mut(),
+            memory,
+            heap_cursor,
+            heap_limit,
+            last_mem_error,
+            handles,
+            &PPC_SYSTEM_WDEF_SHIM,
+        )
+    };
     if pixmap == 0
         || pixmap_handle == 0
         || port == 0
@@ -2264,7 +2273,7 @@ pub(super) fn ppc_new_cwindow_with_storage(
         || structure_rgn == 0
         || content_rgn == 0
         || update_rgn == 0
-        || def_proc == 0
+        || (def_proc == 0 && !application_definition)
     {
         *last_mem_error = PPC_MEM_FULL_ERR;
         return 0;
@@ -2371,6 +2380,9 @@ pub(super) fn ppc_new_cwindow_with_storage(
         private_gdevice: false,
     });
     window_list.set_window_proc_id(port, proc_id);
+    if def_proc != 0 {
+        window_list.set_window_owned_def_proc(port, def_proc);
+    }
     ppc_reorder_window(gworlds, window_list, port, behind, false);
     window_list.set_window_class(
         port,
@@ -7685,6 +7697,15 @@ pub(super) fn ppc_close_window(
                 || gworld.port != window
         });
         window_list.forget_window_proc_id(window);
+        if let Some(shim) = window_list.take_window_owned_def_proc(window) {
+            let field = window.wrapping_add(PPC_CWINDOW_DEF_PROC_OFFSET);
+            if memory.read_u32_be(field) == Some(shim) {
+                let _ = memory.write_u32_be(field, 0);
+            }
+            ppc_dispose_process_native_handle(
+                process_memory_manager, memory, heap_cursor, heap_limit, last_mem_error, handles, shim,
+            );
+        }
         window_list.with_mut(|windows| windows.retain(|candidate| *candidate != window));
         ppc_recalculate_window_vis_regions(
             process_memory_manager,
@@ -7820,6 +7841,22 @@ pub(super) fn ppc_dispose_window(
         PPC_CWINDOW_STATE_HANDLE_OFFSET,
     ] {
         let handle = memory.read_u32_be(window.wrapping_add(offset)).unwrap_or(0);
+        // windowDefProc holds a WDEF resource handle, a handle the
+        // application installed, or the shim the Window Manager allocated;
+        // only the shim is freed, below.
+        if offset != PPC_CWINDOW_DEF_PROC_OFFSET {
+            let _ = allocator.dispose_handle(
+                memory,
+                heap_cursor,
+                heap_limit,
+                last_mem_error,
+                handles,
+                handle,
+            );
+        }
+        let _ = memory.write_u32_be(window.wrapping_add(offset), 0);
+    }
+    if let Some(handle) = window_list.take_window_owned_def_proc(window) {
         let _ = allocator.dispose_handle(
             memory,
             heap_cursor,
@@ -7828,7 +7865,6 @@ pub(super) fn ppc_dispose_window(
             handles,
             handle,
         );
-        let _ = memory.write_u32_be(window.wrapping_add(offset), 0);
     }
     gworlds.retain(|record| {
         record.port != window || matches!(record.port, PPC_MAIN_GWORLD | PPC_DSP_BACK_GWORLD)

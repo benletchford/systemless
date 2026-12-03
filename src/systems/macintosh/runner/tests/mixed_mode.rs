@@ -3123,6 +3123,220 @@ fn m68k_code_reads_the_variation_code_of_a_powerpc_window() {
     assert!(native.guest_calls().is_empty());
 }
 
+#[test]
+fn powerpc_window_holds_its_wdef_resource_handle_past_dispose_window() {
+    // The Window Manager stores the handle the Resource Manager returns for
+    // the window's WDEF in windowDefProc (Macintosh Toolbox Essentials
+    // (1992), p. 4-120). The definition stays loaded when the window goes:
+    // DisposeWindow frees the window, not its WDEF resource.
+    use crate::loader::ppc::tests::synthetic_pef_with_import;
+    use crate::process_context::ProcessVfsResourceRecord;
+
+    const SCRATCH: u32 = 0x0180_0000;
+    const RESULT: u32 = SCRATCH + 0x90;
+    let def_proc_offset = crate::window_manager::WINDOW_DEF_PROC_HANDLE_OFFSET;
+    let mut native = load_pef_application(&synthetic_pef_with_import(b"NewCWindow")).unwrap();
+    native.memory.add_region(SCRATCH, vec![0; 512]);
+    for (index, value) in [60u16, 60, 100, 160].into_iter().enumerate() {
+        native
+            .memory
+            .write_u16_be(SCRATCH + index as u32 * 2, value)
+            .unwrap();
+    }
+    // A Pascal WDEF that answers every message with 0.
+    let words = [0x4e56u16, 0x0000, 0x42ae, 0x0014, 0x4e5e, 0x4e74, 0x000c];
+    native
+        .process_file_system
+        .push_vfs_resource(ProcessVfsResourceRecord {
+            ref_num: *native.process_file_system.current_resource_file,
+            path: String::new(),
+            res_type: u32::from_be_bytes(*b"WDEF"),
+            res_id: 128,
+            name: Vec::new(),
+            data: words
+                .into_iter()
+                .flat_map(u16::to_be_bytes)
+                .collect::<Vec<_>>()
+                .into(),
+            raw_data: None,
+            raw_attrs: None,
+            attrs: 0,
+            handle: 0,
+        });
+    let mut dispose = test_ppc_import_binding(1, "InterfaceLib", "DisposeWindow");
+    dispose.dispatcher_target = PpcImportDispatcherTarget::LegacyWindow(
+        crate::loader::ppc::PpcLegacyWindowOperation::DisposeWindow,
+    );
+    dispose.trap_pc = PPC_IMPORT_TRAP_BASE + 4;
+    native.memory.add_region(dispose.trap_pc, vec![0; 4]);
+    let program = SCRATCH + 0x100;
+    let words = [
+        ppc_test_relative_branch(program, native.imports[0].trap_pc) | 1,
+        0x3d80_0000 | (RESULT >> 16),
+        0x618c_0000 | (RESULT & 0xffff),
+        0x906c_0000,                   // stw r3,0(r12): the WindowPtr
+        0x8083_0000 | def_proc_offset, // lwz r4,windowDefProc(r3)
+        0x908c_0004,                   // stw r4,4(r12)
+        ppc_test_relative_branch(program + 24, dispose.trap_pc) | 1,
+        ppc_test_relative_branch(program + 28, native.halt_pc),
+    ];
+    for (index, word) in words.into_iter().enumerate() {
+        native
+            .memory
+            .write_u32_be(program + index as u32 * 4, word)
+            .unwrap();
+    }
+    native.imports.push(dispose);
+    native.import_count = 2;
+    native.entry_pc = program;
+    native.cpu.pc = program;
+    native.cpu.gpr[3] = 0;
+    native.cpu.gpr[4] = SCRATCH;
+    native.cpu.gpr[5] = SCRATCH + 8;
+    native.cpu.gpr[6] = 1;
+    native.cpu.gpr[7] = 128 * 16 + 4;
+    native.cpu.gpr[8] = u32::MAX;
+    native.cpu.gpr[9] = 1;
+    native.cpu.gpr[10] = 0;
+    let mut runner = FixtureRunner::new(64 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.init_app(&LoadedApp::from_ppc(native));
+    let (_, running) = runner.run_steps(8192, None);
+    assert!(!running);
+    let native = runner.native.application_mut().unwrap();
+    assert_eq!(native.cpu.pc, native.halt_pc);
+    assert_ne!(native.memory.read_u32_be(RESULT), Some(0));
+    let def_proc = native.memory.read_u32_be(RESULT + 4).unwrap();
+    let wdef = native
+        .process_file_system
+        .vfs_resources
+        .iter()
+        .find(|resource| {
+            resource.res_type == u32::from_be_bytes(*b"WDEF") && resource.res_id == 128
+        })
+        .map(|resource| resource.handle)
+        .unwrap();
+    assert_ne!(wdef, 0);
+    assert_eq!(def_proc, wdef);
+    assert_ne!(
+        native.memory.read_u32_be(wdef),
+        Some(0),
+        "the WDEF stays loaded"
+    );
+    assert!(native.guest_calls().is_empty());
+}
+
+#[test]
+fn powerpc_window_calls_the_definition_its_window_def_proc_holds() {
+    // The Window Manager calls the definition windowDefProc names
+    // (Macintosh Toolbox Essentials (1992), p. 4-120), so an application
+    // that installs its own definition handle there after creating the
+    // window gets its later messages.
+    use crate::loader::ppc::tests::synthetic_pef_with_import;
+    use crate::process_context::ProcessVfsResourceRecord;
+
+    const SCRATCH: u32 = 0x0180_0000;
+    const RESULT: u32 = SCRATCH + 0x90;
+    const MARK: u32 = SCRATCH + 0x98;
+    const MASTER: u32 = SCRATCH + 0x170;
+    const INSTALLED: u32 = SCRATCH + 0x180;
+    let def_proc_offset = crate::window_manager::WINDOW_DEF_PROC_HANDLE_OFFSET;
+    let mut native = load_pef_application(&synthetic_pef_with_import(b"NewCWindow")).unwrap();
+    native.memory.add_region(SCRATCH, vec![0; 512]);
+    for (index, value) in [60u16, 60, 100, 160].into_iter().enumerate() {
+        native
+            .memory
+            .write_u16_be(SCRATCH + index as u32 * 2, value)
+            .unwrap();
+    }
+    let put_words = |native: &mut crate::loader::ppc::PpcLoadedApp, at: u32, words: &[u16]| {
+        for (index, word) in words.iter().enumerate() {
+            native
+                .memory
+                .write_u16_be(at + index as u32 * 2, *word)
+                .unwrap();
+        }
+    };
+    // The installed definition marks that it ran and answers 0.
+    let installed = [
+        0x4e56u16, // LINK A6,#0
+        0x0000,
+        0x33fc, // MOVE.W #1,MARK
+        0x0001,
+        (MARK >> 16) as u16,
+        MARK as u16,
+        0x42ae, // CLR.L result(A6)
+        0x0014,
+        0x4e5e, // UNLK A6
+        0x4e74, // RTD #12
+        0x000c,
+    ];
+    put_words(&mut native, INSTALLED, &installed);
+    native.memory.write_u32_be(MASTER, INSTALLED).unwrap();
+    // WDEF 128, which the window is created with, only answers 0.
+    let words = [0x4e56u16, 0x0000, 0x42ae, 0x0014, 0x4e5e, 0x4e74, 0x000c];
+    native
+        .process_file_system
+        .push_vfs_resource(ProcessVfsResourceRecord {
+            ref_num: *native.process_file_system.current_resource_file,
+            path: String::new(),
+            res_type: u32::from_be_bytes(*b"WDEF"),
+            res_id: 128,
+            name: Vec::new(),
+            data: words
+                .into_iter()
+                .flat_map(u16::to_be_bytes)
+                .collect::<Vec<_>>()
+                .into(),
+            raw_data: None,
+            raw_attrs: None,
+            attrs: 0,
+            handle: 0,
+        });
+    let mut show = test_ppc_import_binding(1, "InterfaceLib", "ShowWindow");
+    show.dispatcher_target = PpcImportDispatcherTarget::ShowWindow;
+    show.trap_pc = PPC_IMPORT_TRAP_BASE + 4;
+    native.memory.add_region(show.trap_pc, vec![0; 4]);
+    let program = SCRATCH + 0x100;
+    let words = [
+        ppc_test_relative_branch(program, native.imports[0].trap_pc) | 1,
+        0x3d80_0000 | (RESULT >> 16),
+        0x618c_0000 | (RESULT & 0xffff),
+        0x906c_0000, // stw r3,0(r12): the WindowPtr
+        0x3c80_0000 | (MASTER >> 16),
+        0x6084_0000 | (MASTER & 0xffff),
+        0x9083_0000 | def_proc_offset, // stw r4,windowDefProc(r3)
+        ppc_test_relative_branch(program + 28, show.trap_pc) | 1,
+        ppc_test_relative_branch(program + 32, native.halt_pc),
+    ];
+    for (index, word) in words.into_iter().enumerate() {
+        native
+            .memory
+            .write_u32_be(program + index as u32 * 4, word)
+            .unwrap();
+    }
+    native.imports.push(show);
+    native.import_count = 2;
+    native.entry_pc = program;
+    native.cpu.pc = program;
+    native.cpu.gpr[3] = 0;
+    native.cpu.gpr[4] = SCRATCH;
+    native.cpu.gpr[5] = SCRATCH + 8;
+    native.cpu.gpr[6] = 0; // hidden until ShowWindow
+    native.cpu.gpr[7] = 128 * 16 + 4;
+    native.cpu.gpr[8] = u32::MAX;
+    native.cpu.gpr[9] = 1;
+    native.cpu.gpr[10] = 0;
+    let mut runner = FixtureRunner::new(64 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.init_app(&LoadedApp::from_ppc(native));
+    let (_, running) = runner.run_steps(8192, None);
+    assert!(!running);
+    let native = runner.native.application_mut().unwrap();
+    assert_eq!(native.cpu.pc, native.halt_pc);
+    assert_ne!(native.memory.read_u32_be(RESULT), Some(0));
+    assert_eq!(native.memory.read_u16_be(MARK), Some(1));
+    assert!(native.guest_calls().is_empty());
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WindowDefinitionCase {
     Visible,
