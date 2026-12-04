@@ -427,3 +427,27 @@ fn mounted_cd_volume_is_enumerated_locked_and_rejects_file_manager_writes() {
         Some(&b"disc contents".to_vec()[..])
     );
 }
+
+#[test]
+fn empty_vfs_directory_round_trips_with_its_finder_info() {
+    let new = || FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let mut source = new();
+    let folder = VfsDirectorySnapshot {
+        path: "Pilots/Empty".into(),
+        file_type: u32::from_be_bytes(*b"fold"),
+        creator: u32::from_be_bytes(*b"GAME"),
+        finder_flags: 0x400,
+    };
+    source.import_vfs_directory(&folder).unwrap();
+    source.dispatcher.ensure_vfs_directory("__rsrc__Pilots");
+    let snapshots = source.vfs_directory_snapshots();
+    assert!(snapshots.contains(&folder));
+    assert!(snapshots.iter().all(|dir| !dir.path.starts_with("__rsrc__")));
+    let mut restored = new();
+    for dir in snapshots.iter().rev() {
+        restored.import_vfs_directory(dir).unwrap();
+    }
+    assert_eq!(restored.vfs_directory_snapshots(), snapshots);
+    assert_eq!(restored.vfs_directory_snapshot("PILOTS:empty"), Some(folder));
+    assert!(restored.vfs_file_snapshot("Pilots/Empty").is_none());
+}
