@@ -1075,6 +1075,7 @@ pub(super) fn dispatch_dialog_import(
                 vfs_resources,
                 current_resource_refnum,
                 filter_result,
+                toolbox_startup,
             );
             Some(match pass {
                 PpcModalDialogPass::Done(action) => action,
@@ -1245,6 +1246,7 @@ pub(super) fn dispatch_dialog_import(
                 vfs_resources,
                 current_resource_refnum,
                 filter_result,
+                toolbox_startup,
             );
             caller_registers.restore(cpu);
             let action = match pass {
@@ -1428,6 +1430,7 @@ pub(super) fn dispatch_dialog_import(
                 vfs_resources,
                 current_resource_refnum,
                 filter_result,
+                toolbox_startup,
             );
             caller_registers.restore(cpu);
             let action = match pass {
@@ -1523,6 +1526,7 @@ pub(super) fn dispatch_dialog_import(
                 param_text,
                 tick_count,
                 input,
+                toolbox_startup,
             ))
         }
         _ => None,
@@ -1809,6 +1813,7 @@ fn ppc_dispatch_dialog_compatibility(
     param_text: &SharedProcessDialogText,
     tick_count: u32,
     input: PpcInputSnapshot,
+    toolbox_startup: &mut PpcToolboxStartupState,
 ) -> PpcImportAction {
     let dialog = cpu.gpr[3];
     match operation {
@@ -1944,6 +1949,43 @@ fn ppc_dispatch_dialog_compatibility(
                         if let Some(item) =
                             items.get(usize::from(item_no as u16).saturating_sub(1))
                         {
+                            // DialogSelect tracks controls with TrackControl
+                            // (Macintosh Toolbox Essentials (1992), p. 6-128).
+                            // A pop-up control's menu stays open while the
+                            // button is held; DialogSelect re-reads the same
+                            // event on re-entry and reports the item only once
+                            // a menu item is chosen.
+                            if event.what == 1 {
+                                if let Some(action) =
+                                    super::dispatch_control::ppc_dispatch_popup_track_control(
+                                        cpu,
+                                        memory,
+                                        handles,
+                                        controls,
+                                        gworlds,
+                                        screen_clut,
+                                        vfs_resources,
+                                        current_resource_refnum,
+                                        toolbox_startup,
+                                        input,
+                                        item.handle,
+                                        event.where_v.saturating_sub(bounds.0),
+                                        event.where_h.saturating_sub(bounds.1),
+                                    )
+                                {
+                                    return match action {
+                                        PpcImportAction::Return(part)
+                                        | PpcImportAction::ReturnWithExtraCycles(part, _) => {
+                                            if part == 0 && params.has_item_hit_out() {
+                                                let _ = memory
+                                                    .write_u16_be(params.item_hit_ptr(), 0);
+                                            }
+                                            PpcImportAction::Return(u32::from(part != 0))
+                                        }
+                                        action => action,
+                                    };
+                                }
+                            }
                             // A slider thumb follows the mouse until the
                             // button is released and settles at the release
                             // point (Mac OS 8 Control Manager Reference,
@@ -5946,6 +5988,130 @@ fn ppc_dialog_item_at_global_point(
     u16::try_from(hit_idx + 1).ok()
 }
 
+/// Tracks the pop-up control `control_handle` for ModalDialog. Returns `None`
+/// when the control is not a pop-up with a menu, leaving the caller's own
+/// handling in place. While the menu is open ModalDialog stays parked on its
+/// import; once an item is chosen, `item_no` is stored through `item_hit_ptr`
+/// and ModalDialog returns. Dismissing the menu without a choice keeps the
+/// dialog waiting for the next event.
+#[allow(clippy::too_many_arguments)]
+fn ppc_modal_dialog_track_popup(
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    handles: &[PpcHandleRecord],
+    controls: &[PpcControlRecord],
+    gworlds: &[PpcGWorldRecord],
+    screen_clut: &[[u16; 3]; 256],
+    vfs_resources: &[PpcVfsResourceRecord],
+    current_resource_refnum: i16,
+    startup: &mut PpcToolboxStartupState,
+    input: PpcInputSnapshot,
+    control_handle: u32,
+    item_no: u16,
+    item_hit_ptr: u32,
+    start_v: i16,
+    start_h: i16,
+) -> Option<PpcImportAction> {
+    let (_, menu_handle) = super::dispatch_control::ppc_popup_control_menu_cpu(
+        cpu,
+        memory,
+        controls,
+        gworlds,
+        control_handle,
+    )?;
+    if menu_handle == 0 {
+        return None;
+    }
+    let action = super::dispatch_control::ppc_dispatch_popup_track_control(
+        cpu,
+        memory,
+        handles,
+        controls,
+        gworlds,
+        screen_clut,
+        vfs_resources,
+        current_resource_refnum,
+        startup,
+        input,
+        control_handle,
+        start_v,
+        start_h,
+    )?;
+    Some(match action {
+        PpcImportAction::Return(part) | PpcImportAction::ReturnWithExtraCycles(part, _)
+            if part != 0 =>
+        {
+            let _ = memory.write_u16_be(item_hit_ptr, item_no);
+            PpcImportAction::ReturnPreserve
+        }
+        PpcImportAction::Return(_) | PpcImportAction::ReturnWithExtraCycles(..) => {
+            PpcImportAction::Yield(u64::MAX)
+        }
+        action => action,
+    })
+}
+
+/// Continues a ModalDialog pop-up session started by
+/// [`ppc_modal_dialog_track_popup`]. The retained menu session is keyed on the
+/// PopUpMenuSelect registers its control would pass, so the control is found
+/// again by matching those against the open native pop-up.
+#[allow(clippy::too_many_arguments)]
+fn ppc_resume_modal_dialog_popup(
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    handles: &[PpcHandleRecord],
+    controls: &[PpcControlRecord],
+    gworlds: &[PpcGWorldRecord],
+    screen_clut: &[[u16; 3]; 256],
+    vfs_resources: &[PpcVfsResourceRecord],
+    current_resource_refnum: i16,
+    startup: &mut PpcToolboxStartupState,
+    input: PpcInputSnapshot,
+    items: &[PpcDialogItemView],
+    item_hit_ptr: u32,
+) -> Option<PpcImportAction> {
+    startup.execution.menu().as_ref()?;
+    let open_popup = startup.execution.menu().context().native_popup()?;
+    let (index, control, rect) = items.iter().enumerate().find_map(|(index, item)| {
+        if item.handle == 0 {
+            return None;
+        }
+        let (popup_cpu, menu_handle) = super::dispatch_control::ppc_popup_control_menu_cpu(
+            cpu,
+            memory,
+            controls,
+            gworlds,
+            item.handle,
+        )?;
+        let control = ppc_control_ptr(memory, item.handle)?;
+        (menu_handle != 0 && ppc_popup_menu_call(&popup_cpu) == open_popup).then(|| {
+            (
+                index,
+                item.handle,
+                ppc_read_rect(memory, control + PPC_CONTROL_RECT_OFFSET),
+            )
+        })
+    })?;
+    let (top, left, bottom, right) = rect?;
+    ppc_modal_dialog_track_popup(
+        cpu,
+        memory,
+        handles,
+        controls,
+        gworlds,
+        screen_clut,
+        vfs_resources,
+        current_resource_refnum,
+        startup,
+        input,
+        control,
+        u16::try_from(index + 1).ok()?,
+        item_hit_ptr,
+        top.saturating_add(bottom) / 2,
+        left.saturating_add(right) / 2,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ppc_track_dialog_popup(
     memory: &mut PpcSectionMem,
@@ -6269,6 +6435,7 @@ fn ppc_modal_dialog(
     vfs_resources: &[PpcVfsResourceRecord],
     current_resource_refnum: i16,
     filter_result: Option<PpcModalFilterResult>,
+    startup: &mut PpcToolboxStartupState,
 ) -> PpcModalDialogPass {
     use PpcModalDialogPass::Done;
     if filter_result.is_none() {
@@ -6323,6 +6490,26 @@ fn ppc_modal_dialog(
     };
     *current_gworld = dialog;
     *current_gdevice = ppc_gworld_device(gworlds, dialog).unwrap_or(*current_gdevice);
+    if event.is_none() {
+        // A pop-up menu opened by an earlier mouse-down is still being
+        // tracked; keep following it instead of reading new events.
+        if let Some(action) = ppc_resume_modal_dialog_popup(
+            cpu,
+            memory,
+            handles,
+            controls,
+            gworlds,
+            screen_clut,
+            vfs_resources,
+            current_resource_refnum,
+            startup,
+            input,
+            &items,
+            params.item_hit_ptr(),
+        ) {
+            return Done(action);
+        }
+    }
     let event = match event {
         // The filter has seen this event and declined it.
         Some(event) => event,
@@ -6346,6 +6533,7 @@ fn ppc_modal_dialog(
         }
     };
     let mut handled_edit_event = false;
+    let mut popup_action = None;
     let hit = match event.as_ref().map(|event| event.what) {
         Some(1) => event.as_ref().and_then(|event| {
             let hit = ppc_dialog_item_at_global_point(
@@ -6440,6 +6628,35 @@ fn ppc_modal_dialog(
                 handled_edit_event = true;
                 None
             } else {
+                if item.is_resource_control() {
+                    // ModalDialog tracks a pop-up control with TrackControl,
+                    // which opens the pop-up menu and follows the mouse until
+                    // the button is released (Macintosh Toolbox Essentials
+                    // (1992), pp. 5-26 and 6-82). The dialog reports the item
+                    // once a menu item has been chosen.
+                    let (local_v, local_h) =
+                        global_to_dialog_local_point(bounds, event.where_v, event.where_h);
+                    if let Some(action) = ppc_modal_dialog_track_popup(
+                        cpu,
+                        memory,
+                        handles,
+                        controls,
+                        gworlds,
+                        screen_clut,
+                        vfs_resources,
+                        current_resource_refnum,
+                        startup,
+                        input,
+                        item.handle,
+                        hit,
+                        params.item_hit_ptr(),
+                        local_v,
+                        local_h,
+                    ) {
+                        popup_action = Some(action);
+                        return None;
+                    }
+                }
                 if item.is_resource_control()
                     && ppc_track_dialog_popup(
                         memory,
@@ -6620,6 +6837,9 @@ fn ppc_modal_dialog(
         }
         _ => None,
     };
+    if let Some(action) = popup_action {
+        return Done(action);
+    }
     if let Some(hit) = hit {
         let _ = memory.write_u16_be(params.item_hit_ptr(), hit);
         if ppc_hle_trace_enabled() {
