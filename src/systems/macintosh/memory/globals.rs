@@ -18,6 +18,11 @@ pub(crate) const DEFAULT_SYS_EVT_MASK: u16 = 0xFFEF;
 pub(crate) const DEFAULT_AUTO_KEY_THRESHOLD_TICKS: u16 = 16;
 pub(crate) const DEFAULT_AUTO_KEY_RATE_TICKS: u16 = 4;
 
+/// System font defaults: Chicago (family 0) at 12 points, the values the
+/// PowerPC `LMGetSysFontFam`/`LMGetSysFontSize` accessors have always reported.
+pub(crate) const DEFAULT_SYS_FONT_FAM: u16 = 0;
+pub(crate) const DEFAULT_SYS_FONT_SIZE: u16 = 12;
+
 /// Unit-table size for Systemless's Mac OS 8.1 machine profile. Inside
 /// Macintosh Volume V (1986), p. V-215 documents a 64-entry table that grows
 /// in 16-entry increments up to 128 entries; 96 preserves that documented
@@ -47,6 +52,14 @@ pub mod addr {
     pub const TOP_MAP_HNDL: u32 = 0x0A50; // Resource map list head (handle)
     pub const FSCALE_DISABLE: u32 = 0x0A63; // Font scaling disabled (byte)
     pub const LAST_SP_EXTRA: u32 = 0x0B4C; // Most recent font manager space extra (long)
+    /// SysFontFam and SysFontSize: family and point size the Font Manager
+    /// substitutes for the system font (font 0, size 0) (words).
+    /// Inside Macintosh: Text (1993), Font Manager chapter; MPW SysEqu.a
+    /// (`SysFontFam` $BA6, `SysFontSize` $BA8) and Universal Interfaces 3.4
+    /// LowMem.h (`LMGetSysFontFam`/`LMSetSysFontFam`,
+    /// `LMGetSysFontSize`/`LMSetSysFontSize`).
+    pub const SYS_FONT_FAM: u32 = 0x0BA6;
+    pub const SYS_FONT_SIZE: u32 = 0x0BA8;
     pub const FRACT_ENABLE: u32 = 0x0BF4; // Fractional character widths enabled (byte)
     /// UTableBase: pointer to the first Device Manager unit-table entry.
     /// Inside Macintosh: Devices (1994), pp. 1-8--1-9; Universal Interfaces

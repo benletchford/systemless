@@ -432,6 +432,30 @@ fn fractional_width_setters_share_the_low_memory_global() {
 }
 
 #[test]
+fn system_font_setters_share_the_low_memory_globals() {
+    // Quake's Options dialog swaps in Geneva 10 with LMSetSysFontFam and
+    // LMSetSysFontSize, then restores the values it read back first.
+    use crate::memory::globals::addr;
+    let mut loaded = loaded_with(b"LMSetSysFontFam");
+    for (getter, default) in [("LMGetSysFontFam", 0), ("LMGetSysFontSize", 12)] {
+        loaded.cpu.gpr[3] = 0xffff_ffff;
+        run_test_import(&mut loaded, dispatcher_target_for_import("InterfaceLib", getter));
+        assert_eq!(loaded.cpu.gpr[3], default, "{getter}");
+    }
+    for (setter, getter, address, value) in [
+        ("LMSetSysFontFam", "LMGetSysFontFam", addr::SYS_FONT_FAM, 3),
+        ("LMSetSysFontSize", "LMGetSysFontSize", addr::SYS_FONT_SIZE, 10),
+    ] {
+        loaded.cpu.gpr[3] = value;
+        run_test_import(&mut loaded, dispatcher_target_for_import("InterfaceLib", setter));
+        assert_eq!(loaded.memory.read_u16_be(address), Some(value as u16), "{setter}");
+        loaded.cpu.gpr[3] = 0;
+        run_test_import(&mut loaded, dispatcher_target_for_import("InterfaceLib", getter));
+        assert_eq!(loaded.cpu.gpr[3], value, "{getter}");
+    }
+}
+
+#[test]
 fn screen_resolution_accessors_report_the_seeded_72_dpi() {
     let mut loaded = loaded_with(b"LMGetScrHRes");
     for symbol in ["LMGetScrHRes", "LMGetScrVRes"] {
