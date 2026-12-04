@@ -1876,10 +1876,6 @@ fn system_compatibility_imports_pre_resolve_to_typed_operations() {
             "CTBGetCTBVersion",
             PpcSystemCompatibilityOperation::CtbGetCtbVersion,
         ),
-        (
-            "CallComponentUPP",
-            PpcSystemCompatibilityOperation::CallComponentUpp,
-        ),
         ("CharByte", PpcSystemCompatibilityOperation::CharByte),
         (
             "CharacterByteType",
