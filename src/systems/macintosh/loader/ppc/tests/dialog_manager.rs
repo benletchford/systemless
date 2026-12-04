@@ -9872,3 +9872,41 @@ fn stop_note_and_caution_alerts_plot_their_standard_icon() {
     // Plain Alert plots no icon.
     assert_eq!(alert_icon_corner_pixels(b"Alert", AlertKind::Alert).0, false);
 }
+
+#[test]
+fn styled_dialog_text_lines_are_spaced_by_the_fonts_classic_line_height() {
+    // TETextBox spaces lines by ascent + descent + leading (Inside
+    // Macintosh: Text (1993), pp. 2-26 and 2-89). Mac OS 9.0 reports
+    // 12 + 3 + 1 for the 12-point system font, so the second line's ink
+    // starts 16 rows below the first's, as on the 68K side.
+    use crate::loader::ppc::dispatch_dialog::{ppc_draw_styled_dialog_text, PpcDialogItemTextStyle};
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"DrawText")).unwrap();
+    let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    let rect = (10i16, 10i16, 70i16, 90i16);
+    let before: Vec<u8> = (0..70u32)
+        .flat_map(|row| {
+            (0..100u32).map(move |x| front.base_addr + row * front.row_bytes + x)
+        })
+        .map(|address| loaded.memory.read_u8(address).unwrap())
+        .collect();
+    let style = PpcDialogItemTextStyle {
+        font: PPC_QD_TEXT_FONT_DEFAULT,
+        size: PPC_QD_TEXT_SIZE_SYSTEM,
+        face: 0,
+        mode: PPC_QD_TEXT_MODE_SRC_OR,
+        foreground: PpcRgbColor { red: 0, green: 0, blue: 0 },
+        background: None,
+    };
+    ppc_draw_styled_dialog_text(&mut loaded.memory, &loaded.gworlds, rect, b"H\rH", style, None);
+    let mut first_ink = |rows: std::ops::Range<u32>| {
+        rows.into_iter().find(|&row| {
+            (0..100u32).any(|x| {
+                loaded.memory.read_u8(front.base_addr + row * front.row_bytes + x)
+                    != Some(before[(row * 100 + x) as usize])
+            })
+        })
+    };
+    let line_one = first_ink(0..30).unwrap();
+    let line_two = first_ink(line_one + 13..70).unwrap();
+    assert_eq!(line_two - line_one, 16);
+}
