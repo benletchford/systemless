@@ -663,3 +663,77 @@ fn ppc_main_screen_is_the_host_screen_after_the_first_sync() {
     let app = runner.native.application_mut().unwrap();
     assert_eq!(app.memory.read_u8(host_pixel), Some(0x33));
 }
+
+#[test]
+fn classic_overlay_pixels_survive_the_switch_away_from_the_shared_screen_and_back() {
+    // A classic window in front of the PowerPC windows needs the separate
+    // host mirror, whose sync leaves the window's structure region alone.
+    // Its pixels, drawn while the screen was shared, must be on screen
+    // after the first sync to the mirror, and the PowerPC screen must be
+    // presented again once the window has gone.
+    let ppc_app = crate::loader::ppc::load_pef_application(
+        &crate::loader::ppc::tests::synthetic_pef_with_import(b"DrawText"),
+    )
+    .unwrap();
+    let mut runner = FixtureRunner::new(64 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.init_app(&LoadedApp::from_ppc(ppc_app));
+    runner.sync_ppc_deferred_host_state();
+    let (base, row_bytes, ..) = runner.dispatcher.screen_mode;
+    assert_eq!(base, PPC_MAIN_SCREEN_BASE);
+
+    // The overlay's structure region covers rows 10..20, columns 10..30.
+    let window = runner.bus.alloc(256);
+    let region = runner.bus.alloc(10);
+    let region_handle = runner.bus.alloc(4);
+    runner.bus.write_long(region_handle, region);
+    for (offset, word) in [(0u32, 10u16), (2, 10), (4, 10), (6, 20), (8, 30)] {
+        runner.bus.write_word(region + offset, word);
+    }
+    runner
+        .bus
+        .write_byte(window + crate::window_manager::WINDOW_VISIBLE_FLAG_OFFSET, 1);
+    runner.bus.write_long(
+        window + crate::window_manager::WINDOW_STRUCTURE_RGN_OFFSET,
+        region_handle,
+    );
+    let app = runner.native.application_mut().unwrap();
+    app.window_list.with_mut(|windows| windows.insert(0, window));
+    // The Window Manager draws the overlay into the host screen, which is
+    // still the shared one; the application draws beside it.
+    let overlay_pixel = (12u32, 15u32);
+    let ppc_pixel = (40u32, 40u32);
+    runner
+        .bus
+        .write_byte(PPC_MAIN_SCREEN_BASE + overlay_pixel.0 * row_bytes + overlay_pixel.1, 0x77);
+    let app = runner.native.application_mut().unwrap();
+    app.memory
+        .write_u8(PPC_MAIN_SCREEN_BASE + ppc_pixel.0 * row_bytes + ppc_pixel.1, 0x33)
+        .unwrap();
+
+    runner.sync_ppc_deferred_host_state();
+    let (mirror, mirror_row_bytes, ..) = runner.dispatcher.screen_mode;
+    assert_ne!(mirror, PPC_MAIN_SCREEN_BASE);
+    let host = |runner: &FixtureRunner, base: u32, row_bytes: u32, (v, h): (u32, u32)| {
+        runner.bus.ram_slice(base + v * row_bytes + h, 1)[0]
+    };
+    assert_eq!(host(&runner, mirror, mirror_row_bytes, overlay_pixel), 0x77);
+    assert_eq!(host(&runner, mirror, mirror_row_bytes, ppc_pixel), 0x33);
+    // A second sync keeps both.
+    runner.sync_ppc_deferred_host_state();
+    assert_eq!(host(&runner, mirror, mirror_row_bytes, overlay_pixel), 0x77);
+    assert_eq!(host(&runner, mirror, mirror_row_bytes, ppc_pixel), 0x33);
+
+    // Closing the window: the Window Manager erases what it exposes, on the
+    // host screen in use (the mirror). The shared screen then picks up
+    // exactly what was on screen, not the overlay drawn there before.
+    runner
+        .bus
+        .write_byte(mirror + overlay_pixel.0 * mirror_row_bytes + overlay_pixel.1, 0x00);
+    let app = runner.native.application_mut().unwrap();
+    app.window_list.with_mut(|windows| windows.retain(|&w| w != window));
+    runner.sync_ppc_deferred_host_state();
+    let (base, row_bytes, ..) = runner.dispatcher.screen_mode;
+    assert_eq!(base, PPC_MAIN_SCREEN_BASE);
+    assert_eq!(host(&runner, base, row_bytes, overlay_pixel), 0x00);
+    assert_eq!(host(&runner, base, row_bytes, ppc_pixel), 0x33);
+}

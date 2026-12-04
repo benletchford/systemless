@@ -5427,7 +5427,23 @@ impl FixtureRunner {
         self.bus.write_long(0xCC8, *self.dispatcher.current_gdevice);
         self.bus.write_long(0x8A8, gdh);
         if let Some(front_buffer) = ppc_app.presented_front_buffer() {
-            self.ensure_ppc_host_screen_mode(front_buffer);
+            // Share the main screen from the start, so the presentation is
+            // prepared on the screen the application draws: retained drawing
+            // detail is then recorded on the screen itself, and no later sync
+            // has to carry it across a change of host screen base.
+            let (canvas_width, canvas_height) = Self::ppc_host_canvas_dimensions(
+                front_buffer,
+                ppc_app.draw_sprocket.context_state != PpcDspContextPlayState::Inactive,
+            );
+            if !self.alias_ppc_main_screen(
+                &mut ppc_app,
+                front_buffer,
+                canvas_width,
+                canvas_height,
+                &[],
+            ) {
+                self.ensure_ppc_host_screen_mode(front_buffer);
+            }
         } else {
             let gd_ptr = self.bus.read_long(gdh);
             let pmap_h = self.bus.read_long(gd_ptr + 22);
@@ -11255,9 +11271,19 @@ impl FixtureRunner {
         ) {
             return;
         }
+        let previous_base = self.dispatcher.screen_mode.0;
         let Some(host_base) = self.ensure_ppc_host_screen_mode(canvas) else {
             return;
         };
+        if previous_base == crate::loader::ppc::PPC_MAIN_SCREEN_BASE
+            && host_base != previous_base
+            && self.ppc_screen_aliased
+        {
+            // Leaving the shared screen: the mirror starts as what was on
+            // screen, including classic windows the Window Manager drew there,
+            // which the row sync below leaves in place.
+            self.seed_ppc_host_mirror(primary_buffer, host_base, canvas_row_bytes, canvas_height);
+        }
         if primary_buffer.depth <= 8
             && !self.sync_ppc_host_indexed_color_table(
                 primary_buffer.depth as u16,
@@ -11859,6 +11885,7 @@ impl FixtureRunner {
         {
             return false;
         }
+        let returning = self.ppc_screen_aliased;
         if !self.ppc_screen_aliased {
             let mut pixels = vec![0u8; capacity as usize];
             if ppc_app
@@ -11891,6 +11918,26 @@ impl FixtureRunner {
             return false;
         };
         let mode = (PPC_MAIN_SCREEN_BASE, front_buffer.row_bytes, width, height, depth);
+        let (previous_base, previous_row_bytes, _, previous_height, _) = self.dispatcher.screen_mode;
+        if returning
+            && previous_base != PPC_MAIN_SCREEN_BASE
+            && previous_base != 0
+            && previous_base == self.ppc_host_mirror_base
+        {
+            // Returning from the mirror: the shared screen starts as what was
+            // on screen, such as an area the Window Manager erased when a
+            // classic window closed. Outside such areas the mirror already
+            // holds the application's rows.
+            let row_len = front_buffer.row_bytes.min(previous_row_bytes);
+            for row in 0..front_buffer.height.min(u32::from(previous_height)) {
+                let pixels = self
+                    .bus
+                    .ram_slice(previous_base + row * previous_row_bytes, row_len)
+                    .to_vec();
+                self.bus
+                    .write_bytes(PPC_MAIN_SCREEN_BASE + row * front_buffer.row_bytes, &pixels);
+            }
+        }
         if self.dispatcher.screen_mode != mode {
             self.ppc_host_matte = None;
             self.dispatcher.screen_mode = mode;
@@ -11909,6 +11956,25 @@ impl FixtureRunner {
             );
         }
         true
+    }
+
+    /// Copy the shared main screen into the host mirror row by row.
+    fn seed_ppc_host_mirror(
+        &mut self,
+        front_buffer: PpcFrontBuffer,
+        host_base: u32,
+        host_row_bytes: u32,
+        host_height: u32,
+    ) {
+        use crate::loader::ppc::PPC_MAIN_SCREEN_BASE;
+        let row_len = front_buffer.row_bytes.min(host_row_bytes) as usize;
+        for row in 0..front_buffer.height.min(host_height) {
+            let pixels = self
+                .bus
+                .ram_slice(PPC_MAIN_SCREEN_BASE + row * front_buffer.row_bytes, row_len as u32)
+                .to_vec();
+            self.bus.write_bytes(host_base + row * host_row_bytes, &pixels);
+        }
     }
 
     fn ensure_ppc_host_screen_mode(&mut self, front_buffer: PpcFrontBuffer) -> Option<u32> {
