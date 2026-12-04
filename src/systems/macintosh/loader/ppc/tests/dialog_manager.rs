@@ -9995,3 +9995,216 @@ fn styled_dialog_text_lines_are_spaced_by_the_fonts_classic_line_height() {
     let line_two = first_ink(line_one + 13..70).unwrap();
     assert_eq!(line_two - line_one, 16);
 }
+
+/// A visible dialog whose only item is a pop-up control (menu 300: Red,
+/// Orange, Yellow; value 1). Returns the app, dialog, ControlRecord pointer
+/// and a global point inside the pop-up box. Menu flashing is off so a
+/// release chooses immediately.
+fn popup_dialog_fixture() -> (PpcLoadedApp, u32, u32, (i16, i16)) {
+    let pef = synthetic_pef_with_import(b"GetNewDialog");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let mut dlog = vec![0; 22];
+    for (offset, value) in [(0, 60i16), (2, 80), (4, 240), (6, 400)] {
+        dlog[offset..offset + 2].copy_from_slice(&value.to_be_bytes());
+    }
+    dlog[10] = 1;
+    dlog[18..20].copy_from_slice(&128i16.to_be_bytes());
+    let mut ditl = vec![0; 18];
+    for (offset, value) in [(6, 38i16), (8, 126), (10, 58), (12, 226)] {
+        ditl[offset..offset + 2].copy_from_slice(&value.to_be_bytes());
+    }
+    ditl[14] = PPC_DIALOG_ITEM_RESOURCE_CONTROL;
+    ditl[15] = 2;
+    ditl[16..18].copy_from_slice(&200i16.to_be_bytes());
+    let mut cntl = vec![0; 23];
+    cntl[4..6].copy_from_slice(&20i16.to_be_bytes());
+    cntl[6..8].copy_from_slice(&100i16.to_be_bytes());
+    cntl[10] = 1;
+    cntl[14..16].copy_from_slice(&300i16.to_be_bytes());
+    cntl[16..18].copy_from_slice(&1008i16.to_be_bytes());
+    let mut menu = vec![0; 15];
+    menu[0..2].copy_from_slice(&300i16.to_be_bytes());
+    menu[10..14].copy_from_slice(&u32::MAX.to_be_bytes());
+    for title in [b"Red".as_slice(), b"Orange".as_slice(), b"Yellow".as_slice()] {
+        menu.push(title.len() as u8);
+        menu.extend_from_slice(title);
+        menu.extend_from_slice(&[0; 4]);
+    }
+    menu.push(0);
+    for (res_type, res_id, data) in [
+        (*b"DLOG", 128, dlog),
+        (*b"DITL", 128, ditl),
+        (*b"CNTL", 200, cntl),
+        (*b"MENU", 300, menu),
+    ] {
+        let current_resource_refnum = *loaded.process_file_system.current_resource_file;
+        loaded
+            .process_file_system
+            .push_vfs_resource(PpcVfsResourceRecord {
+                ref_num: current_resource_refnum,
+                path: String::new(),
+                res_type: u32::from_be_bytes(res_type),
+                res_id,
+                name: Vec::new(),
+                data: data.into(),
+                raw_data: None,
+                raw_attrs: None,
+                attrs: 0,
+                handle: 0,
+            });
+    }
+    loaded.cpu.gpr[3] = 128;
+    let probe = loaded.run_with_hle_imports(128);
+    assert_eq!(probe.unsupported_import_index, None);
+    let dialog = loaded.cpu.gpr[3];
+    let items_handle = loaded
+        .memory
+        .read_u32_be(dialog + PPC_DIALOG_ITEMS_OFFSET)
+        .unwrap();
+    let items_ptr = loaded.memory.read_u32_be(items_handle).unwrap();
+    let control_handle = loaded.memory.read_u32_be(items_ptr + 2).unwrap();
+    let control = loaded.memory.read_u32_be(control_handle).unwrap();
+    assert_eq!(
+        loaded.memory.read_u16_be(control + PPC_CONTROL_VALUE_OFFSET),
+        Some(1)
+    );
+    // Choose immediately on release so the test needs no tick advance.
+    loaded
+        .memory
+        .write_u16_be(crate::memory::globals::addr::MENU_FLASH, 0)
+        .unwrap();
+    let bounds = ppc_dialog_global_bounds(&mut loaded.memory, &loaded.gworlds, dialog).unwrap();
+    let (press_v, press_h) = (bounds.0 + 48, bounds.1 + 176);
+
+    (loaded, dialog, control, (press_v, press_h))
+}
+
+#[test]
+fn modal_dialog_tracks_popup_control_menu_until_release() {
+    // StarCraft's Startup Options and other PPC dialogs leave pop-up controls
+    // to ModalDialog. ModalDialog tracks the control like TrackControl: the
+    // menu opens at mouse-down, follows the mouse while the button is held,
+    // and the release row becomes the control value. Picking the row under
+    // the mouse-down point instead always re-chose the current item, so the
+    // value could never change.
+    let (mut loaded, dialog, control, (press_v, press_h)) = popup_dialog_fixture();
+    let item_hit_ptr = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(item_hit_ptr, vec![0; 2]);
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::ModalDialog;
+    loaded
+        .current_gworld
+        .with_mut(|current_gworld| *current_gworld = dialog);
+    let run_modal = |loaded: &mut PpcLoadedApp, button: bool, v: i16| {
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_button: button,
+            mouse_v: v,
+            mouse_h: press_h,
+            ..PpcInputSnapshot::default()
+        });
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = PPC_HALT_PC;
+        loaded.cpu.gpr[3] = 0;
+        loaded.cpu.gpr[4] = item_hit_ptr;
+        loaded.run_with_hle_imports(64)
+    };
+
+    loaded.set_event_queue([PpcQueuedEvent {
+        what: 1,
+        message: 0,
+        when: 0,
+        where_v: press_v,
+        where_h: press_h,
+        modifiers: 0,
+    }]);
+    let probe = run_modal(&mut loaded, true, press_v);
+    assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+    assert_eq!(loaded.memory.read_u16_be(item_hit_ptr), Some(0));
+    assert!(
+        loaded
+            .toolbox_startup
+            .execution
+            .menu()
+            .context()
+            .native_popup()
+            .is_some(),
+        "the mouse-down opens the pop-up menu"
+    );
+
+    // Drag down two rows with the button held: still tracking.
+    let probe = run_modal(&mut loaded, true, press_v + 36);
+    assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+    assert_eq!(loaded.memory.read_u16_be(item_hit_ptr), Some(0));
+
+    // Release over the third row: ModalDialog reports the pop-up item.
+    let probe = run_modal(&mut loaded, false, press_v + 36);
+    assert!(!matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+    assert_eq!(loaded.memory.read_u16_be(item_hit_ptr), Some(1));
+    assert_eq!(
+        loaded.memory.read_u16_be(control + PPC_CONTROL_VALUE_OFFSET),
+        Some(3)
+    );
+    assert!(loaded
+        .toolbox_startup
+        .execution
+        .menu()
+        .context()
+        .native_popup()
+        .is_none());
+}
+
+#[test]
+fn dialog_select_tracks_popup_control_menu_until_release() {
+    // StarCraft's Startup Options runs its own WaitNextEvent loop and hands
+    // mouse-downs to DialogSelect, which tracks controls with TrackControl
+    // (Macintosh Toolbox Essentials (1992), p. 6-128). DialogSelect stays on
+    // the same event while the pop-up menu is open and returns true with the
+    // item once a menu item is chosen.
+    let (mut loaded, dialog, control, (press_v, press_h)) = popup_dialog_fixture();
+    let event_ptr = PPC_DATA_BASE + 0x1000;
+    let dialog_out = event_ptr + 0x20;
+    let item_hit_ptr = event_ptr + 0x24;
+    loaded.memory.add_region(event_ptr, vec![0; 0x28]);
+    ppc_write_event_record(&mut loaded.memory, event_ptr, 1, 0, 0, press_v, press_h, 0);
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::DialogCompatibility(
+        PpcDialogCompatibilityOperation::DialogSelect,
+    );
+    let run_select = |loaded: &mut PpcLoadedApp, button: bool, v: i16| {
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_button: button,
+            mouse_v: v,
+            mouse_h: press_h,
+            ..PpcInputSnapshot::default()
+        });
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = PPC_HALT_PC;
+        loaded.cpu.gpr[3] = event_ptr;
+        loaded.cpu.gpr[4] = dialog_out;
+        loaded.cpu.gpr[5] = item_hit_ptr;
+        loaded.run_with_hle_imports(64)
+    };
+
+    let probe = run_select(&mut loaded, true, press_v);
+    assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+    assert!(
+        loaded
+            .toolbox_startup
+            .execution
+            .menu()
+            .context()
+            .native_popup()
+            .is_some(),
+        "the mouse-down opens the pop-up menu"
+    );
+    let probe = run_select(&mut loaded, true, press_v + 36);
+    assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+
+    let probe = run_select(&mut loaded, false, press_v + 36);
+    assert!(!matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+    assert_eq!(loaded.cpu.gpr[3], 1);
+    assert_eq!(loaded.memory.read_u32_be(dialog_out), Some(dialog));
+    assert_eq!(loaded.memory.read_u16_be(item_hit_ptr), Some(1));
+    assert_eq!(
+        loaded.memory.read_u16_be(control + PPC_CONTROL_VALUE_OFFSET),
+        Some(3)
+    );
+}

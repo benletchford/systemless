@@ -250,8 +250,48 @@ pub(super) fn ppc_set_control_title(
     *last_mem_error = if wrote { PPC_NO_ERR } else { PPC_PARAM_ERR };
 }
 
+/// The PopUpMenuSelect registers the pop-up CDEF passes for `control_handle`,
+/// with the menu handle. TrackControl receives a window-local start point,
+/// while PopUpMenuSelect is expressed in global screen coordinates; the
+/// retained popup session is keyed on these registers, so callers that park
+/// on an import (TrackControl, ModalDialog) find their session again on
+/// re-entry. Returns `None` for non-popup controls; a popup whose menu is not
+/// in the menu list yields a zero menu handle, which the caller must check.
+pub(super) fn ppc_popup_control_menu_cpu(
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    controls: &[PpcControlRecord],
+    gworlds: &[PpcGWorldRecord],
+    control_handle: u32,
+) -> Option<(PpcCpu, u32)> {
+    let record = controls.iter().find(|record| {
+        record.handle == control_handle && crate::control_manager::is_popup_button_proc(record.proc_id)
+    })?;
+    let control = ppc_control_ptr(memory, control_handle)?;
+    let owner = memory.read_u32_be(control + PPC_CONTROL_OWNER_OFFSET)?;
+    let surface = ppc_live_quickdraw_surface(memory, gworlds, owner)?;
+    let current_menu_list = ppc_current_menu_list(memory);
+    let menu_handle = ppc_get_menu_handle(memory, current_menu_list, record.popup_menu_id);
+    let (control_top, control_left, _, _) =
+        ppc_read_rect(memory, control + PPC_CONTROL_RECT_OFFSET)?;
+    // The menu opens over the pop-up box, which starts after the label's
+    // reserved title width (Macintosh Toolbox Essentials (1992),
+    // pp. 5-25--5-27), not over the label.
+    let box_left = control_left.saturating_add(record.popup_title_width.unwrap_or(0).max(0));
+    let (global_h, global_v) =
+        surface.local_point((i32::from(box_left), i32::from(control_top)));
+    let mut popup_cpu = cpu.clone();
+    popup_cpu.gpr[3] = menu_handle;
+    popup_cpu.gpr[4] = u32::from(ppc_i32_to_i16_saturating(global_v) as u16);
+    popup_cpu.gpr[5] = u32::from(ppc_i32_to_i16_saturating(global_h) as u16);
+    popup_cpu.gpr[6] = memory
+        .read_u16_be(control + PPC_CONTROL_VALUE_OFFSET)
+        .unwrap_or(1) as u32;
+    Some((popup_cpu, menu_handle))
+}
+
 #[allow(clippy::too_many_arguments)]
-fn ppc_dispatch_popup_track_control(
+pub(super) fn ppc_dispatch_popup_track_control(
     cpu: &PpcCpu,
     memory: &mut PpcSectionMem,
     handles: &[PpcHandleRecord],
@@ -266,7 +306,7 @@ fn ppc_dispatch_popup_track_control(
     start_v: i16,
     start_h: i16,
 ) -> Option<PpcImportAction> {
-    let record = controls.iter().find(|record| {
+    controls.iter().find(|record| {
         record.handle == control_handle && crate::control_manager::is_popup_button_proc(record.proc_id)
     })?;
     // TrackControl's CDEF must not begin a retained popup session for an
@@ -276,31 +316,11 @@ fn ppc_dispatch_popup_track_control(
     // Toolbox Essentials (1992), pp. 5-67--5-69.
     ppc_control_part_at_point(memory, controls, control_handle, start_v, start_h)?;
     let control = ppc_control_ptr(memory, control_handle)?;
-    let owner = memory.read_u32_be(control + PPC_CONTROL_OWNER_OFFSET)?;
-    let surface = ppc_live_quickdraw_surface(memory, gworlds, owner)?;
-    let menu_id = record.popup_menu_id;
-    let current_menu_list = ppc_current_menu_list(memory);
-    let menu_handle = ppc_get_menu_handle(memory, current_menu_list, menu_id);
+    let (popup_cpu, menu_handle) =
+        ppc_popup_control_menu_cpu(cpu, memory, controls, gworlds, control_handle)?;
     if menu_handle == 0 {
         return Some(PpcImportAction::Return(0));
     }
-
-    // TrackControl receives a window-local start point, while the Menu
-    // Manager's PopUpMenuSelect contract is expressed in global screen
-    // coordinates. Reuse the standard retained popup session so CDEF-backed
-    // controls get the same disabled/separator hit testing, save-under, and
-    // repaint behavior as a direct PopUpMenuSelect call.
-    let (control_top, control_left, _, _) =
-        ppc_read_rect(memory, control + PPC_CONTROL_RECT_OFFSET)?;
-    let (global_h, global_v) =
-        surface.local_point((i32::from(control_left), i32::from(control_top)));
-    let mut popup_cpu = cpu.clone();
-    popup_cpu.gpr[3] = menu_handle;
-    popup_cpu.gpr[4] = u32::from(ppc_i32_to_i16_saturating(global_v) as u16);
-    popup_cpu.gpr[5] = u32::from(ppc_i32_to_i16_saturating(global_h) as u16);
-    popup_cpu.gpr[6] = memory
-        .read_u16_be(control + PPC_CONTROL_VALUE_OFFSET)
-        .unwrap_or(1) as u32;
     let menu_color_bytes = ppc_menu_color_table_bytes(memory, handles);
     let menu_colors = MenuColorTable::new(&menu_color_bytes);
     let action = ppc_dispatch_pop_up_menu_select(
