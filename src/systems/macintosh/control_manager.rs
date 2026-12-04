@@ -101,6 +101,9 @@ pub(crate) struct ProcessControlRecord {
     pub(crate) drag_tracking_enabled: bool,
     pub(crate) native_definition_pending_init: bool,
     pub(crate) native_definition_draws: std::cell::RefCell<Vec<u64>>,
+    /// Tab titles of an Appearance tab control, read from its 'tab#'
+    /// resource when the control is created.
+    pub(crate) tab_titles: Vec<Vec<u8>>,
 }
 
 /// The Appearance Manager style override associated with a ControlRef.
@@ -163,6 +166,7 @@ impl ProcessControlManagerState {
             drag_tracking_enabled: false,
             native_definition_pending_init: false,
             native_definition_draws: Default::default(),
+            tab_titles: Vec::new(),
         });
     }
 
@@ -769,10 +773,96 @@ where
     newest_first
 }
 
+/// Appearance Manager north-facing tab controls: kControlTabLargeProc (128)
+/// and kControlTabSmallProc (129). Appearance Manager 1.0, ControlDefinitions.h.
+/// The other orientations (130..=139, Appearance 1.1) are not drawn here.
+pub(crate) fn is_north_tab_control(proc_id: i16) -> bool {
+    matches!(proc_id, 128 | 129)
+}
+
+/// Height of the strip that holds the tabs above a tab control's content
+/// pane. Unverified: Apple's documentation gives no pixel metrics; these
+/// match the platinum large and small tab sizes closely enough for hit
+/// testing and drawing.
+pub(crate) fn tab_strip_height(proc_id: i16) -> i16 {
+    if proc_id == 129 { 17 } else { 22 }
+}
+
+/// Decode a 'tab#' resource: version (0), count, then per tab an icon suite
+/// ID, a Pascal-string name, a reserved long and a reserved word.
+/// Mac OS 8 Control Manager Reference (1998), "The Tab Information Resource".
+pub(crate) fn decode_tab_titles(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
+    if bytes.len() < 4 || bytes[0..2] != [0, 0] {
+        return None;
+    }
+    let count = usize::from(u16::from_be_bytes([bytes[2], bytes[3]]));
+    let mut titles = Vec::with_capacity(count);
+    let mut offset = 4usize;
+    for _ in 0..count {
+        let len = usize::from(*bytes.get(offset + 2)?);
+        let name = bytes.get(offset + 3..offset + 3 + len)?;
+        titles.push(name.to_vec());
+        offset += 3 + len + 6;
+    }
+    Some(titles)
+}
+
+/// Tab rectangles, left-aligned along the top of the control rectangle with
+/// an inset, each sized to its title plus padding. `title_widths` holds the
+/// pixel width of each title.
+pub(crate) fn tab_control_tab_rects(
+    bounds: (i16, i16, i16, i16),
+    proc_id: i16,
+    title_widths: &[i16],
+) -> Vec<(i16, i16, i16, i16)> {
+    let (top, left, _, right) = bounds;
+    let bottom = top.saturating_add(tab_strip_height(proc_id));
+    let padding = if proc_id == 129 { 8 } else { 12 };
+    let mut h = left.saturating_add(8);
+    let mut rects = Vec::with_capacity(title_widths.len());
+    for width in title_widths {
+        let tab_right = h
+            .saturating_add(width.max(&0).saturating_add(padding * 2))
+            .min(right.saturating_sub(1));
+        rects.push((top, h, bottom, tab_right));
+        h = tab_right;
+    }
+    rects
+}
+
+/// The 1-based tab under a point, which is also the part code the tab CDEF
+/// reports and the value it selects.
+pub(crate) fn tab_control_part_at(rects: &[(i16, i16, i16, i16)], v: i16, h: i16) -> i16 {
+    rects
+        .iter()
+        .position(|&(top, left, bottom, right)| v >= top && v < bottom && h >= left && h < right)
+        .map_or(0, |index| (index + 1) as i16)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn tab_resource_titles_and_layout_follow_the_tab_strip() {
+        // StarCraft 1.05 'tab#' 3206.
+        let bytes = [
+            0u8, 0, 0, 3, 0, 0, 7, b'G', b'e', b'n', b'e', b'r', b'a', b'l', 0, 0, 0, 0, 0, 0, 0, 0,
+            8, b'A', b'd', b'v', b'a', b'n', b'c', b'e', b'd', 0, 0, 0, 0, 0, 0, 0, 0, 5, b'M',
+            b'o', b'd', b'e', b'm', 0, 0, 0, 0, 0, 0,
+        ];
+        let titles = decode_tab_titles(&bytes).unwrap();
+        assert_eq!(titles, [&b"General"[..], b"Advanced", b"Modem"]);
+        assert_eq!(decode_tab_titles(&bytes[..20]), None);
+        let rects = tab_control_tab_rects((172, 12, 376, 342), 128, &[40, 50, 30]);
+        assert_eq!(rects, [(172, 20, 194, 84), (172, 84, 194, 158), (172, 158, 194, 212)]);
+        assert_eq!(tab_control_part_at(&rects, 180, 100), 2);
+        assert_eq!(tab_control_part_at(&rects, 200, 100), 0);
+        assert_eq!(tab_control_part_at(&rects, 180, 300), 0);
+        assert!(is_north_tab_control(128) && is_north_tab_control(129));
+        assert!(!is_north_tab_control(130));
+    }
 
     #[test]
     fn draw_order_preserves_the_newest_first_guest_chain() {

@@ -502,6 +502,13 @@ pub(super) fn ppc_dispatch_legacy_control(
                 last_resource_error,
                 handle,
             );
+            ppc_initialize_tab_control(
+                memory,
+                controls,
+                vfs_resources,
+                current_resource_refnum,
+                handle,
+            );
             if handle != 0 && cpu.gpr[6] != 0 {
                 let _ = ppc_draw_control(
                     memory,
@@ -576,6 +583,13 @@ pub(super) fn ppc_dispatch_legacy_control(
                 vfs_resources,
                 current_resource_refnum,
                 last_resource_error,
+                handle,
+            );
+            ppc_initialize_tab_control(
+                memory,
+                controls,
+                vfs_resources,
+                current_resource_refnum,
                 handle,
             );
             if handle != 0 && bytes[10] != 0 {
@@ -1148,6 +1162,24 @@ pub(super) fn ppc_dispatch_legacy_control(
                     return Some(PpcImportAction::Yield(u64::MAX));
                 }
                 return Some(PpcImportAction::Return(ppc_i16_result(part)));
+            }
+            if part != 0
+                && controls.iter().any(|record| {
+                    record.handle == cpu.gpr[3]
+                        && crate::control_manager::is_north_tab_control(record.proc_id)
+                })
+            {
+                let _ = ppc_track_scroll_control_value(
+                    memory,
+                    handles,
+                    controls,
+                    gworlds,
+                    vfs_resources,
+                    current_resource_refnum,
+                    cpu.gpr[3],
+                    v,
+                    h,
+                );
             }
             if part == 0 || action_proc == 0 || action_proc == u32::MAX {
                 return Some(PpcImportAction::Return(ppc_i16_result(part)));
@@ -1985,6 +2017,7 @@ pub(super) fn ppc_new_control_record_values(
         drag_tracking_enabled: false,
         native_definition_pending_init: true,
         native_definition_draws: Default::default(),
+        tab_titles: Vec::new(),
     });
     *last_mem_error = PPC_NO_ERR;
     handle
@@ -2078,6 +2111,65 @@ pub(super) fn ppc_initialize_popup_control(
     let _ = memory.write_u16_be(control + PPC_CONTROL_VALUE_OFFSET, u16::from(count != 0));
     let _ = memory.write_u16_be(control + PPC_CONTROL_MIN_OFFSET, 1);
     let _ = memory.write_u16_be(control + PPC_CONTROL_MAX_OFFSET, count);
+}
+
+/// Appearance tab controls take the ID of their 'tab#' resource in the
+/// initial value; the CDEF reads the tab titles from it, then selects the
+/// first tab and ranges the value over the tabs. Mac OS 8 Control Manager
+/// Reference (1998), "Tab Controls" and "The Tab Information Resource".
+pub(super) fn ppc_initialize_tab_control(
+    memory: &mut PpcSectionMem,
+    controls: &mut [PpcControlRecord],
+    resources: &[PpcVfsResourceRecord],
+    current_resource_refnum: i16,
+    handle: u32,
+) {
+    let Some(record) = controls.iter_mut().find(|record| {
+        record.handle == handle && crate::control_manager::is_north_tab_control(record.proc_id)
+    }) else {
+        return;
+    };
+    let Some(control) = ppc_control_ptr(memory, handle) else {
+        return;
+    };
+    let Some(resource_id) = memory.read_u16_be(control + PPC_CONTROL_VALUE_OFFSET) else {
+        return;
+    };
+    let Some(titles) = ppc_vfs_resource_index(
+        resources,
+        current_resource_refnum,
+        u32::from_be_bytes(*b"tab#"),
+        resource_id as i16,
+        false,
+    )
+    .and_then(|index| crate::control_manager::decode_tab_titles(&resources[index].data)) else {
+        return;
+    };
+    let count = titles.len().min(i16::MAX as usize) as u16;
+    record.tab_titles = titles;
+    let _ = memory.write_u16_be(control + PPC_CONTROL_VALUE_OFFSET, u16::from(count != 0));
+    let _ = memory.write_u16_be(control + PPC_CONTROL_MIN_OFFSET, 1);
+    let _ = memory.write_u16_be(control + PPC_CONTROL_MAX_OFFSET, count);
+}
+
+/// Title style and tab rectangles of a north tab control.
+fn ppc_tab_control_layout(
+    record: &PpcControlRecord,
+    bounds: (i16, i16, i16, i16),
+) -> (PpcControlTitleStyle, Vec<(i16, i16, i16, i16)>) {
+    let mut style = ppc_control_title_style(record.proc_id, record.font_style.as_ref());
+    if record.proc_id == 129 && record.font_style.is_none() {
+        // kControlTabSmallProc titles use the small system font.
+        style.font = 3; // Geneva
+        style.size = 10;
+    }
+    let widths: Vec<i16> = record
+        .tab_titles
+        .iter()
+        .map(|title| ppc_text_width_bytes(style.font, style.size, style.face, title))
+        .collect();
+    let rects = crate::control_manager::tab_control_tab_rects(bounds, record.proc_id, &widths);
+    (style, rects)
 }
 
 fn ppc_materialize_control_resource_parameters(
@@ -2889,6 +2981,15 @@ pub(super) fn ppc_control_part_at_point(
         // Appearance sliders: the whole control tracks the thumb
         // (kControlIndicatorPart).
         48..=63 => Some(129),
+        // Tab controls report the 1-based tab under the point as the part
+        // code; the content pane below the tabs has no part, so clicks
+        // reach the controls embedded in it. Mac OS 8 Control Manager
+        // Reference (1998), "Tab Controls".
+        128 | 129 => {
+            let record = controls.iter().find(|record| record.handle == handle)?;
+            let (_, rects) = ppc_tab_control_layout(record, (top, left, bottom, right));
+            Some(crate::control_manager::tab_control_part_at(&rects, v, h))
+        }
         160..=166 => {
             let title_bottom = top.saturating_add(10);
             if matches!(proc_id, 161 | 162 | 165 | 166)
@@ -2920,6 +3021,25 @@ pub(super) fn ppc_track_scroll_control_value(
         .iter()
         .find(|record| record.handle == handle)?
         .proc_id;
+    if crate::control_manager::is_north_tab_control(proc_id) {
+        // Clicking a tab selects it. Mac OS 8 Control Manager Reference
+        // (1998), "Tab Controls": the value is the selected tab.
+        let part = ppc_control_part_at_point(memory, controls, handle, v, h)?;
+        let control = ppc_control_ptr(memory, handle)?;
+        if part > 0 && memory.read_u16_be(control + PPC_CONTROL_VALUE_OFFSET)? != part as u16 {
+            memory.write_u16_be(control + PPC_CONTROL_VALUE_OFFSET, part as u16)?;
+            let _ = ppc_draw_control(
+                memory,
+                handles,
+                controls,
+                gworlds,
+                vfs_resources,
+                current_resource_refnum,
+                handle,
+            );
+        }
+        return Some(part);
+    }
     if proc_id != 16 && !(48..=63).contains(&proc_id) {
         return None;
     }
@@ -4431,6 +4551,18 @@ fn ppc_draw_control_with_pen_normal(
                 (top, left, bottom, right),
                 palette,
             ),
+            128 | 129 if record.is_some_and(|record| !record.tab_titles.is_empty()) => {
+                ppc_draw_tab_control(
+                    memory,
+                    gworlds,
+                    owner,
+                    control,
+                    record.expect("guarded tab control record"),
+                    (top, left, bottom, right),
+                    palette,
+                    active,
+                )
+            }
             160..=166 => {
                 let title = ppc_read_pstring_bytes(memory, control + PPC_CONTROL_TITLE_OFFSET)
                     .unwrap_or_default();
@@ -4475,7 +4607,8 @@ fn ppc_draw_control_with_pen_normal(
     let title =
         ppc_read_pstring_bytes(memory, control + PPC_CONTROL_TITLE_OFFSET).unwrap_or_default();
     // Sliders do not display their title.
-    if !title.is_empty() && !(48..=63).contains(&proc_id) {
+    // Sliders and tab controls do not display their control title.
+    if !title.is_empty() && !(48..=63).contains(&proc_id) && !matches!(proc_id, 128 | 129) {
         // A compact custom CDEF may store a descriptive title while drawing
         // its own icon. When its native drawing code is unavailable, use a
         // bounded placeholder instead of painting that title over adjacent
@@ -4635,6 +4768,113 @@ fn ppc_draw_control_with_pen_normal(
 
     }
     framed
+}
+
+/// Draw a north tab control: a row of tabs across the top of the control
+/// rectangle with the selected tab joined to the framed content pane below.
+/// Only the tab strip is erased; the pane belongs to the embedded controls.
+/// Mac OS 8 Control Manager Reference (1998), "Tab Controls". Unverified:
+/// the platinum tab shading is approximated with the theme frame and
+/// background colours.
+#[allow(clippy::too_many_arguments)]
+fn ppc_draw_tab_control(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    owner: u32,
+    control: u32,
+    record: &PpcControlRecord,
+    bounds: (i16, i16, i16, i16),
+    palette: crate::ui_theme::UiThemePalette,
+    active: bool,
+) -> bool {
+    let (top, left, bottom, right) = bounds;
+    let strip_bottom = top
+        .saturating_add(crate::control_manager::tab_strip_height(record.proc_id))
+        .min(bottom);
+    let selected = memory
+        .read_u16_be(control + PPC_CONTROL_VALUE_OFFSET)
+        .unwrap_or(0) as usize;
+    let frame = ppc_theme_rgb(palette.frame_dark);
+    let background = ppc_theme_rgb(palette.window_background);
+    let shade = ppc_theme_rgb(ppc_dim_control_color(
+        ppc_dim_control_color(palette.frame_dark, palette.window_background),
+        palette.window_background,
+    ));
+    let (style, rects) = ppc_tab_control_layout(record, bounds);
+    let mut wrote = ppc_paint_rect_bounds(
+        memory,
+        gworlds,
+        owner,
+        (top, left, strip_bottom, right),
+        background,
+        None,
+    );
+    // Content pane frame; its top edge is the tab strip's baseline.
+    let pane_top = strip_bottom.saturating_sub(1);
+    for edge in [
+        (pane_top, left, strip_bottom, right),
+        (pane_top, left, bottom, left.saturating_add(1)),
+        (pane_top, right.saturating_sub(1), bottom, right),
+        (bottom.saturating_sub(1), left, bottom, right),
+    ] {
+        if edge.0 < edge.2 && edge.1 < edge.3 {
+            wrote |= ppc_paint_rect_bounds(memory, gworlds, owner, edge, frame, None);
+        }
+    }
+    let metrics = get_font_metrics(style.font, style.size);
+    let title_color = style
+        .foreground
+        .filter(|_| active)
+        .unwrap_or(frame);
+    for (index, &(tab_top, tab_left, tab_bottom, tab_right)) in rects.iter().enumerate() {
+        if tab_right.saturating_sub(tab_left) < 6 {
+            continue;
+        }
+        let is_selected = index + 1 == selected;
+        // The selected tab opens into the pane by covering the baseline.
+        let fill_bottom = if is_selected { tab_bottom } else { tab_bottom.saturating_sub(1) };
+        let fill = if is_selected { background } else { shade };
+        wrote |= ppc_paint_rect_bounds(
+            memory,
+            gworlds,
+            owner,
+            (tab_top.saturating_add(1), tab_left.saturating_add(1), fill_bottom, tab_right.saturating_sub(1)),
+            fill,
+            None,
+        );
+        for edge in [
+            (tab_top, tab_left.saturating_add(2), tab_top.saturating_add(1), tab_right.saturating_sub(2)),
+            (tab_top.saturating_add(1), tab_left.saturating_add(1), tab_top.saturating_add(2), tab_left.saturating_add(2)),
+            (tab_top.saturating_add(1), tab_right.saturating_sub(2), tab_top.saturating_add(2), tab_right.saturating_sub(1)),
+            (tab_top.saturating_add(2), tab_left, fill_bottom, tab_left.saturating_add(1)),
+            (tab_top.saturating_add(2), tab_right.saturating_sub(1), fill_bottom, tab_right),
+        ] {
+            wrote |= ppc_paint_rect_bounds(memory, gworlds, owner, edge, frame, None);
+        }
+        let title = &record.tab_titles[index];
+        let width = ppc_text_width_bytes(style.font, style.size, style.face, title);
+        let (h, v) = crate::control_manager::centered_control_label_origin(
+            (tab_top, tab_left, tab_bottom, tab_right),
+            width,
+            metrics.ascent,
+            metrics.descent,
+        );
+        let _ = ppc_draw_text_bytes_styled_clipped(
+            memory,
+            gworlds,
+            owner,
+            (h, v),
+            style.font,
+            style.size,
+            PPC_QD_TEXT_MODE_SRC_OR,
+            title_color,
+            None,
+            style.face,
+            Some((tab_top, tab_left, tab_bottom, tab_right)),
+            title,
+        );
+    }
+    wrote
 }
 
 #[cfg(test)]

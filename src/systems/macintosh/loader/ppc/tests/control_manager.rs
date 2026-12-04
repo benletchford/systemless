@@ -179,6 +179,7 @@ fn hle_import_runner_creates_and_links_a_classic_control_record() {
             drag_tracking_enabled: false,
             native_definition_pending_init: false,
             native_definition_draws: Default::default(),
+            tab_titles: Vec::new(),
         }]
     );
 }
@@ -5958,4 +5959,106 @@ fn track_control_slider_thumb_follows_the_held_mouse_to_the_release_point() {
     assert!(matches!(released.result, PpcRunResult::Halted { .. }));
     assert_eq!(loaded.cpu.gpr[3], 129);
     assert_eq!(value(&mut loaded), Some(0));
+}
+
+#[test]
+fn tab_control_reads_its_tab_resource_draws_tabs_and_selects_the_clicked_tab() {
+    // StarCraft's Startup Options dialog is a kControlTabLargeProc (128)
+    // CNTL whose initial value names 'tab#' 3206 (General, Advanced,
+    // Modem). The PPC fallback framed the rectangle with no tabs, so the
+    // Advanced and Modem panes were unreachable.
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"GetNewControl")).unwrap();
+    let mut cntl = vec![0; 23];
+    for (index, value) in [10i16, 20, 120, 300].into_iter().enumerate() {
+        cntl[index * 2..index * 2 + 2].copy_from_slice(&value.to_be_bytes());
+    }
+    cntl[8..10].copy_from_slice(&3206i16.to_be_bytes());
+    cntl[10] = 1;
+    cntl[12..14].copy_from_slice(&3i16.to_be_bytes());
+    cntl[14..16].copy_from_slice(&1i16.to_be_bytes());
+    cntl[16..18].copy_from_slice(&128i16.to_be_bytes());
+    let tabs = vec![
+        0u8, 0, 0, 3, 0, 0, 7, b'G', b'e', b'n', b'e', b'r', b'a', b'l', 0, 0, 0, 0, 0, 0, 0, 0, 8,
+        b'A', b'd', b'v', b'a', b'n', b'c', b'e', b'd', 0, 0, 0, 0, 0, 0, 0, 0, 5, b'M', b'o', b'd',
+        b'e', b'm', 0, 0, 0, 0, 0, 0,
+    ];
+    let ref_num = *loaded.process_file_system.current_resource_file;
+    for (res_type, res_id, data) in [(*b"CNTL", 128, cntl), (*b"tab#", 3206, tabs)] {
+        loaded
+            .process_file_system
+            .push_vfs_resource(PpcVfsResourceRecord {
+                ref_num,
+                path: String::new(),
+                res_type: u32::from_be_bytes(res_type),
+                res_id,
+                name: Vec::new(),
+                data: data.into(),
+                raw_data: None,
+                raw_attrs: None,
+                attrs: 0,
+                handle: 0,
+            });
+    }
+    let port = PPC_MAIN_GWORLD;
+    assert!(ppc_paint_rect_bounds(
+        &mut loaded.memory,
+        &loaded.gworlds,
+        port,
+        (0, 0, 140, 320),
+        PPC_RGB_WHITE,
+        None,
+    ));
+    loaded.cpu.gpr[3] = 128;
+    loaded.cpu.gpr[4] = port;
+    let probe = loaded.run_with_hle_imports(128);
+    assert_eq!(probe.unsupported_import_index, None);
+    let handle = loaded.cpu.gpr[3];
+    let control = ppc_control_ptr(&mut loaded.memory, handle).unwrap();
+    let read = |loaded: &mut PpcLoadedApp, offset| loaded.memory.read_u16_be(control + offset);
+    assert_eq!(read(&mut loaded, PPC_CONTROL_VALUE_OFFSET), Some(1));
+    assert_eq!(read(&mut loaded, PPC_CONTROL_MIN_OFFSET), Some(1));
+    assert_eq!(read(&mut loaded, PPC_CONTROL_MAX_OFFSET), Some(3));
+
+    // Tabs report their 1-based index as the part; the pane reports none.
+    let part = |loaded: &mut PpcLoadedApp, v, h| {
+        ppc_control_part_at_point(&mut loaded.memory, &loaded.controls.records(), handle, v, h)
+    };
+    assert_eq!(part(&mut loaded, 20, 30), Some(1));
+    assert_eq!(part(&mut loaded, 80, 100), Some(0));
+    let second = (30..300).find(|&h| part(&mut loaded, 20, h) == Some(2)).unwrap();
+    assert!((30..300).any(|h| part(&mut loaded, 20, h) == Some(3)));
+    let second_h = i32::from(second) + 3;
+
+    let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, port).unwrap();
+    let black =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_BLACK).unwrap();
+    let pixel = |loaded: &mut PpcLoadedApp, p| {
+        ppc_quickdraw_read_pixel(&mut loaded.memory, surface.front_buffer, p)
+    };
+    // Pane frame below the tab strip; the selected tab opens into it.
+    assert_eq!(pixel(&mut loaded, (20, 119)), Some(black));
+    assert_eq!(pixel(&mut loaded, (20, 80)), Some(black));
+    assert_ne!(pixel(&mut loaded, (31, 31)), Some(black), "selected tab joins pane");
+    assert_eq!(pixel(&mut loaded, (second_h, 31)), Some(black), "other tab sits on baseline");
+    let selected_fill = pixel(&mut loaded, (31, 14));
+    let unselected_fill = pixel(&mut loaded, (second_h, 14));
+    assert_ne!(selected_fill, unselected_fill);
+
+    // Clicking the second tab selects it and redraws the strip.
+    let tracked = ppc_track_scroll_control_value(
+        &mut loaded.memory,
+        &test_handle_records!(loaded),
+        &loaded.controls.records(),
+        &loaded.gworlds,
+        &loaded.process_file_system.vfs_resources,
+        *loaded.process_file_system.current_resource_file,
+        handle,
+        20,
+        second + 3,
+    );
+    assert_eq!(tracked, Some(2));
+    assert_eq!(read(&mut loaded, PPC_CONTROL_VALUE_OFFSET), Some(2));
+    assert_eq!(pixel(&mut loaded, (second_h, 14)), selected_fill);
+    assert_eq!(pixel(&mut loaded, (31, 14)), unselected_fill);
+    assert_eq!(pixel(&mut loaded, (31, 31)), Some(black));
 }

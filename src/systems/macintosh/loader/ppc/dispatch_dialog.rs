@@ -4035,6 +4035,13 @@ fn ppc_initialize_dialog_items(
                 last_resource_error,
                 item_handle,
             );
+            ppc_initialize_tab_control(
+                memory,
+                controls,
+                vfs_resources,
+                current_resource_refnum,
+                item_handle,
+            );
         }
         if memory
             .write_u32_be(items_ptr.wrapping_add(item.item_offset as u32), item_handle)
