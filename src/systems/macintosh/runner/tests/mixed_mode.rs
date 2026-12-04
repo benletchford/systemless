@@ -4086,3 +4086,34 @@ fn run_two_68k_doublebacks_at_interrupt_time(remove_call_universal_proc_import: 
     assert!(runner.dispatcher.guest_calls.is_empty());
     irq_assert_foreground_intact(&runner, &expected);
 }
+
+#[test]
+fn powerpc_extended_pram_thunk_uses_the_installed_session_image() {
+    use crate::loader::ppc::tests::synthetic_pef_with_import;
+
+    const ROUTINE: u32 = PPC_HEAP_BASE + 0x2000;
+    const BUFFER: u32 = PPC_DATA_BASE + 0x1000;
+    let mut native = load_pef_application(&synthetic_pef_with_import(b"CallUniversalProc")).unwrap();
+    native.memory.add_region(BUFFER, vec![0xc3, 0]);
+    let words = [
+        0x207c, (BUFFER >> 16) as u16, BUFFER as u16, // movea.l #BUFFER,a0
+        0x203c, 1, 42, 0xa052, // write one byte at offset 42
+        0x5288, // addq.l #1,a0
+        0x203c, 1, 42, 0xa051, // read it back at BUFFER+1
+        0x4e75, // rts
+    ];
+    native.memory.add_region(ROUTINE, words.into_iter().flat_map(u16::to_be_bytes).collect());
+    native.set_heap_cursor(native.heap_cursor().max(ROUTINE + 32));
+    native.cpu.gpr[3] = ROUTINE;
+    native.cpu.gpr[4] = 0; // Pascal, no arguments or result.
+    let mut runner = FixtureRunner::new(64 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.set_extended_pram(Some([0; 256]));
+    runner.init_app(&LoadedApp::from_ppc(native));
+    assert!(!runner.run_steps(4096, None).1);
+    assert_eq!(runner.native.application_mut().unwrap().memory.read_u8(BUFFER + 1), Some(0xc3));
+    let image = *runner.extended_pram().unwrap();
+    assert_eq!(image[42], 0xc3);
+    let mut restored = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    restored.set_extended_pram(Some(image));
+    assert_eq!(restored.extended_pram().unwrap()[42], 0xc3);
+}

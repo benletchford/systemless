@@ -3270,8 +3270,8 @@ impl super::TrapDispatcher {
             //
             // BII-vs-Systemless divergence: BasiliskII reads the actual
             // emulated clock-chip XPRAM bytes; the Systemless HLE here
-            // zero-fills the destination because no persistent extended
-            // PRAM is modeled. Both engines agree on the documented
+            // zero-fills the destination unless the frontend installs
+            // an extended PRAM image. Both engines agree on the documented
             // OS-bit register convention + noErr return on the
             // default-configuration nominal-call path.
             //
@@ -3283,7 +3283,13 @@ impl super::TrapDispatcher {
                 let d0 = cpu.read_reg(Register::D0);
                 let count = (d0 >> 16) & 0xFFFF;
                 let ptr = cpu.read_reg(Register::A0);
-                bus.fill_zeros(ptr, count);
+                let offset = usize::from(d0 as u16);
+                let bytes = self.extended_pram.as_ref()
+                    .and_then(|image| image.get(offset..))
+                    .unwrap_or_default();
+                let stored = bytes.len().min(count as usize);
+                bus.write_bytes(ptr, &bytes[..stored]);
+                bus.fill_zeros(ptr.wrapping_add(stored as u32), count - stored as u32);
                 cpu.write_reg(Register::D0, 0); // noErr
                 Ok(())
             }
@@ -3308,8 +3314,8 @@ impl super::TrapDispatcher {
             //
             // BII-vs-Systemless divergence: BasiliskII writes the source
             // bytes to its emulated clock-chip XPRAM and verifies by
-            // readback; the Systemless HLE here is a no-op because no
-            // persistent extended PRAM is modeled. Both engines preserve
+            // readback; the Systemless HLE discards writes unless a
+            // frontend has installed an extended PRAM image. Both engines preserve
             // the caller's source buffer (read-only access) and agree on
             // the documented OS-bit register convention + noErr return.
             //
@@ -3318,6 +3324,12 @@ impl super::TrapDispatcher {
             //   writexpram_uses_d0_count_offset_and_a0_srcptr_register_calling_convention
             //   writexpram_five_call_composition_preserves_stack_and_source_across_varying_count_offset
             (false, 0x52) => {
+                let d0 = cpu.read_reg(Register::D0);
+                if let Some(dest) = self.extended_pram.as_mut()
+                    .and_then(|image| image.get_mut(usize::from(d0 as u16)..)) {
+                    let stored = dest.len().min((d0 >> 16) as usize);
+                    dest[..stored].copy_from_slice(&bus.read_bytes(cpu.read_reg(Register::A0), stored));
+                }
                 cpu.write_reg(Register::D0, 0); // noErr
                 Ok(())
             }
