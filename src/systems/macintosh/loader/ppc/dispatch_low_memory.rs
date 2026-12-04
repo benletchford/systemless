@@ -32,6 +32,12 @@ pub enum PpcLowMemoryAccessor {
     SetFScaleDisable,
     SetLastSpExtra,
     SetMenuDisable,
+    /// LMGetSysFontFam/LMSetSysFontFam and LMGetSysFontSize/LMSetSysFontSize:
+    /// the SysFontFam and SysFontSize words at $0BA6 and $0BA8.
+    GetSysFontFam,
+    SetSysFontFam,
+    GetSysFontSize,
+    SetSysFontSize,
 }
 
 pub(super) struct PpcLowMemoryDispatchContext<'a> {
@@ -94,12 +100,16 @@ pub(super) fn dispatch_low_memory_import(
                 PpcLowMemoryAccessor::GetFsFcbLen
                 | PpcLowMemoryAccessor::GetScrHRes
                 | PpcLowMemoryAccessor::GetScrVRes
-                | PpcLowMemoryAccessor::GetTheMenu => {
+                | PpcLowMemoryAccessor::GetTheMenu
+                | PpcLowMemoryAccessor::GetSysFontFam
+                | PpcLowMemoryAccessor::GetSysFontSize => {
                     let address = match accessor {
                         PpcLowMemoryAccessor::GetFsFcbLen => addr::FS_FCB_LEN,
                         PpcLowMemoryAccessor::GetScrHRes => addr::SCR_H_RES,
                         PpcLowMemoryAccessor::GetScrVRes => addr::SCR_V_RES,
                         PpcLowMemoryAccessor::GetTheMenu => addr::THE_MENU,
+                        PpcLowMemoryAccessor::GetSysFontFam => addr::SYS_FONT_FAM,
+                        PpcLowMemoryAccessor::GetSysFontSize => addr::SYS_FONT_SIZE,
                         _ => unreachable!(),
                     };
                     return Some(
@@ -136,6 +146,12 @@ pub(super) fn dispatch_low_memory_import(
                 }
                 PpcLowMemoryAccessor::SetMenuDisable => {
                     memory.write_u32_be(addr::MENU_DISABLE, cpu.gpr[3])
+                }
+                PpcLowMemoryAccessor::SetSysFontFam => {
+                    memory.write_u16_be(addr::SYS_FONT_FAM, cpu.gpr[3] as u16)
+                }
+                PpcLowMemoryAccessor::SetSysFontSize => {
+                    memory.write_u16_be(addr::SYS_FONT_SIZE, cpu.gpr[3] as u16)
                 }
             };
             Some(written.map_or(PpcImportAction::Halt, |_| PpcImportAction::ReturnPreserve))

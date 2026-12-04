@@ -7171,12 +7171,18 @@ pub(crate) fn dispatcher_target_for_import(
         ("InterfaceLib", "LMGetCurApName") => PpcImportDispatcherTarget::SystemCompatibility(
             PpcSystemCompatibilityOperation::LmGetCurApName,
         ),
-        ("InterfaceLib", "LMGetSysFontFam") => PpcImportDispatcherTarget::SystemCompatibility(
-            PpcSystemCompatibilityOperation::LmGetSysFontFam,
-        ),
-        ("InterfaceLib", "LMGetSysFontSize") => PpcImportDispatcherTarget::SystemCompatibility(
-            PpcSystemCompatibilityOperation::LmGetSysFontSize,
-        ),
+        ("InterfaceLib", "LMGetSysFontFam") => {
+            PpcImportDispatcherTarget::LowMemoryAccessor(PpcLowMemoryAccessor::GetSysFontFam)
+        }
+        ("InterfaceLib", "LMSetSysFontFam") => {
+            PpcImportDispatcherTarget::LowMemoryAccessor(PpcLowMemoryAccessor::SetSysFontFam)
+        }
+        ("InterfaceLib", "LMGetSysFontSize") => {
+            PpcImportDispatcherTarget::LowMemoryAccessor(PpcLowMemoryAccessor::GetSysFontSize)
+        }
+        ("InterfaceLib", "LMSetSysFontSize") => {
+            PpcImportDispatcherTarget::LowMemoryAccessor(PpcLowMemoryAccessor::SetSysFontSize)
+        }
         ("InterfaceLib", "LaunchApplication") => PpcImportDispatcherTarget::SystemCompatibility(
             PpcSystemCompatibilityOperation::LaunchApplication,
         ),
