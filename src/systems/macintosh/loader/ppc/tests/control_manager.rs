@@ -307,6 +307,76 @@ fn popup_control_exposes_its_menu_resource_through_private_data() {
 }
 
 #[test]
+fn appearance_popup_button_selects_its_first_menu_item() {
+    // StarCraft's Startup Options "Serial Baud Rate:" CNTL 3216 / MENU 3216:
+    // kControlPopupButtonProc (400) with value 0 (title style), min = MENU ID
+    // and max = title width, exactly like the classic pop-up CDEF.
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"GetNewControl")).unwrap();
+    let mut cntl = vec![0; 22];
+    cntl[0..8].copy_from_slice(&[0x01, 0x1c, 0x00, 0x3a, 0x01, 0x30, 0x01, 0x28]);
+    cntl[10] = 1;
+    cntl[12..14].copy_from_slice(&115i16.to_be_bytes());
+    cntl[14..16].copy_from_slice(&3216i16.to_be_bytes());
+    cntl[16..18].copy_from_slice(&400i16.to_be_bytes());
+    cntl.push(17);
+    cntl.extend_from_slice(b"Serial Baud Rate:");
+    let mut menu = vec![0; 14];
+    menu[0..2].copy_from_slice(&3216i16.to_be_bytes());
+    menu[10..14].copy_from_slice(&u32::MAX.to_be_bytes());
+    menu.push(17);
+    menu.extend_from_slice(b"Serial Baud Rate:");
+    for item in [b"19200", b"38400", b"57600"] {
+        menu.push(item.len() as u8);
+        menu.extend_from_slice(item);
+        menu.extend_from_slice(&[0; 4]);
+    }
+    menu.push(0);
+    let ref_num = *loaded.process_file_system.current_resource_file;
+    for (res_type, res_id, data) in [
+        (u32::from_be_bytes(*b"CNTL"), 3216, cntl),
+        (u32::from_be_bytes(*b"MENU"), 3216, menu),
+    ] {
+        loaded
+            .process_file_system
+            .push_vfs_resource(PpcVfsResourceRecord {
+                ref_num,
+                path: String::new(),
+                res_type,
+                res_id,
+                name: Vec::new(),
+                data: data.into(),
+                raw_data: None,
+                raw_attrs: None,
+                attrs: 0,
+                handle: 0,
+            });
+    }
+    loaded.cpu.gpr[3] = 3216;
+    loaded.cpu.gpr[4] = PPC_MAIN_GWORLD;
+    let probe = loaded.run_with_hle_imports(128);
+    assert_eq!(probe.unsupported_import_index, None);
+    let handle = loaded.cpu.gpr[3];
+    let control = loaded.memory.read_u32_be(handle).unwrap();
+    assert_eq!(
+        (
+            loaded.memory.read_u16_be(control + PPC_CONTROL_VALUE_OFFSET),
+            loaded.memory.read_u16_be(control + PPC_CONTROL_MIN_OFFSET),
+            loaded.memory.read_u16_be(control + PPC_CONTROL_MAX_OFFSET),
+        ),
+        (Some(1), Some(1), Some(3))
+    );
+    assert_eq!(
+        loaded
+            .controls
+            .records()
+            .into_iter()
+            .find(|record| record.handle == handle)
+            .map(|record| (record.popup_menu_id, record.popup_title_width)),
+        Some((3216, Some(115)))
+    );
+}
+
+#[test]
 fn selected_checkbox_draws_indicator_and_checkmark_without_framing_title() {
     let mut loaded = load_pef_application(&synthetic_pef()).unwrap();
     let mut last_mem_error = loaded.last_mem_error();

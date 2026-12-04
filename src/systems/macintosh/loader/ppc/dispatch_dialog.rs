@@ -5884,7 +5884,7 @@ fn ppc_draw_dialog_items(
     // made before the dialog is positioned cannot leave them missing or at
     // stale local coordinates.
     for record in controls {
-        if !(1008..=1023).contains(&(record.proc_id & 0x0fff)) {
+        if !crate::control_manager::is_popup_button_proc(record.proc_id & 0x0fff) {
             continue;
         }
         let Some(control) = ppc_control_ptr(memory, record.handle) else {
@@ -5958,7 +5958,7 @@ pub(super) fn ppc_track_dialog_popup(
     input: PpcInputSnapshot,
 ) -> bool {
     let Some((record, control)) = controls.iter().find_map(|record| {
-        if !(1008..=1023).contains(&(record.proc_id & 0x0fff)) {
+        if !crate::control_manager::is_popup_button_proc(record.proc_id & 0x0fff) {
             return None;
         }
         let control = ppc_control_ptr(memory, record.handle)?;

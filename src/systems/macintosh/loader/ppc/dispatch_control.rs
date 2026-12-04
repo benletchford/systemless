@@ -126,7 +126,7 @@ pub(super) fn dispatch_control_import(
                 // value into a menu ID/title-width value.
                 let is_popup = controls.iter().any(|record| {
                     record.handle == control_handle
-                        && (1008..=1023).contains(&record.proc_id)
+                        && crate::control_manager::is_popup_button_proc(record.proc_id)
                 });
                 if !is_popup {
                     ppc_clamp_control_value(memory, control);
@@ -267,7 +267,7 @@ fn ppc_dispatch_popup_track_control(
     start_h: i16,
 ) -> Option<PpcImportAction> {
     let record = controls.iter().find(|record| {
-        record.handle == control_handle && (1008..=1023).contains(&record.proc_id)
+        record.handle == control_handle && crate::control_manager::is_popup_button_proc(record.proc_id)
     })?;
     // TrackControl's CDEF must not begin a retained popup session for an
     // invisible, inactive, or missed control. Keep this guard in the helper
@@ -1116,7 +1116,7 @@ pub(super) fn ppc_dispatch_legacy_control(
             // does not cancel.
             let is_popup = controls
                 .iter()
-                .any(|record| record.handle == cpu.gpr[3] && (1008..=1023).contains(&record.proc_id));
+                .any(|record| record.handle == cpu.gpr[3] && crate::control_manager::is_popup_button_proc(record.proc_id));
             if part != 0 && part != 129 && !is_popup && action_proc == 0 && input.mouse_button {
                 // Re-entry after release cannot re-derive a start point from the held mouse.
                 cpu.gpr[4] = (u32::from(v as u16) << 16) | u32::from(h as u16);
@@ -1508,7 +1508,7 @@ pub(super) fn ppc_dispatch_legacy_control(
                 .iter()
                 .find(|record| {
                     record.handle == cpu.gpr[3]
-                        && (1008..=1023).contains(&record.proc_id)
+                        && crate::control_manager::is_popup_button_proc(record.proc_id)
                 })
                 .map_or(0, |record| record.popup_menu_id);
             Some(PpcImportAction::Return(id as i32 as u32))
@@ -1909,7 +1909,7 @@ pub(super) fn ppc_new_control_record_values(
     let old_head = memory
         .read_u32_be(owner.wrapping_add(PPC_CWINDOW_CONTROL_LIST_OFFSET))
         .unwrap_or(0);
-    let popup = (1008..=1023).contains(&proc_id);
+    let popup = crate::control_manager::is_popup_button_proc(proc_id);
     let popup_data = if popup {
         // Inside Macintosh VI (1991), pp. 3-18--3-19: the pop-up CDEF
         // publishes a handle to popupPrivateData through contrlData.
@@ -2041,7 +2041,7 @@ pub(super) fn ppc_initialize_popup_control(
     handle: u32,
 ) {
     let Some(record) = controls.iter().find(|record| {
-        record.handle == handle && (1008..=1023).contains(&record.proc_id)
+        record.handle == handle && crate::control_manager::is_popup_button_proc(record.proc_id)
     }) else {
         return;
     };
@@ -4369,7 +4369,7 @@ fn ppc_draw_control_with_pen_normal(
                 );
                 ppc_blit_theme_bitmap(memory, gworlds, owner, top, left, &bitmap)
             }
-            1008..=1023 => {
+            400..=415 | 1008..=1023 => {
                 // The standard pop-up CDEF is resource ID 63, whose proc IDs
                 // occupy 63 << 4 through 63 << 4 | 15. Its contrlMin field is
                 // the MENU resource ID and contrlValue is the one-based item.
@@ -4613,7 +4613,7 @@ fn ppc_draw_control_with_pen_normal(
         // its own icon. When its native drawing code is unavailable, use a
         // bounded placeholder instead of painting that title over adjacent
         // controls. Standard control kinds retain their normal titles.
-        let compact_custom = !matches!(proc_id, 0 | 1 | 2 | 16 | 160..=166 | 1008..=1023)
+        let compact_custom = !matches!(proc_id, 0 | 1 | 2 | 16 | 160..=166 | 400..=415 | 1008..=1023)
             && right.saturating_sub(left) <= 20
             && bottom.saturating_sub(top) <= 20;
         let title = if compact_custom { b"?".to_vec() } else { title };
@@ -4654,7 +4654,7 @@ fn ppc_draw_control_with_pen_normal(
             metrics.ascent,
             metrics.descent,
         );
-        let popup = (1008..=1023).contains(&proc_id);
+        let popup = crate::control_manager::is_popup_button_proc(proc_id);
         let (title_h, title) = if compact_custom {
             (centered_h, title)
         } else if popup {

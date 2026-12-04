@@ -776,6 +776,15 @@ where
 /// Appearance Manager north-facing tab controls: kControlTabLargeProc (128)
 /// and kControlTabSmallProc (129). Appearance Manager 1.0, ControlDefinitions.h.
 /// The other orientations (130..=139, Appearance 1.1) are not drawn here.
+/// Pop-up menu buttons: the classic pop-up CDEF 63 (procIDs 1008-1023) and
+/// the Appearance pop-up button CDEF 25 (`kControlPopupButtonProc`, procIDs
+/// 400-415). Both take the title style, menu ID and title width in the
+/// creation value/min/max and share the variant bits. Mac OS 8 Control
+/// Manager Reference (1998), "Pop-Up Menu Button Control".
+pub(crate) fn is_popup_button_proc(proc_id: i16) -> bool {
+    matches!(proc_id, 400..=415 | 1008..=1023)
+}
+
 pub(crate) fn is_north_tab_control(proc_id: i16) -> bool {
     matches!(proc_id, 128 | 129)
 }
