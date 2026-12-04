@@ -667,6 +667,14 @@ fn load_pef_application_with_optional_disk_fragment(
         crate::memory::globals::addr::KEY_REP_THRESH,
         crate::memory::globals::DEFAULT_AUTO_KEY_RATE_TICKS,
     );
+    let _ = memory.write_u16_be(
+        crate::memory::globals::addr::SYS_FONT_FAM,
+        crate::memory::globals::DEFAULT_SYS_FONT_FAM,
+    );
+    let _ = memory.write_u16_be(
+        crate::memory::globals::addr::SYS_FONT_SIZE,
+        crate::memory::globals::DEFAULT_SYS_FONT_SIZE,
+    );
     let (red, green, blue) = crate::process_context::DEFAULT_QUICKDRAW_HILITE_COLOR;
     let address = crate::memory::globals::addr::HILITE_RGB;
     let _ = memory.write_u16_be(address, red);

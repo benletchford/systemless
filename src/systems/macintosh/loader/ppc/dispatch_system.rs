@@ -74,8 +74,6 @@ pub enum PpcSystemCompatibilityOperation {
     KeyTranslate,
     LaunchApplication,
     LmGetCurApName,
-    LmGetSysFontFam,
-    LmGetSysFontSize,
     MeasureJust,
     MidiAddPort,
     MidiRemovePort,
@@ -754,8 +752,6 @@ pub(crate) fn ppc_dispatch_system_compatibility(
             let _ = ppc_write_pstring_bytes(memory, PPC_IMPORT_CUR_AP_NAME, &encoded);
             PpcImportAction::Return(PPC_IMPORT_CUR_AP_NAME)
         }
-        PpcSystemCompatibilityOperation::LmGetSysFontFam => PpcImportAction::Return(0),
-        PpcSystemCompatibilityOperation::LmGetSysFontSize => PpcImportAction::Return(12),
         PpcSystemCompatibilityOperation::GetSysPPtr => {
             // FUNCTION GetSysPPtr: SysPPtr;
             // Returns the address of the 20-byte copy of parameter RAM (SysParam).
