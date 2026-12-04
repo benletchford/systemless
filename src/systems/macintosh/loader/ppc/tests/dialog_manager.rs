@@ -1608,6 +1608,7 @@ fn get_new_dialog_installs_owned_control_records_in_the_live_ditl() {
             drag_tracking_enabled: false,
             native_definition_pending_init: false,
             native_definition_draws: Default::default(),
+            tab_titles: Vec::new(),
         }]
     );
     // The dialog item hit test only accepts control items whose record
