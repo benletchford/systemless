@@ -726,14 +726,65 @@ fn classic_overlay_pixels_survive_the_switch_away_from_the_shared_screen_and_bac
     // Closing the window: the Window Manager erases what it exposes, on the
     // host screen in use (the mirror). The shared screen then picks up
     // exactly what was on screen, not the overlay drawn there before.
+    // In the same frame the application draws a new value at its own pixel,
+    // which the mirror has not seen yet.
     runner
         .bus
         .write_byte(mirror + overlay_pixel.0 * mirror_row_bytes + overlay_pixel.1, 0x00);
     let app = runner.native.application_mut().unwrap();
+    app.memory
+        .write_u8(PPC_MAIN_SCREEN_BASE + ppc_pixel.0 * row_bytes + ppc_pixel.1, 0x44)
+        .unwrap();
     app.window_list.with_mut(|windows| windows.retain(|&w| w != window));
     runner.sync_ppc_deferred_host_state();
     let (base, row_bytes, ..) = runner.dispatcher.screen_mode;
     assert_eq!(base, PPC_MAIN_SCREEN_BASE);
     assert_eq!(host(&runner, base, row_bytes, overlay_pixel), 0x00);
-    assert_eq!(host(&runner, base, row_bytes, ppc_pixel), 0x33);
+    assert_eq!(host(&runner, base, row_bytes, ppc_pixel), 0x44);
+}
+
+#[test]
+fn ending_a_direct_color_fade_keeps_the_application_pixels_on_the_shared_screen() {
+    // A DrawSprocket gamma fade presents through the mirror, whose RGB values
+    // are transformed. When the fade ends the shared screen is presented
+    // again, with the application's own pixels, not the faded copy.
+    let mut ppc_app = crate::loader::ppc::load_pef_application(
+        &crate::loader::ppc::tests::synthetic_pef_with_import(b"DrawText"),
+    )
+    .unwrap();
+    let main = ppc_app
+        .gworlds
+        .iter_mut()
+        .find(|record| record.port == PPC_MAIN_GWORLD)
+        .unwrap();
+    main.depth = 32;
+    main.row_bytes = main.width * 4;
+    let mut runner = FixtureRunner::new(64 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.init_app(&LoadedApp::from_ppc(ppc_app));
+    runner.sync_ppc_deferred_host_state();
+    let (base, row_bytes, _, _, depth) = runner.dispatcher.screen_mode;
+    assert_eq!((base, depth), (PPC_MAIN_SCREEN_BASE, 32));
+    let pixel = PPC_MAIN_SCREEN_BASE + 5 * row_bytes + 5 * 4;
+    let original = [0x00, 0x12, 0x34, 0x56];
+    let app = runner.native.application_mut().unwrap();
+    app.memory.write_bytes(pixel, &original).unwrap();
+
+    let app = runner.native.application_mut().unwrap();
+    app.draw_sprocket.last_fade_percent = Some(50);
+    app.draw_sprocket.last_fade_zero_color = Some(PpcRgbColor { red: 0, green: 0, blue: 0 });
+    runner.sync_ppc_deferred_host_state();
+    let (mirror, mirror_row_bytes, ..) = runner.dispatcher.screen_mode;
+    assert_ne!(mirror, PPC_MAIN_SCREEN_BASE);
+    assert_ne!(
+        runner.bus.ram_slice(mirror + 5 * mirror_row_bytes + 5 * 4, 4),
+        original,
+        "the mirror holds the faded colour"
+    );
+
+    let app = runner.native.application_mut().unwrap();
+    app.draw_sprocket.last_fade_percent = None;
+    app.draw_sprocket.last_fade_zero_color = None;
+    runner.sync_ppc_deferred_host_state();
+    assert_eq!(runner.dispatcher.screen_mode.0, PPC_MAIN_SCREEN_BASE);
+    assert_eq!(runner.bus.ram_slice(pixel, 4), original);
 }

@@ -1864,6 +1864,11 @@ pub struct FixtureRunner {
     /// Whether bus RAM at the PowerPC main screen's address is mapped over
     /// that screen, so both CPUs draw into the host screen itself.
     ppc_screen_aliased: bool,
+    /// Classic window rectangles (global, with the image's canvas offset)
+    /// the last mirror sync left to the Window Manager: the only mirror
+    /// pixels that are not the application's own when the screen is shared
+    /// again.
+    ppc_mirror_overlays: (Vec<(i16, i16, i16, i16)>, u32, u32),
     prefer_powerpc_executables: bool,
     preferred_executable_path: Option<String>,
     /// Launchable applications seen while loading the current media, in load order.
@@ -2180,6 +2185,7 @@ impl FixtureRunner {
             ppc_host_mirror_base: 0,
             ppc_host_matte: None,
             ppc_screen_aliased: false,
+            ppc_mirror_overlays: (Vec::new(), 0, 0),
             ppc_host_mirror_capacity: 0,
             prefer_powerpc_executables: false,
             preferred_executable_path: None,
@@ -11342,6 +11348,11 @@ impl FixtureRunner {
                 }
             }
         }
+        self.ppc_mirror_overlays = (
+            classic_overlays.clone(),
+            primary_destination_x,
+            primary_destination_y,
+        );
         if !Self::copy_ppc_front_buffer_rows_to_host(
             &mut self.bus,
             ppc_app,
@@ -11918,24 +11929,39 @@ impl FixtureRunner {
             return false;
         };
         let mode = (PPC_MAIN_SCREEN_BASE, front_buffer.row_bytes, width, height, depth);
-        let (previous_base, previous_row_bytes, _, previous_height, _) = self.dispatcher.screen_mode;
+        let (previous_base, previous_row_bytes, ..) = self.dispatcher.screen_mode;
         if returning
             && previous_base != PPC_MAIN_SCREEN_BASE
             && previous_base != 0
             && previous_base == self.ppc_host_mirror_base
         {
-            // Returning from the mirror: the shared screen starts as what was
-            // on screen, such as an area the Window Manager erased when a
-            // classic window closed. Outside such areas the mirror already
-            // holds the application's rows.
-            let row_len = front_buffer.row_bytes.min(previous_row_bytes);
-            for row in 0..front_buffer.height.min(u32::from(previous_height)) {
-                let pixels = self
-                    .bus
-                    .ram_slice(previous_base + row * previous_row_bytes, row_len)
-                    .to_vec();
-                self.bus
-                    .write_bytes(PPC_MAIN_SCREEN_BASE + row * front_buffer.row_bytes, &pixels);
+            // Returning from the mirror: only the classic windows' areas there
+            // are not the application's own pixels (it kept drawing into the
+            // shared screen, and a gamma fade transformed the mirror's copy).
+            // Bring back what the Window Manager left in those areas, such as
+            // the erase when a window closed.
+            let (overlays, offset_x, offset_y) = std::mem::take(&mut self.ppc_mirror_overlays);
+            let bytes_per_pixel = front_buffer.depth / 8;
+            for (top, left, bottom, right) in overlays {
+                let rows = (i32::from(top) - offset_y as i32).max(0)
+                    ..(i32::from(bottom) - offset_y as i32).min(front_buffer.height as i32);
+                let columns = (i32::from(left) - offset_x as i32).max(0)
+                    ..(i32::from(right) - offset_x as i32).min(front_buffer.width as i32);
+                if columns.is_empty() {
+                    continue;
+                }
+                let len = columns.len() as u32 * bytes_per_pixel;
+                for row in rows {
+                    let (row, column) = (row as u32, columns.start as u32);
+                    let source = previous_base
+                        + (row + offset_y) * previous_row_bytes
+                        + (column + offset_x) * bytes_per_pixel;
+                    let pixels = self.bus.ram_slice(source, len).to_vec();
+                    self.bus.write_bytes(
+                        PPC_MAIN_SCREEN_BASE + row * front_buffer.row_bytes + column * bytes_per_pixel,
+                        &pixels,
+                    );
+                }
             }
         }
         if self.dispatcher.screen_mode != mode {
