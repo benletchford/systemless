@@ -80,22 +80,22 @@ fn quicktime_controller_creation_composes_translation_without_moving_source_boun
 }
 
 #[test]
-fn quicktime_controller_invalid_rect_does_not_change_movie_or_allocate_handle() {
+fn quicktime_controller_empty_rect_keeps_movie_size_at_its_origin() {
+    // Bad Mojo creates its invisible trailer controller with an empty rect
+    // and mcTopLeftMovie|mcScaleMovieToFit|mcNotVisible, then plays through it.
     let mut loaded = movie_toolbox_fixture();
     let rect = PPC_DATA_BASE + 0x4000;
     let before = loaded.quicktime.clone();
+    let (top, left, bottom, right) = before.movie_box;
     ppc_write_rect(&mut loaded.memory, rect, 20, 30, 20, 90).unwrap();
+    let controller =
+        call_movie_toolbox(&mut loaded, "NewMovieController", &[PPC_QT_MOVIE, rect, 11]);
+    assert_eq!(controller, before.next_movie_controller_handle);
     assert_eq!(
-        call_movie_toolbox(&mut loaded, "NewMovieController", &[PPC_QT_MOVIE, rect, 11]),
-        0
+        loaded.quicktime.movie_box,
+        (20, 30, 20 + bottom - top, 30 + right - left)
     );
-    assert_eq!(loaded.quicktime.movie_box, before.movie_box);
-    assert_eq!(loaded.quicktime.movie_matrix, before.movie_matrix);
-    assert_eq!(
-        loaded.quicktime.next_movie_controller_handle,
-        before.next_movie_controller_handle
-    );
-    assert!(loaded.quicktime.movie_controllers.is_empty());
+    assert_eq!(loaded.quicktime.movie_controllers.len(), 1);
 }
 
 #[test]

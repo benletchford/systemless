@@ -8437,6 +8437,25 @@
     }
 
     #[test]
+    fn static_text_lines_are_spaced_by_the_fonts_classic_line_height() {
+        // TETextBox spaces lines by ascent + descent + leading (Inside
+        // Macintosh: Text (1993), pp. 2-26 and 2-89). Mac OS 9.0 reports
+        // 12 + 3 + 1 for the 12-point system font, so the second line's ink
+        // starts 16 rows below the first's.
+        let (mut disp, _cpu, mut bus) = setup();
+        let screen_base = bus.alloc(100 * 100);
+        disp.screen_mode = (screen_base, 100, 100, 100, 8);
+        disp.draw_static_text(&mut bus, 10, 10, 70, 90, "H\rH", None, None);
+        let first_ink = |rows: std::ops::Range<u32>| {
+            rows.into_iter()
+                .find(|&row| (0..100u32).any(|x| bus.read_byte(screen_base + row * 100 + x) != 0))
+        };
+        let line_one = first_ink(0..30).unwrap();
+        let line_two = first_ink(line_one + 13..70).unwrap();
+        assert_eq!(line_two - line_one, 16);
+    }
+
+    #[test]
     fn static_text_is_clipped_to_its_item_rectangle() {
         // TextBox clips statText to the item's display rectangle (IM:I
         // I-388, I-405). Scarab of Ra's "pres" placeholder sits in a box

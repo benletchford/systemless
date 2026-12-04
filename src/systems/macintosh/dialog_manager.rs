@@ -68,6 +68,13 @@ pub const DIALOG_ITEM_STYLE_HANDLE_OFFSET: u32 = 216;
 /// Copy of the dialog's `dctb`, its window color table (the AuxWinRec
 /// awCTable of a color dialog). Macintosh Toolbox Essentials (1992), p. 6-159.
 pub const DIALOG_COLOR_TABLE_HANDLE_OFFSET: u32 = 220;
+/// Standard alert icon plotted by StopAlert/NoteAlert/CautionAlert, stored
+/// as icon ID + 1 (0 = none) so redraws can plot it again.
+pub const DIALOG_ALERT_ICON_OFFSET: u32 = 224;
+/// The fixed alert icon rectangle (top, left, bottom, right) in the alert's
+/// local coordinates. ROM DialogMgr.a DoAlert `ICRect DC.W 10,20,42,52`;
+/// Inside Macintosh Volume I, I-418.
+pub const ALERT_ICON_RECT: (i16, i16, i16, i16) = (10, 20, 42, 52);
 
 /// Default cursor tracking state (false = off per Macintosh Toolbox Essentials, p. 6-166).
 #[allow(dead_code)]

@@ -521,8 +521,15 @@ pub(super) fn controller_movie_rect(movie: Rect, bounds: Rect, flags: u32) -> Op
     let height = i64::from(movie.2) - i64::from(movie.0);
     let available_width = i64::from(bounds.3) - i64::from(bounds.1);
     let available_height = i64::from(bounds.2) - i64::from(bounds.0);
-    if width <= 0 || height <= 0 || available_width <= 0 || available_height <= 0 {
+    if width <= 0 || height <= 0 {
         return None;
+    }
+    if available_width <= 0 || available_height <= 0 {
+        // An empty rectangle gives nothing to fit or centre in: keep the
+        // movie's size at the rectangle's origin. Bad Mojo creates its
+        // invisible trailer controller this way, then plays through it.
+        let (top, left) = (i64::from(bounds.0), i64::from(bounds.1));
+        return Some((top as i16, left as i16, (top + height) as i16, (left + width) as i16));
     }
     let (width, height) = if available_width * height <= available_height * width {
         (available_width, (height * available_width / width).max(1))

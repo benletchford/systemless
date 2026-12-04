@@ -1188,6 +1188,18 @@ pub(super) fn dispatch_dialog_import(
                 if created == 0 {
                     return Some(PpcImportAction::Return(ppc_i16_result(-1)));
                 }
+                // StopAlert/NoteAlert/CautionAlert plot their standard icon
+                // (ID 0/1/2) at ICRect; plain Alert plots none. ROM
+                // DialogMgr.a DoAlert; Inside Macintosh Volume I, I-418.
+                if let Some(icon_id) = params.kind().icon_id() {
+                    let _ = memory.write_u16_be(
+                        window_list.dialog_private_address(
+                            created,
+                            crate::dialog_manager::DIALOG_ALERT_ICON_OFFSET,
+                        ),
+                        (icon_id as u16).wrapping_add(1),
+                    );
+                }
                 *current_gworld = created;
                 *current_gdevice = ppc_gworld_device(gworlds, created).unwrap_or(*current_gdevice);
                 let _ = ppc_draw_dialog(
@@ -2079,6 +2091,50 @@ fn ppc_dispatch_dialog_compatibility(
                                 item_addr + crate::dialog_manager::DITL_ITEM_RECT_OFFSET + 6,
                                 change.new_rect().3 as u16,
                             );
+                            // A Dialog Manager control follows its item offscreen
+                            // and back, so DrawControls/UpdateDialog skip it.
+                            if matches!(
+                                dialog_item_base_type(item.item_type),
+                                DIALOG_ITEM_BUTTON
+                                    | DIALOG_ITEM_CHECKBOX
+                                    | DIALOG_ITEM_RADIO
+                                    | DIALOG_ITEM_RESOURCE_CONTROL
+                            ) && item.handle != 0
+                                && controls.iter().any(|record| record.handle == item.handle)
+                            {
+                                if let Some(control) = ppc_control_ptr(memory, item.handle) {
+                                    let rect = change.new_rect();
+                                    let base = control + PPC_CONTROL_RECT_OFFSET;
+                                    let _ = memory.write_u16_be(base, rect.0 as u16);
+                                    let _ = memory.write_u16_be(base + 2, rect.1 as u16);
+                                    let _ = memory.write_u16_be(base + 4, rect.2 as u16);
+                                    let _ = memory.write_u16_be(base + 6, rect.3 as u16);
+                                }
+                            }
+                            // HideDItem erases the item's enclosing rectangle and
+                            // both calls add it to the update region (IM IV-59;
+                            // MTE 1992, 6-123/6-124).
+                            if ppc_window_is_visible(memory, params.dialog_ptr()) {
+                                if hide {
+                                    let palette = ppc_ui_theme(gworlds).provider().palette();
+                                    let background = window_list
+                                        .dialog_color_table(params.dialog_ptr())
+                                        .and_then(|handle| ppc_window_content_color(memory, handle))
+                                        .unwrap_or_else(|| ppc_theme_rgb(palette.window_background));
+                                    let _ = ppc_paint_window_background_bounds(
+                                        memory,
+                                        gworlds,
+                                        params.dialog_ptr(),
+                                        change.enclosing_rect(),
+                                        background,
+                                    );
+                                }
+                                ppc_invalidate_window_local_rect(
+                                    memory,
+                                    params.dialog_ptr(),
+                                    change.enclosing_rect(),
+                                );
+                            }
                         }
                     }
                 }
@@ -3979,6 +4035,13 @@ fn ppc_initialize_dialog_items(
                 last_resource_error,
                 item_handle,
             );
+            ppc_initialize_tab_control(
+                memory,
+                controls,
+                vfs_resources,
+                current_resource_refnum,
+                item_handle,
+            );
         }
         if memory
             .write_u32_be(items_ptr.wrapping_add(item.item_offset as u32), item_handle)
@@ -4944,13 +5007,13 @@ const PPC_DIALOG_COLOR_TABLE_HANDLE_OFFSET: u32 =
     crate::dialog_manager::DIALOG_COLOR_TABLE_HANDLE_OFFSET;
 
 #[derive(Clone, Copy, Debug)]
-struct PpcDialogItemTextStyle {
-    font: i16,
-    size: i16,
-    face: u8,
-    mode: i16,
-    foreground: PpcRgbColor,
-    background: Option<PpcRgbColor>,
+pub(super) struct PpcDialogItemTextStyle {
+    pub(super) font: i16,
+    pub(super) size: i16,
+    pub(super) face: u8,
+    pub(super) mode: i16,
+    pub(super) foreground: PpcRgbColor,
+    pub(super) background: Option<PpcRgbColor>,
 }
 
 /// Without an item color table, the Dialog Manager draws statText and
@@ -5117,7 +5180,7 @@ fn ppc_dialog_item_text_style(
     })
 }
 
-fn ppc_draw_styled_dialog_text(
+pub(super) fn ppc_draw_styled_dialog_text(
     memory: &mut PpcSectionMem,
     gworlds: &[PpcGWorldRecord],
     rect: (i16, i16, i16, i16),
@@ -5127,13 +5190,29 @@ fn ppc_draw_styled_dialog_text(
 ) {
     let (face, numerator, denominator) = get_font_face_scale_ratio(style.font, style.size);
     let metrics = face.metrics;
-    let ascent = ppc_scale_font_value(i32::from(metrics.ascent), numerator, denominator);
-    let line_height = ppc_scale_font_value(
-        i32::from(metrics.ascent) + i32::from(metrics.descent) + i32::from(metrics.leading),
-        numerator,
-        denominator,
-    )
-    .max(1);
+    // TETextBox lays text out in a monostyled edit record, whose line height
+    // is the port font's ascent, descent and leading (Inside Macintosh: Text
+    // (1993), pp. 2-26 and 2-89): GetFontInfo's values, a built-in family's
+    // measured classic metrics where they apply, as on the 68K side.
+    let classic = crate::quickdraw::fonts::classic_font_info(style.font, style.size, style.face);
+    let ascent = classic.map_or_else(
+        || ppc_scale_font_value(i32::from(metrics.ascent), numerator, denominator),
+        |classic| classic.ascent,
+    );
+    let line_height = classic
+        .map_or_else(
+            || {
+                ppc_scale_font_value(
+                    i32::from(metrics.ascent)
+                        + i32::from(metrics.descent)
+                        + i32::from(metrics.leading),
+                    numerator,
+                    denominator,
+                )
+            },
+            |classic| classic.ascent + classic.descent + classic.leading,
+        )
+        .max(1);
     let (glyph_font, face_bits) =
         crate::quickdraw::fonts::styled_face(style.font, style.size, style.face);
     let text_style = QuickDrawTextStyle::from_bits(face_bits);
@@ -5472,6 +5551,20 @@ fn ppc_draw_dialog_items(
     // items, controls, text, and user-item callbacks. It does not erase the
     // dialog surface: applications may have already drawn custom contents
     // outside those items. Window creation supplies the initial background.
+    if text_handle.is_none() {
+        let icon = memory
+            .read_u16_be(window_list.dialog_private_address(
+                dialog,
+                crate::dialog_manager::DIALOG_ALERT_ICON_OFFSET,
+            ))
+            .unwrap_or(0);
+        if let Some(image) = icon.checked_sub(1).and_then(|id| {
+            ppc_dialog_icon_item_image(vfs_resources, current_resource_refnum, id as i16)
+        }) {
+            let rect = ppc_dialog_rect_to_global(bounds, crate::dialog_manager::ALERT_ICON_RECT);
+            let _ = ppc_draw_front_icon_image(memory, front, rect, &image);
+        }
+    }
     let palette = ppc_ui_theme(gworlds).provider().palette();
     let default_item = memory
         .read_u16_be(dialog.wrapping_add(DIALOG_DEFAULT_ITEM_OFFSET))

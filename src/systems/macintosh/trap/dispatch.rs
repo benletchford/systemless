@@ -1751,6 +1751,7 @@ pub struct TrapDispatcher {
     /// the raw 4-byte DefStartRec payload.
     /// Inside Macintosh Volume V, p. V-529.
     pub(crate) default_startup_rec: u32,
+    pub(crate) extended_pram: Option<[u8; 256]>,
     /// Next synthetic catalog directory ID for VFS directories.
     pub(crate) next_vfs_dir_id: SharedProcessValue<u32>,
     /// Next stable negative volume reference for an extracted read-only volume.
@@ -4162,6 +4163,7 @@ impl TrapDispatcher {
             mmu_mode: 1,                      // true32b — 32-bit addressing by default
             default_video_rec: 0x0000,        // no default video device selected
             default_os_rec: 0x0001,           // Macintosh Operating System
+            extended_pram: None,
             default_startup_rec: 0x0000_0000, // zero-filled first-device startup default
             next_vfs_dir_id: SharedProcessValue::from_value(16),
             next_vfs_volume_ref_num,

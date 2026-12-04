@@ -3643,6 +3643,18 @@ impl FixtureRunner {
         self.dispatcher.vfs.get(filename).map(|v| v.as_ref())
     }
 
+    /// Install a session-wide extended PRAM image, or disable storage with None.
+    /// Reads beyond the 256-byte image return zeros and writes there are discarded.
+    /// The legacy SysParam record is maintained separately.
+    pub fn set_extended_pram(&mut self, image: Option<[u8; 256]>) {
+        self.dispatcher.extended_pram = image;
+    }
+
+    /// Read the guest-updated image for frontend-managed persistence.
+    pub fn extended_pram(&self) -> Option<&[u8; 256]> {
+        self.dispatcher.extended_pram.as_ref()
+    }
+
     pub fn vfs_file_summaries(&mut self) -> Vec<VfsFileSummary> {
         self.vfs_file_summaries_where(|_| true)
     }
@@ -3675,6 +3687,55 @@ impl FixtureRunner {
             return None;
         }
         self.vfs_file_summary_for_path(&normalized)
+    }
+
+    pub fn vfs_directory_snapshots(&mut self) -> Vec<VfsDirectorySnapshot> {
+        self.dispatcher.ensure_vfs_catalog();
+        let mut snapshots: Vec<_> = self.dispatcher.vfs_directories.iter()
+            .filter(|dir| !dir.path.is_empty() && !dir.path.starts_with("__rsrc__"))
+            .map(VfsDirectorySnapshot::from)
+            .collect();
+        snapshots.sort_by(|a, b| a.path.cmp(&b.path));
+        snapshots
+    }
+
+    pub fn vfs_directory_snapshot(&mut self, path: &str) -> Option<VfsDirectorySnapshot> {
+        let normalized = TrapDispatcher::normalize_vfs_path(path);
+        if normalized.is_empty() || normalized.starts_with("__rsrc__") {
+            return None;
+        }
+        self.dispatcher.ensure_vfs_catalog();
+        self.dispatcher.vfs_directories.iter()
+            .find(|dir| dir.path.eq_ignore_ascii_case(&normalized))
+            .map(VfsDirectorySnapshot::from)
+    }
+
+    /// Restore a directory and create missing parents on a writable volume.
+    pub fn import_vfs_directory(&mut self, directory: &VfsDirectorySnapshot) -> std::result::Result<(), String> {
+        let path = TrapDispatcher::normalize_vfs_path(&directory.path);
+        if path.is_empty() || path.starts_with("__rsrc__") {
+            return Err("invalid directory path".into());
+        }
+        if self.dispatcher.vfs_path_lock_error(&path).is_some() {
+            return Err("directory is on a locked volume".into());
+        }
+        for file in self.dispatcher.vfs.keys().chain(self.dispatcher.vfs_rsrc.keys()) {
+            let name = TrapDispatcher::normalize_vfs_path(file);
+            if path.get(..name.len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(&name))
+                && (path.len() == name.len() || path.as_bytes().get(name.len()) == Some(&b'/')) {
+                return Err(format!("directory path collides with file {name}"));
+            }
+        }
+        self.dispatcher.ensure_vfs_catalog();
+        let id = self.dispatcher.ensure_vfs_directory(&path);
+        self.dispatcher.vfs_directories.with_mut(|dirs| {
+            let dir = dirs.iter_mut().find(|dir| dir.dir_id == id).expect("ensured directory");
+            dir.creator = directory.creator;
+            dir.file_type = directory.file_type;
+            dir.finder_flags = directory.finder_flags;
+            dir.dirty = true;
+        });
+        Ok(())
     }
 
     pub fn vfs_file_snapshot(&mut self, path: &str) -> Option<VfsFileSnapshot> {
@@ -4030,6 +4091,7 @@ impl FixtureRunner {
         replacement.powerpc_screen_depth_override = powerpc_screen_depth_override;
         replacement.total_instructions = total_instructions;
 
+        replacement.dispatcher.extended_pram = self.dispatcher.extended_pram;
         replacement.dispatcher.output_dir = output_dir;
         replacement.dispatcher.set_launched_app_path(&normalized);
 
@@ -4046,6 +4108,21 @@ impl FixtureRunner {
             replacement.ppc_host_mirror_capacity = ppc_host_mirror_capacity;
         }
         replacement.bus.write_bytes(addr::FINDER_NAME, &self.bus.read_bytes(addr::FINDER_NAME, 16));
+        for address in [addr::KEY_THRESH, addr::KEY_REP_THRESH, addr::MENU_FLASH] {
+            replacement.bus.write_word(address, self.bus.read_word(address));
+        }
+        for address in [addr::DOUBLE_TIME, addr::CARET_TIME] {
+            replacement.bus.write_long(address, self.bus.read_long(address));
+        }
+        let volume = self.bus.read_byte(addr::SD_VOLUME);
+        replacement.bus.write_byte(addr::SD_VOLUME, volume);
+        let level = volume & 7;
+        replacement.dispatcher.sound_manager.with_mut(|manager| {
+            manager.legacy_speaker_muted = level == 0;
+        });
+        if let Some(port) = replacement.bus.legacy_sound_port_a() {
+            replacement.bus.write_byte(port, (replacement.bus.read_byte(port) & !7) | level);
+        }
         replacement.bus.write_long(addr::TICKS, launch_tick);
         replacement.bus.write_long(addr::TIME, launch_time);
         replacement.bus.write_long(addr::RND_SEED, launch_rnd_seed);
@@ -4054,9 +4131,7 @@ impl FixtureRunner {
             .dispatcher
             .input_state
             .set_mouse_state(mouse_pos, mouse_button);
-        replacement
-            .bus
-            .write_byte(addr::MB_STATE, if mouse_button { 0x00 } else { 0x80 });
+        replacement.sync_mouse_lowmem();
         replacement.clear_startup_framebuffer();
 
         replacement.audio = self.audio.take();

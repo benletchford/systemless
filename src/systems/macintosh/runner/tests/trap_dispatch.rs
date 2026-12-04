@@ -286,7 +286,7 @@ fn exit_to_shell_activates_launch_target_queued_until_event_yield() {
 
 #[test]
 fn finder_name_survives_handoff_and_returns_to_shell_once() {
-    use crate::memory::globals::addr::FINDER_NAME;
+    use crate::memory::globals::addr::{self, FINDER_NAME};
     let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
     let code = minimal_code0(0, 0x2000, 0, 0);
     let fork = make_resource_fork_bytes(&[(*b"CODE", 0, &code)]);
@@ -296,8 +296,16 @@ fn finder_name_survives_handoff_and_returns_to_shell_once() {
     }
     runner.dispatcher.ensure_vfs_catalog();
     runner.dispatcher.set_launched_app_path("System Folder/Desk");
+    runner.bus.write_word(addr::KEY_THRESH, 9);
+    runner.bus.write_word(addr::KEY_REP_THRESH, 3);
+    runner.bus.write_long(addr::DOUBLE_TIME, 40);
+    runner.bus.write_long(addr::CARET_TIME, 60);
+    runner.bus.write_word(addr::MENU_FLASH, 5);
+    runner.bus.write_byte(addr::SD_VOLUME, 2);
+    runner.bus.write_byte(addr::SOUND_LEVEL, 99);
     runner.bus.write_bytes(FINDER_NAME, b"\x04Desk");
     runner.dispatcher.queue_pending_launch_application("Apps/Game", true);
+    runner.dispatcher.input_state.set_mouse_state((37, 91), true);
     for expected in [Some("Apps/Game"), Some("System Folder/Desk"), None] {
         let pc = 0x18000;
         runner.bus.write_word(pc, 0xA9F4);
@@ -305,7 +313,19 @@ fn finder_name_survives_handoff_and_returns_to_shell_once() {
         runner.m68k.cpu.write_reg(Register::A7, 0x100000);
         assert_eq!(runner.run_steps(1, None).1, expected.is_some());
         if let Some(expected) = expected {
+            assert_eq!(runner.bus.read_word(addr::KEY_THRESH), 9);
+            assert_eq!(runner.bus.read_word(addr::KEY_REP_THRESH), 3);
+            assert_eq!(runner.bus.read_long(addr::DOUBLE_TIME), 40);
+            assert_eq!(runner.bus.read_long(addr::CARET_TIME), 60);
+            assert_eq!(runner.bus.read_word(addr::MENU_FLASH), 5);
+            assert_eq!(runner.bus.read_byte(addr::SD_VOLUME), 2);
+            assert_ne!(runner.bus.read_byte(addr::SOUND_LEVEL), 99);
             assert_eq!(runner.dispatcher.launched_app_path(), Some(expected));
+            for point in [0x0828, 0x082c, 0x0830] {
+                assert_eq!(runner.bus.read_word(point), 37);
+                assert_eq!(runner.bus.read_word(point + 2), 91);
+            }
+            assert_eq!(runner.bus.read_byte(0x0172), 0);
             assert_eq!(runner.bus.read_bytes(FINDER_NAME, 5), b"\x04Desk");
         }
     }
@@ -313,7 +333,7 @@ fn finder_name_survives_handoff_and_returns_to_shell_once() {
 
 #[test]
 fn ppc_exit_to_shell_activates_finder_name() {
-    use crate::memory::globals::addr::FINDER_NAME;
+    use crate::memory::globals::addr::{self, FINDER_NAME};
     let mut app = halted_ppc_app_with_sound(PpcSoundState::default());
     let ppc = app.ppc.as_mut().unwrap();
     ppc.memory.write_u32_be(PPC_CODE_BASE, ppc_test_relative_branch(PPC_CODE_BASE, PPC_IMPORT_TRAP_BASE)).unwrap();
@@ -328,8 +348,22 @@ fn ppc_exit_to_shell_activates_finder_name() {
     runner.dispatcher.vfs_rsrc.insert("Desk".into(), make_resource_fork_bytes(&[(*b"CODE", 0, &code)]));
     runner.dispatcher.vfs.insert("Desk".into(), Vec::new());
     runner.dispatcher.ensure_vfs_catalog();
+    runner.bus.write_word(addr::KEY_THRESH, 9);
+    runner.bus.write_word(addr::KEY_REP_THRESH, 3);
+    runner.bus.write_long(addr::DOUBLE_TIME, 40);
+    runner.bus.write_long(addr::CARET_TIME, 60);
+    runner.bus.write_word(addr::MENU_FLASH, 5);
+    runner.bus.write_byte(addr::SD_VOLUME, 2);
+    runner.bus.write_byte(addr::SOUND_LEVEL, 99);
     runner.bus.write_bytes(FINDER_NAME, b"\x04Desk");
     assert!(runner.run_steps(64, None).1);
+    assert_eq!(runner.bus.read_word(addr::KEY_THRESH), 9);
+    assert_eq!(runner.bus.read_word(addr::KEY_REP_THRESH), 3);
+    assert_eq!(runner.bus.read_long(addr::DOUBLE_TIME), 40);
+    assert_eq!(runner.bus.read_long(addr::CARET_TIME), 60);
+    assert_eq!(runner.bus.read_word(addr::MENU_FLASH), 5);
+    assert_eq!(runner.bus.read_byte(addr::SD_VOLUME), 2);
+    assert_ne!(runner.bus.read_byte(addr::SOUND_LEVEL), 99);
     assert_eq!(runner.dispatcher.launched_app_path(), Some("Desk"));
 }
 

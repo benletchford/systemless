@@ -895,6 +895,12 @@ pub(super) fn dispatch_quicktime_compatibility(
             else {
                 return PpcImportAction::Return(ppc_i16_result(PPC_INVALID_COMPONENT_ID));
             };
+            if qt_trace_enabled() && cpu.gpr[4] as i16 != 1 {
+                eprintln!(
+                    "[QT-TRACE] MCDoAction controller=${:08X} action={} params=${:08X}",
+                    cpu.gpr[3], cpu.gpr[4] as i16, cpu.gpr[5]
+                );
+            }
             match cpu.gpr[4] as i16 {
                 1 => {
                     // mcActionIdle gives the assigned movie processing time.
@@ -1093,6 +1099,15 @@ pub(super) fn dispatch_quicktime_compatibility(
         }
         PpcQuickTimeCompatibilityOperation::NewMovieController => {
             // Inside Macintosh: QuickTime Components (1993), p. 2-29.
+            if qt_trace_enabled() {
+                eprintln!(
+                    "[QT-TRACE] NewMovieController movie=${:08X} rect={:?} flags=${:08X} box={:?}",
+                    cpu.gpr[3],
+                    ppc_read_rect(memory, cpu.gpr[4]),
+                    cpu.gpr[5],
+                    quicktime.movie_box
+                );
+            }
             if !compatibility_valid_movie(quicktime, cpu.gpr[3]) || cpu.gpr[4] == 0 {
                 return PpcImportAction::Return(0);
             }
