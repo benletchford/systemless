@@ -22,6 +22,11 @@ pub(crate) const PPC_IMPORT_STD_MAC_OS_ERR: u32 = PPC_IMPORT_DATA_BASE + 0x448;
 /// Open Transport XTI `errno` data export (OpenTptXTI.h); distinct from StdCLib.
 pub(crate) const PPC_IMPORT_OT_XTI_ERRNO: u32 = PPC_IMPORT_DATA_BASE + 0x44c;
 pub(crate) const PPC_IMPORT_CF_ALLOCATOR_DEFAULT: u32 = PPC_IMPORT_DATA_BASE + 0x458;
+/// InterfaceLib's `CallComponentUPP` data export (Components.h:
+/// `extern UniversalProcPtr CallComponentUPP`) and the routine its value
+/// names. Component glue passes that value to CallUniversalProc.
+pub(crate) const PPC_IMPORT_CALL_COMPONENT_UPP: u32 = PPC_IMPORT_DATA_BASE + 0x45c;
+pub(crate) const PPC_CALL_COMPONENT_ROUTINE: u32 = PPC_IMPORT_DATA_BASE + 0x460;
 pub(crate) const PPC_IMPORT_CTYPE_TABLE: u32 = PPC_IMPORT_DATA_BASE + 0x500;
 pub(crate) const PPC_IMPORT_STD_TM: u32 = PPC_IMPORT_DATA_BASE + 0xa80;
 pub(crate) const PPC_IMPORT_CUR_AP_NAME: u32 = PPC_IMPORT_DATA_BASE + 0x900;

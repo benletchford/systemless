@@ -6916,9 +6916,6 @@ pub(crate) fn dispatcher_target_for_import(
         ("InterfaceLib", "CTBGetCTBVersion") => PpcImportDispatcherTarget::SystemCompatibility(
             PpcSystemCompatibilityOperation::CtbGetCtbVersion,
         ),
-        ("InterfaceLib", "CallComponentUPP") => PpcImportDispatcherTarget::SystemCompatibility(
-            PpcSystemCompatibilityOperation::CallComponentUpp,
-        ),
         ("InterfaceLib", "DIBadMount") => PpcImportDispatcherTarget::SystemCompatibility(
             PpcSystemCompatibilityOperation::DiBadMount,
         ),

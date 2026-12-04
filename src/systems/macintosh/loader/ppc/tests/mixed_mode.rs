@@ -4417,3 +4417,42 @@ fn theme_callback_upps_bind_weak_imports_and_own_typed_descriptors() {
         );
     }
 }
+
+#[test]
+fn call_component_upp_data_import_names_a_routine_call_universal_proc_answers() {
+    // Components.h: `extern UniversalProcPtr CallComponentUPP`. Internet
+    // Config glue (Hangaroo's ICStart/ICStop) loads the UPP from this data
+    // export and passes it to CallUniversalProc with a ComponentParameters
+    // block; a nil value made CallUniversalProc halt the application.
+    let pef = synthetic_pef_with_loader(synthetic_loader_with_symbol_class(
+        b"InterfaceLib",
+        b"CallComponentUPP",
+        1,
+        &[sm_index_reloc(0x30, 0)],
+    ));
+    let mut loaded = load_pef_application(&pef).unwrap();
+    assert_eq!(loaded.imports[0].address, PPC_IMPORT_CALL_COMPONENT_UPP);
+    assert_eq!(loaded.imports[0].tvector_address, None);
+    let upp = loaded
+        .memory
+        .read_u32_be(PPC_IMPORT_CALL_COMPONENT_UPP)
+        .unwrap();
+    assert_ne!(upp, 0);
+
+    let pef = synthetic_pef_with_import(b"CallUniversalProc");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let params = PPC_HEAP_BASE + 0x1000;
+    loaded.memory.add_region(params, vec![0; 0x10]);
+    // flags 0, paramSize 0, what 1, then the (nil) ComponentInstance.
+    loaded.memory.write_u16_be(params + 2, 1).unwrap();
+    loaded.cpu.gpr[3] = upp;
+    loaded.cpu.gpr[4] = 0xF0;
+    loaded.cpu.gpr[5] = params;
+
+    let probe = loaded.run_with_hle_imports(64);
+
+    assert_eq!(probe.handled_import_count, 1);
+    assert_eq!(probe.unsupported_import_index, None);
+    // badComponentInstance (Components.h).
+    assert_eq!(loaded.cpu.gpr[3], 0x8000_8001);
+}

@@ -429,6 +429,9 @@ pub(super) fn dispatch_mixed_mode_import(
             Some(Some(PpcImportAction::ReturnPreserve))
         }
         PpcImportDispatcherTarget::CallUniversalProc => {
+            if cpu.gpr[3] == PPC_CALL_COMPONENT_ROUTINE {
+                return Some(Some(ppc_call_component_upp(cpu, memory)));
+            }
             // Inside Macintosh: PowerPC System Software (1994), pp. 2-15 and
             // 2-42--2-43: an unwrapped UPP is normally 680x0 code; native
             // PowerPC callbacks declare their ISA in a RoutineDescriptor.
@@ -2040,4 +2043,25 @@ fn pascal_boolean_result_uses_high_byte_of_stack_word() {
     assert_eq!((address, sp), (0x8000, 0x8000));
     memory.write_u8(address, 1).unwrap();
     assert_eq!(memory.read_u16_be(sp), Some(0x0100));
+}
+
+/// Components.h: `CallComponentUPP` dispatches the ComponentParameters block
+/// (flags, paramSize, what, params..., then the ComponentInstance) to the
+/// instance's component. OpenDefaultComponent and OpenComponent never return
+/// an instance here, so every call names an invalid instance and the
+/// Component Manager answers badComponentInstance ($80008001).
+fn ppc_call_component_upp(cpu: &PpcCpu, memory: &mut PpcSectionMem) -> PpcImportAction {
+    const BAD_COMPONENT_INSTANCE: u32 = 0x8000_8001;
+    if ppc_hle_trace_enabled() {
+        let params = cpu.gpr[5];
+        let param_size = memory.read_u8(params.wrapping_add(1)).unwrap_or(0);
+        eprintln!(
+            "[PPC-TRACE] CallComponentUPP params=${params:08X} what={} instance=${:08X} -> badComponentInstance",
+            memory.read_u16_be(params.wrapping_add(2)).unwrap_or(0) as i16,
+            memory
+                .read_u32_be(params.wrapping_add(4 + u32::from(param_size)))
+                .unwrap_or(0)
+        );
+    }
+    PpcImportAction::Return(BAD_COMPONENT_INSTANCE)
 }

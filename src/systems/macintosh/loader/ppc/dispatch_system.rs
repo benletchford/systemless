@@ -5,7 +5,6 @@ use super::*;
 pub enum PpcSystemCompatibilityOperation {
     BuildDdPwds,
     CtbGetCtbVersion,
-    CallComponentUpp,
     Char2Pixel,
     CharByte,
     CharType,
@@ -1240,7 +1239,6 @@ pub(crate) fn ppc_dispatch_system_compatibility(
             let result = crate::text_utils::evaluate_script_variable(script, selector);
             PpcImportAction::Return(result)
         }
-        PpcSystemCompatibilityOperation::CallComponentUpp => PpcImportAction::Return(0),
         PpcSystemCompatibilityOperation::LaunchApplication => {
             PpcImportAction::Return(ppc_i16_result(PPC_PROC_NOT_FOUND_ERR))
         }
