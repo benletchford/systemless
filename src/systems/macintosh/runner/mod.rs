@@ -3639,6 +3639,18 @@ impl FixtureRunner {
         self.dispatcher.vfs.get(filename).map(|v| v.as_ref())
     }
 
+    /// Install a session-wide extended PRAM image, or disable storage with None.
+    /// Reads beyond the 256-byte image return zeros and writes there are discarded.
+    /// The legacy SysParam record is maintained separately.
+    pub fn set_extended_pram(&mut self, image: Option<[u8; 256]>) {
+        self.dispatcher.extended_pram = image;
+    }
+
+    /// Read the guest-updated image for frontend-managed persistence.
+    pub fn extended_pram(&self) -> Option<&[u8; 256]> {
+        self.dispatcher.extended_pram.as_ref()
+    }
+
     pub fn vfs_file_summaries(&mut self) -> Vec<VfsFileSummary> {
         self.vfs_file_summaries_where(|_| true)
     }
@@ -4026,6 +4038,7 @@ impl FixtureRunner {
         replacement.powerpc_screen_depth_override = powerpc_screen_depth_override;
         replacement.total_instructions = total_instructions;
 
+        replacement.dispatcher.extended_pram = self.dispatcher.extended_pram;
         replacement.dispatcher.output_dir = output_dir;
         replacement.dispatcher.set_launched_app_path(&normalized);
 

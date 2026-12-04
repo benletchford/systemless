@@ -10415,3 +10415,18 @@ fn disk_icon_controls_use_the_mounted_volume_drive_number() {
     assert_eq!(cpu.read_reg(Register::D0), 0);
     assert_ne!(bus.read_long(pb + 28), 0);
 }
+
+#[test]
+fn extended_pram_bounds_partial_writes_and_zero_pads_reads() {
+    let (mut dispatcher, mut cpu, mut bus) = setup();
+    dispatcher.extended_pram = Some([0x11; 256]);
+    let ptr = 0x322000;
+    bus.write_bytes(ptr, &[1, 2, 3, 4]);
+    cpu.write_reg(Register::D0, (4 << 16) | 254);
+    cpu.write_reg(Register::A0, ptr);
+    dispatcher.dispatch_memory(false, 0x52, &mut cpu, &mut bus).unwrap().unwrap();
+    assert_eq!(dispatcher.extended_pram.as_ref().unwrap()[0], 0x11);
+    cpu.write_reg(Register::D0, (5 << 16) | 253);
+    dispatcher.dispatch_memory(false, 0x51, &mut cpu, &mut bus).unwrap().unwrap();
+    assert_eq!(bus.read_bytes(ptr, 5), [0x11, 1, 2, 0, 0]);
+}
