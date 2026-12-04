@@ -428,6 +428,33 @@ fn closing_application_resource_file_releases_file_reference() {
 }
 
 #[test]
+fn closing_top_resource_file_returns_to_application_not_system() {
+    // Quake (PPC) closes its preferences file and then reads its Options
+    // dialog panes with Get1Resource; the System file record is listed after
+    // the application but sits at the bottom of the chain.
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"CloseResFile")).unwrap();
+    loaded.set_launched_app_path("Games/Test App");
+    loaded.initialize_application_resource_reference().unwrap();
+    loaded.memory.write_u16_be(crate::memory::globals::addr::SYS_MAP, 96).unwrap();
+    loaded.push_resource_file(PpcResourceFileRecord {
+        ref_num: 96,
+        path: "System Folder/System".to_string(),
+        writable: Some(false),
+    });
+    loaded.push_resource_file(PpcResourceFileRecord {
+        ref_num: 190,
+        path: "System Folder/Preferences/Test Prefs".to_string(),
+        writable: Some(false),
+    });
+    loaded.set_current_resource_refnum(190);
+    loaded.cpu.gpr[3] = 190;
+    let probe = loaded.run_with_hle_imports(64);
+    assert_eq!(probe.handled_import_count, 1);
+    assert_eq!(loaded.test_resource_error(), PPC_NO_ERR);
+    assert_eq!(loaded.current_resource_refnum(), 0, "the application map becomes current");
+}
+
+#[test]
 fn launched_application_resource_reference_is_usable_by_file_manager() {
     let mut resource = load_pef_application(&synthetic_pef_with_import(b"LMGetCurMap")).unwrap();
     resource.set_launched_app_path("Games/Test App");

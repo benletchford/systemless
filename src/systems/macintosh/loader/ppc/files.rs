@@ -5258,8 +5258,18 @@ pub(super) fn ppc_close_res_file(
         }
     }
     if ref_num == *current_resource_refnum {
+        // Closing the current file makes the top of the resource chain current
+        // (Inside Macintosh: More Macintosh Toolbox, "CloseResFile"). The System
+        // file is always the bottom of the chain, even when its record was added
+        // to this list after the application's.
+        let system_ref = memory
+            .read_u16_be(crate::memory::globals::addr::SYS_MAP)
+            .unwrap_or(0) as i16;
         let replacement = resource_files
-            .last()
+            .iter()
+            .rev()
+            .find(|file| system_ref == 0 || file.ref_num != system_ref)
+            .or_else(|| resource_files.last())
             .map(|file| file.ref_num)
             .unwrap_or_default();
         ppc_set_current_resource_refnum(memory, current_resource_refnum, replacement);
