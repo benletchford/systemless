@@ -2247,6 +2247,14 @@ fn ppc_dispatch_dialog_compatibility(
                 crate::dialog_manager::shorten_ditl_counts(items.len(), params.number_items());
             // Removed items take their Dialog Manager-created controls with them.
             let visible = ppc_window_is_visible(memory, params.dialog_ptr());
+            // Removed items are erased in the dialog's content colour: its
+            // dctb when it has one (Quake's grey Options tab panes).
+            let background = window_list
+                .dialog_color_table(params.dialog_ptr())
+                .and_then(|handle| ppc_window_content_color(memory, handle))
+                .unwrap_or_else(|| {
+                    ppc_theme_rgb(ppc_ui_theme(gworlds).provider().palette().window_background)
+                });
             for item in items.iter().skip(retained) {
                 let base_type = dialog_item_base_type(item.item_type);
                 if visible {
@@ -2261,12 +2269,7 @@ fn ppc_dispatch_dialog_compatibility(
                             item.rect.2.saturating_add(4),
                             item.rect.3.saturating_add(4),
                         ),
-                        // Assumes a white content color; a dctb that customizes it is not read.
-                        PpcRgbColor {
-                            red: 0xffff,
-                            green: 0xffff,
-                            blue: 0xffff,
-                        },
+                        background,
                     );
                 }
                 if matches!(

@@ -8520,6 +8520,90 @@ fn set_dialog_item_text_erases_with_the_dctb_content_color() {
 }
 
 #[test]
+fn shorten_ditl_erases_removed_items_with_the_dctb_content_color() {
+    // Quake's PPC Options dialog swaps tab panes with ShortenDITL/AppendDITL;
+    // removed items were erased in white, leaving white boxes on its grey
+    // dctb content.
+    let mut loaded = load_pef_application_with_config(
+        &synthetic_pef_with_import(b"GetNewDialog"),
+        PpcLoadConfig {
+            screen_depth: 16,
+            ..PpcLoadConfig::default()
+        },
+    )
+    .unwrap();
+    let mut dlog = vec![0; 22];
+    dlog[0..2].copy_from_slice(&60i16.to_be_bytes());
+    dlog[2..4].copy_from_slice(&40i16.to_be_bytes());
+    dlog[4..6].copy_from_slice(&160i16.to_be_bytes());
+    dlog[6..8].copy_from_slice(&240i16.to_be_bytes());
+    dlog[8..10].copy_from_slice(&1i16.to_be_bytes()); // dBoxProc
+    dlog[10] = 1; // visible
+    dlog[18..20].copy_from_slice(&128i16.to_be_bytes());
+    let mut ditl = vec![0; 20];
+    ditl[1] = 1; // two items
+    ditl[6..8].copy_from_slice(&10i16.to_be_bytes());
+    ditl[8..10].copy_from_slice(&10i16.to_be_bytes());
+    ditl[10..12].copy_from_slice(&40i16.to_be_bytes());
+    ditl[12..14].copy_from_slice(&150i16.to_be_bytes());
+    ditl[14] = PPC_DIALOG_ITEM_STATIC_TEXT;
+    ditl[15] = 4;
+    ditl[16..20].copy_from_slice(b"WIDE");
+    ditl.extend_from_slice(&[0; 18]);
+    ditl[24..26].copy_from_slice(&50i16.to_be_bytes());
+    ditl[26..28].copy_from_slice(&10i16.to_be_bytes());
+    ditl[28..30].copy_from_slice(&80i16.to_be_bytes());
+    ditl[30..32].copy_from_slice(&150i16.to_be_bytes());
+    ditl[32] = PPC_DIALOG_ITEM_STATIC_TEXT;
+    ditl[33] = 4;
+    ditl[34..38].copy_from_slice(b"WIDE");
+    let dctb = vec![
+        0, 0, 0, 0, // ctSeed
+        0, 0, // ctFlags
+        0, 0, // one entry
+        0, 0, // wContentColor
+        0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    ];
+    for (kind, data) in [(*b"DLOG", dlog), (*b"DITL", ditl), (*b"dctb", dctb)] {
+        loaded
+            .process_file_system
+            .push_vfs_resource(PpcVfsResourceRecord {
+                ref_num: *loaded.process_file_system.current_resource_file,
+                path: String::new(),
+                res_type: u32::from_be_bytes(kind),
+                res_id: 128,
+                name: Vec::new(),
+                data: data.into(),
+                raw_data: None,
+                raw_attrs: None,
+                attrs: 0,
+                handle: 0,
+            });
+    }
+    loaded.cpu.gpr[3] = 128;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = u32::MAX;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::GetNewDialog);
+    let dialog = loaded.cpu.gpr[3];
+    assert_ne!(dialog, 0);
+    let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    let bounds = ppc_dialog_global_bounds(&mut loaded.memory, &loaded.gworlds, dialog).unwrap();
+    loaded.cpu.gpr[3] = dialog;
+    loaded.cpu.gpr[4] = 1;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::DialogCompatibility(PpcDialogCompatibilityOperation::ShortenDitl),
+    );
+    let grey = 0xccu16 >> 3;
+    // A cell inside the removed second item's rect.
+    let probe = (i32::from(bounds.1) + 100, i32::from(bounds.0) + 65);
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, probe),
+        Some((grey << 10) | (grey << 5) | grey)
+    );
+}
+
+#[test]
 fn select_dialog_item_text_highlights_only_in_a_visible_dialog() {
     for visible in [true, false] {
         let mut loaded = load_pef_application_with_config(
