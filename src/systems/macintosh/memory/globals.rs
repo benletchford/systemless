@@ -125,6 +125,9 @@ pub mod addr {
     /// HLE Sound Driver Write path scales its output by this level, the
     /// SetSoundVol paths write it, and it boots equal to the compatibility
     /// VIA's volume (`LEGACY_SPEAKER_VOLUME`).
+    /// This level applies to the legacy speaker path. Sound Manager PCM uses
+    /// its own output and channel volumes. Frontends can apply a separate gain
+    /// to the completed mix when they provide a host master-volume control.
     pub const SD_VOLUME: u32 = 0x0260;
 
     /// SoundBase: pointer to the free-form synthesizer's main sound buffer.

@@ -4042,6 +4042,21 @@ impl FixtureRunner {
             replacement.ppc_host_mirror_capacity = ppc_host_mirror_capacity;
         }
         replacement.bus.write_bytes(addr::FINDER_NAME, &self.bus.read_bytes(addr::FINDER_NAME, 16));
+        for address in [addr::KEY_THRESH, addr::KEY_REP_THRESH, addr::MENU_FLASH] {
+            replacement.bus.write_word(address, self.bus.read_word(address));
+        }
+        for address in [addr::DOUBLE_TIME, addr::CARET_TIME] {
+            replacement.bus.write_long(address, self.bus.read_long(address));
+        }
+        let volume = self.bus.read_byte(addr::SD_VOLUME);
+        replacement.bus.write_byte(addr::SD_VOLUME, volume);
+        let level = volume & 7;
+        replacement.dispatcher.sound_manager.with_mut(|manager| {
+            manager.legacy_speaker_muted = level == 0;
+        });
+        if let Some(port) = replacement.bus.legacy_sound_port_a() {
+            replacement.bus.write_byte(port, (replacement.bus.read_byte(port) & !7) | level);
+        }
         replacement.bus.write_long(addr::TICKS, launch_tick);
         replacement.bus.write_long(addr::TIME, launch_time);
         replacement.bus.write_long(addr::RND_SEED, launch_rnd_seed);
