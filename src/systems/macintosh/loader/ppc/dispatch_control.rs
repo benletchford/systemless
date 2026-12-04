@@ -323,7 +323,22 @@ pub(super) fn ppc_dispatch_popup_track_control(
     }
     let menu_color_bytes = ppc_menu_color_table_bytes(memory, handles);
     let menu_colors = MenuColorTable::new(&menu_color_bytes);
-    let action = ppc_dispatch_pop_up_menu_select(
+    // The pop-up CDEF opens the menu at least as wide as the box's text
+    // segment: from the end of the reserved title width to the 18-pixel
+    // arrow segment drawn by `ppc_draw_control_inner` (Mac OS 8.1 reference
+    // tests/toolbox-showcase/reference/sheepshaver-ppc/36-popup-lists-scrolled.png).
+    let box_width = ppc_read_rect(memory, control + PPC_CONTROL_RECT_OFFSET)
+        .map(|(_, left, _, right)| {
+            let title_width = controls
+                .iter()
+                .find(|record| record.handle == control_handle)
+                .and_then(|record| record.popup_title_width)
+                .unwrap_or(0)
+                .max(0);
+            right.saturating_sub(18).saturating_sub(left.saturating_add(title_width))
+        })
+        .unwrap_or(0);
+    let action = ppc_dispatch_pop_up_menu_select_with_min_width(
         &popup_cpu,
         memory,
         gworlds,
@@ -333,6 +348,7 @@ pub(super) fn ppc_dispatch_popup_track_control(
         input,
         vfs_resources,
         current_resource_refnum,
+        box_width,
     );
     Some(match action {
         PpcImportAction::Return(result) => {
