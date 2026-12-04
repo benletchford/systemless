@@ -298,6 +298,7 @@ fn finder_name_survives_handoff_and_returns_to_shell_once() {
     runner.dispatcher.set_launched_app_path("System Folder/Desk");
     runner.bus.write_bytes(FINDER_NAME, b"\x04Desk");
     runner.dispatcher.queue_pending_launch_application("Apps/Game", true);
+    runner.dispatcher.input_state.set_mouse_state((37, 91), true);
     for expected in [Some("Apps/Game"), Some("System Folder/Desk"), None] {
         let pc = 0x18000;
         runner.bus.write_word(pc, 0xA9F4);
@@ -306,6 +307,11 @@ fn finder_name_survives_handoff_and_returns_to_shell_once() {
         assert_eq!(runner.run_steps(1, None).1, expected.is_some());
         if let Some(expected) = expected {
             assert_eq!(runner.dispatcher.launched_app_path(), Some(expected));
+            for point in [0x0828, 0x082c, 0x0830] {
+                assert_eq!(runner.bus.read_word(point), 37);
+                assert_eq!(runner.bus.read_word(point + 2), 91);
+            }
+            assert_eq!(runner.bus.read_byte(0x0172), 0);
             assert_eq!(runner.bus.read_bytes(FINDER_NAME, 5), b"\x04Desk");
         }
     }

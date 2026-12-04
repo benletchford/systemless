@@ -4050,9 +4050,7 @@ impl FixtureRunner {
             .dispatcher
             .input_state
             .set_mouse_state(mouse_pos, mouse_button);
-        replacement
-            .bus
-            .write_byte(addr::MB_STATE, if mouse_button { 0x00 } else { 0x80 });
+        replacement.sync_mouse_lowmem();
         replacement.clear_startup_framebuffer();
 
         replacement.audio = self.audio.take();
