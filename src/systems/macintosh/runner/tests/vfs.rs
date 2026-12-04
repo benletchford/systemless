@@ -427,3 +427,60 @@ fn mounted_cd_volume_is_enumerated_locked_and_rejects_file_manager_writes() {
         Some(&b"disc contents".to_vec()[..])
     );
 }
+
+#[test]
+fn empty_vfs_directory_round_trips_with_its_finder_info() {
+    let new = || FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let mut source = new();
+    let folder = VfsDirectorySnapshot {
+        path: "Pilots/Empty".into(),
+        file_type: u32::from_be_bytes(*b"fold"),
+        creator: u32::from_be_bytes(*b"GAME"),
+        finder_flags: 0x400,
+    };
+    // Create the empty folder through PBDirCreate, as a guest application does.
+    const PB: u32 = 0x300000;
+    fn call(runner: &mut FixtureRunner, trap: u16, selector: u32) {
+        runner.bus.write_bytes(PB + 0x100, b"\x05Empty");
+        runner.bus.write_long(PB + 18, PB + 0x100);
+        runner.bus.write_word(PB + 22, TrapDispatcher::boot_volume_ref_num() as u16);
+        runner.bus.write_word(PB + 28, 0);
+        let parent = runner.dispatcher.ensure_vfs_directory("Pilots");
+        runner.bus.write_long(PB + 48, parent);
+        runner.m68k.cpu.write_reg(Register::A0, PB);
+        runner.m68k.cpu.write_reg(Register::D0, selector);
+        runner.dispatcher.current_trap_word = trap;
+        runner.dispatcher.dispatch_resource(false, trap & 0xff, &mut runner.m68k.cpu, &mut runner.bus)
+            .unwrap().unwrap();
+        assert_eq!(runner.bus.read_word(PB + 16), 0);
+    }
+    call(&mut source, 0xa260, 6);
+    source.bus.write_long(PB + 32, folder.file_type);
+    source.bus.write_long(PB + 36, folder.creator);
+    source.bus.write_word(PB + 40, folder.finder_flags);
+    call(&mut source, 0xa260, 10);
+    source.dispatcher.ensure_vfs_directory("__rsrc__Pilots");
+    let snapshots = source.vfs_directory_snapshots();
+    assert!(snapshots.contains(&folder));
+    assert!(snapshots.iter().all(|dir| !dir.path.starts_with("__rsrc__")));
+    let mut restored = new();
+    for dir in snapshots.iter().rev() {
+        restored.import_vfs_directory(dir).unwrap();
+    }
+    assert_eq!(restored.vfs_directory_snapshots(), snapshots);
+    assert_eq!(restored.vfs_directory_snapshot("PILOTS:empty"), Some(folder.clone()));
+    assert!(restored.vfs_file_snapshot("Pilots/Empty").is_none());
+    call(&mut restored, 0xa260, 9);
+    assert_eq!(restored.bus.read_byte(PB + 30), 0x10);
+    assert_eq!(restored.bus.read_long(PB + 32), folder.file_type);
+    assert_eq!(restored.bus.read_long(PB + 36), folder.creator);
+    assert_eq!(restored.bus.read_word(PB + 40), folder.finder_flags);
+    assert_eq!(restored.bus.read_word(PB + 52), 0);
+    call(&mut restored, 0xa209, 0);
+    let mut after_delete = new();
+    for dir in restored.vfs_directory_snapshots() {
+        after_delete.import_vfs_directory(&dir).unwrap();
+    }
+    assert!(after_delete.vfs_directory_snapshot("Pilots").is_some());
+    assert!(after_delete.vfs_directory_snapshot("Pilots/Empty").is_none());
+}
