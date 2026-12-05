@@ -7,11 +7,11 @@ layout is required. It does not contain Apple font software or glyph artwork.
 ## Chicago 12 advances
 
 `chicago12-advances.bin` records 95 one-byte logical advances in Mac Roman
-ASCII order, from `0x20` through `0x7E`. They were measured at 12 pixels from
-the bundled OFL-licensed Nimbus Sans Bold face that previously supplied the
-Chicago fallback. The regular-weight visual fallback keeps these widths so
-dialog hit testing and control layout stay stable. Its SHA-256 is
-`e8113a056ddc79c23c0f24306e72ee84b587735422a1f8163dd594f9b1b5258f`.
+ASCII order, from `0x20` through `0x7E`. On Mac OS 9.0 in SheepShaver, @rlanday's 68K probe used
+`GetFNum("Chicago")` to select family 16383, set plain 12-point text, and
+called `CharWidth` for each character. The table contains the ASCII rows of
+the measured CharWidth column. Its SHA-256 is
+`f6d4c00199ea5d1751dbd60a44e26d823250074e17b1fef145d172e8496d3bee`. [Probe measurements](https://github.com/rlanday/systemless/blob/8724e283c88c09008648bd6362225265522bce5b/quickdraw/chicago12-widths-mac-os-9.csv)
 
 ## Geneva 9 advances
 
