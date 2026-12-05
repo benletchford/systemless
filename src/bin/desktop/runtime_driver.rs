@@ -73,6 +73,20 @@ pub(super) struct GuiDriver {
 /// frame's and the renderer may still hold an older one.
 const COMPACT_SPARES: usize = 3;
 
+/// Instruction budget of a frame that may advance `ticks` guest ticks. Zero-
+/// and one-tick frames, input wakeups included, keep the fixed per-frame cap.
+/// A two-tick catch-up frame may run two whole ticks: a guest whose ticks are
+/// longer than half the cap could otherwise never recover lost time. The
+/// wall-clock deadline still ends the frame early when the host is short of
+/// time.
+fn frame_instruction_budget(ticks: u32, instructions_per_tick: u32) -> usize {
+    if ticks < 2 {
+        return game::MAX_INSTRUCTIONS_PER_FRAME;
+    }
+    game::MAX_INSTRUCTIONS_PER_FRAME
+        .max((instructions_per_tick as usize).saturating_mul(ticks as usize))
+}
+
 impl GuiDriver {
     pub(super) fn new(
         game_path: PathBuf,
@@ -610,7 +624,10 @@ impl GuiDriver {
             .map(|d| d.max(now))
             .unwrap_or(now);
 
-        let slice_budget = game::MAX_INSTRUCTIONS_PER_FRAME;
+        let slice_budget = frame_instruction_budget(
+            effective_target.saturating_sub(current_tick),
+            runner.instructions_per_tick(),
+        );
         let presentation_interval = self
             .last_audio_mix_time
             .replace(now)
@@ -1005,5 +1022,111 @@ mod snapshot_tests {
                 .mouse_position(),
             (7, 11)
         );
+    }
+}
+
+#[cfg(test)]
+mod catch_up_tests {
+    use super::*;
+    use crate::FRAME_DURATION;
+    use std::cell::Cell;
+    use std::time::Instant;
+    use systemless::systems::macintosh::cpu::Register;
+    use systemless::systems::macintosh::memory::MemoryBus;
+
+    /// Instructions per tick of a PowerPC title measured in #6955: just under
+    /// the fixed per-frame cap, so a second tick cannot fit beside the first.
+    const LONG_TICK: u32 = 1_995_012;
+
+    /// A driver whose guest counts in D0 forever, `ticks_behind` ticks behind
+    /// the wall clock at a frame ending one frame after `now`.
+    fn driver(instructions_per_tick: u32, ticks_behind: u32, now: Instant) -> GuiDriver {
+        let mut runner = FixtureRunner::new(8 * 1024 * 1024, Default::default());
+        let pc = runner.bus_mut().alloc(4);
+        runner.bus_mut().write_word(pc, 0x5280); // ADDQ.L #1,D0
+        runner.bus_mut().write_word(pc + 2, 0x60FC); // BRA.S to the ADDQ
+        runner.cpu_mut().write_reg(Register::PC, pc);
+        runner.cpu_mut().write_reg(Register::A7, 0x0008_0000);
+        runner.bus_mut().write_long(0x016A, 0);
+        runner.set_instructions_per_tick(instructions_per_tick);
+        let mut driver = GuiDriver::new(
+            "catch-up-test".into(),
+            false,
+            false,
+            false,
+            Some(8),
+            UiThemeId::ClassicSystem7,
+        );
+        let frame_end = now + FRAME_DURATION;
+        driver.start_time = Some(GuiDriver::wall_clock_origin_for_guest_tick(
+            frame_end,
+            runner.guest_tick() + ticks_behind,
+        ));
+        driver.next_frame_time = Some(frame_end);
+        driver.runner = Some(runner);
+        driver
+    }
+
+    fn tick(driver: &GuiDriver) -> u32 {
+        driver.runner.as_ref().unwrap().guest_tick()
+    }
+
+    #[test]
+    fn a_frame_two_ticks_behind_runs_both_ticks_of_a_long_tick_guest() {
+        let now = Instant::now();
+        let mut driver = driver(LONG_TICK, 2, now);
+        let start = tick(&driver);
+        driver.step_frame_with_clock(|| now);
+        assert_eq!(tick(&driver), start + 2);
+        assert!(
+            driver.total_instructions > game::MAX_INSTRUCTIONS_PER_FRAME as u64,
+            "the second tick runs past the fixed cap"
+        );
+    }
+
+    #[test]
+    fn a_one_tick_frame_keeps_the_fixed_budget() {
+        let now = Instant::now();
+        let long_tick = (game::MAX_INSTRUCTIONS_PER_FRAME * 2) as u32;
+        let mut driver = driver(long_tick, 1, now);
+        let start = tick(&driver);
+        driver.step_frame_with_clock(|| now);
+        assert_eq!(tick(&driver), start, "the fixed cap ends the frame mid-tick");
+        assert!(driver.total_instructions <= game::MAX_INSTRUCTIONS_PER_FRAME as u64);
+    }
+
+    #[test]
+    fn an_input_wakeup_keeps_the_fixed_budget() {
+        let now = Instant::now();
+        let long_tick = (game::MAX_INSTRUCTIONS_PER_FRAME * 2) as u32;
+        let mut driver = driver(long_tick, 0, now);
+        driver.mouse_release_latch.press();
+        assert!(driver.mouse_release_latch.requires_guest_progress());
+        driver.step_frame_with_clock(|| now);
+        assert!(driver.total_instructions > 0, "the wakeup runs the guest");
+        assert!(driver.total_instructions <= game::MAX_INSTRUCTIONS_PER_FRAME as u64);
+    }
+
+    #[test]
+    fn a_deadline_that_expires_after_the_first_tick_ends_a_catch_up_frame() {
+        let now = Instant::now();
+        let mut driver = driver(LONG_TICK, 2, now);
+        let start = tick(&driver);
+        let first_tick_done = Cell::new(false);
+        driver.step_frame_with_safe_points(
+            || {
+                if first_tick_done.get() {
+                    now + FRAME_DURATION
+                } else {
+                    now
+                }
+            },
+            |runner, _| {
+                first_tick_done.set(runner.guest_tick() > start);
+                true
+            },
+        );
+        assert_eq!(tick(&driver), start + 1, "the second tick waits for the next frame");
+        assert!(driver.total_instructions < 2 * u64::from(LONG_TICK));
     }
 }

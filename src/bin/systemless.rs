@@ -6123,13 +6123,18 @@ mod tests {
         let mut app = App::new(PathBuf::from("dummy"), false, true, false, 8);
         let mut driver = app.driver.take().unwrap();
         driver.runner = Some(runner);
-        driver.start_time = Some(now - FRAME_DURATION);
+        // A one-tick target: the guest is due at tick 1 when this frame ends.
+        driver.start_time = Some(runtime_driver::GuiDriver::wall_clock_origin_for_guest_tick(
+            now + FRAME_DURATION * 4,
+            1,
+        ));
         driver.next_frame_time = Some(now + FRAME_DURATION * 4);
         driver.last_presented_guest_tick = Some(0);
         driver.force_next_render = false;
 
         // Keep the frame budget independent of emulator setup time and host
-        // scheduling. The instruction cap still bounds foreground execution.
+        // scheduling. A one-tick frame's fixed instruction cap still bounds
+        // foreground execution.
         driver.step_frame_with_clock(|| now);
 
         let runner = driver.runner.as_ref().unwrap();
