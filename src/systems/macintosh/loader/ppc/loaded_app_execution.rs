@@ -2380,6 +2380,8 @@ impl PpcLoadedApp {
                             resource_manager,
                             next_file_ref_num,
                             classic_vfs_metadata,
+                            classic_next_vfs_file_id,
+                            classic_next_vfs_timestamp,
                             ..
                         } = file_system;
                         screen_clut.with_mut(|screen_clut| {
@@ -2517,7 +2519,11 @@ impl PpcLoadedApp {
                                             files,
                                             writable_refnums,
                                             vfs_files,
-                                            vfs_metadata: classic_vfs_metadata,
+                                            vfs_metadata: crate::process_context::NativeCatalogMetadata {
+                                                entries: classic_vfs_metadata,
+                                                next_file_id: classic_next_vfs_file_id,
+                                                next_timestamp: classic_next_vfs_timestamp,
+                                            },
                                             stdio_streams,
                                             deleted_vfs_file_paths,
                                             resource_files,

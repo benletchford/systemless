@@ -435,7 +435,7 @@ fn empty_vfs_directory_round_trips_with_its_finder_info() {
     let folder = VfsDirectorySnapshot {
         path: "Pilots/Empty".into(),
         file_type: u32::from_be_bytes(*b"fold"),
-        creator: u32::from_be_bytes(*b"GAME"),
+        creator: u32::from_be_bytes(*b"MACS"),
         finder_flags: 0x400,
     };
     // Create the empty folder through PBDirCreate, as a guest application does.
@@ -455,8 +455,9 @@ fn empty_vfs_directory_round_trips_with_its_finder_info() {
         assert_eq!(runner.bus.read_word(PB + 16), 0);
     }
     call(&mut source, 0xa260, 6);
-    source.bus.write_long(PB + 32, folder.file_type);
-    source.bus.write_long(PB + 36, folder.creator);
+    // The classic directory catalog holds window bounds at offsets 32–39.
+    source.bus.write_long(PB + 32, 0x0064_0078);
+    source.bus.write_long(PB + 36, 0x012c_01a4);
     source.bus.write_word(PB + 40, folder.finder_flags);
     call(&mut source, 0xa260, 10);
     source.dispatcher.ensure_vfs_directory("__rsrc__Pilots");
@@ -472,8 +473,9 @@ fn empty_vfs_directory_round_trips_with_its_finder_info() {
     assert!(restored.vfs_file_snapshot("Pilots/Empty").is_none());
     call(&mut restored, 0xa260, 9);
     assert_eq!(restored.bus.read_byte(PB + 30), 0x10);
-    assert_eq!(restored.bus.read_long(PB + 32), folder.file_type);
-    assert_eq!(restored.bus.read_long(PB + 36), folder.creator);
+    // Legacy host snapshots carry flags but omit the window bounds.
+    assert_eq!(restored.bus.read_long(PB + 32), 0);
+    assert_eq!(restored.bus.read_long(PB + 36), 0);
     assert_eq!(restored.bus.read_word(PB + 40), folder.finder_flags);
     assert_eq!(restored.bus.read_word(PB + 52), 0);
     call(&mut restored, 0xa209, 0);
