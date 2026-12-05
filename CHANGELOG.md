@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.131.0](https://github.com/benletchford/systemless/compare/v0.130.0...v0.131.0) (2026-12-05)
+
+
+### Features
+
+* **mac:** expose guest system settings to frontends ([ec66abe](https://github.com/benletchford/systemless/commit/ec66abe3faf6999769c4f597ebebabefba452bac))
+* **mac:** round-trip Finder layout in host snapshots ([3659240](https://github.com/benletchford/systemless/commit/365924054a884e4d0aac1f519a93dc6099af61ee))
+
+
+### Bug Fixes
+
+* **mac:** preserve Finder layout in catalog parameter blocks ([3d3a818](https://github.com/benletchford/systemless/commit/3d3a818f2ee3d3c0da3fb61b34232b6f2d9e1ae1))
+* **mac:** stop indexed catalog lookup at the selected directory ([dcb7473](https://github.com/benletchford/systemless/commit/dcb7473860eaa4a22306ae235a7c95545695aef1))
+* **ppc:** bind CallComponentUPP as data that CallUniversalProc answers ([#7059](https://github.com/benletchford/systemless/issues/7059)) ([31b5e86](https://github.com/benletchford/systemless/commit/31b5e86dedf69ac412c3da37362c8170f26a6add))
+* **ppc:** draw icon-suite menu titles as their small icon ([#7074](https://github.com/benletchford/systemless/issues/7074)) ([667c47b](https://github.com/benletchford/systemless/commit/667c47b96c1e4fa62cb1121640f555e70f49d26a))
+* **ppc:** frame and erase dialogs created visible ([#7080](https://github.com/benletchford/systemless/issues/7080)) ([4079ba4](https://github.com/benletchford/systemless/commit/4079ba492b95c056bbd912f1b776a43e8754b439))
+* **ppc:** open and track pop-up control menus from DialogSelect and ModalDialog ([#7069](https://github.com/benletchford/systemless/issues/7069)) ([29ca85d](https://github.com/benletchford/systemless/commit/29ca85dea00054589bd0040c9836a8d486341591))
+* **ppc:** open pop-up control menus at least as wide as the pop-up box ([#7071](https://github.com/benletchford/systemless/issues/7071)) ([3ed16a4](https://github.com/benletchford/systemless/commit/3ed16a454ea5cbbdd4f3471ed5851fc65fa41e37))
+* **ppc:** repaint the host matte when classic drawing overwrites it ([#7076](https://github.com/benletchford/systemless/issues/7076)) ([412dccf](https://github.com/benletchford/systemless/commit/412dccfd148be25daf158129edb36610feb972e5))
+* **ppc:** report channelBusy for SndStartFilePlay on a channel already playing a file ([#7078](https://github.com/benletchford/systemless/issues/7078)) ([4f78e4d](https://github.com/benletchford/systemless/commit/4f78e4d23359eca70372935ae1832d085949fb47))
+* **ppc:** treat Appearance pop-up buttons as pop-up controls ([#7064](https://github.com/benletchford/systemless/issues/7064)) ([3057549](https://github.com/benletchford/systemless/commit/3057549b09517bd7e9e0a3e6995ad0f250b940fc))
+* **quickdraw:** use measured Chicago 12 character advances ([012b84e](https://github.com/benletchford/systemless/commit/012b84e0cc4bcc0562d0a599957c47a5a20e310a))
+
+
+### Code Refactoring
+
+* **quickdraw:** decode region rows in one shared routine for 68K and PowerPC ([7b38cdc](https://github.com/benletchford/systemless/commit/7b38cdc997c0f0453ffdfd24d13f4bb6ff2b2248))
+
 ## [0.130.0](https://github.com/benletchford/systemless/compare/v0.129.2...v0.130.0) (2026-12-04)
 
 
