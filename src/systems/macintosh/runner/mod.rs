@@ -1457,6 +1457,10 @@ fn idle_cycle_trap_is_journal_complete(
         (true, 0x022A) => true,
         // Input-poll family: GetMouse/StillDown/Button/TickCount/GetKeys.
         (true, 0x0172..=0x0176) => true,
+        // Microseconds: a pure function of the Ticks low-memory global,
+        // returned in D0/A0. Nothing is written until the caller's own glue
+        // stores the result, and that store is journaled.
+        (false, 0x0093) => true,
         // SANE Pack4/Pack5: pure transforms of stack operands.
         (true, 0x01EB) | (true, 0x01EC) => true,
         (true, 0x01B4) => system_task_idle,
@@ -1469,7 +1473,10 @@ fn idle_cycle_trap_is_journal_complete(
 /// that repeats around one of these with identical CPU and memory state
 /// is waiting, whether or not it ever asks the Event Manager.
 fn is_poll_anchor_trap(opcode: u16) -> bool {
-    matches!(canonical_trap_number(opcode), (true, 0x0172..=0x0176))
+    matches!(
+        canonical_trap_number(opcode),
+        (true, 0x0172..=0x0176) | (false, 0x0093)
+    )
 }
 
 fn hle_trap_extra_tick_cost(opcode: u16) -> i32 {
