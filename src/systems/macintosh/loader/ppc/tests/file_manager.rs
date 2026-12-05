@@ -10919,6 +10919,7 @@ fn pbh_get_v_info_enumerates_and_selects_mounted_volumes() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
     assert_eq!(loaded.memory.read_u16_be(pb + 22), Some((-2i16) as u16));
+    assert_eq!(loaded.memory.read_u16_be(pb + 66), Some(2));
     assert_eq!(loaded.memory.read_u16_be(pb + 38), Some(0x8080));
     assert_eq!(loaded.memory.read_u16_be(pb + 40), Some(38));
     assert_eq!(loaded.memory.read_u32_be(pb + 48), Some(2048));
