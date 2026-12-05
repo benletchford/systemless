@@ -825,32 +825,10 @@ pub(super) fn ppc_region_rows_for_band(storage: &[u8], top: i16, bottom: i16) ->
         return Some(rows);
     }
 
-    const REGION_STOP: i16 = i16::MAX;
-    let mut cursor = 10usize;
-    let read_word = |storage: &[u8], cursor: &mut usize| {
-        let bytes = storage.get(*cursor..cursor.checked_add(2)?)?;
-        *cursor += 2;
-        Some(i16::from_be_bytes([bytes[0], bytes[1]]))
-    };
-    let mut next_change_y = read_word(storage, &mut cursor)?;
-    let mut active = Vec::new();
-    for y32 in i32::from(rgn_top)..i32::from(overlap_bottom) {
-        let y = y32 as i16;
-        while next_change_y != REGION_STOP && next_change_y <= y {
-            let mut delta = Vec::new();
-            loop {
-                let value = read_word(storage, &mut cursor)?;
-                if value == REGION_STOP {
-                    break;
-                }
-                delta.push(value);
-            }
-            active = ppc_region_merge_endpoints(&active, &delta);
-            next_change_y = read_word(storage, &mut cursor)?;
-        }
-        if y >= overlap_top {
-            rows[(i32::from(y) - i32::from(top)) as usize] = active.clone();
-        }
+    let decoded = region_rows::decode_rows(storage, overlap_top, overlap_bottom)?;
+    let first = (i32::from(overlap_top) - i32::from(top)) as usize;
+    for (offset, row) in decoded.into_iter().enumerate() {
+        rows[first + offset] = row;
     }
     Some(rows)
 }

@@ -758,3 +758,39 @@ fn intersect_rows_hand_cases() {
         );
     }
 }
+
+fn l_shaped_region_storage() -> Vec<u8> {
+    // Rows 0..2 cover h 0..4, rows 2..4 cover h 0..6.
+    let words: [i16; 17] = [
+        34, 0, 0, 4, 6, // size, bounding box
+        0, 0, 4, i16::MAX, // y 0: invert 0..4
+        2, 4, 6, i16::MAX, // y 2: invert 4..6
+        4, 0, 6, i16::MAX, // y 4: invert 0..6, leaving nothing
+    ];
+    let mut storage: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+    storage.extend_from_slice(&i16::MAX.to_be_bytes());
+    storage
+}
+
+#[test]
+fn decode_rows_applies_scanline_records_from_any_starting_row() {
+    let storage = l_shaped_region_storage();
+    assert_eq!(
+        decode_rows(&storage, 0, 5),
+        Some(vec![vec![0, 4], vec![0, 4], vec![0, 6], vec![0, 6], vec![]])
+    );
+    // Records above the first decoded row still apply to it.
+    assert_eq!(decode_rows(&storage, 3, 4), Some(vec![vec![0, 6]]));
+    assert_eq!(decode_rows(&storage, -2, 0), Some(vec![vec![], vec![]]));
+    assert_eq!(decode_rows(&storage, 2, 2), Some(vec![]));
+}
+
+#[test]
+fn decode_rows_rejects_a_record_running_past_the_storage() {
+    let storage = l_shaped_region_storage();
+    // Cut inside the y 2 record: rows up to it decode, the row needing it fails.
+    let truncated = &storage[..22];
+    assert_eq!(decode_rows(truncated, 0, 2), Some(vec![vec![0, 4], vec![0, 4]]));
+    assert_eq!(decode_rows(truncated, 0, 3), None);
+    assert_eq!(decode_rows(&storage[..11], 0, 1), None);
+}

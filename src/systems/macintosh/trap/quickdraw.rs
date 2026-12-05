@@ -23729,42 +23729,8 @@ impl super::TrapDispatcher {
             return None;
         }
 
-        let region_end = rgn_ptr + rgn_size;
-        let mut cursor = rgn_ptr + REGION_HEADER_SIZE;
-        if cursor + 2 > region_end {
-            return None;
-        }
-
-        let mut next_change_y = bus.read_word(cursor) as i16;
-        cursor += 2;
-        let mut active = Vec::new();
-        let mut rows = Vec::with_capacity(Self::region_band_height(top, bottom));
-
-        for y32 in i32::from(top)..i32::from(bottom) {
-            let y = y32 as i16;
-            while next_change_y != REGION_STOP && next_change_y <= y {
-                let mut delta = Vec::new();
-                loop {
-                    if cursor + 2 > region_end {
-                        return None;
-                    }
-                    let value = bus.read_word(cursor) as i16;
-                    cursor += 2;
-                    if value == REGION_STOP {
-                        break;
-                    }
-                    delta.push(value);
-                }
-                active = Self::merge_region_endpoints(&active, &delta);
-                if cursor + 2 > region_end {
-                    return None;
-                }
-                next_change_y = bus.read_word(cursor) as i16;
-                cursor += 2;
-            }
-            rows.push(active.clone());
-        }
-
+        let storage = bus.read_bytes(rgn_ptr, rgn_size as usize);
+        let rows = region_rows::decode_rows(&storage, top, bottom)?;
         Some(RegionMembershipCache { top, rows })
     }
 

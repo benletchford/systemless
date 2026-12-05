@@ -229,6 +229,43 @@ pub(crate) fn merge_endpoints(lhs: &[i16], rhs: &[i16]) -> Vec<i16> {
     merged
 }
 
+/// The inversion-point endpoints of each row in `[top, bottom)` of a
+/// QuickDraw region's storage: a size word and bounding box, then scanline
+/// records, each a y followed by inversion points and `0x7FFF`, with a final
+/// `0x7FFF`. Records at or above a row apply to it, so the decode may start
+/// below the region's top. Returns `None` when a record runs past the
+/// storage; what a malformed region means is each caller's policy.
+pub(crate) fn decode_rows(storage: &[u8], top: i16, bottom: i16) -> Option<Vec<Vec<i16>>> {
+    const HEADER_SIZE: usize = 10;
+    const REGION_STOP: i16 = i16::MAX;
+    let read_word = |cursor: &mut usize| {
+        let bytes = storage.get(*cursor..cursor.checked_add(2)?)?;
+        *cursor += 2;
+        Some(i16::from_be_bytes([bytes[0], bytes[1]]))
+    };
+    let mut cursor = HEADER_SIZE;
+    let mut next_change_y = read_word(&mut cursor)?;
+    let mut active = Vec::new();
+    let mut rows = Vec::with_capacity((i32::from(bottom) - i32::from(top)).max(0) as usize);
+    for y32 in i32::from(top)..i32::from(bottom) {
+        let y = y32 as i16;
+        while next_change_y != REGION_STOP && next_change_y <= y {
+            let mut delta = Vec::new();
+            loop {
+                let value = read_word(&mut cursor)?;
+                if value == REGION_STOP {
+                    break;
+                }
+                delta.push(value);
+            }
+            active = merge_endpoints(&active, &delta);
+            next_change_y = read_word(&mut cursor)?;
+        }
+        rows.push(active.clone());
+    }
+    Some(rows)
+}
+
 pub(crate) fn endpoints_contain_point(endpoints: &[i16], x: i16) -> bool {
     let mut in_region = false;
     for &edge in endpoints {
