@@ -702,6 +702,8 @@ impl Machine {
             running = still_running;
 
             if batch_audio > 0 {
+                // Sized after the batch, which may itself have started a sound.
+                let batch_audio = self.runner.gui_audio_slice_samples(batch_audio);
                 self.runner.mix_gui_audio_slice(batch_audio);
                 audio_mixed = audio_mixed.saturating_add(batch_audio);
                 self.service_pending_sound_work(&mut total_steps, &mut reserved_sound_steps);
@@ -747,7 +749,9 @@ impl Machine {
         running = !self.runner.is_halted();
 
         while audio_mixed < audio_samples && running {
-            let chunk_audio = (audio_samples - audio_mixed).min(AUDIO_CALLBACK_CHUNK_SAMPLES);
+            let chunk_audio = self.runner.gui_audio_slice_samples(
+                (audio_samples - audio_mixed).min(AUDIO_CALLBACK_CHUNK_SAMPLES),
+            );
             self.runner.mix_gui_audio_slice(chunk_audio);
             audio_mixed += chunk_audio;
             self.service_pending_sound_work(&mut total_steps, &mut reserved_sound_steps);
