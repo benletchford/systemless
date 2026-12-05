@@ -1375,6 +1375,39 @@ pub(super) fn ppc_pb_get_volume_info(
     ppc_complete_pb(memory, pb, err)
 }
 
+pub(super) fn ppc_unmount_volume(
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    filesystem: &mut ProcessFileSystemState,
+    parameter_block: bool,
+) -> i16 {
+    let argument = cpu.gpr[3];
+    let (name_ptr, reference) = if parameter_block {
+        if argument == 0 || !ppc_memory_can_write_bytes(memory, argument, 24) {
+            return PPC_PARAM_ERR;
+        }
+        (
+            memory.read_u32_be(argument + 18).unwrap_or(0),
+            memory.read_u16_be(argument + 22).unwrap_or(0) as i16,
+        )
+    } else {
+        (argument, cpu.gpr[4] as i16)
+    };
+    let name = if name_ptr == 0 {
+        Some(String::new())
+    } else {
+        ppc_read_pstring_bytes(memory, name_ptr).map(|bytes| decode_mac_roman(&bytes))
+    };
+    let result = name.map_or(PPC_PARAM_ERR, |name| {
+        filesystem.unmount_volume_spec(&name, reference)
+    });
+    if parameter_block {
+        ppc_complete_pb(memory, argument, result)
+    } else {
+        result
+    }
+}
+
 pub(super) fn ppc_complete_pb(memory: &mut PpcSectionMem, pb: u32, err: i16) -> i16 {
     if memory.write_u16_be(pb + 16, err as u16).is_none() {
         PPC_PARAM_ERR
