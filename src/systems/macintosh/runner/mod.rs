@@ -3643,7 +3643,44 @@ impl FixtureRunner {
     /// Reads beyond the 256-byte image return zeros and writes there are discarded.
     /// The legacy SysParam record is maintained separately.
     pub fn set_extended_pram(&mut self, image: Option<[u8; 256]>) {
-        self.dispatcher.extended_pram = image;
+        if self.dispatcher.extended_pram != image {
+            self.dispatcher.extended_pram = image;
+            let revision = &self.dispatcher.settings_revision;
+            revision.set(revision.get().saturating_add(1));
+        }
+    }
+
+    /// Poll configuration changes without copying PRAM. Direct low-memory volume
+    /// writes are observed at the poll boundary. Clock progression is independent.
+    pub fn system_settings_revision(&self) -> u64 {
+        self.observe_system_settings().0
+    }
+
+    fn observe_system_settings(&self) -> (u64, u8, [u8; 20]) {
+        use crate::memory::globals::addr;
+
+        let volume = self.bus.read_byte(addr::SD_VOLUME) & 7;
+        let mut system_parameters = [0; 20];
+        self.bus.read_bytes_into(addr::SYS_PARAM, &mut system_parameters);
+        let sample = (volume, system_parameters);
+        let previous = self.dispatcher.observed_settings.replace(Some(sample));
+        let revision = &self.dispatcher.settings_revision;
+        if previous.is_some_and(|old| old != sample) {
+            revision.set(revision.get().saturating_add(1));
+        }
+        (revision.get(), volume, system_parameters)
+    }
+
+    /// Sample the settings visible to the active guest at this execution boundary.
+    pub fn system_settings(&self) -> crate::systems::macintosh::session::SystemSettings {
+        let (revision, speaker_volume, system_parameters) = self.observe_system_settings();
+        crate::systems::macintosh::session::SystemSettings {
+            revision,
+            system_parameters,
+            pram: self.dispatcher.extended_pram,
+            speaker_volume,
+            system_time: self.bus.read_long(crate::memory::globals::addr::TIME),
+        }
     }
 
     /// Read the guest-updated image for frontend-managed persistence.
@@ -4088,6 +4125,8 @@ impl FixtureRunner {
         replacement.total_instructions = total_instructions;
 
         replacement.dispatcher.extended_pram = self.dispatcher.extended_pram;
+        replacement.dispatcher.settings_revision.set(self.dispatcher.settings_revision.get());
+        replacement.dispatcher.observed_settings.set(self.dispatcher.observed_settings.get());
         replacement.dispatcher.output_dir = output_dir;
         replacement.dispatcher.set_launched_app_path(&normalized);
 
@@ -4103,6 +4142,7 @@ impl FixtureRunner {
             replacement.ppc_host_mirror_base = base;
             replacement.ppc_host_mirror_capacity = ppc_host_mirror_capacity;
         }
+        replacement.bus.write_bytes(addr::SYS_PARAM, &self.bus.read_bytes(addr::SYS_PARAM, 20));
         replacement.bus.write_bytes(addr::FINDER_NAME, &self.bus.read_bytes(addr::FINDER_NAME, 16));
         for address in [addr::KEY_THRESH, addr::KEY_REP_THRESH, addr::MENU_FLASH] {
             replacement.bus.write_word(address, self.bus.read_word(address));

@@ -92,6 +92,7 @@ pub mod addr {
     /// VIA: the VIA's base address (`vBase`), for code that addresses the
     /// VIA registers through this global. Inside Macintosh III-39.
     pub const VIA_BASE: u32 = 0x01D4;
+    pub const SYS_PARAM: u32 = 0x01F8; // 20-byte SysParmType record
     pub const TIME: u32 = 0x020C; // Current date/time in seconds since 1904-01-01 (long)
     /// BootDrive: reference number of the startup volume (word).
     /// Universal Interfaces 3.4.1, LowMem.h: LMGetBootDrive reads SInt16 at $0210.

@@ -4113,6 +4113,10 @@ fn powerpc_extended_pram_thunk_uses_the_installed_session_image() {
     assert_eq!(runner.native.application_mut().unwrap().memory.read_u8(BUFFER + 1), Some(0xc3));
     let image = *runner.extended_pram().unwrap();
     assert_eq!(image[42], 0xc3);
+    let settings = runner.system_settings();
+    assert_eq!(settings.pram, Some(image));
+    assert_eq!(settings.revision, 2);
+    assert_eq!(runner.system_settings_revision(), settings.revision);
     let mut restored = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
     restored.set_extended_pram(Some(image));
     assert_eq!(restored.extended_pram().unwrap()[42], 0xc3);
