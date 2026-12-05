@@ -278,6 +278,7 @@ pub(super) fn dispatch_dialog_import(
                     cpu.lr
                 );
             }
+            let previous_front = ppc_front_visible_process_window(memory, window_list);
             let dialog = ppc_get_new_dialog(
                 cpu,
                 process_memory_manager,
@@ -296,6 +297,15 @@ pub(super) fn dispatch_dialog_import(
                 params,
             );
             if dialog != 0 {
+                super::dispatch_window::ppc_present_new_visible_dialog_window(
+                    memory,
+                    gworlds,
+                    window_list,
+                    handles,
+                    previous_front,
+                    dialog,
+                    toolbox_startup.host_menu_bar_hidden,
+                );
                 *current_gworld = dialog;
                 *current_gdevice = ppc_gworld_device(gworlds, dialog).unwrap_or(*current_gdevice);
                 if ppc_window_is_visible(memory, dialog) {
@@ -305,6 +315,7 @@ pub(super) fn dispatch_dialog_import(
             Some(PpcImportAction::Return(dialog))
         }
         PpcImportDispatcherTarget::NewDialog => {
+            let previous_front = ppc_front_visible_process_window(memory, window_list);
             let dialog = ppc_new_dialog(
                 cpu,
                 process_memory_manager,
@@ -337,6 +348,15 @@ pub(super) fn dispatch_dialog_import(
                 dialog
             };
             if dialog != 0 {
+                super::dispatch_window::ppc_present_new_visible_dialog_window(
+                    memory,
+                    gworlds,
+                    window_list,
+                    handles,
+                    previous_front,
+                    dialog,
+                    toolbox_startup.host_menu_bar_hidden,
+                );
                 *current_gworld = dialog;
                 *current_gdevice = ppc_gworld_device(gworlds, dialog).unwrap_or(*current_gdevice);
                 if ppc_window_is_visible(memory, dialog) {
@@ -351,6 +371,7 @@ pub(super) fn dispatch_dialog_import(
             // flags word. PPC native ABI therefore already leaves the DITL
             // handle in parameter-area slot 8, exactly where ppc_new_dialog
             // reads it; Systemless renders the standard non-themed dialog.
+            let previous_front = ppc_front_visible_process_window(memory, window_list);
             let dialog = ppc_new_dialog(
                 cpu,
                 process_memory_manager,
@@ -383,6 +404,15 @@ pub(super) fn dispatch_dialog_import(
                 dialog
             };
             if dialog != 0 {
+                super::dispatch_window::ppc_present_new_visible_dialog_window(
+                    memory,
+                    gworlds,
+                    window_list,
+                    handles,
+                    previous_front,
+                    dialog,
+                    toolbox_startup.host_menu_bar_hidden,
+                );
                 *current_gworld = dialog;
                 *current_gdevice = ppc_gworld_device(gworlds, dialog).unwrap_or(*current_gdevice);
                 if ppc_window_is_visible(memory, dialog) {
