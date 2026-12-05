@@ -4155,3 +4155,36 @@ fn powerpc_catalog_reads_directory_layout_written_by_classic_file_manager() {
     assert_eq!(runner.bus.read_word(pb + 46), 0x1234);
     assert_eq!(runner.bus.read_long(pb + 84), 0x0021_002c);
 }
+
+#[test]
+fn running_powerpc_guest_observes_a_new_disk_in_its_event_queue_and_volume_list() {
+    use crate::loader::ppc::tests::synthetic_pef_with_import;
+    let mut image = hfsplus::testutil::HfsPlusImageBuilder::new();
+    image.add_file("Movie", b"movie bytes", 0o100644);
+    let bytes = image.build();
+    let output = PPC_DATA_BASE + 0x1000;
+
+    for import in [b"GetNextEvent".as_slice(), b"PBHGetVInfoSync"] {
+        let mut app = load_pef_application(&synthetic_pef_with_import(import)).unwrap();
+        app.memory.add_region(output, vec![0; 256]);
+        if import == b"GetNextEvent" {
+            app.cpu.gpr[3] = 1 << 7;
+            app.cpu.gpr[4] = output;
+        } else {
+            app.cpu.gpr[3] = output;
+            app.memory.write_u16_be(output + 28, 2).unwrap();
+        }
+        let mut runner = FixtureRunner::new(64 * 1024 * 1024, FixtureRunnerConfig::default());
+        runner.init_app(&LoadedApp::from_ppc(app));
+        let added = crate::game::insert_locked_volume_image(&mut runner, &bytes).unwrap();
+        assert!(!runner.run_steps(4096, None).1);
+        if import == b"GetNextEvent" {
+            assert_eq!(runner.bus.read_word(output), 7);
+            assert_eq!(runner.bus.read_long(output + 2), u32::from(added.ref_num.unsigned_abs()));
+        } else {
+            assert_eq!(runner.bus.read_word(output + 16), 0);
+            assert_eq!(runner.bus.read_word(output + 22) as i16, added.ref_num);
+            assert_eq!(runner.bus.read_word(output + 66), added.ref_num.unsigned_abs());
+        }
+    }
+}
