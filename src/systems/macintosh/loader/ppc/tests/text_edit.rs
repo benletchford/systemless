@@ -1736,7 +1736,7 @@ fn view_pixels(loaded: &mut PpcLoadedApp) -> Vec<Option<u16>> {
 
 #[test]
 fn typing_leaves_no_caret_behind_the_insertion_point() {
-    let (mut loaded, te_handle, _) = caret_fixture(b"TEKey");
+    let (mut loaded, te_handle, record) = caret_fixture(b"TEKey");
     for key in [b'A', b'B'] {
         loaded.cpu.gpr[3] = u32::from(key);
         loaded.cpu.gpr[4] = te_handle;
@@ -1846,7 +1846,7 @@ fn te_activate_shows_the_caret_at_once_and_deactivate_removes_it() {
 
 #[test]
 fn the_caret_follows_a_typed_trailing_space() {
-    let (mut loaded, te_handle, _) = caret_fixture(b"TEKey");
+    let (mut loaded, te_handle, record) = caret_fixture(b"TEKey");
     let caret_column = |loaded: &mut PpcLoadedApp| {
         let pixels = view_pixels(loaded);
         let background = pixels[pixels.len() - 1];
@@ -1859,7 +1859,47 @@ fn the_caret_follows_a_typed_trailing_space() {
     loaded.cpu.gpr[4] = te_handle;
     run_test_import(&mut loaded, PpcImportDispatcherTarget::TEKey);
     // Text (1993), p. 2-11: the insertion point sits after the space.
-    // The caret moves right by the space's width.
-    let space = usize::from(ppc_text_bytes_advance_for_font(b" ", 1, 12) as u16);
+    let (font, size) = ppc_te_primary_font_and_size(&mut loaded.memory, record);
+    let space = usize::from(ppc_text_bytes_advance_for_font(b" ", font, size) as u16);
     assert_eq!(caret_column(&mut loaded), empty + space);
+}
+
+#[test]
+fn chicago_12_hit_testing_uses_measured_widths_on_the_third_wrapped_line() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"TENew")).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(scratch, vec![0; 0x100]);
+    ppc_write_rect(&mut loaded.memory, scratch, 0, 0, 100, 22).unwrap();
+    loaded.cpu.gpr[3] = scratch;
+    loaded.cpu.gpr[4] = scratch;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::TENew);
+    let handle = loaded.cpu.gpr[3];
+    let record = loaded.memory.read_u32_be(handle).unwrap();
+    loaded
+        .memory
+        .write_u16_be(record + PPC_TE_TX_FONT_OFFSET, 0)
+        .unwrap();
+    loaded
+        .memory
+        .write_u16_be(record + PPC_TE_TX_SIZE_OFFSET, 12)
+        .unwrap();
+    loaded.memory.write_bytes(scratch + 16, b"######").unwrap();
+    loaded.cpu.gpr[3] = scratch + 16;
+    loaded.cpu.gpr[4] = 6;
+    loaded.cpu.gpr[5] = handle;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::TESetText);
+    let record = loaded.memory.read_u32_be(handle).unwrap();
+    assert_eq!(
+        loaded.memory.read_u16_be(record + PPC_TE_N_LINES_OFFSET),
+        Some(3)
+    );
+    // Each pair advances 20 pixels. Column 10 is the caret after the third '#'.
+    let height = loaded
+        .memory
+        .read_u16_be(record + PPC_TE_LINE_HEIGHT_OFFSET)
+        .unwrap();
+    loaded.cpu.gpr[3] = (u32::from(height) * 2 + 1) << 16 | 10;
+    loaded.cpu.gpr[4] = handle;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::TEGetOffset);
+    assert_eq!(loaded.cpu.gpr[3], 5);
 }

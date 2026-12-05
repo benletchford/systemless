@@ -667,6 +667,14 @@ mod tests {
     }
 
     #[test]
+    fn bundled_chicago_12_matches_mac_os_9_character_widths() {
+        let face = outline::face(FONT_CHICAGO, 12).unwrap().0;
+        let advance = |byte: u8| u32::from(face.glyphs[usize::from(byte - b' ')].advance);
+        assert_eq!((advance(b' '), advance(b'#'), advance(b'%')), (4, 10, 11));
+        assert_eq!((b'a'..=b'z').map(advance).sum::<u32>(), 198);
+    }
+
+    #[test]
     fn space_has_advance_and_no_ink() {
         // ASCII 0x20 space: must carry a positive advance (otherwise
         // strings collapse) and must render no ink. Some faces encode
