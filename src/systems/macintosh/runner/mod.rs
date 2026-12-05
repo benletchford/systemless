@@ -6782,7 +6782,9 @@ impl FixtureRunner {
             }
             AdvanceResult::Advanced => {
                 self.cancel_idle_cycle_detector();
-                false
+                // The wait woke on the caller's tick cap. End the slice there,
+                // as a slice that reaches the cap by executing does.
+                self.guest_tick() >= cap
             }
             AdvanceResult::Interrupted | AdvanceResult::TooFar => {
                 self.cancel_idle_cycle_detector();
@@ -7166,7 +7168,9 @@ impl FixtureRunner {
                         }
                         AdvanceResult::Advanced => {
                             self.cancel_idle_cycle_detector();
-                            return false;
+                            // Landing on the caller's tick cap ends the slice,
+                            // as reaching the cap by executing does.
+                            return tick_cap.is_some_and(|cap| self.guest_tick() >= cap);
                         }
                         AdvanceResult::Interrupted | AdvanceResult::TooFar => {
                             self.cancel_idle_cycle_detector();

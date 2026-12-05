@@ -41,6 +41,34 @@ fn idle_snapshot_preserves_extended_cpu_state() {
 }
 
 #[test]
+fn a_proof_that_advances_onto_the_tick_cap_ends_the_slice() {
+    // The wait is proven at tick 100 and wakes at tick 101. When 101 is also
+    // the caller's cap the slice ends there. When the cap is later, the
+    // guest keeps running in tick 101.
+    for (cap, ends_slice) in [(101, true), (102, false)] {
+        let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+        let trap_pc = 0x0002_0000u32;
+        runner.m68k.cpu.write_reg(Register::PC, trap_pc + 2);
+        runner.m68k.cpu.core.ppc = trap_pc;
+        runner.m68k.cpu.core.ir = 0xA975;
+        runner.m68k.cpu.write_reg(Register::A7, 0x0010_0000);
+        runner.bus.write_long(0x016A, 100);
+        runner.set_guest_tick_for_test(100);
+        assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, 101, Some(cap)));
+        assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, 101, Some(cap)));
+        assert!(runner.idle_cycle_probe.is_some());
+
+        assert_eq!(
+            runner.try_exact_idle_cycle_fastfwd(trap_pc, 101, Some(cap)),
+            ends_slice,
+            "cap {cap}"
+        );
+        assert_eq!(runner.guest_tick(), 101, "cap {cap}");
+        assert!(runner.idle_cycle_sleep.is_none(), "cap {cap}: awake, not parked");
+    }
+}
+
+#[test]
 fn exact_idle_cycle_requires_cpu_and_memory_repeat() {
     let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
     let trap_pc = 0x0002_0000u32;
@@ -945,8 +973,9 @@ fn exact_idle_cycle_rejects_an_architectural_cpu_change() {
     );
 }
 
-#[test]
-fn exact_null_event_cycle_covers_the_complete_guest_state_machine() {
+/// A null-event state machine parked at tick 100, due to wake at tick 101.
+/// Returns the runner and the address of its code.
+fn parked_null_event_state_machine() -> (FixtureRunner, u32) {
     let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
     let code = 0x0002_0000u32;
     let event = 0x0020_0000u32;
@@ -1043,11 +1072,50 @@ fn exact_null_event_cycle_covers_the_complete_guest_state_machine() {
         .expect("the complete null-event state machine should prove an identity cycle");
     assert_eq!(sleep.trap_pc, code + 12);
     assert_eq!(sleep.wake_tick, 101);
+    (runner, code)
+}
 
-    assert!(!runner.try_resume_proven_idle_cycle(Some(101)));
+#[test]
+fn exact_null_event_cycle_covers_the_complete_guest_state_machine() {
+    let (mut runner, code) = parked_null_event_state_machine();
+    assert!(
+        runner.try_resume_proven_idle_cycle(Some(101)),
+        "waking on the tick cap ends the slice"
+    );
     assert_eq!(runner.guest_tick(), 101);
     assert!(runner.idle_cycle_sleep.is_none());
     assert_eq!(runner.m68k.cpu.core.pc, code + 14);
+}
+
+#[test]
+fn a_parked_wait_that_wakes_before_the_tick_cap_keeps_running() {
+    let (mut runner, code) = parked_null_event_state_machine();
+    assert!(!runner.try_resume_proven_idle_cycle(Some(102)));
+    assert_eq!(runner.guest_tick(), 101);
+    assert!(runner.idle_cycle_sleep.is_none());
+    assert_eq!(runner.m68k.cpu.core.pc, code + 14);
+}
+
+#[test]
+fn a_slice_whose_parked_wait_wakes_on_the_tick_cap_runs_no_guest_code_in_that_tick() {
+    // A slice that reaches its cap by executing stops at the tick turn. One
+    // that reaches it by waking a parked wait must stop there too, leaving
+    // the new tick's first instruction for the next slice.
+    let (mut runner, code) = parked_null_event_state_machine();
+    let registers = runner.m68k.cpu.core.dar;
+    let (steps, running) = runner.run_steps_internal(
+        1_000,
+        Some(101),
+        0,
+        true,
+        false,
+        FrameFinalization::Deferred,
+    );
+    assert!(running);
+    assert_eq!(steps, 0);
+    assert_eq!(runner.guest_tick(), 101);
+    assert_eq!(runner.m68k.cpu.core.pc, code + 14, "still at the trap's return");
+    assert_eq!(runner.m68k.cpu.core.dar, registers);
 }
 
 #[test]
