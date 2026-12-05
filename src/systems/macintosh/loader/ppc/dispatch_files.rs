@@ -13,7 +13,7 @@ pub(super) struct PpcFileDispatchContext<'a> {
     pub(super) files: &'a mut Vec<PpcFileRecord>,
     pub(super) writable_refnums: &'a mut HashSet<u16>,
     pub(super) vfs_files: &'a mut ProcessVfsFileRecords,
-    pub(super) vfs_metadata: &'a crate::process_context::SharedProcessValue<crate::process_context::ProcessVfsMetadataMap>,
+    pub(super) vfs_metadata: crate::process_context::NativeCatalogMetadata<'a>,
     pub(super) vfs_directories: &'a mut ProcessVfsDirectoryRecords,
     pub(super) next_vfs_dir_id: &'a mut u32,
     pub(super) deleted_vfs_file_paths: &'a mut Vec<String>,
@@ -741,7 +741,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 vfs_directories,
                 vfs_volumes,
                 vfs_files,
-                vfs_metadata,
+                vfs_metadata.entries,
                 vfs_resource_files,
                 vfs_resources,
                 default_dir_id,
@@ -757,7 +757,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 vfs_directories,
                 vfs_volumes,
                 vfs_files,
-                vfs_metadata,
+                vfs_metadata.entries,
                 vfs_resource_files,
                 vfs_resources,
                 default_dir_id,
@@ -796,6 +796,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 vfs_files,
                 vfs_resource_files,
                 vfs_volumes,
+                vfs_metadata.entries,
             ))))
         }
         PpcImportDispatcherTarget::GetFInfo => {
@@ -869,6 +870,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 vfs_files,
                 vfs_resource_files,
                 vfs_volumes,
+                &vfs_metadata,
             ))))
         }
         PpcImportDispatcherTarget::HSetFInfo => {
@@ -900,7 +902,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 vfs_volumes,
                 vfs_directories,
                 vfs_files,
-                vfs_metadata,
+                vfs_metadata.entries,
                 vfs_resource_files,
                 vfs_resources,
                 default_dir_id,
@@ -912,6 +914,7 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 cpu,
                 memory,
                 vfs_directories,
+                &vfs_metadata,
                 vfs_files,
                 vfs_resource_files,
                 default_dir_id,

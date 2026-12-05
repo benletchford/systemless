@@ -274,7 +274,7 @@ pub(super) fn ppc_pb_get_cat_info(
     cpu: &mut PpcCpu,
     memory: &mut PpcSectionMem,
     vfs_volumes: &[PpcVfsVolumeRecord],
-    vfs_directories: &[PpcVfsDirectory],
+    vfs_directories: &ProcessVfsDirectoryRecords,
     vfs_files: &[PpcVfsFileRecord],
     vfs_metadata: &HashMap<String, ProcessVfsMetadata>,
     vfs_resource_files: &[PpcVfsResourceFileRecord],
@@ -496,7 +496,8 @@ pub(super) fn ppc_pb_get_cat_info(
 pub(super) fn ppc_pb_set_cat_info(
     cpu: &mut PpcCpu,
     memory: &mut PpcSectionMem,
-    vfs_directories: &mut [PpcVfsDirectory],
+    vfs_directories: &mut ProcessVfsDirectoryRecords,
+    vfs_metadata: &crate::process_context::NativeCatalogMetadata<'_>,
     vfs_files: &mut [PpcVfsFileRecord],
     vfs_resource_files: &mut [PpcVfsResourceFileRecord],
     default_dir_id: u32,
@@ -546,17 +547,31 @@ pub(super) fn ppc_pb_set_cat_info(
     ) else {
         return ppc_complete_pb(memory, pb, PPC_FNF_ERR);
     };
+    let mut location = [0; 6];
+    if memory.read_bytes_into(pb + 42, &mut location).is_none() {
+        return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
+    }
     if entry.is_directory {
+        let mut layout = crate::process_context::DirectoryFinderLayout {
+            bounds: [0; 8],
+            location_and_view: location,
+            extended: [0; 16],
+        };
+        if memory.read_bytes_into(pb + 32, &mut layout.bounds).is_none()
+            || memory.read_bytes_into(pb + 84, &mut layout.extended).is_none()
+        {
+            return ppc_complete_pb(memory, pb, PPC_PARAM_ERR);
+        }
         let Some(directory) = vfs_directories
             .iter_mut()
             .find(|directory| directory.path.eq_ignore_ascii_case(&entry.path))
         else {
             return ppc_complete_pb(memory, pb, PPC_FNF_ERR);
         };
-        directory.file_type = file_type;
-        directory.creator = creator;
         directory.finder_flags = finder_flags;
         directory.dirty = true;
+        let id = directory.dir_id;
+        vfs_directories.set_finder_layout(id, layout);
     } else {
         let mut found = false;
         for file in vfs_files
@@ -582,6 +597,10 @@ pub(super) fn ppc_pb_set_cat_info(
         if !found {
             return ppc_complete_pb(memory, pb, PPC_FNF_ERR);
         }
+        vfs_metadata.set_file_finder_info(
+            &entry.path, ppc_parent_dir_id_for_path(vfs_directories, &entry.path),
+            file_type, creator, finder_flags, location,
+        );
     }
     let resolved_vref = ppc_resolve_volume_ref_num(vref);
     if memory.write_u16_be(pb + 22, resolved_vref as u16).is_none() {
@@ -1706,6 +1725,9 @@ pub(super) fn ppc_fill_file_catalog_info(
     memory.write_u8(pb + 30, 0)?;
     memory.write_u8(pb + 31, 0)?;
     ppc_write_finfo(memory, pb + 32, file_type, creator, finder_flags)?;
+    if let Some(metadata) = vfs_metadata.get(path) {
+        memory.write_bytes(pb + 42, &metadata.finder_location_and_folder)?;
+    }
     memory.write_u32_be(pb + 48, ppc_synthetic_file_id(path))?;
     memory.write_u32_be(pb + 54, data_len)?;
     memory.write_u32_be(pb + 58, data_len)?;
@@ -1779,19 +1801,17 @@ pub(super) fn ppc_fill_directory_catalog_info(
     memory: &mut PpcSectionMem,
     pb: u32,
     directory: &PpcVfsDirectory,
-    vfs_directories: &[PpcVfsDirectory],
+    vfs_directories: &ProcessVfsDirectoryRecords,
     vfs_files: &[PpcVfsFileRecord],
     vfs_resource_files: &[PpcVfsResourceFileRecord],
 ) -> Option<()> {
     memory.write_u8(pb + 30, 0x10)?;
     memory.write_u8(pb + 31, 0)?;
-    ppc_write_finfo(
-        memory,
-        pb + 32,
-        directory.file_type,
-        directory.creator,
-        directory.finder_flags,
-    )?;
+    let layout = vfs_directories.finder_layout(directory.dir_id);
+    memory.write_bytes(pb + 32, &layout.bounds)?;
+    memory.write_u16_be(pb + 40, directory.finder_flags)?;
+    memory.write_bytes(pb + 42, &layout.location_and_view)?;
+    memory.write_bytes(pb + 84, &layout.extended)?;
     memory.write_u32_be(pb + 48, directory.dir_id)?;
     let mut entry_count = 0usize;
     while ppc_catalog_child_by_index(
@@ -2369,6 +2389,7 @@ pub(super) fn ppc_fsp_get_finfo(
     vfs_files: &[PpcVfsFileRecord],
     vfs_resource_files: &[PpcVfsResourceFileRecord],
     vfs_volumes: &[PpcVfsVolumeRecord],
+    vfs_metadata: &HashMap<String, ProcessVfsMetadata>,
 ) -> i16 {
     let spec_ptr = cpu.gpr[3];
     let finfo_ptr = cpu.gpr[4];
@@ -2397,41 +2418,20 @@ pub(super) fn ppc_fsp_get_finfo(
             PPC_PARAM_ERR
         };
     }
-    if let Some(file) = vfs_files
-        .iter()
-        .find(|record| record.path.eq_ignore_ascii_case(&path))
-    {
-        return if ppc_write_finfo(
-            memory,
-            finfo_ptr,
-            file.file_type,
-            file.creator,
-            file.finder_flags,
-        )
-        .is_some()
-        {
-            PPC_NO_ERR
-        } else {
-            PPC_PARAM_ERR
-        };
-    }
-    if let Some(file) = vfs_resource_files
-        .iter()
-        .find(|record| record.path.eq_ignore_ascii_case(&path))
-    {
-        return if ppc_write_finfo(
-            memory,
-            finfo_ptr,
-            file.file_type,
-            file.creator,
-            file.finder_flags,
-        )
-        .is_some()
-        {
-            PPC_NO_ERR
-        } else {
-            PPC_PARAM_ERR
-        };
+    let file = vfs_files.iter().find(|record| record.path.eq_ignore_ascii_case(&path))
+        .map(|record| (&record.path, record.file_type, record.creator, record.finder_flags))
+        .or_else(|| vfs_resource_files.iter().find(|record| record.path.eq_ignore_ascii_case(&path))
+            .map(|record| (&record.path, record.file_type, record.creator, record.finder_flags)));
+    if let Some((path, file_type, creator, flags)) = file {
+        if ppc_write_finfo(memory, finfo_ptr, file_type, creator, flags).is_none() {
+            return PPC_PARAM_ERR;
+        }
+        if let Some(metadata) = vfs_metadata.get(path) {
+            if memory.write_bytes(finfo_ptr + 10, &metadata.finder_location_and_folder).is_none() {
+                return PPC_PARAM_ERR;
+            }
+        }
+        return PPC_NO_ERR;
     }
     let _ = ppc_write_finfo(memory, finfo_ptr, 0, 0, 0);
     PPC_FNF_ERR
@@ -2444,6 +2444,7 @@ pub(super) fn ppc_fsp_set_finfo(
     vfs_files: &mut [PpcVfsFileRecord],
     vfs_resource_files: &mut [PpcVfsResourceFileRecord],
     vfs_volumes: &[PpcVfsVolumeRecord],
+    vfs_metadata: &crate::process_context::NativeCatalogMetadata<'_>,
 ) -> i16 {
     let spec_ptr = cpu.gpr[3];
     let finfo_ptr = cpu.gpr[4];
@@ -2457,7 +2458,11 @@ pub(super) fn ppc_fsp_set_finfo(
     let Some((file_type, creator, finder_flags)) = ppc_read_finfo(memory, finfo_ptr) else {
         return PPC_PARAM_ERR;
     };
-    let mut found = false;
+    let mut location = [0; 6];
+    if memory.read_bytes_into(finfo_ptr + 10, &mut location).is_none() {
+        return PPC_PARAM_ERR;
+    }
+    let mut found = None;
     for file in vfs_files
         .iter_mut()
         .filter(|record| record.path.eq_ignore_ascii_case(&path))
@@ -2466,7 +2471,7 @@ pub(super) fn ppc_fsp_set_finfo(
         file.creator = creator;
         file.finder_flags = finder_flags;
         file.dirty = true;
-        found = true;
+        found = Some(&file.path);
     }
     for file in vfs_resource_files
         .iter_mut()
@@ -2476,9 +2481,13 @@ pub(super) fn ppc_fsp_set_finfo(
         file.creator = creator;
         file.finder_flags = finder_flags;
         file.dirty = true;
-        found = true;
+        found = Some(&file.path);
     }
-    if found {
+    if let Some(path) = found {
+        vfs_metadata.set_file_finder_info(
+            path, ppc_parent_dir_id_for_path(vfs_directories, path),
+            file_type, creator, finder_flags, location,
+        );
         PPC_NO_ERR
     } else if let Some(directory) = vfs_directories
         .iter_mut()

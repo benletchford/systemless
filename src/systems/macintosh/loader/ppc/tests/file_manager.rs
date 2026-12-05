@@ -4362,6 +4362,7 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
                     metadata.insert(
                         path.to_string(),
                         crate::process_context::ProcessVfsMetadata {
+                            finder_location_and_folder: [0; 6],
                             file_id: 40,
                             parent_dir_id: PPC_PREFERENCES_DIR_ID,
                             file_type: u32::from_be_bytes(*b"wRlD"),
@@ -5093,6 +5094,7 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
             .memory
             .write_u32_be(pb + 36, u32::from_be_bytes(*b"ttxt"))
             .unwrap();
+        loaded.memory.write_bytes(pb + 42, &[0, 42, 0, 75, 0, 3]).unwrap();
         loaded.memory.write_u16_be(pb + 40, 0x4000).unwrap();
         loaded
             .memory
@@ -5142,6 +5144,15 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         );
         assert_eq!(loaded.vfs_resource_files[0].finder_flags, 0x4000);
         assert!(loaded.vfs_resource_files[0].dirty);
+        loaded.memory.write_bytes(pb + 42, &[0; 6]).unwrap();
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = PPC_HALT_PC;
+        loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::PBGetCatInfo;
+        loaded.cpu.gpr[3] = pb;
+        loaded.run_with_hle_imports(64);
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+        assert_eq!(loaded.memory.read_u32_be(pb + 42), Some(0x002a_004b));
+        assert_eq!(loaded.memory.read_u16_be(pb + 46), Some(3));
     }
 
     #[test]
@@ -5161,12 +5172,14 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         loaded.memory.write_u16_be(pb + 28, 0).unwrap();
         loaded
             .memory
-            .write_u32_be(pb + 32, u32::from_be_bytes(*b"fold"))
+            .write_u32_be(pb + 32, 0x0064_0078)
             .unwrap();
         loaded
             .memory
-            .write_u32_be(pb + 36, u32::from_be_bytes(*b"MACS"))
+            .write_u32_be(pb + 36, 0x012c_01a4)
             .unwrap();
+        loaded.memory.write_bytes(pb + 42, &[0, 42, 0, 75, 0, 3]).unwrap();
+        loaded.memory.write_bytes(pb + 84, &[0xa5; 16]).unwrap();
         loaded.memory.write_u16_be(pb + 40, 0x0010).unwrap();
         loaded
             .memory
@@ -5195,7 +5208,8 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         loaded.memory.write_u16_be(pb + 16, 0x3fff).unwrap();
         loaded.memory.write_u32_be(pb + 32, 0).unwrap();
         loaded.memory.write_u32_be(pb + 36, 0).unwrap();
-        loaded.memory.write_u16_be(pb + 40, 0).unwrap();
+        loaded.memory.write_bytes(pb + 40, &[0; 8]).unwrap();
+        loaded.memory.write_bytes(pb + 84, &[0; 16]).unwrap();
         loaded.cpu.pc = loaded.entry_pc;
         loaded.cpu.lr = PPC_HALT_PC;
         loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::PBGetCatInfo;
@@ -5210,13 +5224,18 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         assert_eq!(loaded.memory.read_u8(pb + 30), Some(0x10));
         assert_eq!(
             loaded.memory.read_u32_be(pb + 32),
-            Some(PPC_DIRECTORY_FILE_TYPE)
+            Some(0x0064_0078)
         );
         assert_eq!(
             loaded.memory.read_u32_be(pb + 36),
-            Some(PPC_DIRECTORY_CREATOR)
+            Some(0x012c_01a4)
         );
         assert_eq!(loaded.memory.read_u16_be(pb + 40), Some(0x0010));
+        let mut extended = [0; 16];
+        loaded.memory.read_bytes_into(pb + 84, &mut extended).unwrap();
+        assert_eq!(extended, [0xa5; 16]);
+        assert_eq!(loaded.memory.read_u32_be(pb + 42), Some(0x002a_004b));
+        assert_eq!(loaded.memory.read_u16_be(pb + 46), Some(3));
         let exports = loaded.take_dirty_vfs_directories();
         assert_eq!(exports.len(), 1);
         assert_eq!(exports[0].path, "System Folder/Preferences");

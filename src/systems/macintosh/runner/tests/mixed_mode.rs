@@ -4117,3 +4117,37 @@ fn powerpc_extended_pram_thunk_uses_the_installed_session_image() {
     restored.set_extended_pram(Some(image));
     assert_eq!(restored.extended_pram().unwrap()[42], 0xc3);
 }
+
+#[test]
+fn powerpc_catalog_reads_directory_layout_written_by_classic_file_manager() {
+    use crate::loader::ppc::tests::synthetic_pef_with_import;
+
+    let pb = PPC_DATA_BASE + 0x1000;
+    let mut native = load_pef_application(&synthetic_pef_with_import(b"PBGetCatInfoSync")).unwrap();
+    native.memory.add_region(pb, vec![0; 128]);
+    native.cpu.gpr[3] = pb;
+    let mut runner = FixtureRunner::new(64 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.init_app(&LoadedApp::from_ppc(native));
+    let id = runner.dispatcher.ensure_vfs_directory("Layout");
+    runner.bus.write_long(pb + 48, id);
+    runner.bus.write_long(pb + 32, 0x0064_0078);
+    runner.bus.write_long(pb + 36, 0x012c_01a4);
+    runner.bus.write_long(pb + 42, 0x000b_0016);
+    runner.bus.write_word(pb + 46, 0x1234);
+    runner.bus.write_long(pb + 84, 0x0021_002c);
+    runner.m68k.cpu.write_reg(Register::A0, pb);
+    runner.m68k.cpu.write_reg(Register::D0, 10);
+    runner.dispatcher.dispatch_resource(false, 0x60, &mut runner.m68k.cpu, &mut runner.bus)
+        .unwrap().unwrap();
+    assert_eq!(runner.m68k.cpu.read_reg(Register::D0), 0);
+    runner.bus.fill_zeros(pb + 32, 16);
+    runner.bus.fill_zeros(pb + 84, 16);
+    runner.bus.write_word(pb + 28, 0xffff);
+    assert!(!runner.run_steps(4096, None).1);
+    assert_eq!(runner.native.application().unwrap().cpu.gpr[3], 0);
+    assert_eq!(runner.bus.read_long(pb + 32), 0x0064_0078);
+    assert_eq!(runner.bus.read_long(pb + 36), 0x012c_01a4);
+    assert_eq!(runner.bus.read_long(pb + 42), 0x000b_0016);
+    assert_eq!(runner.bus.read_word(pb + 46), 0x1234);
+    assert_eq!(runner.bus.read_long(pb + 84), 0x0021_002c);
+}

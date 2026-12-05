@@ -7132,9 +7132,7 @@ impl super::TrapDispatcher {
                             self.find_vfs_directory_for_hfs_lookup(vref, dir_id, &filename);
 
                         if directory_name.is_some() {
-                            // Directory specs are valid for FSpGetFInfo.
-                            // Finder type/creator for directories follows
-                            // the same canonical values used by PBGetCatInfo.
+                            // FSpGetFInfo accepts directory specs and returns an FInfo.
                             Self::write_finfo(
                                 bus,
                                 finfo_ptr,
@@ -7152,6 +7150,7 @@ impl super::TrapDispatcher {
                                     metadata.creator,
                                     metadata.finder_flags,
                                 );
+                                bus.write_bytes(finfo_ptr + 10, &metadata.finder_location_and_folder);
                             }
                             bus.write_word(sp + 8, 0); // noErr
                         } else {
@@ -7188,6 +7187,9 @@ impl super::TrapDispatcher {
                                     creator,
                                     finder_flags,
                                 );
+                                self.vfs_metadata.update(&vfs_name, |metadata| {
+                                    bus.read_bytes_into(finfo_ptr + 10, &mut metadata.finder_location_and_folder);
+                                });
                                 0
                             }
                         } else {
@@ -8120,16 +8122,19 @@ impl super::TrapDispatcher {
                         if let Some(lock_error) = self.vfs_path_lock_error(&entry.path) {
                             lock_error
                         } else if entry.is_directory {
-                            let file_type = bus.read_long(pb + 32);
-                            let creator = bus.read_long(pb + 36);
-                            let finder_flags = bus.read_word(pb + 40);
+                            let mut layout = crate::process_context::DirectoryFinderLayout::default();
+                            bus.read_bytes_into(pb + 32, &mut layout.bounds);
+                            bus.read_bytes_into(pb + 42, &mut layout.location_and_view);
+                            bus.read_bytes_into(pb + 84, &mut layout.extended);
+                            let flags = bus.read_word(pb + 40);
                             self.vfs_directories.with_mut(|directories| {
                                 if let Some(directory) = directories.iter_mut().find(|directory| {
                                     directory.path.eq_ignore_ascii_case(&entry.path)
                                 }) {
-                                    directory.file_type = file_type;
-                                    directory.creator = creator;
-                                    directory.finder_flags = finder_flags;
+                                    directory.finder_flags = flags;
+                                    directory.dirty = true;
+                                    let id = directory.dir_id;
+                                    directories.set_finder_layout(id, layout);
                                 }
                             });
                             0
@@ -8142,6 +8147,7 @@ impl super::TrapDispatcher {
                             let created_date = bus.read_long(pb + 72);
                             let modified_date = bus.read_long(pb + 76);
                             self.vfs_metadata.update(&entry.path, |metadata| {
+                                bus.read_bytes_into(pb + 42, &mut metadata.finder_location_and_folder);
                                 metadata.created_date = created_date;
                                 metadata.modified_date = modified_date;
                             });
@@ -8645,6 +8651,7 @@ impl super::TrapDispatcher {
             metadata.creator,
             metadata.finder_flags,
         );
+        bus.write_bytes(pb + 42, &metadata.finder_location_and_folder);
         bus.write_long(pb + 48, metadata.file_id);
         bus.write_long(pb + 54, data_len);
         bus.write_long(pb + 58, data_len);
@@ -8663,13 +8670,11 @@ impl super::TrapDispatcher {
     ) {
         bus.write_byte(pb + 30, 0x10); // kFolderBit
         bus.write_byte(pb + 31, 0);
-        Self::write_finfo(
-            bus,
-            pb + 32,
-            directory.file_type,
-            directory.creator,
-            directory.finder_flags,
-        );
+        let layout = self.vfs_directories.finder_layout(directory.dir_id);
+        bus.write_bytes(pb + 32, &layout.bounds);
+        bus.write_word(pb + 40, directory.finder_flags);
+        bus.write_bytes(pb + 42, &layout.location_and_view);
+        bus.write_bytes(pb + 84, &layout.extended);
         bus.write_long(pb + 48, self.hfs_dir_id(vref, directory.dir_id));
         let child_directory_count = self
             .vfs_directories

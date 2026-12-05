@@ -5285,6 +5285,7 @@ impl TrapDispatcher {
         self.vfs_metadata.insert(
             normalized.clone(),
             VfsMetadata {
+                finder_location_and_folder: [0; 6],
                 file_id,
                 parent_dir_id,
                 file_type: u32::from_be_bytes(*b"????"),

@@ -8802,8 +8802,8 @@ fn fsdispatch_pbgetcatinfo_prefers_exact_directory_over_file_fallback() {
         0x10,
         "PBGetCatInfo returned a directory"
     );
-    assert_eq!(bus.read_long(pb + 32), u32::from_be_bytes(*b"fold"));
-    assert_eq!(bus.read_long(pb + 36), u32::from_be_bytes(*b"TEST"));
+    assert_eq!(bus.read_long(pb + 32), 0);
+    assert_eq!(bus.read_long(pb + 36), 0);
     assert_eq!(bus.read_word(pb + 40), 0x0400);
     assert_eq!(bus.read_long(pb + 48), pilots_dir_id);
     assert_eq!(
@@ -8961,8 +8961,8 @@ fn fsdispatch_pbgetcatinfo_empty_name_returns_directory_itself() {
         0x10,
         "PBGetCatInfo returned a directory"
     );
-    assert_eq!(bus.read_long(pb + 32), u32::from_be_bytes(*b"fold"));
-    assert_eq!(bus.read_long(pb + 36), u32::from_be_bytes(*b"MACS"));
+    assert_eq!(bus.read_long(pb + 32), 0);
+    assert_eq!(bus.read_long(pb + 36), 0);
     assert_eq!(bus.read_long(pb + 48), app_dir_id);
     assert_eq!(bus.read_long(pb + 100), 2);
 }
@@ -9077,6 +9077,7 @@ fn fsdispatch_pbsetcatinfo_updates_file_finder_info_and_dates() {
     bus.write_long(pb + 48, dir_id);
     bus.write_long(pb + 32, u32::from_be_bytes(*b"APPL"));
     bus.write_long(pb + 36, u32::from_be_bytes(*b"GAME"));
+    bus.write_bytes(pb + 42, &[0xff, 0xf0, 0, 11, 0, 4]);
     bus.write_word(pb + 40, 0x0040);
     bus.write_long(pb + 72, 0x12345678);
     bus.write_long(pb + 76, 0x23456789);
@@ -9092,6 +9093,11 @@ fn fsdispatch_pbsetcatinfo_updates_file_finder_info_and_dates() {
     assert_eq!(metadata.finder_flags, 0x0040);
     assert_eq!(metadata.created_date, 0x12345678);
     assert_eq!(metadata.modified_date, 0x23456789);
+    bus.fill_zeros(pb + 42, 6);
+    cpu.write_reg(Register::D0, 9);
+    call(&mut disp, false, 0x60, &mut cpu, &mut bus).unwrap();
+    assert_eq!(cpu.read_reg(Register::D0) as i32, 0);
+    assert_eq!(bus.read_bytes(pb + 42, 6), [0xff, 0xf0, 0, 11, 0, 4]);
 }
 
 #[test]
@@ -9102,9 +9108,12 @@ fn fsdispatch_pbsetcatinfo_updates_directory_finder_info() {
     setup_param_block(&mut bus, &mut cpu, pb, b"");
     bus.write_word(pb + 22, super::super::dispatch::BOOT_VOLUME_REF_NUM as u16);
     bus.write_long(pb + 48, dir_id);
-    bus.write_long(pb + 32, u32::from_be_bytes(*b"fold"));
-    bus.write_long(pb + 36, u32::from_be_bytes(*b"TEST"));
+    bus.write_long(pb + 32, 0x0064_0078);
+    bus.write_long(pb + 36, 0x012c_01a4);
     bus.write_word(pb + 40, 0x0400);
+    bus.write_bytes(pb + 42, &[0xff, 0xf0, 0, 11, 0, 4]);
+    let extended = [0x1b; 16];
+    bus.write_bytes(pb + 84, &extended);
     cpu.write_reg(Register::D0, 10);
 
     call(&mut disp, false, 0x60, &mut cpu, &mut bus).unwrap();
@@ -9112,8 +9121,17 @@ fn fsdispatch_pbsetcatinfo_updates_directory_finder_info() {
     assert_eq!(cpu.read_reg(Register::D0) as i32, 0);
     let directory = disp.directory_entry_for_id(dir_id).unwrap();
     assert_eq!(directory.file_type, u32::from_be_bytes(*b"fold"));
-    assert_eq!(directory.creator, u32::from_be_bytes(*b"TEST"));
+    assert_eq!(directory.creator, u32::from_be_bytes(*b"MACS"));
     assert_eq!(directory.finder_flags, 0x0400);
+    bus.fill_zeros(pb + 32, 16);
+    bus.fill_zeros(pb + 84, 16);
+    cpu.write_reg(Register::D0, 9);
+    call(&mut disp, false, 0x60, &mut cpu, &mut bus).unwrap();
+    assert_eq!(cpu.read_reg(Register::D0) as i32, 0);
+    assert_eq!(bus.read_long(pb + 32), 0x0064_0078);
+    assert_eq!(bus.read_long(pb + 36), 0x012c_01a4);
+    assert_eq!(bus.read_bytes(pb + 42, 6), [0xff, 0xf0, 0, 11, 0, 4]);
+    assert_eq!(bus.read_bytes(pb + 84, 16), extended);
 }
 
 #[test]

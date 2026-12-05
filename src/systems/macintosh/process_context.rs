@@ -389,6 +389,7 @@ pub struct ProcessVfsVolumeRecord {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ProcessVfsMetadata {
+    pub finder_location_and_folder: [u8; 6],
     pub file_id: u32,
     pub parent_dir_id: u32,
     pub file_type: u32,
@@ -1485,12 +1486,16 @@ impl ProcessFileSystemState {
             *next_ref_num = (*next_ref_num).min(source_next_volume_ref_num);
         });
         if !Rc::ptr_eq(&self.vfs_directories.0, &source.vfs_directories.0) {
-            for directory in source.vfs_directories.take() {
+            let mut source_directories = source.vfs_directories.take();
+            for directory in source_directories.entries {
                 if self.vfs_directories.iter().any(|existing| {
                     existing.dir_id == directory.dir_id
                         || existing.path.eq_ignore_ascii_case(&directory.path)
                 }) {
                     continue;
+                }
+                if let Some(layout) = source_directories.layouts.remove(&directory.dir_id) {
+                    self.vfs_directories.with_mut(|records| records.set_finder_layout(directory.dir_id, layout));
                 }
                 self.vfs_directories.push(directory);
             }
@@ -1894,6 +1899,7 @@ fn publish_native_vfs_metadata(
     metadata.insert(
         path.to_string(),
         ProcessVfsMetadata {
+            finder_location_and_folder: [0; 6],
             file_id,
             parent_dir_id,
             file_type,
@@ -4045,6 +4051,39 @@ impl SharedProcessValue<HashSet<String>> {
     }
 }
 
+/// The native File Manager can address a newly created file before the end
+/// of its execution slice publishes that file to the classic catalog.
+pub(crate) struct NativeCatalogMetadata<'a> {
+    pub entries: &'a SharedProcessValue<ProcessVfsMetadataMap>,
+    pub next_file_id: &'a SharedProcessValue<u32>,
+    pub next_timestamp: &'a SharedProcessValue<u32>,
+}
+
+impl NativeCatalogMetadata<'_> {
+    pub fn set_file_finder_info(
+        &self,
+        path: &str,
+        parent_dir_id: u32,
+        file_type: u32,
+        creator: u32,
+        flags: u16,
+        location: [u8; 6],
+    ) {
+        self.entries.with_mut(|entries| {
+            if !entries.contains_key(path) {
+                self.next_file_id.with_mut(|id| self.next_timestamp.with_mut(|timestamp| {
+                    publish_native_vfs_metadata(
+                        entries, id, timestamp, path, parent_dir_id, file_type, creator, flags, false,
+                    );
+                }));
+            }
+            if let Some(entry) = entries.get_mut(path) {
+                entry.finder_location_and_folder = location;
+            }
+        });
+    }
+}
+
 /// All attached File Manager adapters share this revision along with the map.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ProcessVfsMetadataMap {
@@ -4228,6 +4267,14 @@ fn next_vfs_directories_revision() -> u64 {
     NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Finder directory fields surrounding frFlags in DInfo, and the complete DXInfo.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DirectoryFinderLayout {
+    pub bounds: [u8; 8],
+    pub location_and_view: [u8; 6],
+    pub extended: [u8; 16],
+}
+
 /// Process-owned VFS directory list with a monotonic mutation revision.
 /// Read-only `Deref` leaves `revision` untouched; `DerefMut` and non-empty
 /// construction assign a fresh global revision so `publish_native_vfs_catalogue`
@@ -4236,12 +4283,13 @@ fn next_vfs_directories_revision() -> u64 {
 #[derive(Debug, Default)]
 pub(crate) struct ProcessVfsDirectoryRecords {
     entries: Vec<ProcessVfsDirectory>,
+    layouts: HashMap<u32, DirectoryFinderLayout>,
     revision: u64,
 }
 
 impl Clone for ProcessVfsDirectoryRecords {
     fn clone(&self) -> Self {
-        Self::from(self.entries.clone())
+        Self { layouts: self.layouts.clone(), ..Self::from(self.entries.clone()) }
     }
 }
 
@@ -4252,11 +4300,23 @@ impl From<Vec<ProcessVfsDirectory>> for ProcessVfsDirectoryRecords {
         } else {
             next_vfs_directories_revision()
         };
-        Self { entries, revision }
+        Self { entries, revision, layouts: HashMap::new() }
     }
 }
 
 impl ProcessVfsDirectoryRecords {
+    pub(crate) fn finder_layout(&self, id: u32) -> DirectoryFinderLayout {
+        self.layouts.get(&id).copied().unwrap_or_default()
+    }
+
+    pub(crate) fn set_finder_layout(&mut self, id: u32, layout: DirectoryFinderLayout) {
+        if layout == DirectoryFinderLayout::default() {
+            self.layouts.remove(&id);
+        } else {
+            self.layouts.insert(id, layout);
+        }
+    }
+
     pub(crate) fn revision(&self) -> u64 {
         self.revision
     }
@@ -4288,7 +4348,7 @@ impl<'a> IntoIterator for &'a ProcessVfsDirectoryRecords {
 
 impl SharedProcessValue<ProcessVfsDirectoryRecords> {
     pub(crate) fn replace(&self, directories: Vec<ProcessVfsDirectory>) {
-        self.with_mut(|current| **current = directories);
+        self.with_mut(|current| *current = directories.into());
     }
 
     pub(crate) fn push(&self, directory: ProcessVfsDirectory) {
@@ -4296,11 +4356,21 @@ impl SharedProcessValue<ProcessVfsDirectoryRecords> {
     }
 
     pub(crate) fn retain(&self, keep: impl FnMut(&ProcessVfsDirectory) -> bool) {
-        self.with_mut(|directories| directories.retain(keep));
+        self.with_mut(|directories| {
+            let mut keep = keep;
+            directories.revision = next_vfs_directories_revision();
+            directories.entries.retain(|directory| {
+                let keep = keep(directory);
+                if !keep {
+                    directories.layouts.remove(&directory.dir_id);
+                }
+                keep
+            });
+        });
     }
 
-    pub(crate) fn take(&self) -> Vec<ProcessVfsDirectory> {
-        self.with_mut(|directories| std::mem::take(&mut **directories))
+    fn take(&self) -> ProcessVfsDirectoryRecords {
+        self.with_mut(std::mem::take)
     }
 }
 
