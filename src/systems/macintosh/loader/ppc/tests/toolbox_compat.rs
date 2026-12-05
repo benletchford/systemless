@@ -366,7 +366,7 @@ fn carbon_and_legacy_gap_symbols_resolve_to_native_targets() {
         (
             "InterfaceLib",
             "UnmountVol",
-            PpcImportDispatcherTarget::ReturnError(-47),
+            PpcImportDispatcherTarget::UnmountVolume { parameter_block: false },
         ),
         (
             "InterfaceLib",

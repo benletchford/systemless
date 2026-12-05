@@ -519,6 +519,8 @@ pub(crate) const RT_PAR_ID: u32 = 1;
 pub(crate) const DIR_NF_ERR: i16 = -120;
 /// The boot volume's System Folder.
 pub(crate) const SYSTEM_FOLDER_PATH: &str = "System Folder";
+/// fBsyErr: there are open files on the requested volume.
+pub(crate) const F_BSY_ERR: i16 = -47;
 /// dupFNErr: duplicate filename.
 pub(crate) const DUP_FN_ERR: i16 = -48;
 
@@ -623,10 +625,8 @@ impl<'a> Catalog<'a> {
             });
         }
         if let Some(working) = self.working_directories.get(&vref) {
-            if dir_id != 0 {
-                return self.requested_directory(working.volume_ref_num, dir_id);
-            }
-            return Ok(working.dir_id);
+            let dir = if dir_id == 0 { working.dir_id } else { dir_id };
+            return self.requested_directory(working.volume_ref_num, dir);
         }
         Err(NSV_ERR)
     }
