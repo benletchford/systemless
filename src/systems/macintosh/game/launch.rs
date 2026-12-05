@@ -483,6 +483,27 @@ pub fn load_game_from_path_with_volumes<P: AsRef<std::path::Path>>(
     Ok((app, mounted.into_iter().map(|(volume, _)| volume).collect()))
 }
 
+/// Insert media between guest execution slices and post a disk insertion
+/// event after its contents are available through the File Manager.
+pub fn insert_locked_volume_from_path(
+    runner: &mut FixtureRunner,
+    path: &std::path::Path,
+) -> Result<MountedVolume, String> {
+    let volume = mount_locked_volume_from_path(runner, path)?;
+    runner.notify_disk_insertion(volume.ref_num);
+    Ok(volume)
+}
+
+/// Insert an in-memory disk image between guest execution slices.
+pub fn insert_locked_volume_image(
+    runner: &mut FixtureRunner,
+    bytes: &[u8],
+) -> Result<MountedVolume, String> {
+    let volume = mount_locked_volume_image(runner, bytes)?;
+    runner.notify_disk_insertion(volume.ref_num);
+    Ok(volume)
+}
+
 /// Mount a disk image or host folder as an additional hardware-locked volume.
 ///
 /// Disk images are those accepted by [`mount_locked_volume_image`]. A folder
@@ -9195,6 +9216,31 @@ mod tests {
             runner.dispatcher().vfs.get("Disc/Install/Game"),
             Some(b"data fork".as_slice())
         );
+    }
+
+    #[test]
+    fn live_insertion_posts_the_mounted_drives_number_once() {
+        use crate::memory::{globals::addr, MemoryBus};
+
+        let media = tempfile::tempdir().unwrap();
+        let image = write_volume_test_image(media.path(), "disc.img");
+        let bytes = std::fs::read(&image).unwrap();
+        let mut runner = new_runner();
+        let before = runner.event_manager_snapshot().queue_len;
+        let mounted = insert_locked_volume_image(&mut runner, &bytes).unwrap();
+        let event = runner.dispatcher().event_queue.get(before).unwrap();
+        assert_eq!((event.what, event.message), (7, u32::from(mounted.ref_num.unsigned_abs())));
+        assert!(runner.vfs_file_snapshot(&format!("{}/Data File", mounted.name)).is_some());
+        assert!(insert_locked_volume_from_path(&mut runner, &image).is_err());
+        assert_eq!(runner.event_manager_snapshot().queue_len, before + 1);
+
+        // SysEvtMask suppresses the notification without preventing mounting.
+        runner.bus_mut().write_word(addr::SYS_EVT_MASK, 0);
+        let folder = media.path().join("Disc Two");
+        std::fs::create_dir(&folder).unwrap();
+        let second = insert_locked_volume_from_path(&mut runner, &folder).unwrap();
+        assert_ne!(mounted.ref_num, second.ref_num);
+        assert_eq!(runner.event_manager_snapshot().queue_len, before + 1);
     }
 
     #[test]

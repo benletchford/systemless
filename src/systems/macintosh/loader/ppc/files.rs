@@ -1184,7 +1184,7 @@ pub(super) fn ppc_pbh_get_v_info(
     }
     let writes = [
         memory.write_u16_be(pb + 64, 0x4244),
-        memory.write_u16_be(pb + 66, 1),
+        memory.write_u16_be(pb + 66, volume.ref_num.unsigned_abs()),
         memory.write_u16_be(pb + 68, (-33i16) as u16),
         memory.write_u16_be(pb + 70, 0),
         memory.write_u32_be(pb + 72, 0),
