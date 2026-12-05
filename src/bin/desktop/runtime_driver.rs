@@ -35,6 +35,8 @@ pub(super) struct GuiDriver {
     pub(super) guest_exit_reported: bool,
     pub(super) initialized: bool,
     pub(super) total_instructions: u64,
+    #[cfg(test)]
+    pub(super) last_frame_work: FrameWork,
     /// Wall-clock origin for deriving tick targets.
     pub(super) start_time: Option<std::time::Instant>,
     /// Next frame target for pacing.
@@ -87,6 +89,29 @@ fn frame_instruction_budget(ticks: u32, instructions_per_tick: u32) -> usize {
         .max((instructions_per_tick as usize).saturating_mul(ticks as usize))
 }
 
+/// Budget against which pending sound callbacks are serviced. Before the
+/// frame's CPU deadline they share the frame's instruction budget. Once the
+/// deadline has passed, the extra allowance of a catch-up frame is withheld:
+/// callbacks then get what the fixed per-frame cap leaves, and after that
+/// only their reserved slice, exactly as in a frame that is not catching up.
+fn sound_callback_budget(slice_budget: usize, deadline_expired: bool) -> usize {
+    if deadline_expired {
+        slice_budget.min(game::MAX_INSTRUCTIONS_PER_FRAME)
+    } else {
+        slice_budget
+    }
+}
+
+/// What the last frame ran, for tests of the pacing loop.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct FrameWork {
+    pub(super) foreground_instructions: usize,
+    pub(super) sound_callback_instructions: usize,
+    pub(super) audio_samples_due: usize,
+    pub(super) audio_samples_mixed: usize,
+}
+
 impl GuiDriver {
     pub(super) fn new(
         game_path: PathBuf,
@@ -125,6 +150,8 @@ impl GuiDriver {
             guest_exit_reported: false,
             initialized: false,
             total_instructions: 0,
+            #[cfg(test)]
+            last_frame_work: FrameWork::default(),
             start_time: None,
             next_frame_time: None,
             render_headroom: MIN_RENDER_HEADROOM,
@@ -670,6 +697,14 @@ impl GuiDriver {
         let mut foreground_steps = 0usize;
         let mut reserved_sound_steps = 0usize;
 
+        // Only a catch-up frame has an allowance to withhold, so only it
+        // reads the clock for its callbacks.
+        let callback_budget = |host_now: &mut dyn FnMut() -> std::time::Instant| {
+            let deadline_expired =
+                slice_budget > game::MAX_INSTRUCTIONS_PER_FRAME && host_now() >= cpu_deadline;
+            sound_callback_budget(slice_budget, deadline_expired)
+        };
+
         let mut cancelled = false;
         loop {
             if !safe_point(runner, &mut self.mouse_release_latch) {
@@ -710,7 +745,7 @@ impl GuiDriver {
                 if let Some(steps) = service_pending_sound_work(
                     runner,
                     cpu_deadline,
-                    slice_budget,
+                    callback_budget(&mut host_now),
                     total_steps,
                     &mut reserved_sound_steps,
                 ) {
@@ -726,7 +761,7 @@ impl GuiDriver {
             if let Some(steps) = service_pending_sound_work(
                 runner,
                 cpu_deadline,
-                slice_budget,
+                callback_budget(&mut host_now),
                 total_steps,
                 &mut reserved_sound_steps,
             ) {
@@ -744,10 +779,14 @@ impl GuiDriver {
                 let chunk_audio = remaining_audio.min(AUDIO_CALLBACK_CHUNK_SAMPLES);
                 runner.mix_gui_audio_slice(chunk_audio);
                 remaining_audio -= chunk_audio;
+                #[cfg(test)]
+                {
+                    audio_mixed += chunk_audio;
+                }
                 if let Some(steps) = service_pending_sound_work(
                     runner,
                     cpu_deadline,
-                    slice_budget,
+                    callback_budget(&mut host_now),
                     total_steps,
                     &mut reserved_sound_steps,
                 ) {
@@ -760,7 +799,7 @@ impl GuiDriver {
             if let Some(steps) = service_pending_sound_work(
                 runner,
                 cpu_deadline,
-                slice_budget,
+                callback_budget(&mut host_now),
                 total_steps,
                 &mut reserved_sound_steps,
             ) {
@@ -769,6 +808,15 @@ impl GuiDriver {
         }
 
         self.total_instructions += total_steps as u64;
+        #[cfg(test)]
+        {
+            self.last_frame_work = FrameWork {
+                foreground_instructions: foreground_steps,
+                sound_callback_instructions: total_steps - foreground_steps,
+                audio_samples_due: audio_samples,
+                audio_samples_mixed: audio_mixed,
+            };
+        }
         if foreground_steps > 0 {
             self.mouse_release_latch.observe_guest_progress();
         }
@@ -1128,5 +1176,73 @@ mod catch_up_tests {
         );
         assert_eq!(tick(&driver), start + 1, "the second tick waits for the next frame");
         assert!(driver.total_instructions < 2 * u64::from(LONG_TICK));
+    }
+
+    /// The catch-up allowance is foreground time. A sound callback still
+    /// pending when the deadline expires gets what the fixed cap leaves plus
+    /// its reserved slice, as it would in a frame that is not catching up,
+    /// while the frame's audio is still mixed in full.
+    #[test]
+    fn an_expired_deadline_keeps_the_catch_up_allowance_from_a_pending_sound_callback() {
+        use systemless::systems::macintosh::callback_manager::CallbackTaskArchitecture;
+        use systemless::systems::macintosh::sound::{PendingSoundCallback, SndCommand};
+
+        // A long tick that ends on a foreground batch boundary, so the
+        // foreground stops exactly there and leaves part of the fixed cap.
+        const TICK: u32 = 1_990_000;
+        let now = Instant::now();
+        let mut driver = driver(TICK, 2, now);
+        let start = tick(&driver);
+        let callback_addr = {
+            let runner = driver.runner.as_mut().unwrap();
+            let addr = runner.bus_mut().alloc(2);
+            runner.bus_mut().write_word(addr, 0x60FE); // BRA.S *: never returns
+            addr
+        };
+        let first_tick_done = Cell::new(false);
+        driver.step_frame_with_safe_points(
+            || {
+                if first_tick_done.get() {
+                    now + FRAME_DURATION
+                } else {
+                    now
+                }
+            },
+            |runner, _| {
+                if !first_tick_done.get() && runner.guest_tick() > start {
+                    first_tick_done.set(true);
+                    runner
+                        .dispatcher_mut()
+                        .queue_sound_callback(PendingSoundCallback::Command {
+                            architecture: CallbackTaskArchitecture::M68k,
+                            callback_addr,
+                            chan_ptr: 0x0001_2340,
+                            cmd: SndCommand {
+                                cmd: systemless::systems::macintosh::sound::cmd::CALLBACK,
+                                param1: 0,
+                                param2: 0,
+                            },
+                        });
+                }
+                true
+            },
+        );
+
+        let work = driver.last_frame_work;
+        assert_eq!(tick(&driver), start + 1, "the second tick waits for the next frame");
+        assert_eq!(work.foreground_instructions, TICK as usize);
+        let fixed_cap_remainder = game::MAX_INSTRUCTIONS_PER_FRAME - TICK as usize;
+        assert!(fixed_cap_remainder > 0);
+        assert_eq!(
+            work.sound_callback_instructions,
+            fixed_cap_remainder + crate::SOUND_CALLBACK_RESERVED_INSTRUCTIONS_PER_FRAME,
+            "the callback runs out the fixed cap and its reserve, and no more"
+        );
+        assert!(work.audio_samples_due > 0);
+        assert_eq!(
+            work.audio_samples_mixed, work.audio_samples_due,
+            "the frame's audio is still mixed in full"
+        );
+        assert!(driver.runner.as_ref().unwrap().has_pending_sound_work());
     }
 }
