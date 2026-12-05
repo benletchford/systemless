@@ -4824,14 +4824,9 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
         assert_eq!(loaded.memory.read_u16_be(pb + 16), Some(PPC_NO_ERR as u16));
         assert_eq!(loaded.memory.read_u8(pb + 30), Some(0x10));
-        assert_eq!(
-            loaded.memory.read_u32_be(pb + 32),
-            Some(u32::from_be_bytes(*b"fold"))
-        );
-        assert_eq!(
-            loaded.memory.read_u32_be(pb + 36),
-            Some(u32::from_be_bytes(*b"MACS"))
-        );
+        // Preferences has no saved Finder window bounds.
+        assert_eq!(loaded.memory.read_u32_be(pb + 32), Some(0));
+        assert_eq!(loaded.memory.read_u32_be(pb + 36), Some(0));
         assert_eq!(
             loaded.memory.read_u32_be(pb + 48),
             Some(PPC_PREFERENCES_DIR_ID)
