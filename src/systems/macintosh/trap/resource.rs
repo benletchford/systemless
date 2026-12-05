@@ -9157,6 +9157,11 @@ impl super::TrapDispatcher {
         filename: &str,
         fdir_index: i16,
     ) -> Option<super::dispatch::VfsCatalogEntry> {
+        if fdir_index > 0 {
+            let parent = self.resolve_directory_id(vref, dir_id);
+            return self.lookup_catalog_entry(parent, filename, fdir_index);
+        }
+
         for candidate_dir_id in self.hfs_lookup_directory_ids(vref, dir_id) {
             if let Some(entry) = self.lookup_catalog_entry(candidate_dir_id, filename, fdir_index) {
                 return Some(entry);

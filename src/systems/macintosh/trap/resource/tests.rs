@@ -8815,6 +8815,38 @@ fn fsdispatch_pbgetcatinfo_prefers_exact_directory_over_file_fallback() {
 }
 
 #[test]
+fn fsdispatch_pbgetcatinfo_indexed_lookup_stops_at_selected_directory() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let selected = disp.ensure_vfs_directory("Selected");
+    disp.ensure_vfs_directory("Selected/Only");
+    let working = disp.ensure_vfs_directory("Working");
+    disp.ensure_vfs_directory("Working/First");
+    disp.ensure_vfs_directory("Working/Second");
+    let wd = disp
+        .open_working_directory(super::super::dispatch::BOOT_VOLUME_REF_NUM, working, 0)
+        .unwrap();
+
+    let pb = 0x300000;
+    for (dir, index, result, name) in [
+        (selected, 1, 0, "Only"),
+        (selected, 2, -43, ""),
+        (0, 2, 0, "Second"),
+    ] {
+        let name_ptr = setup_param_block(&mut bus, &mut cpu, pb, b"");
+        bus.write_word(pb + 22, wd as u16);
+        bus.write_word(pb + 28, index);
+        bus.write_long(pb + 48, dir);
+        cpu.write_reg(Register::D0, 9);
+        call(&mut disp, false, 0x60, &mut cpu, &mut bus).unwrap();
+        assert_eq!(bus.read_word(pb + 16) as i16, result);
+        assert_eq!(cpu.read_reg(Register::D0) as i32, i32::from(result));
+        if result == 0 {
+            assert_eq!(bus.read_pstring(name_ptr), name.as_bytes());
+        }
+    }
+}
+
+#[test]
 fn fsdispatch_pbgetcatinfo_indexed_metadata_only_file_is_not_found() {
     // Step On It! walks the System Folder by index. A catalog entry that has
     // metadata but no fork data used to answer noErr without filling the
