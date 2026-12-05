@@ -585,7 +585,7 @@ fn ppc_packed_front_buffers_sync_centered_pixels_with_process_color_state() {
 }
 
 #[test]
-fn ppc_host_sync_paints_the_matte_only_when_its_geometry_changes() {
+fn ppc_host_sync_repaints_a_changed_or_overwritten_matte() {
     const WIDTH: u32 = 640;
     const HEIGHT: u32 = 480;
     const ROW_BYTES: u32 = WIDTH * 2;
@@ -622,11 +622,16 @@ fn ppc_host_sync_paints_the_matte_only_when_its_geometry_changes() {
     );
     assert_eq!(runner.bus.read_byte(base), 0, "matte painted on first sync");
 
-    // Nothing else writes the host mirror, so an unchanged matte is left
-    // alone rather than repainted on every sync.
+    // Classic drawing at the host geometry shares this screen memory. A
+    // matte overwritten behind the guest's back (Meteor Storm's desktop and
+    // red block after Window > Minimize and restore) is painted again even
+    // though its geometry is unchanged; the guest never redraws it.
     runner.bus.write_byte(base, 0xab);
+    let far_corner = base + u32::from(canvas_width) * 2 * u32::from(runner.dispatcher.screen_mode.3) - 1;
+    runner.bus.write_byte(far_corner, 0xcd);
     runner.sync_ppc_front_buffer_to_host(&mut ppc_app);
-    assert_eq!(runner.bus.read_byte(base), 0xab);
+    assert_eq!(runner.bus.read_byte(base), 0, "clobbered matte repainted");
+    assert_eq!(runner.bus.read_byte(far_corner), 0);
 
     // An image the size of the canvas covers the whole mirror, so returning
     // to the smaller image must paint its matte again.

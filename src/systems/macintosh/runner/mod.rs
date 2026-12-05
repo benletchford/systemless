@@ -11213,7 +11213,13 @@ impl FixtureRunner {
                 host_base,
                 &vec![matte_byte; (canvas_row_bytes * canvas_height) as usize],
             );
-        } else if self.ppc_host_matte.replace(matte) != Some(matte)
+        } else if (self.ppc_host_matte.replace(matte) != Some(matte)
+            || !Self::ppc_host_matte_is_intact(
+                &self.bus,
+                matte,
+                primary_destination_x,
+                primary_destination_y,
+            ))
             && (canvas_width != primary_buffer.width || canvas_height != primary_buffer.height)
         {
             // The geometry is recorded even without a matte, so returning to
@@ -11245,6 +11251,38 @@ impl FixtureRunner {
         ) {
             return;
         }
+    }
+
+    /// Whether every matte byte around the centred image still holds the
+    /// matte colour. The host canvas is shared 68K screen memory, so classic
+    /// desktop or menu-bar drawing at the host geometry can overwrite the
+    /// margins after they were painted (Meteor Storm's Window > Minimize and
+    /// restore left the old desktop and a red block around the game). The
+    /// guest never redraws those margins, so they are repainted whenever any
+    /// byte has changed.
+    fn ppc_host_matte_is_intact(
+        bus: &MacMemoryBus,
+        matte: PpcHostMatte,
+        destination_x: u32,
+        destination_y: u32,
+    ) -> bool {
+        let canvas = matte.canvas;
+        let row_bytes = canvas.row_bytes;
+        let left_bytes = destination_x * canvas.depth / 8;
+        let right_byte = ((destination_x + matte.image_width) * canvas.depth).div_ceil(8);
+        let all_matte = |bytes: &[u8]| bytes.iter().all(|&byte| byte == matte.matte_byte);
+        (0..canvas.height).all(|y| {
+            let address = matte.host_base + y * row_bytes;
+            if y < destination_y || y >= destination_y + matte.image_height {
+                all_matte(bus.ram_slice(address, row_bytes))
+            } else {
+                all_matte(bus.ram_slice(address, left_bytes))
+                    && all_matte(bus.ram_slice(
+                        address + right_byte,
+                        row_bytes.saturating_sub(right_byte),
+                    ))
+            }
+        })
     }
 
     /// Host presentation canvas for a guest front buffer. An active
