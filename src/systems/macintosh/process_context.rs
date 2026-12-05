@@ -1299,8 +1299,17 @@ pub(crate) struct ProcessWorkingDirectory {
     pub(crate) proc_id: u32,
 }
 
+/// A guest or frontend successfully unmounted this read-only volume.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnmountedVolume {
+    pub name: String,
+    pub ref_num: i16,
+}
+
 #[derive(Debug, Clone)]
 pub struct ProcessFileSystemState {
+    pub(crate) removable_volumes: HashSet<i16>,
+    pub(crate) unmounted_volumes: VecDeque<UnmountedVolume>,
     pub(crate) files: SharedProcessOpenFiles,
     /// Access paths granted write permission, shared by both CPU adapters.
     /// Inside Macintosh: Files (1992), pp. 2-7--2-8.
@@ -1347,6 +1356,8 @@ pub(crate) struct PublishedVfsCatalogue {
 impl Default for ProcessFileSystemState {
     fn default() -> Self {
         Self {
+            removable_volumes: HashSet::new(),
+            unmounted_volumes: VecDeque::new(),
             files: SharedProcessOpenFiles::default(),
             writable_refnums: SharedProcessValue::default(),
             pending_completions: SharedProcessValue::default(),
@@ -1374,6 +1385,116 @@ impl Default for ProcessFileSystemState {
 }
 
 impl ProcessFileSystemState {
+    pub(crate) fn register_removable_volume(&mut self, ref_num: i16) {
+        self.removable_volumes.insert(ref_num);
+    }
+
+    pub(crate) fn unmount_volume_spec(&mut self, name: &str, reference: i16) -> i16 {
+        use crate::systems::macintosh::file_manager::{BOOT_VOLUME_REF_NUM, F_BSY_ERR, NSV_ERR};
+        let mounted = if !name.is_empty() && !name.starts_with(':') {
+            let root = name.split(':').next().unwrap_or(name);
+            if root.eq_ignore_ascii_case(crate::trap::TrapDispatcher::boot_volume_name()) {
+                return F_BSY_ERR;
+            }
+            self.vfs_volumes
+                .iter()
+                .find(|volume| volume.name.eq_ignore_ascii_case(root))
+                .map(|volume| volume.ref_num)
+        } else if reference == 0 {
+            let default = self
+                .vfs_directories
+                .iter()
+                .find(|dir| dir.dir_id == *self.default_dir_id);
+            let root = default
+                .and_then(|dir| dir.path.split('/').next())
+                .unwrap_or("");
+            Some(
+                self.vfs_volumes
+                    .iter()
+                    .find(|v| v.name.eq_ignore_ascii_case(root))
+                    .map_or(BOOT_VOLUME_REF_NUM, |v| v.ref_num),
+            )
+        } else {
+            Some(self.working_directories.get(&reference).map_or_else(
+                || if reference > 0 { -reference } else { reference },
+                |wd| wd.volume_ref_num,
+            ))
+        };
+        match mounted {
+            Some(BOOT_VOLUME_REF_NUM) => F_BSY_ERR,
+            Some(ref_num) => self.unmount_removable_volume(ref_num).err().unwrap_or(0),
+            None => NSV_ERR,
+        }
+    }
+
+    /// Unmount between guest operations. Working-directory records retain
+    /// their original volume and directory IDs until explicitly closed.
+    pub(crate) fn unmount_removable_volume(&mut self, ref_num: i16) -> Result<(), i16> {
+        use crate::systems::macintosh::file_manager::{F_BSY_ERR, NSV_ERR, ROOT_DIR_ID};
+        let volume = self
+            .vfs_volumes
+            .iter()
+            .find(|v| v.ref_num == ref_num)
+            .ok_or(NSV_ERR)?;
+        if !self.removable_volumes.contains(&ref_num) {
+            return Err(F_BSY_ERR);
+        }
+        let name = volume.name.clone();
+        let on_volume = |path: &str| {
+            let path =
+                crate::trap::TrapDispatcher::resource_fork_backing_path(path).unwrap_or(path);
+            path.split('/')
+                .next()
+                .is_some_and(|root| root.eq_ignore_ascii_case(&name))
+        };
+        let resources = &self.resource_manager;
+        if self.files.iter().any(|file| on_volume(&file.path))
+            || self
+                .stdio_streams
+                .values()
+                .any(|stream| !stream.closed && stream.path.as_deref().is_some_and(on_volume))
+            || resources
+                .resource_files
+                .iter()
+                .any(|file| on_volume(&file.path))
+            || resources
+                .resources
+                .as_ref()
+                .is_some_and(|maps| maps.names.values().any(|path| on_volume(path)))
+            || self.launched_app_path.as_deref().is_some_and(on_volume)
+        {
+            return Err(F_BSY_ERR);
+        }
+        if self
+            .vfs_directories
+            .iter()
+            .any(|dir| dir.dir_id == *self.default_dir_id && on_volume(&dir.path))
+        {
+            self.default_dir_id.with_mut(|dir| *dir = ROOT_DIR_ID);
+        }
+        self.remove_classic_vfs_path(&name);
+        self.vfs_files.data_forks.retain(|path, _| !on_volume(path));
+        self.with_resource_manager_mut(|resources| {
+            resources
+                .vfs_resource_files
+                .resource_forks
+                .retain(|path, _| !on_volume(path));
+            resources
+                .vfs_resources
+                .retain(|resource| !on_volume(&resource.path));
+        });
+        self.classic_vfs_metadata
+            .with_mut(|entries| entries.retain(|path, _| !on_volume(path)));
+        self.classic_locked_files
+            .with_mut(|locks| locks.retain(|path| !on_volume(path)));
+        self.vfs_volumes
+            .with_mut(|volumes| volumes.retain(|v| v.ref_num != ref_num));
+        self.removable_volumes.remove(&ref_num);
+        self.unmounted_volumes
+            .push_back(UnmountedVolume { name, ref_num });
+        Ok(())
+    }
+
     /// Mutate process-owned Resource Manager state for one serialized
     /// operation without exposing a mutable reference through `DerefMut`.
     pub(crate) fn with_resource_manager_mut<R>(
@@ -1415,12 +1536,14 @@ impl ProcessFileSystemState {
     }
 
     fn merge_from(&mut self, source: &mut Self) {
-        assert!(
-            self.files.is_empty() || source.files.is_empty(),
-            "cannot attach two active native File Managers"
-        );
-        if self.files.is_empty() {
-            self.files = std::mem::take(&mut source.files);
+        self.removable_volumes.extend(source.removable_volumes.drain());
+        self.unmounted_volumes.append(&mut source.unmounted_volumes);
+        // The classic File Manager may already hold the target allocation.
+        // Adding the PowerPC adapter must preserve that view of open files.
+        if !Rc::ptr_eq(&self.files.0, &source.files.0) && !source.files.is_empty() {
+            assert!(self.files.is_empty(), "cannot attach two active native File Managers");
+            let open = source.files.with_mut(std::mem::take);
+            self.files.with_mut(|files| *files = open);
         }
         match (&self.launched_app_path, &source.launched_app_path) {
             (Some(target), Some(source)) => assert!(
@@ -1541,6 +1664,8 @@ impl ProcessFileSystemState {
 
     fn detached_vfs_snapshot(&self) -> Self {
         let mut snapshot = Self::default();
+        snapshot.removable_volumes.clone_from(&self.removable_volumes);
+        snapshot.unmounted_volumes.clone_from(&self.unmounted_volumes);
         snapshot.vfs_volumes = self.vfs_volumes.clone();
         snapshot.next_vfs_volume_ref_num = self.next_vfs_volume_ref_num.clone();
         snapshot.vfs_directories = self.vfs_directories.clone();

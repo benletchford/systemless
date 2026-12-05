@@ -4121,3 +4121,89 @@ fn powerpc_extended_pram_thunk_uses_the_installed_session_image() {
     restored.set_extended_pram(Some(image));
     assert_eq!(restored.extended_pram().unwrap()[42], 0xc3);
 }
+
+#[test]
+fn running_powerpc_guest_observes_a_new_disk_in_its_event_queue_and_volume_list() {
+    use crate::loader::ppc::tests::synthetic_pef_with_import;
+    let mut image = hfsplus::testutil::HfsPlusImageBuilder::new();
+    image.add_file("Movie", b"movie bytes", 0o100644);
+    let bytes = image.build();
+    let output = PPC_DATA_BASE + 0x1000;
+
+    for import in [b"GetNextEvent".as_slice(), b"PBHGetVInfoSync"] {
+        let mut app = load_pef_application(&synthetic_pef_with_import(import)).unwrap();
+        app.memory.add_region(output, vec![0; 256]);
+        if import == b"GetNextEvent" {
+            app.cpu.gpr[3] = 1 << 7;
+            app.cpu.gpr[4] = output;
+        } else {
+            app.cpu.gpr[3] = output;
+            app.memory.write_u16_be(output + 28, 2).unwrap();
+        }
+        let mut runner = FixtureRunner::new(64 * 1024 * 1024, FixtureRunnerConfig::default());
+        runner.init_app(&LoadedApp::from_ppc(app));
+        let added = crate::game::insert_locked_volume_image(&mut runner, &bytes).unwrap();
+        assert!(!runner.run_steps(4096, None).1);
+        if import == b"GetNextEvent" {
+            assert_eq!(runner.bus.read_word(output), 7);
+            assert_eq!(runner.bus.read_long(output + 2), u32::from(added.ref_num.unsigned_abs()));
+        } else {
+            assert_eq!(runner.bus.read_word(output + 16), 0);
+            assert_eq!(runner.bus.read_word(output + 22) as i16, added.ref_num);
+            assert_eq!(runner.bus.read_word(output + 66), added.ref_num.unsigned_abs());
+        }
+    }
+}
+
+#[test]
+fn guest_unmount_keeps_busy_media_and_releases_closed_media_to_the_host() {
+    let mut image = hfsplus::testutil::HfsPlusImageBuilder::new();
+    image.add_file("Movie", b"movie bytes", 0o100644);
+    let bytes = image.build();
+    let pb = PPC_DATA_BASE + 0x1000;
+
+    for powerpc in [false, true] {
+        let mut runner = FixtureRunner::new(64 * 1024 * 1024, FixtureRunnerConfig::default());
+        if powerpc {
+            let pef = crate::loader::ppc::tests::synthetic_pef_with_import(b"PBUnmountVol");
+            let mut app = load_pef_application(&pef).unwrap();
+            app.memory.add_region(pb, vec![0; 128]);
+            app.cpu.gpr[3] = pb;
+            runner.init_app(&LoadedApp::from_ppc(app));
+        }
+        let mounted = crate::game::insert_locked_volume_image(&mut runner, &bytes).unwrap();
+        let path = format!("{}/Movie", mounted.name);
+        runner.dispatcher.open_files.insert(42, path.clone());
+        assert_eq!(runner.unmount_removable_volume(mounted.ref_num), Err(-47));
+        assert!(runner.take_unmounted_volumes().is_empty());
+        assert_eq!(runner.vfs_file_snapshot(&path).unwrap().data_fork, b"movie bytes");
+        runner.dispatcher.open_files.remove(&42);
+
+        let id = runner.dispatcher.vfs_volume_by_name(&mounted.name).unwrap().root_dir_id;
+        let wd = runner.dispatcher.open_working_directory(mounted.ref_num, id, 0).unwrap();
+        runner.bus.write_word(pb + 22, wd as u16);
+        runner.bus.write_word(pb + 16, 0xffff);
+        if powerpc {
+            assert!(!runner.run_steps(4096, None).1);
+            assert_eq!(runner.native.application().unwrap().cpu.gpr[3], 0);
+        } else {
+            runner.m68k.cpu.write_reg(Register::A0, pb);
+            runner.dispatcher.dispatch_resource(false, 0x0e, &mut runner.m68k.cpu, &mut runner.bus)
+                .unwrap().unwrap();
+            assert_eq!(runner.m68k.cpu.read_reg(Register::D0), 0);
+        }
+        assert_eq!(runner.bus.read_word(pb + 16), 0);
+        assert!(runner.vfs_file_snapshot(&path).is_none());
+        assert!(runner.vfs_directory_snapshot(&mounted.name).is_none());
+        assert_eq!(runner.take_unmounted_volumes(), vec![UnmountedVolume {
+            name: mounted.name.clone(), ref_num: mounted.ref_num,
+        }]);
+        assert!(runner.take_unmounted_volumes().is_empty());
+        let replacement = crate::game::insert_locked_volume_image(&mut runner, &bytes).unwrap();
+        assert_ne!(replacement.ref_num, mounted.ref_num);
+        assert_eq!(runner.unmount_removable_volume(mounted.ref_num), Err(-35));
+        assert_eq!(runner.dispatcher.resolve_data_fork_by_name(wd, 0, "Movie"), Err(-35));
+        assert!(runner.dispatcher.close_working_directory(wd));
+        assert!(runner.vfs_file_snapshot(&path).is_some());
+    }
+}
