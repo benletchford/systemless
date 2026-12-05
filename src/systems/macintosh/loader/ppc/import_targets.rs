@@ -4,6 +4,7 @@ use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PpcImportDispatcherTarget {
+    UnmountVolume { parameter_block: bool },
     USBGetDeviceDescriptor,
     USBInstallDeviceNotification,
     USBRemoveDeviceNotification,
@@ -4195,10 +4196,9 @@ pub(crate) fn dispatcher_target_for_import(
         ("InterfaceLib", "FollowFinderAlias") => PpcImportDispatcherTarget::FollowFinderAlias,
         // No removable media is mounted, so there is nothing to eject.
         ("InterfaceLib", "Eject") => PpcImportDispatcherTarget::ReturnNoErr,
-        // The only volume is the startup volume, which is always in use:
-        // fBsyErr (Inside Macintosh: Files (1992), p. 2-150).
-        ("InterfaceLib", "UnmountVol" | "PBUnmountVol" | "PBUnmountVolImmed") => {
-            PpcImportDispatcherTarget::ReturnError(-47)
+        ("InterfaceLib", "UnmountVol") => PpcImportDispatcherTarget::UnmountVolume { parameter_block: false },
+        ("InterfaceLib", "PBUnmountVol" | "PBUnmountVolImmed") => {
+            PpcImportDispatcherTarget::UnmountVolume { parameter_block: true }
         }
         // Files are never locked, so clearing the lock has nothing to do.
         ("InterfaceLib", "HRstFLock" | "FSpRstFLock") => PpcImportDispatcherTarget::ReturnNoErr,

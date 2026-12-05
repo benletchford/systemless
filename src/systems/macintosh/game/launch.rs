@@ -698,6 +698,7 @@ fn mount_locked_volume_contents_with_shared_data(
         }
         dispatcher.set_vfs_entry_metadata(&path, file.file_type, file.creator, file.finder_flags);
     }
+    dispatcher.register_removable_volume(ref_num);
     Ok(MountedVolume {
         name,
         ref_num,

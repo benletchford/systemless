@@ -199,6 +199,7 @@ pub(crate) use idle::*;
 pub(crate) use interrupt::*;
 pub(crate) use ppc_exec::*;
 pub use vfs::*;
+pub use crate::process_context::UnmountedVolume;
 pub(crate) use virtual_idle::*;
 
 // Cache env-var lookups (per-call syscall otherwise).
@@ -3421,6 +3422,17 @@ impl FixtureRunner {
 
         self.bus
             .write_bytes(addr::KEY_MAP_LM, &self.dispatcher.key_map_bytes());
+    }
+
+    /// Unmount additional read-only media by the reference returned on insert.
+    /// Open user files keep the volume mounted and return fBsyErr.
+    pub fn unmount_removable_volume(&mut self, ref_num: i16) -> std::result::Result<(), i16> {
+        self.dispatcher.unmount_removable_volume(ref_num)
+    }
+
+    /// Drain successful unmounts so the host can release its backing media.
+    pub fn take_unmounted_volumes(&mut self) -> Vec<UnmountedVolume> {
+        self.dispatcher.take_unmounted_volumes()
     }
 
     pub(crate) fn notify_disk_insertion(&mut self, volume_ref: i16) {

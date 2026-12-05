@@ -3220,6 +3220,9 @@ pub(crate) fn dispatch_supported_import(
         | PpcImportDispatcherTarget::CallOSTrapUniversalProc => {
             unreachable!("mixed mode imports return through dispatch_mixed_mode_import")
         }
+        PpcImportDispatcherTarget::UnmountVolume { .. } => {
+            unreachable!("unmount dispatch runs before borrowing catalog records")
+        }
         PpcImportDispatcherTarget::TrapAvailable => {
             // MPW's one-argument query infers the table from the trap word.
             // Apple TN NW13 (GestaltAvailable), citing IM:VI 3-8; the
