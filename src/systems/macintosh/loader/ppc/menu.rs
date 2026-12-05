@@ -5593,6 +5593,8 @@ pub(crate) fn ppc_draw_menu_bar_with_colors(
         }
         if system_menu_mark {
             ppc_draw_system_menu_mark(memory, front_buffer, screen_clut, title_h);
+        } else if let Some(suite) = crate::menu_manager::icon_suite_menu_title_handle(&title) {
+            ppc_draw_icon_suite_menu_title(memory, front_buffer, screen_clut, title_h, suite);
         } else {
             let title_ink = if menu_enabled {
                 title_foreground
@@ -5748,6 +5750,108 @@ pub(crate) fn ppc_draw_menu_bar(
         screen_clut,
         MenuColorTable::new(&[]),
     )
+}
+
+/// Draw an icon menu title: the small (16 x 16) member of the icon suite
+/// whose handle follows the `$01` title marker, vertically centred in the
+/// menu bar. The deepest of `ics8`/`ics4` the screen can show is used, with
+/// `ics#` supplying the mask (and the 1-bit image as the fallback). Returns
+/// false when the handle does not name a readable icon suite.
+pub(crate) fn ppc_draw_icon_suite_menu_title(
+    memory: &mut PpcSectionMem,
+    front_buffer: PpcFrontBuffer,
+    screen_clut: &[[u16; 3]; 256],
+    left: i16,
+    suite: u32,
+) -> bool {
+    const SIZE: usize = 16;
+    let read = |memory: &mut PpcSectionMem, handle: u32, len: usize| -> Option<Vec<u8>> {
+        let ptr = memory.read_u32_be(handle).filter(|ptr| *ptr != 0)?;
+        (0..len as u32)
+            .map(|offset| memory.read_u8(ptr.checked_add(offset)?))
+            .collect()
+    };
+    let Some(header) = read(memory, suite, 10) else {
+        return false;
+    };
+    if &header[..4] != b"ISUT" {
+        return false;
+    }
+    let count = usize::from(u16::from_be_bytes([header[8], header[9]])).min(9);
+    let Some(table) = read(memory, suite, 10 + count * 8) else {
+        return false;
+    };
+    let member = |kind: &[u8; 4]| {
+        table[10..]
+            .chunks_exact(8)
+            .find(|entry| &entry[..4] == kind)
+            .map(|entry| u32::from_be_bytes([entry[4], entry[5], entry[6], entry[7]]))
+            .filter(|handle| *handle != 0)
+    };
+    let Some(mono) = member(b"ics#").and_then(|handle| read(memory, handle, SIZE * SIZE / 4))
+    else {
+        return false;
+    };
+    let mut color = None;
+    for (depth, kind) in [(8u16, b"ics8"), (4, b"ics4")] {
+        if u32::from(depth) > front_buffer.depth {
+            continue;
+        }
+        let Some(data) =
+            member(kind).and_then(|handle| read(memory, handle, SIZE * SIZE * usize::from(depth) / 8))
+        else {
+            continue;
+        };
+        if let Some((clut, _)) = crate::trap::TrapDispatcher::standard_mac_indexed_clut(depth) {
+            color = Some((depth, data, clut));
+            break;
+        }
+    }
+    let menu_bar_height = memory.read_u16_be(PPC_MBAR_HEIGHT_ADDR).unwrap_or(20) as i16;
+    let top = (menu_bar_height.saturating_sub(SIZE as i16) / 2).max(0);
+    let menu_bar_bottom = menu_bar_height.saturating_sub(1).max(0);
+    let bit = |plane: &[u8], x: usize, y: usize| plane[y * 2 + x / 8] & (0x80 >> (x % 8)) != 0;
+    for y in 0..SIZE {
+        let row = top.saturating_add(y as i16);
+        if row >= menu_bar_bottom {
+            break;
+        }
+        for x in 0..SIZE {
+            if !bit(&mono[SIZE * 2..], x, y) {
+                continue;
+            }
+            let rgb = match &color {
+                Some((depth, data, clut)) => {
+                    let index = if *depth == 8 {
+                        data[y * SIZE + x]
+                    } else {
+                        (data[y * SIZE / 2 + x / 2] >> if x % 2 == 0 { 4 } else { 0 }) & 0x0F
+                    };
+                    clut[usize::from(index)]
+                }
+                None if bit(&mono, x, y) => [0, 0, 0],
+                None => [0xFFFF, 0xFFFF, 0xFFFF],
+            };
+            let Some(pixel) = ppc_physical_screen_color_pixel(
+                front_buffer,
+                PpcRgbColor {
+                    red: rgb[0],
+                    green: rgb[1],
+                    blue: rgb[2],
+                },
+                screen_clut,
+            ) else {
+                continue;
+            };
+            let _ = ppc_quickdraw_write_raw_pixel(
+                memory,
+                front_buffer,
+                (i32::from(left) + x as i32, i32::from(row)),
+                pixel,
+            );
+        }
+    }
+    true
 }
 
 pub(crate) fn ppc_draw_system_menu_mark(

@@ -4233,6 +4233,78 @@ fn menu_tracking_selects_nested_submenus_and_restores_every_depth() {
 }
 
 #[test]
+fn icon_suite_menu_title_draws_the_small_icon_instead_of_handle_bytes() {
+    // Meteor Storm patches its "Volume" title in place to `$01` + an icon
+    // suite handle (leaving the old length byte), and the menu bar shows
+    // the suite's small icon. Drawing the bytes as text showed "¶Âe".
+    const SUITE: u32 = PPC_DATA_BASE + 0x3000;
+    let pef = synthetic_pef_with_import(b"DrawMenuBar");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    loaded.cpu.gpr[3] = PPC_MAIN_GDEVICE;
+    loaded.cpu.gpr[4] = 8;
+    loaded.cpu.gpr[5] = 1;
+    loaded.cpu.gpr[6] = 1;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetDepth);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+
+    // Suite handle at SUITE, members' master pointers next to it.
+    let mut region = vec![0u8; 0x800];
+    let put = |region: &mut Vec<u8>, at: u32, bytes: &[u8]| {
+        let at = (at - SUITE) as usize;
+        region[at..at + bytes.len()].copy_from_slice(bytes);
+    };
+    put(&mut region, SUITE, &(SUITE + 0x10).to_be_bytes());
+    put(&mut region, SUITE + 4, &(SUITE + 0x100).to_be_bytes()); // ics# handle
+    put(&mut region, SUITE + 8, &(SUITE + 0x200).to_be_bytes()); // ics8 handle
+    let mut suite = b"ISUT\0\0\0\0\0\x02".to_vec();
+    suite.extend_from_slice(b"ics#");
+    suite.extend_from_slice(&(SUITE + 4).to_be_bytes());
+    suite.extend_from_slice(b"ics8");
+    suite.extend_from_slice(&(SUITE + 8).to_be_bytes());
+    put(&mut region, SUITE + 0x10, &suite);
+    // Image plane all set, mask plane all set: a solid 16 x 16 square.
+    put(&mut region, SUITE + 0x100, &[0xFF; 64]);
+    put(&mut region, SUITE + 0x200, &[5; 256]);
+    loaded.memory.add_region(SUITE, region);
+
+    let [a, b, c, d] = SUITE.to_be_bytes();
+    install_test_menu(&mut loaded, PPC_DATA_BASE + 0x1000, 150, &[1, a, b, c, d, b'e'], b"");
+    assert!(draw_current_test_menu_bar(&mut loaded));
+
+    let front =
+        ppc_live_front_buffer_for_gworld(&mut loaded.memory, &loaded.gworlds, PPC_MAIN_GWORLD)
+            .unwrap();
+    let clut = crate::trap::TrapDispatcher::standard_mac_indexed_clut(8).unwrap().0;
+    let icon = ppc_physical_screen_color_pixel(
+        front,
+        PpcRgbColor {
+            red: clut[5][0],
+            green: clut[5][1],
+            blue: clut[5][2],
+        },
+        &loaded.screen_clut,
+    )
+    .unwrap();
+    let left = i32::from(STANDARD_MENU_BAR_FIRST_TITLE_LEFT + STANDARD_MENU_BAR_TITLE_ORIGIN_INSET);
+    for (x, y) in [(0, 2), (15, 2), (0, 17), (15, 17), (8, 9)] {
+        assert_eq!(
+            ppc_quickdraw_read_pixel(&mut loaded.memory, front, (left + x, y)),
+            Some(icon),
+            "icon pixel ({x}, {y})",
+        );
+    }
+    assert_ne!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (left + 16, 9)),
+        Some(icon),
+        "icon title wider than 16 pixels",
+    );
+    assert_eq!(
+        standard_menu_title_advance(&[1, a, b, c, d, b'e']),
+        crate::menu_manager::ICON_SUITE_MENU_TITLE_ADVANCE
+    );
+}
+
+#[test]
 fn short_menu_bar_system_mark_does_not_bleed_below_the_bar() {
     let pef = synthetic_pef_with_import(b"DrawMenuBar");
     let mut loaded = load_pef_application(&pef).unwrap();
