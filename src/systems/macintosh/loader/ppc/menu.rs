@@ -1762,6 +1762,7 @@ pub(crate) fn ppc_popup_menu_layout_with_resources(
     front: PpcFrontBuffer,
     resources: &[PpcVfsResourceRecord],
     current_resource_refnum: i16,
+    min_width: i16,
 ) -> Option<(i16, i16, i16, i16, i16, i16)> {
     let menu_handle = request.menu_handle;
     let menu = memory.read_u32_be(menu_handle).filter(|ptr| *ptr != 0)?;
@@ -1776,7 +1777,7 @@ pub(crate) fn ppc_popup_menu_layout_with_resources(
     let rows = ppc_menu_rows_for_appearances(&appearances);
     let layout = standard_popup_menu_layout(
         &rows,
-        i16::try_from(memory.read_u16_be(menu + 2)?.max(32)).ok()?,
+        i16::try_from(memory.read_u16_be(menu + 2)?.max(32)).ok()?.max(min_width),
         (
             ppc_u32_to_i16_saturating(front.width),
             ppc_u32_to_i16_saturating(front.height),
@@ -2124,6 +2125,37 @@ pub(crate) fn ppc_dispatch_pop_up_menu_select(
     resources: &[PpcVfsResourceRecord],
     current_resource_refnum: i16,
 ) -> PpcImportAction {
+    ppc_dispatch_pop_up_menu_select_with_min_width(
+        cpu,
+        memory,
+        gworlds,
+        screen_clut,
+        menu_colors,
+        startup,
+        input,
+        resources,
+        current_resource_refnum,
+        0,
+    )
+}
+
+/// PopUpMenuSelect with a minimum pane width. The standard pop-up CDEF
+/// widens its menu to at least the pop-up box before opening it, so the
+/// menu covers the whole box (Macintosh Toolbox Essentials (1992),
+/// pp. 5-25--5-27); plain PopUpMenuSelect callers pass 0.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ppc_dispatch_pop_up_menu_select_with_min_width(
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    screen_clut: &[[u16; 3]; 256],
+    menu_colors: MenuColorTable<'_>,
+    startup: &mut PpcToolboxStartupState,
+    input: PpcInputSnapshot,
+    resources: &[PpcVfsResourceRecord],
+    current_resource_refnum: i16,
+    min_width: i16,
+) -> PpcImportAction {
     let menu_handle = cpu.gpr[3];
     let call = ppc_popup_menu_call(cpu);
     let current_menu_list = ppc_current_menu_list(memory);
@@ -2290,6 +2322,7 @@ pub(crate) fn ppc_dispatch_pop_up_menu_select(
             front,
             resources,
             current_resource_refnum,
+            min_width,
         )
     else {
         return PpcImportAction::Return(0);

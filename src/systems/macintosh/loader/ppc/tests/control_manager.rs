@@ -1629,6 +1629,67 @@ fn popup_track_control_requires_a_visible_enabled_hit_and_cdef_action() {
 }
 
 #[test]
+fn popup_track_control_widens_menu_to_the_popup_box() {
+    // The standard pop-up CDEF opens its menu at least as wide as the
+    // pop-up box's text segment (after the reserved title width, before the
+    // 18-pixel arrow segment), so a short-item menu still covers the box text
+    // (StarCraft Modem Baud Rate).
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"TrackControl")).unwrap();
+    install_test_popup_menu(&mut loaded, PPC_DATA_BASE + 0x1000, 304, b"Popup", b"One;Two");
+    let mut last_mem_error = loaded.last_mem_error();
+    let scratch = ppc_heap_alloc(
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        32,
+        true,
+    );
+    ppc_write_rect(&mut loaded.memory, scratch, 5, 6, 25, 246).unwrap();
+    write_ppc_pstring(&mut loaded.memory, scratch + 8, b"Popup:");
+    let control_handle = with_test_controls!(
+        loaded,
+        |controls| ppc_new_control_values(
+            None,
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            &mut last_mem_error,
+            test_handles!(loaded),
+            controls,
+            PPC_MAIN_GWORLD,
+            scratch,
+            scratch + 8,
+            true,
+            1,
+            304,
+            52,
+            1008,
+            0,
+        )
+    );
+    assert_ne!(control_handle, 0);
+    loaded.cpu.gpr[3] = control_handle;
+    loaded.cpu.gpr[4] = (10u32 << 16) | 100;
+    loaded.cpu.gpr[5] = u32::MAX;
+    loaded.set_input_snapshot(PpcInputSnapshot {
+        mouse_button: true,
+        mouse_v: 10,
+        mouse_h: 100,
+        ..PpcInputSnapshot::default()
+    });
+
+    loaded.run_with_hle_imports(64);
+
+    let tracking = loaded.toolbox_startup.execution.menu().snapshot().unwrap();
+    // Text segment spans 6 + 52 = 58 to 246 - 18 = 228.
+    assert!(
+        tracking.popup_width >= 228 - 58,
+        "popup menu width {} narrower than its 170-pixel text segment",
+        tracking.popup_width
+    );
+}
+
+#[test]
 fn hle_import_runner_updates_control_titles_and_values() {
     let pef = synthetic_pef_with_import(b"SetControlTitle");
     let mut loaded = load_pef_application(&pef).unwrap();
