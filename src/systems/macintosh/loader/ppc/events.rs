@@ -387,3 +387,84 @@ mod tests {
         assert!(!follow_up.6);
     }
 }
+
+/// osEvt message high byte for suspend and resume events.
+const PPC_SUSPEND_RESUME_MESSAGE: u32 = 0x0100_0000;
+/// Resume flag in a suspend/resume osEvt message.
+const PPC_RESUME_FLAG: u32 = 0x0000_0001;
+const PPC_OS_EVENT: u16 = 15;
+
+/// SetFrontProcess for a process other than the application.
+///
+/// Inside Macintosh: Processes (1994), p. 2-26, and Macintosh Toolbox
+/// Essentials (1992), pp. 2-36--2-37: bringing another process forward
+/// sends the application a suspend event. Only the virtual Finder can come
+/// forward here; the application stays suspended until the user returns to
+/// it (see [`ppc_resume_from_finder_on_user_event`]).
+pub(crate) fn ppc_suspend_for_finder(
+    event_queue: &mut VecDeque<PpcQueuedEvent>,
+    suspended_for_finder: &mut bool,
+    input: PpcInputSnapshot,
+    when: u32,
+) {
+    if std::mem::replace(suspended_for_finder, true) {
+        return;
+    }
+    ppc_post_suspend_resume(event_queue, false, input, when);
+}
+
+/// SetFrontProcess(application) after a switch to the Finder.
+pub(crate) fn ppc_resume_from_finder(
+    event_queue: &mut VecDeque<PpcQueuedEvent>,
+    suspended_for_finder: &mut bool,
+    input: PpcInputSnapshot,
+    when: u32,
+) {
+    if std::mem::take(suspended_for_finder) {
+        ppc_post_suspend_resume(event_queue, true, input, when);
+    }
+}
+
+/// While the application is suspended behind the virtual Finder, the user's
+/// next click or key press stands for choosing the application again: the
+/// Process Manager consumes it and sends a resume event instead. Systemless
+/// shows no Finder, so without this the application could never return.
+pub(crate) fn ppc_resume_from_finder_on_user_event(
+    event_queue: &mut VecDeque<PpcQueuedEvent>,
+    suspended_for_finder: &mut bool,
+    input: PpcInputSnapshot,
+    when: u32,
+) {
+    if !*suspended_for_finder {
+        return;
+    }
+    let Some(index) = event_queue
+        .iter()
+        .position(|event| matches!(event.what, 1 | 3))
+    else {
+        return;
+    };
+    // The press only switches processes; its release still reaches the
+    // application, as when clicking a background application's window.
+    event_queue.remove(index);
+    ppc_resume_from_finder(event_queue, suspended_for_finder, input, when);
+}
+
+fn ppc_post_suspend_resume(
+    event_queue: &mut VecDeque<PpcQueuedEvent>,
+    resume: bool,
+    input: PpcInputSnapshot,
+    when: u32,
+) {
+    event_queue.retain(|event| {
+        !(event.what == PPC_OS_EVENT && event.message >> 24 == PPC_SUSPEND_RESUME_MESSAGE >> 24)
+    });
+    event_queue.push_back(PpcQueuedEvent {
+        what: PPC_OS_EVENT,
+        message: PPC_SUSPEND_RESUME_MESSAGE | if resume { PPC_RESUME_FLAG } else { 0 },
+        when,
+        where_v: input.mouse_v,
+        where_h: input.mouse_h,
+        modifiers: ppc_current_event_modifiers(input),
+    });
+}

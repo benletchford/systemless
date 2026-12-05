@@ -1123,6 +1123,7 @@ pub enum PpcImportDispatcherTarget {
     ICEnd,
     ICFindConfigFile,
     GetCurrentProcess,
+    GetFrontProcess,
     WakeUpProcess,
     SameProcess,
     GetProcessInformation,
@@ -5667,9 +5668,8 @@ pub(crate) fn dispatcher_target_for_import(
         ("InterfaceLib" | "ICAp;InternetConfigLib" | "InternetConfigLib", "ICLaunchURL") => {
             PpcImportDispatcherTarget::ICLaunchURL
         }
-        ("InterfaceLib", "GetCurrentProcess" | "GetFrontProcess") => {
-            PpcImportDispatcherTarget::GetCurrentProcess
-        }
+        ("InterfaceLib", "GetCurrentProcess") => PpcImportDispatcherTarget::GetCurrentProcess,
+        ("InterfaceLib", "GetFrontProcess") => PpcImportDispatcherTarget::GetFrontProcess,
         ("InterfaceLib", "WakeUpProcess") => PpcImportDispatcherTarget::WakeUpProcess,
         ("InterfaceLib", "SameProcess") => PpcImportDispatcherTarget::SameProcess,
         ("InterfaceLib", "GetProcessInformation") => {

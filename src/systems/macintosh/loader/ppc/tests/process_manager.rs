@@ -409,6 +409,10 @@ fn import_bindings_classify_process_manager_imports() {
         PpcImportDispatcherTarget::GetCurrentProcess
     );
     assert_eq!(
+        dispatcher_target_for_import("InterfaceLib", "GetFrontProcess"),
+        PpcImportDispatcherTarget::GetFrontProcess
+    );
+    assert_eq!(
         dispatcher_target_for_import("InterfaceLib", "WakeUpProcess"),
         PpcImportDispatcherTarget::WakeUpProcess
     );
@@ -485,4 +489,75 @@ fn get_process_bundle_location_names_the_application_package() {
         ppc_read_pstring_bytes(&mut loaded.memory, location + 10).as_deref(),
         Some(&b"Game App"[..])
     );
+}
+
+#[test]
+fn switching_to_the_finder_suspends_until_the_user_returns() {
+    // Inside Macintosh: Processes (1994), pp. 2-25--2-26, and Macintosh
+    // Toolbox Essentials (1992), pp. 2-36--2-37. Afterlife's "Switch to
+    // Finder" calls SetFrontProcess(Finder), hides its windows and polls
+    // GetFrontProcess until it is frontmost again.
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"TestImport")).unwrap();
+    let psn_ptr = PPC_DATA_BASE + 0x1000;
+    let event_ptr = PPC_DATA_BASE + 0x1100;
+    loaded.memory.add_region(psn_ptr, vec![0; 8]);
+    loaded.memory.add_region(event_ptr, vec![0; 16]);
+    let front_process = |loaded: &mut PpcLoadedApp| {
+        loaded.cpu.gpr[3] = psn_ptr;
+        run_test_import(loaded, PpcImportDispatcherTarget::GetFrontProcess);
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+        ProcessSerialNumber::new(
+            loaded.memory.read_u32_be(psn_ptr).unwrap(),
+            loaded.memory.read_u32_be(psn_ptr + 4).unwrap(),
+        )
+    };
+    let next_event = |loaded: &mut PpcLoadedApp| {
+        loaded.cpu.gpr[3] = u32::from(u16::MAX);
+        loaded.cpu.gpr[4] = event_ptr;
+        loaded.cpu.gpr[5] = 0;
+        run_test_import(
+            loaded,
+            PpcImportDispatcherTarget::GetNextEvent(PpcEventPollOperation::WaitNextEvent),
+        );
+        (
+            loaded.memory.read_u16_be(event_ptr).unwrap(),
+            loaded.memory.read_u32_be(event_ptr + 2).unwrap(),
+        )
+    };
+    assert_eq!(front_process(&mut loaded), ProcessSerialNumber::CURRENT);
+
+    loaded
+        .memory
+        .write_u32_be(psn_ptr, ProcessSerialNumber::FINDER.high)
+        .unwrap();
+    loaded
+        .memory
+        .write_u32_be(psn_ptr + 4, ProcessSerialNumber::FINDER.low)
+        .unwrap();
+    loaded.cpu.gpr[3] = psn_ptr;
+    run_test_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::SystemCompatibility(
+            PpcSystemCompatibilityOperation::SetFrontProcess,
+        ),
+    );
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    assert_eq!(front_process(&mut loaded), ProcessSerialNumber::FINDER);
+    // osEvt with suspendResumeMessage and the resume flag clear.
+    assert_eq!(next_event(&mut loaded), (15, 0x0100_0000));
+    assert_eq!(next_event(&mut loaded).0, 0);
+    assert_eq!(front_process(&mut loaded), ProcessSerialNumber::FINDER);
+
+    // The user's next click chooses the application again.
+    loaded.set_event_queue([PpcQueuedEvent {
+        what: 1,
+        message: 0,
+        when: 0,
+        where_v: 200,
+        where_h: 300,
+        modifiers: 0,
+    }]);
+    assert_eq!(next_event(&mut loaded), (15, 0x0100_0001));
+    assert_eq!(front_process(&mut loaded), ProcessSerialNumber::CURRENT);
+    assert_eq!(next_event(&mut loaded).0, 0);
 }
