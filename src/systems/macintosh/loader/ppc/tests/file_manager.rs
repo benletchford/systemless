@@ -10887,7 +10887,7 @@ fn get_v_ref_num_uses_open_file_references() {
 }
 
 #[test]
-fn pbh_get_v_info_enumerates_and_selects_mounted_volumes() {
+fn pb_get_v_info_enumerates_and_selects_mounted_volumes() {
     let pef = synthetic_pef_with_import(b"PBGetVInfoSync");
     let mut loaded = load_pef_application(&pef).unwrap();
     loaded.seed_vfs_volumes(vec![PpcVfsVolumeRecord {
@@ -10910,6 +10910,7 @@ fn pbh_get_v_info_enumerates_and_selects_mounted_volumes() {
     let pb = PPC_DATA_BASE + 0x1000;
     let name_ptr = pb + 0x100;
     loaded.memory.add_region(pb, vec![0; 0x200]);
+    loaded.memory.write_u16_be(pb + 66, 0xcafe).unwrap();
     loaded.memory.write_u32_be(pb + 18, name_ptr).unwrap();
     loaded.memory.write_u16_be(pb + 28, 2).unwrap();
     loaded.cpu.gpr[3] = pb;
@@ -10919,7 +10920,8 @@ fn pbh_get_v_info_enumerates_and_selects_mounted_volumes() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
     assert_eq!(loaded.memory.read_u16_be(pb + 22), Some((-2i16) as u16));
-    assert_eq!(loaded.memory.read_u16_be(pb + 66), Some(2));
+    // The shorter PBGetVInfo record ends before ioVDrvInfo.
+    assert_eq!(loaded.memory.read_u16_be(pb + 66), Some(0xcafe));
     assert_eq!(loaded.memory.read_u16_be(pb + 38), Some(0x8080));
     assert_eq!(loaded.memory.read_u16_be(pb + 40), Some(38));
     assert_eq!(loaded.memory.read_u32_be(pb + 48), Some(2048));
