@@ -8441,6 +8441,84 @@ fn get_new_dialog_paints_a_visible_dialog_with_its_dctb_content_color() {
 }
 
 #[test]
+fn get_new_dialog_draws_a_visible_movable_modal_frame_and_erases_its_content() {
+    // NewDialog builds its window with NewCWindow, so a dialog created visible
+    // is framed by its WDEF and erased by PaintOne before the application
+    // draws. Wumpus' PPC High Scores (movableDBoxProc, no dctb) answers the
+    // update in its modal filter with UpdateDialog, which left its items over
+    // the stale desktop with no frame or title bar.
+    let mut loaded = load_pef_application_with_config(
+        &synthetic_pef_with_import(b"GetNewDialog"),
+        PpcLoadConfig {
+            screen_depth: 16,
+            ..PpcLoadConfig::default()
+        },
+    )
+    .unwrap();
+    let mut dlog = vec![0; 22];
+    dlog[0..2].copy_from_slice(&60i16.to_be_bytes());
+    dlog[2..4].copy_from_slice(&40i16.to_be_bytes());
+    dlog[4..6].copy_from_slice(&160i16.to_be_bytes());
+    dlog[6..8].copy_from_slice(&240i16.to_be_bytes());
+    dlog[8..10].copy_from_slice(&5i16.to_be_bytes()); // movableDBoxProc
+    dlog[10] = 1; // visible
+    dlog[18..20].copy_from_slice(&128i16.to_be_bytes());
+    let mut ditl = vec![0; 20];
+    ditl[6..8].copy_from_slice(&10i16.to_be_bytes());
+    ditl[8..10].copy_from_slice(&10i16.to_be_bytes());
+    ditl[10..12].copy_from_slice(&22i16.to_be_bytes());
+    ditl[12..14].copy_from_slice(&100i16.to_be_bytes());
+    ditl[14] = PPC_DIALOG_ITEM_STATIC_TEXT;
+    ditl[15] = 4;
+    ditl[16..20].copy_from_slice(b"Text");
+    for (kind, data) in [(*b"DLOG", dlog), (*b"DITL", ditl)] {
+        loaded
+            .process_file_system
+            .push_vfs_resource(PpcVfsResourceRecord {
+                ref_num: *loaded.process_file_system.current_resource_file,
+                path: String::new(),
+                res_type: u32::from_be_bytes(kind),
+                res_id: 128,
+                name: Vec::new(),
+                data: data.into(),
+                raw_data: None,
+                raw_attrs: None,
+                attrs: 0,
+                handle: 0,
+            });
+    }
+    let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    let red = 0x1fu16 << 10;
+    for y in 0..240 {
+        for x in 0..320 {
+            ppc_quickdraw_write_pixel(&mut loaded.memory, front, (x, y), PpcRgbColor { red: 0xffff, green: 0, blue: 0 });
+        }
+    }
+    loaded.cpu.gpr[3] = 128;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = u32::MAX;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::GetNewDialog);
+    let dialog = loaded.cpu.gpr[3];
+    assert_ne!(dialog, 0);
+    let bounds = ppc_dialog_global_bounds(&mut loaded.memory, &loaded.gworlds, dialog).unwrap();
+    let (top, left) = (i32::from(bounds.0), i32::from(bounds.1));
+    // PaintOne erased the content to white.
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (left + 150, top + 70)),
+        Some(0x7fff)
+    );
+    // The WDEF drew the frame just outside the content and a title bar above.
+    assert_ne!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (left - 1, top + 50)),
+        Some(red)
+    );
+    assert_ne!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (left + 100, top - 10)),
+        Some(red)
+    );
+}
+
+#[test]
 fn set_dialog_item_text_erases_with_the_dctb_content_color() {
     // DialogMgr.a SetIText erases the replaced item through the dialog port,
     // whose RGBBackColor SetWinColor set to the dctb content color. Antibody's

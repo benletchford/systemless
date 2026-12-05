@@ -2901,6 +2901,44 @@ fn ppc_post_new_visible_window_update(
     ppc_enqueue_window_update_event(event_queue, window, when, input);
 }
 
+/// NewDialog and GetNewDialog build their window with NewWindow/NewCWindow,
+/// so a dialog created visible is drawn like any new visible window: the
+/// previous front window is unhilited, the WDEF draws the dialog's frame and
+/// PaintOne erases its content before the application draws its items.
+/// Macintosh Toolbox Essentials (1992), pp. 4-80, 4-86 and 6-115--6-118.
+/// Applications whose modal filter answers the update event with UpdateDialog
+/// (Wumpus' High Scores) otherwise leave the old screen under their items.
+pub(super) fn ppc_present_new_visible_dialog_window(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    window_list: &SharedProcessWindowList,
+    handles: &[PpcHandleRecord],
+    previous_front: Option<u32>,
+    dialog: u32,
+    host_menu_bar_hidden: bool,
+) {
+    if dialog == 0 || !ppc_window_is_visible(memory, dialog) {
+        return;
+    }
+    // ppc_new_cwindow_with_storage and the dctb install already drew and
+    // initialised the dialog-box variants (procIDs 1-3); redrawing their
+    // frame here would refill the content and lose a dctb color.
+    if matches!(ppc_window_proc_id(window_list, dialog), 1..=3) {
+        return;
+    }
+    ppc_transition_front_window_chrome(
+        memory,
+        gworlds,
+        window_list,
+        previous_front,
+        host_menu_bar_hidden,
+    );
+    if ppc_front_visible_process_window(memory, window_list) != Some(dialog) {
+        ppc_draw_existing_window_frame(memory, gworlds, window_list, dialog, host_menu_bar_hidden);
+    }
+    ppc_paint_revealed_window_content(memory, gworlds, window_list, handles, dialog);
+}
+
 /// Returns the (dv, dh) that converts the window port's local coordinates to
 /// global ones: the global position of the portRect's top-left corner minus
 /// that corner's local coordinates. SetOrigin changes the local coordinates of
