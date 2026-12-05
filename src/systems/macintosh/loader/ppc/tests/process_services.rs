@@ -2628,6 +2628,22 @@ fn ppc_styled_line_break_measures_with_port_font_size_and_face() {
     assert_eq!(remaining, (plain - used) as u32);
 }
 
+// Damage Incorporated briefings end each field with a CR and expect each
+// field on its own line; breaking only at spaces ran fields together.
+#[test]
+fn ppc_styled_line_break_breaks_after_carriage_return() {
+    let font = crate::quickdraw::fonts::FONT_COURIER;
+    let input = b"White Paladins\rFIRST ENCOUNTERED:  1991";
+    let available = i32::from(ppc_text_width_bytes(font, 12, 0, input)) + 20;
+    let used = i32::from(ppc_text_width_bytes(font, 12, 0, b"White Paladins"));
+
+    let (code, offset, remaining) = run_ppc_styled_line_break(font, 12, 0, input, available);
+
+    assert_eq!(code, 0); // smBreakWord
+    assert_eq!(offset, 15);
+    assert_eq!(remaining, (available - used) as u32);
+}
+
 #[test]
 fn ppc_replace_text_compatibility_replaces_and_grows_handle() {
     let mut loaded = load_pef_application(&synthetic_pef_with_import(b"ReplaceText")).unwrap();

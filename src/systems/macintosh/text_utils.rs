@@ -553,6 +553,17 @@ pub fn evaluate_styled_line_break(
     let mut run_width = 0i32;
     let mut fit_offset = start;
     for offset in start..end {
+        // A carriage return ends the line: the Roman break table treats it
+        // as a hard break, and callers such as Marathon-engine terminals
+        // (Damage Incorporated briefings) lay out one field per CR-ended
+        // line and expect the next line to start after the CR.
+        if text[offset] == b'\r' {
+            return StyledLineBreakEvaluation {
+                code: SM_BREAK_WORD,
+                output_offset: (offset + 1) as u32,
+                remaining_width: available.saturating_sub(run_width),
+            };
+        }
         let byte_width = measure_char(text[offset]).max(0);
         if run_width.saturating_add(byte_width) > available {
             break;
@@ -2661,6 +2672,34 @@ mod tests {
         assert_eq!(eval.output_offset, 0);
         assert_eq!(eval.remaining_width, available);
         assert!(eval.is_word_break());
+    }
+
+    #[test]
+    fn test_styled_line_break_breaks_after_carriage_return() {
+        let text = b"ORGANIZATION: White Paladins\rFIRST ENCOUNTERED";
+        let eval = evaluate_styled_line_break(
+            text,
+            0,
+            text.len() as u32,
+            400,
+            true,
+            default_char_advance_measure,
+        );
+        assert_eq!(eval.code, SM_BREAK_WORD);
+        assert_eq!(eval.output_offset, 29);
+        assert_eq!(eval.remaining_width, 400 - 28 * 6);
+
+        // A line that overflows before its CR still wraps at a space.
+        let eval = evaluate_styled_line_break(
+            text,
+            0,
+            text.len() as u32,
+            100,
+            true,
+            default_char_advance_measure,
+        );
+        assert_eq!(eval.code, SM_BREAK_WORD);
+        assert_eq!(eval.output_offset, 14);
     }
 
     #[test]
