@@ -304,6 +304,9 @@ fn finder_name_survives_handoff_and_returns_to_shell_once() {
     runner.bus.write_byte(addr::SD_VOLUME, 2);
     runner.bus.write_byte(addr::SOUND_LEVEL, 99);
     runner.bus.write_bytes(FINDER_NAME, b"\x04Desk");
+    runner.bus.write_byte(addr::SYS_PARAM + 18, 0x40);
+    runner.set_extended_pram(Some([0xa5; 256]));
+    let settings = runner.system_settings();
     runner.dispatcher.queue_pending_launch_application("Apps/Game", true);
     runner.dispatcher.input_state.set_mouse_state((37, 91), true);
     for expected in [Some("Apps/Game"), Some("System Folder/Desk"), None] {
@@ -313,6 +316,7 @@ fn finder_name_survives_handoff_and_returns_to_shell_once() {
         runner.m68k.cpu.write_reg(Register::A7, 0x100000);
         assert_eq!(runner.run_steps(1, None).1, expected.is_some());
         if let Some(expected) = expected {
+            assert_eq!(runner.system_settings(), settings);
             assert_eq!(runner.bus.read_word(addr::KEY_THRESH), 9);
             assert_eq!(runner.bus.read_word(addr::KEY_REP_THRESH), 3);
             assert_eq!(runner.bus.read_long(addr::DOUBLE_TIME), 40);

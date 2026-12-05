@@ -3328,7 +3328,11 @@ impl super::TrapDispatcher {
                 if let Some(dest) = self.extended_pram.as_mut()
                     .and_then(|image| image.get_mut(usize::from(d0 as u16)..)) {
                     let stored = dest.len().min((d0 >> 16) as usize);
-                    dest[..stored].copy_from_slice(&bus.read_bytes(cpu.read_reg(Register::A0), stored));
+                    let bytes = bus.read_bytes(cpu.read_reg(Register::A0), stored);
+                    if dest[..stored] != bytes {
+                        dest[..stored].copy_from_slice(&bytes);
+                        self.settings_revision.set(self.settings_revision.get().saturating_add(1));
+                    }
                 }
                 cpu.write_reg(Register::D0, 0); // noErr
                 Ok(())

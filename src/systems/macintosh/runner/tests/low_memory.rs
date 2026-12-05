@@ -814,3 +814,24 @@ fn ppc_input_globals_have_immediate_bidirectional_visibility() {
         Some(0x5566_7788)
     );
 }
+
+#[test]
+fn settings_revision_tracks_configuration_independently_of_guest_time() {
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let initial = runner.system_settings();
+    assert_eq!(initial.pram, None);
+    assert_eq!(initial.revision, 0);
+    runner.bus.write_long(addr::TIME, 123456);
+    runner.bus.write_byte(addr::SD_VOLUME, (initial.speaker_volume + 1) & 7);
+    let changed = runner.system_settings();
+    assert_eq!(changed.speaker_volume, (initial.speaker_volume + 1) & 7);
+    assert_eq!(changed.system_time, 123456);
+    assert_eq!(changed.revision, 1);
+    runner.bus.write_long(addr::TIME, 123457);
+    assert_eq!(runner.system_settings_revision(), 1);
+    runner.set_extended_pram(Some([0; 256]));
+    runner.set_extended_pram(Some([0; 256]));
+    assert_eq!(runner.system_settings().revision, 2);
+    runner.set_extended_pram(None);
+    assert_eq!(runner.system_settings_revision(), 3);
+}

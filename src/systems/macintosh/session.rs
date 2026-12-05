@@ -30,6 +30,21 @@ pub struct MacintoshStatus {
     pub powerpc_application: bool,
 }
 
+/// Frontend observation of the Macintosh settings at a guest execution boundary.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SystemSettings {
+    /// Changes on PRAM updates and observed changes to speaker volume or SysParam.
+    pub revision: u64,
+    /// The extended PRAM image, when installed by the host.
+    pub pram: Option<[u8; 256]>,
+    /// The low-memory SysParmType record. Bit 6 of misc (byte 18) enables mouse scaling.
+    pub system_parameters: [u8; 20],
+    /// The low three bits of SdVolume, used by the legacy speaker driver.
+    pub speaker_volume: u8,
+    /// Sampled low-memory Time in Macintosh epoch seconds, independent of revision.
+    pub system_time: u32,
+}
+
 /// One Macintosh application session, with a shared world for 68K and PPC.
 pub struct MacintoshSession {
     runner: FixtureRunner,
@@ -155,6 +170,14 @@ impl MacintoshSession {
             },
             samples: self.runner.drain_audio(),
         }
+    }
+
+    pub fn system_settings(&self) -> SystemSettings {
+        self.runner.system_settings()
+    }
+
+    pub fn system_settings_revision(&self) -> u64 {
+        self.runner.system_settings_revision()
     }
 
     pub fn status(&self) -> MacintoshStatus {
