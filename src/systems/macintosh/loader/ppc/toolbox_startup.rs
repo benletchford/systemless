@@ -46,6 +46,9 @@ pub struct PpcToolboxStartupState {
     /// drawn through ClipAbove.
     pub(super) clip_above_frames: Vec<u32>,
     pub(super) kchr_cache_ptr: u32,
+    /// SetFrontProcess brought the virtual Finder forward: the application
+    /// was sent a suspend event and waits for the matching resume.
+    pub(super) suspended_for_finder: bool,
     pub(crate) pending_launch: Option<dispatch_launch::PpcPendingLaunch>,
     /// Bounded USB Expert diagnostic log: device, status, Pascal-string bytes, value.
     pub(super) usb_expert_log: Vec<(u32, i32, Vec<u8>, u32)>,
@@ -196,6 +199,7 @@ impl Default for PpcToolboxStartupState {
             window_definition_messages: VecDeque::new(),
             clip_above_frames: Vec::new(),
             kchr_cache_ptr: 0,
+            suspended_for_finder: false,
             pending_launch: None,
             usb_expert_log: Vec::new(),
             usb_notifications: Vec::new(),

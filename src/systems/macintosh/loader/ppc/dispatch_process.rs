@@ -13,6 +13,8 @@ pub(super) struct PpcProcessDispatchContext<'a> {
     pub(super) vfs_files: &'a [PpcVfsFileRecord],
     pub(super) vfs_resource_files: &'a [PpcVfsResourceFileRecord],
     pub(super) launched_app_path: Option<&'a str>,
+    /// The virtual Finder is frontmost after SetFrontProcess switched to it.
+    pub(super) suspended_for_finder: bool,
 }
 
 pub(super) fn dispatch_process_import(
@@ -28,10 +30,25 @@ pub(super) fn dispatch_process_import(
         vfs_files,
         vfs_resource_files,
         launched_app_path,
+        suspended_for_finder,
     } = context;
 
     let result = match binding.dispatcher_target {
-        PpcImportDispatcherTarget::GetCurrentProcess => ppc_get_current_process(cpu, memory),
+        PpcImportDispatcherTarget::GetCurrentProcess => {
+            ppc_write_process_serial_number(cpu, memory, ProcessSerialNumber::CURRENT)
+        }
+        // FUNCTION GetFrontProcess(VAR PSN: ProcessSerialNumber): OSErr;
+        // Inside Macintosh: Processes (1994), p. 2-25. The application is
+        // frontmost unless it has switched to the Finder.
+        PpcImportDispatcherTarget::GetFrontProcess => ppc_write_process_serial_number(
+            cpu,
+            memory,
+            if suspended_for_finder {
+                ProcessSerialNumber::FINDER
+            } else {
+                ProcessSerialNumber::CURRENT
+            },
+        ),
         PpcImportDispatcherTarget::WakeUpProcess => ppc_wake_up_process(cpu, memory),
         PpcImportDispatcherTarget::SameProcess => ppc_same_process(cpu, memory),
         PpcImportDispatcherTarget::GetProcessBundleLocation => ppc_get_process_bundle_location(
@@ -58,20 +75,23 @@ pub(super) fn dispatch_process_import(
     Some(PpcImportAction::Return(ppc_i16_result(result)))
 }
 
-fn ppc_get_current_process(cpu: &PpcCpu, memory: &mut PpcSectionMem) -> i16 {
-    // GetCurrentProcess (_OSDispatch, selector $0037)
-    // Returns the serial number of the process whose A5 world is current.
-    // FUNCTION GetCurrentProcess(VAR PSN: ProcessSerialNumber): OSErr;
-    // Inside Macintosh: Processes (1994), p. 2-21.
+fn ppc_write_process_serial_number(
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    process: ProcessSerialNumber,
+) -> i16 {
+    // GetCurrentProcess (_OSDispatch, selector $0037) returns the process
+    // whose A5 world is current; GetFrontProcess ($0039) the frontmost.
+    // Inside Macintosh: Processes (1994), pp. 2-21 and 2-25.
     let psn_ptr = cpu.gpr[3];
     if psn_ptr == 0 || !ppc_memory_can_write_bytes(memory, psn_ptr, 8) {
         return PPC_PARAM_ERR;
     }
     if memory
-        .write_u32_be(psn_ptr, ProcessSerialNumber::CURRENT.high)
+        .write_u32_be(psn_ptr, process.high)
         .is_none()
         || memory
-            .write_u32_be(psn_ptr + 4, ProcessSerialNumber::CURRENT.low)
+            .write_u32_be(psn_ptr + 4, process.low)
             .is_none()
     {
         return PPC_PARAM_ERR;

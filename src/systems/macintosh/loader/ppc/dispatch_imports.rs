@@ -1616,6 +1616,7 @@ pub(crate) fn dispatch_supported_import(
             vfs_files,
             vfs_resource_files,
             launched_app_path,
+            suspended_for_finder: toolbox_startup.suspended_for_finder,
         })
     {
         return Some(action);
@@ -2884,6 +2885,7 @@ pub(crate) fn dispatch_supported_import(
             )
         }
         PpcImportDispatcherTarget::GetCurrentProcess
+        | PpcImportDispatcherTarget::GetFrontProcess
         | PpcImportDispatcherTarget::WakeUpProcess
         | PpcImportDispatcherTarget::SameProcess
         | PpcImportDispatcherTarget::GetProcessInformation
@@ -3309,6 +3311,36 @@ pub(crate) fn dispatch_supported_import(
                 *quickdraw_back_color,
                 toolbox_startup,
             ))
+        }
+        PpcImportDispatcherTarget::SystemCompatibility(
+            PpcSystemCompatibilityOperation::SetFrontProcess,
+        ) => {
+            // FUNCTION SetFrontProcess(PSN: ProcessSerialNumber): OSErr;
+            // Inside Macintosh: Processes (1994), p. 2-26. Bringing the
+            // Finder forward suspends the application (Afterlife's "Switch
+            // to Finder"); bringing the application back resumes it.
+            let psn = cpu.gpr[3];
+            let target = crate::process_manager::ProcessSerialNumber::new(
+                memory.read_u32_be(psn).unwrap_or(u32::MAX),
+                memory.read_u32_be(psn.wrapping_add(4)).unwrap_or(u32::MAX),
+            );
+            let when = memory.read_u32_be(0x016A).unwrap_or(0);
+            if target.is_finder() {
+                ppc_suspend_for_finder(
+                    event_queue,
+                    &mut toolbox_startup.suspended_for_finder,
+                    input,
+                    when,
+                );
+            } else if target.is_current() {
+                ppc_resume_from_finder(
+                    event_queue,
+                    &mut toolbox_startup.suspended_for_finder,
+                    input,
+                    when,
+                );
+            }
+            Some(PpcImportAction::Return(0))
         }
         PpcImportDispatcherTarget::SystemCompatibility(operation) => {
             let port_text = dispatch_system::PpcPortTextMetrics {
