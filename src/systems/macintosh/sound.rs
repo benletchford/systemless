@@ -1047,6 +1047,16 @@ impl SoundManager {
             .and_then(SndChannel::file_playback_paused)
     }
 
+    /// Whether `guest_ptr` is still playing (or paused in) a file started by
+    /// `SndStartFilePlay`. Inside Macintosh: Sound (1994), p. 2-125.
+    pub(crate) fn channel_playing_file(&self, guest_ptr: u32) -> bool {
+        self.channels.iter().any(|channel| {
+            channel.guest_ptr == guest_ptr
+                && channel.playback_kind == Some(PlaybackKind::File)
+                && channel.has_active_playback()
+        })
+    }
+
     pub(crate) fn channel_busy(&self, guest_ptr: u32) -> Option<bool> {
         self.channels
             .iter()
