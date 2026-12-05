@@ -701,6 +701,7 @@ fn mount_locked_volume_contents_with_shared_data(
             dispatcher.set_vfs_entry_dates(&path, file.created_date, file.modified_date);
         }
     }
+    dispatcher.register_removable_volume(ref_num);
     Ok(MountedVolume {
         name,
         ref_num,
