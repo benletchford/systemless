@@ -3867,8 +3867,13 @@ impl FixtureRunner {
         let mut file = self
             .vfs_file_snapshot(&source)
             .ok_or_else(|| format!("VFS file mapping source does not exist: {source}"))?;
+        let location = self.dispatcher.vfs_file_metadata(&source)
+            .expect("snapshotted file").finder_location_and_folder;
         file.path = destination;
         self.import_vfs_file(&file);
+        self.dispatcher.vfs_metadata.update(&file.path, |meta| {
+            meta.finder_location_and_folder = location;
+        });
         Ok(())
     }
 
