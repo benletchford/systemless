@@ -1513,12 +1513,13 @@ pub(super) fn ppc_list_draw(
             // List view coordinates are local to the list's port. Imaging
             // With QuickDraw (1994), pp. 2-9--2-10: map them through the
             // port's PixMap boundary before writing the backing pixels.
-            let rect = surface.local_rect_i16((
+            let cell_rect = (
                 top,
                 left,
                 top.saturating_add(cell_v).min(view_bottom),
                 left.saturating_add(cell_h).min(view_right),
-            ));
+            );
+            let rect = surface.local_rect_i16(cell_rect);
             let selected = active && record.selected.contains(&(row, column));
             let background = if selected {
                 PPC_RGB_BLACK
@@ -1531,7 +1532,11 @@ pub(super) fn ppc_list_draw(
                 PPC_RGB_BLACK
             };
             let _ = ppc_fill_front_rect(memory, front, rect, background);
-            let _ = ppc_draw_text_bytes(
+            // The standard LDEF draws each cell clipped to the cell
+            // rectangle within rView, so a partly visible last row is cut
+            // off at the list frame (Inside Macintosh: More Macintosh
+            // Toolbox, 4-34; Mac OS 8.1 reference 15-lists).
+            let _ = ppc_draw_text_bytes_clipped(
                 memory,
                 gworlds,
                 port,
@@ -1541,6 +1546,7 @@ pub(super) fn ppc_list_draw(
                 PPC_QD_TEXT_MODE_SRC_OR,
                 foreground,
                 None,
+                Some(cell_rect),
                 record
                     .cells
                     .get(&(row, column))

@@ -363,6 +363,78 @@ fn native_list_manager_draws_cell_backgrounds_in_port_coordinates() {
 }
 
 #[test]
+fn native_list_manager_clips_partly_visible_row_text_to_view() {
+    let pef = synthetic_pef_with_import(b"LNew");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let scratch = PPC_DATA_BASE + 0x2200;
+    let view_ptr = scratch;
+    let bounds_ptr = scratch + 8;
+    loaded.memory.add_region(scratch, vec![0; 24]);
+    // A 30-pixel view of 20-pixel rows: row 1 is only half visible.
+    ppc_write_rect(&mut loaded.memory, view_ptr, 10, 20, 40, 120).unwrap();
+    ppc_write_rect(&mut loaded.memory, bounds_ptr, 0, 0, 2, 1).unwrap();
+    loaded.cpu.gpr[3] = view_ptr;
+    loaded.cpu.gpr[4] = bounds_ptr;
+    loaded.cpu.gpr[5] = (20u32 << 16) | 100;
+    loaded.cpu.gpr[6] = 0;
+    loaded.cpu.gpr[7] = PPC_MAIN_GWORLD;
+    loaded.cpu.gpr[8] = 0;
+    loaded.cpu.gpr[9] = 0;
+    loaded.cpu.gpr[10] = 0;
+    loaded
+        .memory
+        .write_u32_be(
+            ppc_parameter_area_slot_addr(loaded.cpu.gpr[1], PPC_NATIVE_PARAMETER_GPR_COUNT)
+                .unwrap(),
+            0,
+        )
+        .unwrap();
+    let probe = loaded.run_with_hle_imports(128);
+    assert_eq!(probe.unsupported_import_index, None);
+    let list = loaded.cpu.gpr[3];
+    loaded
+        .list_manager
+        .with_record_mut(list, |record| {
+            record.cells.insert((1, 0), b"WWWWWWWW".to_vec());
+        })
+        .unwrap();
+
+    let surface =
+        ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, PPC_MAIN_GWORLD)
+            .unwrap();
+    let front = surface.front_buffer;
+    let white =
+        ppc_physical_screen_color_pixel(front, PPC_RGB_WHITE, &loaded.screen_clut).unwrap();
+    assert!(ppc_fill_front_rect(
+        &mut loaded.memory,
+        front,
+        (0, 0, front.height as i16, front.width as i16),
+        PPC_RGB_WHITE,
+    ));
+    let record = loaded.list_manager.get_record(list).unwrap();
+    assert_eq!(record.visible.2, 2, "the half-visible row is drawn");
+    ppc_list_draw(&mut loaded.memory, &loaded.gworlds, &record);
+
+    let ink_rows = |memory: &mut PpcSectionMem, rows: std::ops::Range<i16>| {
+        rows.flat_map(|v| (20..120).map(move |h| (h, v)))
+            .filter(|&(h, v)| {
+                let (top, left, _, _) = surface.local_rect_i16((v, h, v, h));
+                ppc_quickdraw_read_pixel(memory, front, (i32::from(left), i32::from(top))) != Some(white)
+            })
+            .count()
+    };
+    assert!(
+        ink_rows(&mut loaded.memory, 30..40) > 0,
+        "the visible half of row 1 keeps its text"
+    );
+    assert_eq!(
+        ink_rows(&mut loaded.memory, 40..52),
+        0,
+        "row text must be clipped at the bottom of rView"
+    );
+}
+
+#[test]
 fn attached_list_manager_mutations_and_lifetime_cross_isa_immediately() {
     let mut native = load_pef_application(&synthetic_pef_with_import(b"LNew")).unwrap();
     let (mut classic, _classic_cpu, _classic_bus) = setup_with_port();
