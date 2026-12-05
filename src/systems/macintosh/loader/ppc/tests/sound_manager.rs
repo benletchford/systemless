@@ -2590,3 +2590,100 @@ fn synchronous_snd_play_waits_once_and_preserves_async_and_nil_contracts() {
         assert!(loaded.sound.synchronous_waits.is_empty());
     }
 }
+
+#[test]
+fn repeated_file_playback_on_a_channel_replaces_its_previous_records() {
+    // Killing Time restarts its music with SndStartFilePlay every frame on
+    // one channel. Each start quiets the channel's previous file, so only the
+    // newest record per channel may be retained (each holds decoded samples).
+    let pef = synthetic_pef_with_import(b"SndStartFilePlay");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let ref_num = 128i16;
+    let path = "Music/Song03.aif";
+    let mut aiff = vec![0; 60];
+    aiff[0..4].copy_from_slice(b"FORM");
+    write_u32(&mut aiff, 4, 52);
+    aiff[8..12].copy_from_slice(b"AIFF");
+    aiff[12..16].copy_from_slice(b"COMM");
+    write_u32(&mut aiff, 16, 18);
+    write_u16(&mut aiff, 20, 1);
+    write_u32(&mut aiff, 22, 6);
+    write_u16(&mut aiff, 26, 8);
+    aiff[28..38].copy_from_slice(&[0x40, 0x0c, 0xac, 0x44, 0, 0, 0, 0, 0, 0]);
+    aiff[38..42].copy_from_slice(b"SSND");
+    write_u32(&mut aiff, 42, 14);
+    aiff[54..60].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
+    loaded.push_test_open_file(PpcFileRecord {
+        ref_num,
+        path: path.to_string(),
+        position: 0,
+    });
+    loaded.push_test_vfs_file(PpcVfsFileRecord {
+        path: path.to_string(),
+        data: aiff.into(),
+        creator: u32::from_be_bytes(*b"ttxt"),
+        file_type: u32::from_be_bytes(*b"AIFF"),
+        finder_flags: 0,
+        dirty: false,
+    });
+    let music = 0x0500_1000;
+    let effects = 0x0500_2000;
+    let start = |loaded: &mut PpcLoadedApp, channel: u32| -> u32 {
+        loaded.cpu.gpr[3] = channel;
+        loaded.cpu.gpr[4] = ref_num as u16 as u32;
+        loaded.cpu.gpr[5] = 0;
+        loaded.cpu.gpr[6] = 20_480;
+        loaded.cpu.gpr[7] = 0;
+        loaded.cpu.gpr[8] = 0;
+        loaded.cpu.gpr[9] = 0;
+        loaded.cpu.gpr[10] = 1;
+        run_test_import(loaded, PpcImportDispatcherTarget::SndStartFilePlay);
+        loaded.cpu.gpr[3]
+    };
+    assert_eq!(start(&mut loaded, music), ppc_i16_result(PPC_NO_ERR));
+    assert_eq!(start(&mut loaded, effects), ppc_i16_result(PPC_NO_ERR));
+    // Sound 1994, p. 2-125: a channel already playing a file is busy.
+    assert_eq!(start(&mut loaded, music), ppc_i16_result(-209));
+    assert_eq!(loaded.sound.start_count, 2);
+    // Once the file finishes, the channel accepts a new file, which
+    // supersedes the finished record instead of accumulating beside it.
+    for _ in 0..3 {
+        for _ in 0..64 {
+            loaded.sound.manager.with_mut(|manager| manager.mix_frame(8));
+        }
+        assert!(!loaded.sound.manager.channel_playing_file(music));
+        assert_eq!(start(&mut loaded, music), ppc_i16_result(PPC_NO_ERR));
+    }
+    assert_eq!(loaded.sound.start_count, 5);
+    let channels = |records: Vec<u32>| {
+        let mut records = records;
+        records.sort_unstable();
+        records
+    };
+    assert_eq!(
+        channels(loaded.sound.file_playbacks.iter().map(|r| r.channel).collect()),
+        vec![music, effects]
+    );
+    assert_eq!(
+        channels(
+            loaded
+                .sound
+                .decoded_file_playbacks
+                .iter()
+                .map(|r| r.channel)
+                .collect()
+        ),
+        vec![music, effects]
+    );
+    let music_index = loaded
+        .sound
+        .file_playbacks
+        .iter()
+        .position(|r| r.channel == music)
+        .unwrap() as u32;
+    assert!(loaded
+        .sound
+        .decoded_file_playbacks
+        .iter()
+        .any(|r| r.channel == music && r.file_playback_index == music_index));
+}

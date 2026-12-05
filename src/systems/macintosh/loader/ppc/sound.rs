@@ -397,6 +397,16 @@ pub(crate) fn ppc_snd_channel_status(
             return PPC_PARAM_ERR;
         }
     }
+    if ppc_sound_trace_enabled() {
+        eprintln!(
+            "[PPC-SOUND] SndChannelStatus channel=${:08X} bytes={} lr=${:08X} busy={:?} paused={:?}",
+            channel,
+            byte_count,
+            cpu.lr,
+            sound.manager.channel_busy(channel),
+            sound.manager.file_playback_paused(channel)
+        );
+    }
     if let Some(busy) = sound.manager.channel_busy(channel) {
         if byte_count > 12 && memory.write_u8(status_ptr + 12, u8::from(busy)).is_none() {
             return PPC_PARAM_ERR;
@@ -1618,7 +1628,13 @@ pub(crate) fn ppc_snd_start_file_play(
     {
         return PPC_RES_PROBLEM;
     }
-    let file_playback_index = u32::try_from(sound.file_playbacks.len()).ok();
+    // Sound 1994, p. 2-125: channelBusy (-209) when the channel is already
+    // playing a file. Killing Time calls SndStartFilePlay every frame and
+    // relies on this to keep its music running instead of restarting it.
+    const CHANNEL_BUSY: i16 = -209;
+    if channel != 0 && sound.manager.channel_playing_file(channel) {
+        return CHANNEL_BUSY;
+    }
     let (aiff, decoded_sound) = if !playing_file {
         (
             None,
@@ -1667,6 +1683,15 @@ pub(crate) fn ppc_snd_start_file_play(
         aiff,
         decoded_aiff: decoded_aiff_summary,
     };
+    // A channel plays one file at a time: play_file_buffer quiets whatever
+    // the channel was playing, so earlier file-play records for it are
+    // superseded. Keeping them retained a full decoded copy of the file per
+    // call (Killing Time restarts its 1.7 MB song every frame -> GBs).
+    sound
+        .decoded_file_playbacks
+        .retain(|playback| playback.channel != channel);
+    sound.file_playbacks.retain(|playback| playback.channel != channel);
+    let file_playback_index = u32::try_from(sound.file_playbacks.len()).ok();
     let completion = Some((
         CallbackTaskArchitecture::PowerPc,
         if record.async_play {
