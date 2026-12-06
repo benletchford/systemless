@@ -874,7 +874,7 @@ fn microseconds_deadline_wait_proves_and_parks_until_the_next_tick() {
     assert_eq!(sleep.trap_pc, code);
     assert_eq!(sleep.wake_tick, 101);
 
-    assert!(!runner.try_resume_proven_idle_cycle(Some(101)));
+    assert!(!runner.try_resume_proven_idle_cycle(Some(102)));
     assert_eq!(runner.guest_tick(), 101);
     assert!(runner.idle_cycle_sleep.is_none());
     assert_eq!(runner.m68k.cpu.core.pc, code + 2);
