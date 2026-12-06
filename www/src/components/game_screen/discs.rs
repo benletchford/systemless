@@ -1,0 +1,143 @@
+use super::*;
+
+#[derive(Default, Clone)]
+pub(super) struct DiscPanelState {
+    pub mounted: Vec<(i16, String)>,
+    pub pending: bool,
+    pub error: String,
+}
+
+#[component]
+pub(super) fn DiscPanel(
+    machine: Rc<RefCell<Option<RuntimeHandle>>>,
+    ready: RwSignal<bool>,
+    state: RwSignal<DiscPanelState>,
+) -> impl IntoView {
+    let insert_machine = machine.clone();
+    let disabled = move || !ready.get() || state.with(|s| s.pending);
+    view! {
+        <div class="save-panel">
+            <label>"Insert a read-only disc image "
+                <input type="file" disabled=disabled
+                    on:change=move |event| insert_disc(event, &insert_machine, state)/>
+            </label>
+            <div role="status">{move || state.with(|s| {
+                if s.pending { "Updating discs…".into() } else { s.error.clone() }
+            })}</div>
+            <div on:click=move |event| remove_disc(event, &machine, state)>
+                {move || state.with(|s| s.mounted.clone()).into_iter().map(|(reference, name)| {
+                    view! {
+                        <div class="save-file">
+                            <span class="save-file__name">{name.clone()}</span>
+                            <button type="button" class="save-file__action" disabled=disabled
+                                data-disc-reference=reference.to_string()
+                                aria-label=format!("Remove {name}")>"Remove"</button>
+                        </div>
+                    }
+                }).collect_view()}
+            </div>
+        </div>
+    }
+}
+
+fn insert_disc(
+    event: Event,
+    machine: &RefCell<Option<RuntimeHandle>>,
+    state: RwSignal<DiscPanelState>,
+) {
+    let Some(input) = event
+        .target()
+        .and_then(|el| el.dyn_into::<HtmlInputElement>().ok())
+    else {
+        return;
+    };
+    let Some(file) = input.files().and_then(|files| files.item(0)) else {
+        return;
+    };
+    let Some(runtime) = machine.borrow().clone() else {
+        return;
+    };
+    input.set_value("");
+    begin_disc_change(state);
+    spawn_local(async move {
+        let buffer = JsFuture::from(file.array_buffer()).await;
+        if !input.is_connected() {
+            return;
+        }
+        let result = buffer
+            .map_err(js_value_string)
+            .and_then(|buffer| match runtime {
+                RuntimeHandle::Local(machine) => {
+                    let mut machine = machine.borrow_mut();
+                    machine.insert_disc(Uint8Array::new(&buffer).to_vec())?;
+                    update_discs(&mut machine, state, true);
+                    Ok(())
+                }
+                RuntimeHandle::Worker(worker) => worker.insert_disc(buffer),
+            });
+        if let Err(error) = result {
+            disc_error(state, error);
+        }
+    });
+}
+
+fn remove_disc(
+    event: MouseEvent,
+    machine: &RefCell<Option<RuntimeHandle>>,
+    state: RwSignal<DiscPanelState>,
+) {
+    let reference = event
+        .target()
+        .and_then(|target| target.dyn_into::<Element>().ok())
+        .and_then(|button| button.get_attribute("data-disc-reference"))
+        .and_then(|id| id.parse().ok());
+    let Some(reference) = reference else { return };
+    let Some(runtime) = machine.borrow().clone() else {
+        return;
+    };
+    begin_disc_change(state);
+    let result = match runtime {
+        RuntimeHandle::Local(machine) => {
+            let mut machine = machine.borrow_mut();
+            let result = machine.remove_disc(reference);
+            update_discs(&mut machine, state, true);
+            result
+        }
+        RuntimeHandle::Worker(worker) => worker.remove_disc(reference),
+    };
+    if let Err(error) = result {
+        disc_error(state, error);
+    }
+}
+
+fn begin_disc_change(state: RwSignal<DiscPanelState>) {
+    state.update(|s| {
+        s.pending = true;
+        s.error.clear();
+    });
+}
+
+pub(super) fn update_discs(
+    machine: &mut Machine,
+    state: RwSignal<DiscPanelState>,
+    completed: bool,
+) {
+    let changes = machine.take_disc_changes();
+    if changes.is_some() || completed {
+        state.try_update(|s| {
+            if let Some(discs) = changes {
+                s.mounted = discs.to_vec();
+            }
+            if completed {
+                s.pending = false;
+            }
+        });
+    }
+}
+
+pub(super) fn disc_error(state: RwSignal<DiscPanelState>, error: String) {
+    state.try_update(|s| {
+        s.pending = false;
+        s.error = error;
+    });
+}
