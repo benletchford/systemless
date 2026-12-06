@@ -3416,6 +3416,52 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     }
 
     #[test]
+    fn standard_get_file_type_select_picks_the_first_name_at_or_after_the_typed_prefix() {
+        // Inside Macintosh: Files (1992), p. 3-8: typing selects by name, and a
+        // pause starts a new search (RoboWar's long robot lists).
+        let (mut loaded, _) = standard_get_file_in_nested_folders();
+        for (n, name) in ["Alpha", "Bravo", "Brute", "Charlie", "Delta"].iter().enumerate() {
+            loaded.vfs_directories.push(PpcVfsDirectory {
+                dir_id: 200 + n as u32,
+                parent_dir_id: PPC_ROOT_DIR_ID,
+                path: (*name).to_string(),
+                creator: PPC_DIRECTORY_CREATOR,
+                file_type: PPC_DIRECTORY_FILE_TYPE,
+                finder_flags: 0,
+                dirty: false,
+            });
+        }
+        let reply = PPC_DATA_BASE + 0x1000;
+        loaded.toolbox_startup.standard_file_get_tracking.take();
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.gpr[3] = 0;
+        loaded.cpu.gpr[4] = 0xffff;
+        loaded.cpu.gpr[5] = 0;
+        loaded.cpu.gpr[6] = reply;
+        loaded.run_with_hle_imports(64);
+        let type_key = |loaded: &mut PpcLoadedApp, character: u8, when: u32| {
+            loaded.set_event_queue([PpcQueuedEvent {
+                what: 3,
+                message: u32::from(character),
+                when,
+                where_v: 0,
+                where_h: 0,
+                modifiers: 0,
+            }]);
+            loaded.run_with_hle_imports(64);
+            let tracking = loaded.toolbox_startup.standard_file_get_tracking.as_ref().unwrap();
+            tracking.entries[tracking.selected].name.clone()
+        };
+        assert_eq!(type_key(&mut loaded, b'b', 1000), b"Bravo");
+        assert_eq!(type_key(&mut loaded, b'r', 1005), b"Bravo");
+        assert_eq!(type_key(&mut loaded, b'u', 1010), b"Brute");
+        assert_eq!(type_key(&mut loaded, b'x', 1015), b"Charlie", "brux sorts after Brute");
+        // After a pause the prefix restarts.
+        assert_eq!(type_key(&mut loaded, b'd', 1200), b"Delta");
+        assert_eq!(type_key(&mut loaded, b'a', 1400), b"Alpha");
+    }
+
+    #[test]
     fn standard_get_file_folder_popup_navigates_to_enclosing_folders() {
         let (mut loaded, bounds) = standard_get_file_in_nested_folders();
         let list_v = bounds.0 + PPC_STANDARD_FILE_GET_LIST_RECT.0 + 5;

@@ -49,6 +49,8 @@ pub(super) struct PpcStandardFileGetTrackingState {
     /// Folder menu row last drawn highlighted under the pointer.
     folder_menu_hover: Option<usize>,
     last_list_click: Option<(u32, usize)>,
+    /// Characters typed for type-select and the tick of the last one.
+    type_select: (Vec<u8>, u32),
     pub(super) bounds: (i16, i16, i16, i16),
     pub(super) front_buffer: PpcFrontBuffer,
     pub(super) saved_pixels: crate::memory::SavedPixels<(i32, i32, u16)>,
@@ -492,6 +494,33 @@ fn ppc_standard_file_get_entries(
             ))
     });
     entries
+}
+
+/// Standard File type-select: typed characters build a prefix that selects
+/// the first entry sorting at or after it; a pause longer than twice KeyThresh
+/// starts a new prefix. Inside Macintosh: Files (1992), p. 3-8.
+fn ppc_standard_file_type_select(
+    state: &mut (Vec<u8>, u32),
+    entries: &[PpcStandardFileEntry],
+    character: u8,
+    when: u32,
+    reset_ticks: u32,
+) -> Option<usize> {
+    if when.wrapping_sub(state.1) > reset_ticks {
+        state.0.clear();
+    }
+    state.1 = when;
+    state.0.push(character.to_ascii_lowercase());
+    if entries.is_empty() {
+        return None;
+    }
+    let prefix = state.0.as_slice();
+    Some(
+        entries
+            .iter()
+            .position(|entry| entry.name.to_ascii_lowercase().as_slice() >= prefix)
+            .unwrap_or(entries.len() - 1),
+    )
 }
 
 fn ppc_standard_file_folder_chain(
@@ -2314,6 +2343,20 @@ fn ppc_standard_file_get_service(
                 tracking.selected = tracking.selected.saturating_sub(1);
             } else if (key_code == 0x7d || character == 0x1f) && !tracking.entries.is_empty() {
                 tracking.selected = (tracking.selected + 1).min(tracking.entries.len() - 1);
+            } else if character >= 0x20 && character != 0x7f && event.modifiers & 0x0100 == 0 {
+                let key_thresh = memory
+                    .read_u16_be(crate::memory::globals::addr::KEY_THRESH)
+                    .filter(|&ticks| ticks != 0)
+                    .unwrap_or(crate::memory::globals::DEFAULT_AUTO_KEY_THRESHOLD_TICKS);
+                if let Some(index) = ppc_standard_file_type_select(
+                    &mut tracking.type_select,
+                    &tracking.entries,
+                    character,
+                    event.when,
+                    u32::from(key_thresh) * 2,
+                ) {
+                    tracking.selected = index;
+                }
             }
         }
     }
@@ -2536,6 +2579,7 @@ fn ppc_standard_file_get_start(
         folder_popup_open: false,
         folder_menu_hover: None,
         last_list_click: None,
+        type_select: (Vec::new(), 0),
         bounds,
         front_buffer,
         saved_pixels: ppc_standard_file_save_pixels(memory, front_buffer, bounds),
