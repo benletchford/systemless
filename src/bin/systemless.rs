@@ -6264,7 +6264,7 @@ mod tests {
         assert_eq!(driver.mouse_release_latch.release((350, 580)), None);
         assert!(driver.mouse_release_latch.requires_guest_progress());
 
-        driver.step_frame();
+        driver.step_frame_with_clock(|| now);
 
         let runner = driver.runner.as_ref().unwrap();
         assert!(driver.total_instructions > 0);
@@ -6278,7 +6278,7 @@ mod tests {
         assert!(driver.mouse_release_latch.requires_guest_progress());
 
         let instructions_after_press = driver.total_instructions;
-        driver.step_frame();
+        driver.step_frame_with_clock(|| now + FRAME_DURATION);
 
         assert!(driver.total_instructions > instructions_after_press);
         assert!(!driver.mouse_release_latch.requires_guest_progress());
