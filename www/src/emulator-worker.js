@@ -1,4 +1,4 @@
-const PROTOCOL_VERSION = 8;
+const PROTOCOL_VERSION = 9;
 let machine = null;
 let generation = 0;
 let frameSequence = 0;
@@ -237,6 +237,8 @@ self.onmessage = async (event) => {
         for (const draw of result.gpuFrame.draws) transfer.push(draw.vertices.buffer);
       }
       if (gpuCompute?.link) result.gpuComputeTiming = gpuCompute.link.timing();
+      const discs = machine.takeDiscChanges();
+      if (discs !== undefined) reply({ type: "discs", discs });
       publishSaveFiles();
       reply({ type: "frame", ...result, sequence: ++frameSequence }, transfer);
       return;
@@ -247,7 +249,11 @@ self.onmessage = async (event) => {
     else if (message.type === "mouseMove") machine.mouseMove(message.v, message.h);
     else if (message.type === "keyDown") press(message.macKey, () => machine.keyDown(message.macKey, message.charCode));
     else if (message.type === "keyUp") release(message.macKey, () => machine.keyUp(message.macKey, message.charCode));
-    else if (message.type === "importSave") {
+    else if (message.type === "insertDisc" || message.type === "removeDisc") {
+      if (message.type === "insertDisc") machine.insertDisc(new Uint8Array(message.bytes));
+      else machine.removeDisc(message.reference);
+      reply({ type: "discs", discs: machine.takeDiscChanges(), completed: true });
+    } else if (message.type === "importSave") {
       machine.importSave(new Uint8Array(message.bytes));
       publishSaveFiles("saveFiles", message.requestId);
     } else if (message.type === "deleteSave") {
@@ -255,7 +261,7 @@ self.onmessage = async (event) => {
       publishSaveFiles("saveFiles", message.requestId);
     }
   } catch (error) {
-    const fatal = !["importSave", "deleteSave"].includes(message.type);
+    const fatal = !["importSave", "deleteSave", "insertDisc", "removeDisc"].includes(message.type);
     failed ||= fatal;
     if (fatal) { disconnectRenderer(); stopGpuCompute(); }
     reply({
