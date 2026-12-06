@@ -23,11 +23,12 @@ use objc2::runtime::{NSObject, ProtocolObject};
 use objc2::{msg_send, msg_send_id};
 use objc2_foundation::{ns_string, CGRect, MainThreadMarker};
 use objc2_metal::{
-    MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
-    MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable, MTLLibrary, MTLLoadAction,
-    MTLPixelFormat, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
-    MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResourceOptions, MTLStorageMode,
-    MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage, MTLViewport,
+    MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
+    MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable, MTLLibrary,
+    MTLLoadAction, MTLPixelFormat, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder,
+    MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState,
+    MTLResourceOptions, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor,
+    MTLTextureUsage, MTLViewport,
 };
 use objc2_quartz_core::{
     kCAGravityBottom, CAAutoresizingMask, CALayer, CAMetalDrawable, CAMetalLayer,
@@ -1646,7 +1647,90 @@ fn encode_compact_frame(
         unsafe { command_buffer.waitUntilCompleted() };
         verify_compact_readback(frame, uniforms, size, &readback);
     }
+    if compact_gpu_profile_enabled() {
+        COMPACT_GPU_PROFILE.with_borrow_mut(|profile| profile.submitted(command_buffer));
+    }
     Ok(())
+}
+
+/// Diagnostic only: `SYSTEMLESS_PROFILE_METAL_FRAMES` also reports how long
+/// the GPU spent executing compact submissions.
+fn compact_gpu_profile_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("SYSTEMLESS_PROFILE_METAL_FRAMES").is_some())
+}
+
+/// A compact submission whose GPU execution took at least this long is
+/// counted and logged by itself, so one stall is not averaged away.
+const COMPACT_GPU_OUTLIER: Duration = Duration::from_millis(50);
+/// Completed compact submissions per `[METAL-PROFILE]` report line.
+const COMPACT_GPU_REPORT_INTERVAL: u64 = 600;
+
+/// GPU execution time of compact submissions, read from each command
+/// buffer's timestamps once Metal has completed it. A submission is checked
+/// when a later one is made on the same thread, so nothing waits on the GPU.
+#[derive(Default)]
+struct CompactGpuProfile {
+    pending: Vec<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
+    completed: u64,
+    failed: u64,
+    gpu_time: Duration,
+    max_gpu_time: Duration,
+    outliers: u64,
+}
+
+thread_local! {
+    static COMPACT_GPU_PROFILE: std::cell::RefCell<CompactGpuProfile> =
+        std::cell::RefCell::new(CompactGpuProfile::default());
+}
+
+impl CompactGpuProfile {
+    fn submitted(&mut self, command_buffer: Retained<ProtocolObject<dyn MTLCommandBuffer>>) {
+        let mut pending = std::mem::take(&mut self.pending);
+        pending.retain(|command| match command.status() {
+            MTLCommandBufferStatus::Completed => {
+                let seconds = unsafe { command.GPUEndTime() - command.GPUStartTime() };
+                self.record(Duration::from_secs_f64(seconds.max(0.0)));
+                false
+            }
+            MTLCommandBufferStatus::Error => {
+                self.failed += 1;
+                false
+            }
+            _ => true,
+        });
+        pending.push(command_buffer);
+        self.pending = pending;
+    }
+
+    fn record(&mut self, gpu_time: Duration) {
+        self.completed += 1;
+        self.gpu_time += gpu_time;
+        self.max_gpu_time = self.max_gpu_time.max(gpu_time);
+        if gpu_time >= COMPACT_GPU_OUTLIER {
+            self.outliers += 1;
+            eprintln!(
+                "[METAL-PROFILE] compact GPU outlier: {:.1}ms (submission {})",
+                gpu_time.as_secs_f64() * 1_000.0,
+                self.completed,
+            );
+        }
+        if self.completed.is_multiple_of(COMPACT_GPU_REPORT_INTERVAL) {
+            eprintln!("{}", self.report());
+        }
+    }
+
+    fn report(&self) -> String {
+        format!(
+            "[METAL-PROFILE] compact completed={} failed={} gpu={:.1}us/submission gpu_max={:.1}us gpu_over_{}ms={}",
+            self.completed,
+            self.failed,
+            self.gpu_time.as_secs_f64() * 1_000_000.0 / self.completed.max(1) as f64,
+            self.max_gpu_time.as_secs_f64() * 1_000_000.0,
+            COMPACT_GPU_OUTLIER.as_millis(),
+            self.outliers,
+        )
+    }
 }
 
 /// Diagnostic only: `SYSTEMLESS_GPU_VERIFY` reads presented compact frames
@@ -2183,6 +2267,24 @@ fn copy_guest_visible_pixels_to_ptr(
 
 #[cfg(test)]
 pub(crate) mod tests {
+
+    #[test]
+    fn compact_gpu_profile_counts_a_stall_apart_from_the_mean() {
+        use super::{CompactGpuProfile, COMPACT_GPU_OUTLIER};
+        use std::time::Duration;
+        let mut profile = CompactGpuProfile::default();
+        for _ in 0..3 {
+            profile.record(Duration::from_micros(200));
+        }
+        profile.record(COMPACT_GPU_OUTLIER);
+        assert_eq!(profile.completed, 4);
+        assert_eq!(profile.outliers, 1, "only the stall counts as an outlier");
+        assert_eq!(profile.max_gpu_time, COMPACT_GPU_OUTLIER);
+        assert_eq!(
+            profile.report(),
+            "[METAL-PROFILE] compact completed=4 failed=0 gpu=12650.0us/submission gpu_max=50000.0us gpu_over_50ms=1"
+        );
+    }
     #[test]
     fn compact_oracle_expands_the_crop_and_letterboxes_it() {
         use systemless::systems::macintosh::memory::CompactPresentation;
