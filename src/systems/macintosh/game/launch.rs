@@ -683,6 +683,13 @@ fn mount_locked_volume_contents_with_shared_data(
         return Err(format!("volume name {name:?} is already in use"));
     }
 
+    // The File Manager also exposes the magnitude of this reference as a
+    // positive signed drive number. Reusing a released reference could make
+    // a stale working directory address a different disc.
+    if *dispatcher.next_vfs_volume_ref_num == i16::MIN {
+        return Err("no more drive numbers are available in this session".into());
+    }
+
     let dispatcher = runner.dispatcher_mut();
     for dir in &dirs {
         dispatcher.ensure_vfs_directory(&TrapDispatcher::normalize_vfs_path(dir));
@@ -9238,6 +9245,22 @@ mod tests {
             runner.dispatcher().vfs.get("Disc/Install/Game"),
             Some(b"data fork".as_slice())
         );
+    }
+
+    #[test]
+    fn live_insertion_preserves_released_references_at_drive_number_limit() {
+        let media = tempfile::tempdir().unwrap();
+        let image = write_volume_test_image(media.path(), "disc.img");
+        let bytes = std::fs::read(image).unwrap();
+        let mut runner = new_runner();
+        runner.dispatcher_mut().next_vfs_volume_ref_num.with_mut(|next| *next = -i16::MAX);
+        let mounted = insert_locked_volume_image(&mut runner, &bytes).unwrap();
+        assert_eq!(mounted.ref_num, -i16::MAX);
+        runner.unmount_removable_volume(mounted.ref_num).unwrap();
+        let before = runner.event_manager_snapshot().queue_len;
+        assert!(insert_locked_volume_image(&mut runner, &bytes).is_err());
+        assert!(runner.dispatcher().vfs_volume_by_name(&mounted.name).is_none());
+        assert_eq!(runner.event_manager_snapshot().queue_len, before);
     }
 
     #[test]
