@@ -3290,6 +3290,68 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         assert_eq!(standard_get_file_dir(&loaded), 42);
     }
 
+    fn standard_get_file_reopen(loaded: &mut PpcLoadedApp) {
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.gpr[3] = 0;
+        loaded.cpu.gpr[4] = 0xffff;
+        loaded.cpu.gpr[5] = 0;
+        loaded.cpu.gpr[6] = PPC_DATA_BASE + 0x1000;
+        let probe = loaded.run_with_hle_imports(64);
+        assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+    }
+
+    fn standard_get_file_cancel(loaded: &mut PpcLoadedApp) {
+        loaded.set_event_queue([PpcQueuedEvent {
+            what: 3,
+            message: (0x35 << 8) | 0x1b,
+            when: 0,
+            where_v: 0,
+            where_h: 0,
+            modifiers: 0,
+        }]);
+        let probe = loaded.run_with_hle_imports(64);
+        assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+        assert!(loaded.toolbox_startup.standard_file_get_tracking.is_none());
+    }
+
+    #[test]
+    fn standard_get_file_reopens_in_the_folder_it_last_showed() {
+        // Inside Macintosh: Files (1992), p. 3-65: Standard File records the
+        // directory it displayed in CurDirStore, so the next dialog opens in
+        // the same folder (RoboWar's Open Robot... reopened at its root).
+        let (mut loaded, bounds) = standard_get_file_in_nested_folders();
+        let v = bounds.0 + PPC_STANDARD_FILE_GET_LIST_RECT.0 + 5;
+        let h = bounds.1 + PPC_STANDARD_FILE_GET_LIST_RECT.1 + 10;
+        standard_get_file_mouse(&mut loaded, 1, 100, v, h);
+        standard_get_file_mouse(&mut loaded, 1, 105, v, h);
+        assert_eq!(standard_get_file_dir(&loaded), 42);
+        standard_get_file_cancel(&mut loaded);
+        let default_dir = loaded
+            .memory
+            .read_u32_be(crate::memory::globals::addr::CUR_DIR_STORE)
+            .unwrap();
+        assert_ne!(default_dir, 42, "the File Manager default directory is unchanged");
+
+        standard_get_file_reopen(&mut loaded);
+        assert_eq!(standard_get_file_dir(&loaded), 42);
+        let entries = &loaded
+            .toolbox_startup
+            .standard_file_get_tracking
+            .as_ref()
+            .unwrap()
+            .entries;
+        assert_eq!(entries.len(), 1, "Outer lists only Inner");
+        standard_get_file_cancel(&mut loaded);
+
+        // An application that points CurDirStore elsewhere wins.
+        loaded
+            .memory
+            .write_u32_be(crate::memory::globals::addr::CUR_DIR_STORE, 43)
+            .unwrap();
+        standard_get_file_reopen(&mut loaded);
+        assert_eq!(standard_get_file_dir(&loaded), 43);
+    }
+
     #[test]
     fn standard_get_file_double_click_ignores_a_click_before_a_key_press() {
         let (mut loaded, bounds) = standard_get_file_in_nested_folders();
