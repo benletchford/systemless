@@ -242,7 +242,7 @@ fn journal_complete_traps_do_not_cancel_an_idle_probe() {
         0xA972u16, 0xA973, 0xA974, 0xA975, 0xA976, 0xA9EB, 0xA9EC, 0xA870, 0xA871, 0xA917, 0xA924,
         0xA92C, 0xA9DA, 0xA8AD, 0xAC70, 0xAC71, 0xAD17, 0xAD24, 0xAD2C, 0xADDA, 0xACAD,
         0xA851, 0xAC51, 0xA858, 0xA85D, 0xA86B, 0xA873, 0xA875, 0xA9F1, 0xAC58, 0xAC5D, 0xAC6B,
-        0xAC73, 0xAC75, 0xADF1, 0xA97F, 0xAD7F, 0xAA2A, 0xAE2A,
+        0xAC73, 0xAC75, 0xADF1, 0xA97F, 0xAD7F, 0xAA2A, 0xAE2A, 0xA193,
     ] {
         runner.note_idle_cycle_trap_result(opcode, runner.m68k.cpu.read_reg(Register::D0), false);
         assert!(
@@ -783,11 +783,13 @@ fn teidle_inside_a_proof_parks_when_idle_and_fails_on_memory_when_it_blinks() {
 }
 
 #[test]
-fn poll_anchor_covers_the_input_family_only() {
-    for opcode in [0xA972u16, 0xA973, 0xA974, 0xA975, 0xA976, 0xAD76] {
+fn poll_anchor_covers_the_input_family_and_microseconds_only() {
+    for opcode in [0xA972u16, 0xA973, 0xA974, 0xA975, 0xA976, 0xAD76, 0xA193] {
         assert!(is_poll_anchor_trap(opcode), "{opcode:04X}");
     }
-    for opcode in [0xA970u16, 0xA971, 0xA991, 0xA9EB, 0xA893, 0x4E71] {
+    // $A893 is the Toolbox trap sharing Microseconds' low byte; $A192 and
+    // $A194 are its OS-trap neighbours.
+    for opcode in [0xA970u16, 0xA971, 0xA991, 0xA9EB, 0xA893, 0xA192, 0xA194, 0x4E71] {
         assert!(!is_poll_anchor_trap(opcode), "{opcode:04X}");
     }
 }
@@ -837,6 +839,90 @@ fn input_poll_cycle_proves_and_parks_like_a_null_event_cycle() {
     assert!(runner.try_exact_null_event_cycle_fastfwd(trap_pc, Some(100)));
     assert_eq!(runner.guest_tick(), 100);
     assert!(runner.idle_cycle_sleep.is_some());
+}
+
+/// A delay that polls Microseconds against a deadline held in memory, with
+/// every variable a global:
+///
+///   loop: _Microseconds
+///         MOVE.L  D0,(now).L
+///         MOVE.L  (end).L,D0
+///         SUB.L   (now).L,D0
+///         MOVE.L  D0,(remaining).L
+///         BGT.S   loop
+///
+/// `end` is the Microseconds low word of tick `end_tick`.
+fn microseconds_deadline_wait(tick: u32, end_tick: u32) -> (FixtureRunner, u32) {
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let code = 0x0002_0000u32;
+    let now = 0x0020_0000u32;
+    let end = now + 4;
+    let remaining = now + 8;
+    let long = |address: u32| [(address >> 16) as u16, address as u16];
+    let mut words = vec![0xA193, 0x23C0];
+    words.extend(long(now));
+    words.push(0x2039);
+    words.extend(long(end));
+    words.push(0x90B9);
+    words.extend(long(now));
+    words.push(0x23C0);
+    words.extend(long(remaining));
+    words.push(0x6EE4);
+    words.push(0x4E71);
+    for (index, word) in words.into_iter().enumerate() {
+        runner.bus.write_word(code + index as u32 * 2, word);
+    }
+    let (end_low, _) = crate::time_manager::evaluate_microseconds_registers(end_tick);
+    runner.bus.write_long(end, end_low);
+    runner.m68k.cpu.write_reg(Register::PC, code);
+    runner.m68k.cpu.write_reg(Register::A7, 0x0010_0000);
+    runner.bus.write_long(0x016A, tick);
+    runner.set_guest_tick_for_test(tick);
+    runner.dispatcher.set_sent_open_app_event_for_test(true);
+    (runner, code)
+}
+
+#[test]
+fn microseconds_deadline_wait_proves_and_parks_until_the_next_tick() {
+    let (mut runner, code) = microseconds_deadline_wait(100, 102);
+    let (steps, running) = runner.run_steps_internal(
+        1_000,
+        Some(100),
+        0,
+        true,
+        false,
+        FrameFinalization::Deferred,
+    );
+    assert!(running);
+    assert!(steps < 1_000, "the wait parks instead of spinning out the slice");
+    let sleep = runner
+        .idle_cycle_sleep
+        .as_ref()
+        .expect("a Microseconds poll that changes nothing should prove an identity cycle");
+    assert_eq!(sleep.trap_pc, code);
+    assert_eq!(sleep.wake_tick, 101);
+
+    assert!(!runner.try_resume_proven_idle_cycle(Some(102)));
+    assert_eq!(runner.guest_tick(), 101);
+    assert!(runner.idle_cycle_sleep.is_none());
+    assert_eq!(runner.m68k.cpu.core.pc, code + 2);
+}
+
+#[test]
+fn microseconds_deadline_wait_that_has_expired_leaves_the_loop() {
+    let (mut runner, code) = microseconds_deadline_wait(100, 100);
+    let (_, running) = runner.run_steps_internal(
+        6,
+        Some(100),
+        0,
+        true,
+        false,
+        FrameFinalization::Deferred,
+    );
+    assert!(running);
+    assert!(runner.idle_cycle_sleep.is_none());
+    assert_eq!(runner.m68k.cpu.core.pc, code + 28, "fell through the BGT");
+    assert_eq!(runner.bus.read_long(0x0020_0008), 0, "remaining reached zero");
 }
 
 #[test]
