@@ -7758,13 +7758,16 @@ fn quicktime_idle_polling_preserves_pixels_without_copying_native_handles() {
     let snapshots = super::super::dispatch_imports::handle_snapshot_count;
     let before = snapshots();
     loaded.cpu.gpr[3] = PPC_QT_MOVIE;
+    let work_before = loaded.quicktime.movies_task_work_epoch;
     run_test_import(&mut loaded, PpcImportDispatcherTarget::QtMoviesTask);
     assert_eq!(loaded.cpu.gpr[3], 0);
     assert_eq!(loaded.memory.read_u16_be(pixels), Some(0));
+    assert_eq!(loaded.quicktime.movies_task_work_epoch, work_before + 1, "the draw counts as work");
     loaded.memory.write_bytes(pixels, &[0xee; 32]).unwrap();
     loaded.cpu.gpr[3] = PPC_QT_MOVIE;
     run_test_import(&mut loaded, PpcImportDispatcherTarget::QtMoviesTask);
     assert_eq!(loaded.memory.read_u16_be(pixels), Some(0xeeee));
+    assert_eq!(loaded.quicktime.movies_task_work_epoch, work_before + 1, "an idle poll does not");
     assert_eq!(snapshots(), before);
     // An explicit repaint keeps its full path and repairs the damaged pixels.
     assert_eq!(call_movie_toolbox(&mut loaded, "UpdateMovie", &[PPC_QT_MOVIE]), PPC_QT_MOVIE);

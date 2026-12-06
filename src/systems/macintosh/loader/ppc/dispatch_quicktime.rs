@@ -354,9 +354,13 @@ pub(super) fn dispatch_quicktime_import(
                     );
                 }
             }
-            Some(finish_quicktime_callbacks(
-                cpu, memory, quicktime, sound, error, false, false,
-            ))
+            let action =
+                finish_quicktime_callbacks(cpu, memory, quicktime, sound, error, false, false);
+            if drew || !matches!(action, PpcImportAction::Return(_)) {
+                quicktime.movies_task_work_epoch =
+                    quicktime.movies_task_work_epoch.wrapping_add(1);
+            }
+            Some(action)
         }
         PpcImportDispatcherTarget::QtDisposeMovie => {
             let error = if cpu.gpr[3] == PPC_QT_MOVIE {
