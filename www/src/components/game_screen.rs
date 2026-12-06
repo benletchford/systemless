@@ -1,3 +1,6 @@
+mod discs;
+use discs::{disc_error, update_discs, DiscPanel, DiscPanelState};
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -299,6 +302,7 @@ fn GameRuntime(
     let joystick_ref: NodeRef<leptos::html::Div> = NodeRef::new();
     let status = RwSignal::new(String::from("Loading\u{2026}"));
     let debug_visible = RwSignal::new(false);
+    let discs = RwSignal::new(DiscPanelState::default());
     let save_files = RwSignal::new(Vec::<DownloadableSaveFile>::new());
     let machine_handle = Rc::new(RefCell::new(None::<RuntimeHandle>));
     let machine_ready = RwSignal::new(false);
@@ -377,6 +381,7 @@ fn GameRuntime(
         let input_listeners = input_listeners.clone();
         let local_render = local_render.clone();
         machine_ready.set(false);
+        discs.set(DiscPanelState::default());
         *machine_handle_for_effect.borrow_mut() = None;
         let machine_handle_for_task = machine_handle_for_effect.clone();
         attach_debug_toggle(&canvas, alive.clone(), debug_visible, &input_listeners);
@@ -458,6 +463,7 @@ fn GameRuntime(
                     game,
                     architecture,
                     save_files,
+                    discs,
                     status,
                     pending_worker,
                     alive.clone(),
@@ -597,6 +603,7 @@ fn GameRuntime(
                 debug_visible,
                 Some(mark_runtime_ready),
                 save_files,
+                discs,
                 status,
                 local_render,
             );
@@ -657,6 +664,7 @@ fn GameRuntime(
             selected_plugin_ids=selected_plugin_ids_for_shelf
             selected_plugins_signal=selected_plugins_signal
             files=save_files
+            discs=discs
             machine=machine_handle
             machine_ready=machine_ready
         />
@@ -747,6 +755,7 @@ fn GameFilesDialog(
     selected_plugin_ids: Vec<&'static str>,
     selected_plugins_signal: RwSignal<Vec<&'static str>>,
     files: RwSignal<Vec<DownloadableSaveFile>>,
+    discs: RwSignal<DiscPanelState>,
     machine: Rc<RefCell<Option<RuntimeHandle>>>,
     machine_ready: RwSignal<bool>,
 ) -> impl IntoView {
@@ -757,6 +766,7 @@ fn GameFilesDialog(
     }
     if game.approved {
         tabs.push(("saved", "Saved files"));
+        tabs.push(("discs", "Discs"));
     }
     tabs.extend(GAME_INFO_TABS);
     let keyboard_tabs = tabs.clone();
@@ -807,6 +817,7 @@ fn GameFilesDialog(
                 let content = match id {
                     "plugins" => view! { <PluginPanel game=game selected_plugin_ids=selected_plugin_ids.clone()
                         selected_plugins_signal=selected_plugins_signal installable_count=installable_count/> }.into_any(),
+                    "discs" => view! { <DiscPanel machine=machine.clone() ready=machine_ready state=discs/> }.into_any(),
                     "saved" => view! { <SavePanel files=files machine=machine.clone() machine_ready=machine_ready/> }.into_any(),
                     _ => view! { <super::game_info::GameInfoContent game=game tab=id/> }.into_any(),
                 };
@@ -828,6 +839,7 @@ pub fn UnavailableGameScreen(game: &'static Game) -> impl IntoView {
         <p>"Launching is not enabled for this catalogue entry."</p>
         <GameFilesDialog game=game selected_plugin_ids=Vec::new()
             selected_plugins_signal=RwSignal::new(Vec::new())
+            discs=RwSignal::new(DiscPanelState::default())
             files=RwSignal::new(Vec::new()) machine=Rc::new(RefCell::new(None))
             machine_ready=RwSignal::new(false)/>
     }
@@ -1939,6 +1951,7 @@ fn start_render_loop(
     debug_visible: RwSignal<bool>,
     on_first_paint: Option<Box<dyn FnOnce()>>,
     save_files: RwSignal<Vec<DownloadableSaveFile>>,
+    discs: RwSignal<DiscPanelState>,
     status: RwSignal<String>,
     render_slot: Rc<RefCell<Option<BrowserRenderLoop>>>,
 ) {
@@ -2003,6 +2016,7 @@ fn start_render_loop(
         let cursor_scale = canvas_cursor_scale(&canvas, m.screen_size());
         m.set_cursor_scale(cursor_scale);
         let frame_result = m.run_frame();
+        update_discs(&mut m, discs, false);
         let save_error = m.take_save_error();
         let current_save_files_version = m.save_files_version();
         let updated_save_files = if current_save_files_version != save_files_version {
@@ -2474,6 +2488,25 @@ impl WorkerRuntime {
         Ok(id)
     }
 
+    fn insert_disc(&self, buffer: JsValue) -> Result<(), String> {
+        if self.failed.get() || self.stopped.get() {
+            return Err("Runtime worker has stopped".into());
+        }
+        let message = Object::new();
+        set_js_property(&message, "type", &"insertDisc".into());
+        set_js_property(&message, "generation", &JsValue::from_f64(self.generation as f64));
+        set_js_property(&message, "bytes", &buffer);
+        let transfer = Array::of1(&buffer);
+        post_systemless_worker_command(&self.worker, &message, &transfer).map_err(js_value_string)
+    }
+
+    fn remove_disc(&self, reference: i16) -> Result<(), String> {
+        let message = Object::new();
+        set_js_property(&message, "type", &"removeDisc".into());
+        set_js_property(&message, "reference", &JsValue::from_f64(f64::from(reference)));
+        self.post(&message)
+    }
+
     fn import_save(&self, bytes: &[u8]) -> Result<(), String> {
         let bytes = Uint8Array::from(bytes);
         let message = Object::new();
@@ -2515,6 +2548,7 @@ async fn boot_catalogue_worker(
     game: &Game,
     architecture: GameArchitecture,
     save_files: RwSignal<Vec<DownloadableSaveFile>>,
+    discs: RwSignal<DiscPanelState>,
     status: RwSignal<String>,
     pending_worker: PendingWorker,
     alive: Arc<AtomicBool>,
@@ -2551,7 +2585,7 @@ async fn boot_catalogue_worker(
         "generation",
         &JsValue::from_f64(generation as f64),
     );
-    set_js_property(&message, "protocolVersion", &JsValue::from_f64(8.0));
+    set_js_property(&message, "protocolVersion", &JsValue::from_f64(9.0));
     set_js_property(&message, "moduleUrl", &JsValue::from_str(&module_url));
     set_js_property(&message, "wasmUrl", &JsValue::from_str(&wasm_url));
     set_js_property(&message, "gameBytes", bytes.buffer().as_ref());
@@ -2704,9 +2738,26 @@ async fn boot_catalogue_worker(
                 .borrow_mut()
                 .remove(&(request as u32));
         }
+        if js_string_property(&data, "type").as_deref() == Some("discs") {
+            if let Some(list) = js_string_property(&data, "discs")
+                .and_then(|list| serde_json::from_str::<Vec<(i16, String)>>(&list).ok())
+            {
+                discs.try_update(|s| {
+                    s.mounted = list;
+                    if js_bool_property(&data, "completed") == Some(true) {
+                        s.pending = false;
+                    }
+                });
+            }
+            return;
+        }
         if js_string_property(&data, "type").as_deref() == Some("error") {
             let message = js_string_property(&data, "message")
                 .unwrap_or_else(|| "Unknown worker error".into());
+            if matches!(js_string_property(&data, "operation").as_deref(), Some("insertDisc" | "removeDisc")) {
+                disc_error(discs, message);
+                return;
+            }
             let _ = status.try_set(format!("Runtime worker: {message}"));
             if js_bool_property(&data, "fatal").unwrap_or(true) {
                 halt_worker(

@@ -504,6 +504,17 @@ pub fn insert_locked_volume_image(
     Ok(volume)
 }
 
+/// Insert an image owned by the host. Contiguous file extents retain the
+/// image as their backing storage for the lifetime of the mounted disk.
+pub fn insert_owned_volume_image(
+    runner: &mut FixtureRunner,
+    bytes: Vec<u8>,
+) -> Result<MountedVolume, String> {
+    let volume = mount_locked_volume_shared_image(runner, std::rc::Rc::new(bytes))?;
+    runner.notify_disk_insertion(volume.ref_num);
+    Ok(volume)
+}
+
 /// Mount a disk image or host folder as an additional hardware-locked volume.
 ///
 /// Disk images are those accepted by [`mount_locked_volume_image`]. A folder
