@@ -951,16 +951,19 @@ fn service_pending_sound_work_budgeted(
     loop {
         let remaining = slice_budget.saturating_sub(total_steps.saturating_add(serviced));
         let using_reserved_slice = remaining == 0;
-        let callback_budget = if using_reserved_slice {
+        let available = if using_reserved_slice {
             let reserved_remaining = SOUND_CALLBACK_RESERVED_INSTRUCTIONS_PER_FRAME
                 .saturating_sub(*reserved_sound_steps);
             if reserved_remaining == 0 {
                 break;
             }
-            reserved_remaining.min(SOUND_CALLBACK_SLICE_INSTRUCTIONS)
+            reserved_remaining
         } else {
-            remaining.min(SOUND_CALLBACK_SLICE_INSTRUCTIONS)
+            remaining
         };
+        let callback_budget = available
+            .min(SOUND_CALLBACK_SLICE_INSTRUCTIONS)
+            .min(SOUND_CALLBACK_RESERVED_INSTRUCTIONS_PER_FRAME - serviced);
 
         // This slice services audio interrupts, not a presentation frame. The
         // outer presentation pass restores native chrome once.
@@ -975,7 +978,7 @@ fn service_pending_sound_work_budgeted(
         // buffer whose refill is half done plays as silence, so keep going
         // until the callback returns or one frame's callback reserve is spent.
         if steps < callback_budget
-            || !runner.has_pending_sound_work()
+            || !runner.has_active_sound_callback()
             || runner.is_halted()
             || serviced >= SOUND_CALLBACK_RESERVED_INSTRUCTIONS_PER_FRAME
         {
@@ -5993,6 +5996,15 @@ mod tests {
 
         let spent_deadline = std::time::Instant::now() - std::time::Duration::from_millis(1);
         let mut reserved_sound_steps = 0usize;
+        let foreground_steps = service_pending_sound_work_budgeted(
+            &mut runner,
+            100_000,
+            0,
+            &mut reserved_sound_steps,
+        );
+        assert_eq!(foreground_steps, Some(SOUND_CALLBACK_RESERVED_INSTRUCTIONS_PER_FRAME));
+        assert_eq!(reserved_sound_steps, 0);
+
         let first_steps = service_pending_sound_work(
             &mut runner,
             spent_deadline,
