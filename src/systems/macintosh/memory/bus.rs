@@ -3977,7 +3977,8 @@ impl MacMemoryBus {
             return None;
         }
         let ptr = match &mut self.ram {
-            RamStorage::Owned(v) => v.as_ptr(),
+            // A cleared store-filter page permits writes through this window.
+            RamStorage::Owned(v) => v.as_mut_ptr().cast_const(),
             RamStorage::Shared(_) => return None,
             RamStorage::External(ptr, _) => *ptr as *const u8,
         };
