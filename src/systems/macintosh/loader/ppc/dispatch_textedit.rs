@@ -386,6 +386,33 @@ pub(super) fn dispatch_textedit_import(
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::TECalText => {
+            // Inside Macintosh Volume I (1985), I-390: TECalText is how an
+            // application tells TextEdit it changed hText itself, so the text
+            // length comes from the handle again. NetHack's prompt line swaps
+            // in each query with PtrToXHand and never writes teLength; a
+            // stale length read past the new text, so typed answers landed
+            // in leftovers of the previous prompt and the reply copy ran
+            // off its buffer.
+            if let Some(te_ptr) = ppc_te_record_ptr(memory, cpu.gpr[3]) {
+                let text_handle = memory.read_u32_be(te_ptr + PPC_TE_HTEXT_OFFSET).unwrap_or(0);
+                let text_ptr = memory.read_u32_be(text_handle).unwrap_or(0);
+                let text_size = (text_handle != 0)
+                    .then(|| {
+                        process_memory_manager
+                            .process_handle_size_from_master_pointer(text_handle, text_ptr)
+                            .or_else(|| {
+                                ppc_system_handle_record(memory, text_handle)
+                                    .map(|record| record.size)
+                            })
+                    })
+                    .flatten();
+                if let Some(size) = text_size {
+                    let _ = memory.write_u16_be(
+                        te_ptr + PPC_TE_LENGTH_OFFSET,
+                        size.min(u32::from(u16::MAX)) as u16,
+                    );
+                }
+            }
             let mut allocator = PpcProcessAllocatorView {
                 memory_manager: process_memory_manager,
             };

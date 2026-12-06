@@ -1992,3 +1992,66 @@ fn chicago_12_hit_testing_uses_measured_widths_on_the_third_wrapped_line() {
     run_test_import(&mut loaded, PpcImportDispatcherTarget::TEGetOffset);
     assert_eq!(loaded.cpu.gpr[3], 5);
 }
+
+#[test]
+fn te_cal_text_takes_the_text_length_from_a_replaced_text_handle() {
+    // Inside Macintosh Volume I (1985), I-390: an application that changes
+    // hText itself calls TECalText. NetHack's prompt line swaps in each query
+    // with PtrToXHand, sets the selection fields directly and never writes
+    // teLength; the typed reply must follow the new query, not leftovers of
+    // the previous, longer line.
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"TENew")).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(scratch, vec![0; 0x100]);
+    ppc_write_rect(&mut loaded.memory, scratch, 10, 20, 200, 620).unwrap();
+    ppc_write_rect(&mut loaded.memory, scratch + 8, 10, 20, 200, 620).unwrap();
+    loaded.cpu.gpr[3] = scratch;
+    loaded.cpu.gpr[4] = scratch + 8;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::TENew);
+    let te_handle = loaded.cpu.gpr[3];
+
+    let previous = b"What do you want to wield? [- or ?*]wf";
+    loaded.memory.write_bytes(scratch + 0x20, previous).unwrap();
+    loaded.cpu.gpr[3] = scratch + 0x20;
+    loaded.cpu.gpr[4] = previous.len() as u32;
+    loaded.cpu.gpr[5] = te_handle;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::TESetText);
+
+    // PtrToXHand(query, hText, len): the handle shrinks to the new query.
+    let query = b"Really attack?";
+    let te_ptr = loaded.memory.read_u32_be(te_handle).unwrap();
+    let text_handle = loaded
+        .memory
+        .read_u32_be(te_ptr + PPC_TE_HTEXT_OFFSET)
+        .unwrap();
+    loaded.cpu.gpr[3] = text_handle;
+    loaded.cpu.gpr[4] = query.len() as u32;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetHandleSize);
+    let text_ptr = loaded.memory.read_u32_be(text_handle).unwrap();
+    loaded.memory.write_bytes(text_ptr, query).unwrap();
+    let te_ptr = loaded.memory.read_u32_be(te_handle).unwrap();
+    let query_len = query.len() as u16;
+    loaded
+        .memory
+        .write_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET, query_len)
+        .unwrap();
+    loaded
+        .memory
+        .write_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET, query_len)
+        .unwrap();
+
+    loaded.cpu.gpr[3] = te_handle;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::TECalText);
+    let te_ptr = loaded.memory.read_u32_be(te_handle).unwrap();
+    assert_eq!(
+        loaded.memory.read_u16_be(te_ptr + PPC_TE_LENGTH_OFFSET),
+        Some(query_len)
+    );
+
+    loaded.cpu.gpr[3] = u32::from(b'y');
+    loaded.cpu.gpr[4] = te_handle;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::TEKey);
+    let text = ppc_te_text_bytes(&mut loaded.memory, &test_handle_records!(loaded), te_handle)
+        .unwrap();
+    assert_eq!(text, b"Really attack?y");
+}
