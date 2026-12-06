@@ -11929,11 +11929,13 @@ impl FixtureRunner {
             return false;
         };
         let mode = (PPC_MAIN_SCREEN_BASE, front_buffer.row_bytes, width, height, depth);
-        let (previous_base, previous_row_bytes, ..) = self.dispatcher.screen_mode;
+        let (previous_base, previous_row_bytes, previous_width, previous_height, previous_depth) =
+            self.dispatcher.screen_mode;
         if returning
             && previous_base != PPC_MAIN_SCREEN_BASE
             && previous_base != 0
             && previous_base == self.ppc_host_mirror_base
+            && previous_depth == depth
         {
             // Returning from the mirror: only the classic windows' areas there
             // are not the application's own pixels (it kept drawing into the
@@ -11944,9 +11946,9 @@ impl FixtureRunner {
             let bytes_per_pixel = front_buffer.depth / 8;
             for (top, left, bottom, right) in overlays {
                 let rows = (i32::from(top) - offset_y as i32).max(0)
-                    ..(i32::from(bottom) - offset_y as i32).min(front_buffer.height as i32);
+                    ..(i32::from(bottom).min(i32::from(previous_height)) - offset_y as i32).min(front_buffer.height as i32);
                 let columns = (i32::from(left) - offset_x as i32).max(0)
-                    ..(i32::from(right) - offset_x as i32).min(front_buffer.width as i32);
+                    ..(i32::from(right).min(i32::from(previous_width)) - offset_x as i32).min(front_buffer.width as i32);
                 if columns.is_empty() {
                     continue;
                 }

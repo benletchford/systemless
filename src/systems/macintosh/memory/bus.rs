@@ -2968,15 +2968,15 @@ impl MacMemoryBus {
     }
 
     /// Upper bound used by the classic heap allocator. The framebuffer and
-    /// Systemless-owned synthetic allocations occupy the range above this
-    /// address; process Memory Manager operations use it as their allocation
-    /// ceiling while this bus remains the guest-byte backend.
     /// Whether no classic heap allocation can be placed anywhere in
     /// `[start_addr, end_addr)`.
     pub(crate) fn classic_heap_range_reserved(&self, start_addr: u32, end_addr: u32) -> bool {
         self.heap_allocator.range_is_reserved(start_addr, end_addr)
     }
 
+    /// Systemless-owned synthetic allocations occupy the range above this
+    /// address; process Memory Manager operations use it as their allocation
+    /// ceiling while this bus remains the guest-byte backend.
     pub(crate) fn classic_heap_limit(&self) -> u32 {
         self.synthetic_floor
     }

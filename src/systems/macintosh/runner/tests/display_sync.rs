@@ -666,6 +666,15 @@ fn ppc_main_screen_is_the_host_screen_after_the_first_sync() {
 
 #[test]
 fn classic_overlay_pixels_survive_the_switch_away_from_the_shared_screen_and_back() {
+    check_overlay_return(false);
+}
+
+#[test]
+fn changing_depth_drops_indexed_overlay_pixels_on_return_to_the_shared_screen() {
+    check_overlay_return(true);
+}
+
+fn check_overlay_return(change_depth: bool) {
     // A classic window in front of the PowerPC windows needs the separate
     // host mirror, whose sync leaves the window's structure region alone.
     // Its pixels, drawn while the screen was shared, must be on screen
@@ -735,6 +744,19 @@ fn classic_overlay_pixels_survive_the_switch_away_from_the_shared_screen_and_bac
     app.memory
         .write_u8(PPC_MAIN_SCREEN_BASE + ppc_pixel.0 * row_bytes + ppc_pixel.1, 0x44)
         .unwrap();
+    if change_depth {
+        let main = app.gworlds.iter_mut().find(|record| record.port == PPC_MAIN_GWORLD).unwrap();
+        main.depth = 32;
+        main.row_bytes = main.width * 4;
+        let pixel = PPC_MAIN_SCREEN_BASE + overlay_pixel.0 * main.row_bytes + overlay_pixel.1 * 4;
+        app.memory.write_bytes(pixel, &[0, 0x12, 0x34, 0x56]).unwrap();
+        app.window_list.with_mut(|windows| windows.retain(|&w| w != window));
+        runner.sync_ppc_deferred_host_state();
+        let (base, _, _, _, depth) = runner.dispatcher.screen_mode;
+        assert_eq!((base, depth), (PPC_MAIN_SCREEN_BASE, 32));
+        assert_eq!(runner.bus.ram_slice(pixel, 4), [0, 0x12, 0x34, 0x56]);
+        return;
+    }
     app.window_list.with_mut(|windows| windows.retain(|&w| w != window));
     runner.sync_ppc_deferred_host_state();
     let (base, row_bytes, ..) = runner.dispatcher.screen_mode;
