@@ -76,6 +76,8 @@ pub(super) fn frame(runner: &mut FixtureRunner, audio_samples: usize) -> FrameWo
         let (steps, running) = runner.run_gui_cpu_slice(requested, target);
         work.foreground += steps;
         work.instructions += steps;
+        // Sized after the batch, which may itself have started a sound.
+        let batch_audio = runner.gui_audio_slice_samples(batch_audio);
         audio_mixed += batch_audio;
         if batch_audio > 0 {
             runner.mix_gui_audio_slice(batch_audio);
@@ -98,7 +100,8 @@ pub(super) fn frame(runner: &mut FixtureRunner, audio_samples: usize) -> FrameWo
         service_sound(runner, &mut work.instructions, &mut reserve_used);
     }
     while remaining_audio > 0 && !runner.is_halted() {
-        let chunk = remaining_audio.min(AUDIO_CALLBACK_CHUNK_SAMPLES);
+        let chunk =
+            runner.gui_audio_slice_samples(remaining_audio.min(AUDIO_CALLBACK_CHUNK_SAMPLES));
         runner.mix_gui_audio_slice(chunk);
         remaining_audio -= chunk;
         service_sound(runner, &mut work.instructions, &mut reserve_used);

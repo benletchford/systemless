@@ -6336,7 +6336,21 @@ mod tests {
         check_doubleback_between_audio_chunks(true);
     }
 
-    fn check_doubleback_between_audio_chunks(headless: bool) {
+    /// The first buffer holds one sample. The slice that plays it ends there,
+    /// so the refill callback runs before any silence is mixed and the
+    /// refilled samples follow it directly.
+    #[test]
+    fn step_frame_plays_a_doubleback_refill_at_the_hand_off() {
+        assert_eq!(check_doubleback_between_audio_chunks(false), 1);
+    }
+
+    #[test]
+    fn headless_frame_plays_a_doubleback_refill_at_the_hand_off() {
+        assert_eq!(check_doubleback_between_audio_chunks(true), 1);
+    }
+
+    /// Returns the output frame at which the refilled samples are first heard.
+    fn check_doubleback_between_audio_chunks(headless: bool) -> usize {
         use systemless::systems::macintosh::cpu::Register;
         use systemless::systems::macintosh::memory::MemoryBus;
         use systemless::systems::macintosh::sound::{DoubleBufferState, SndChannel, OUTPUT_RATE};
@@ -6443,6 +6457,7 @@ mod tests {
             "doubleback refill should be serviced between late-audio chunks, not after a long silence tail; first refill frame={}",
             first_refill_frame
         );
+        first_refill_frame
     }
 
     #[test]

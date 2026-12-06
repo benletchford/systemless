@@ -685,6 +685,8 @@ impl GuiDriver {
             };
             total_steps += steps;
             foreground_steps += steps;
+            // Sized after the batch, which may itself have started a sound.
+            let batch_audio = runner.gui_audio_slice_samples(batch_audio);
             audio_mixed += batch_audio;
             if batch_audio > 0 {
                 // CPU batches share one presentation pass in render_frame.
@@ -724,7 +726,8 @@ impl GuiDriver {
                     cancelled = true;
                     break;
                 }
-                let chunk_audio = remaining_audio.min(AUDIO_CALLBACK_CHUNK_SAMPLES);
+                let chunk_audio = runner
+                    .gui_audio_slice_samples(remaining_audio.min(AUDIO_CALLBACK_CHUNK_SAMPLES));
                 runner.mix_gui_audio_slice(chunk_audio);
                 remaining_audio -= chunk_audio;
                 if let Some(steps) = service_pending_sound_work(

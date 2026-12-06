@@ -5959,6 +5959,18 @@ impl FixtureRunner {
         self.active_interrupt_callback = self.suspended_dialog_callback.take();
     }
 
+    /// `wanted` output samples, shortened to end where the first playing
+    /// buffer runs out. A frontend runs 68K sound callbacks only between
+    /// its audio slices. Ending a slice at the hand-off lets the callback
+    /// that supplies the next buffer run there, instead of after the rest of
+    /// the slice has been mixed as silence.
+    pub fn gui_audio_slice_samples(&self, wanted: usize) -> usize {
+        match self.dispatcher.sound_manager.samples_until_next_exhaustion() {
+            Some(until) if until > 0 => wanted.min(until),
+            _ => wanted,
+        }
+    }
+
     /// Mix a GUI-only audio slice without running foreground guest code or
     /// redrawing the frame. Used by realtime frontends to let Sound Manager
     /// doubleback callbacks run between small audio chunks when TickCount is
