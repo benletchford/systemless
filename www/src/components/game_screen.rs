@@ -2494,7 +2494,11 @@ impl WorkerRuntime {
         }
         let message = Object::new();
         set_js_property(&message, "type", &"insertDisc".into());
-        set_js_property(&message, "generation", &JsValue::from_f64(self.generation as f64));
+        set_js_property(
+            &message,
+            "generation",
+            &JsValue::from_f64(self.generation as f64),
+        );
         set_js_property(&message, "bytes", &buffer);
         let transfer = Array::of1(&buffer);
         post_systemless_worker_command(&self.worker, &message, &transfer).map_err(js_value_string)
@@ -2503,7 +2507,11 @@ impl WorkerRuntime {
     fn remove_disc(&self, reference: i16) -> Result<(), String> {
         let message = Object::new();
         set_js_property(&message, "type", &"removeDisc".into());
-        set_js_property(&message, "reference", &JsValue::from_f64(f64::from(reference)));
+        set_js_property(
+            &message,
+            "reference",
+            &JsValue::from_f64(f64::from(reference)),
+        );
         self.post(&message)
     }
 
@@ -2754,7 +2762,10 @@ async fn boot_catalogue_worker(
         if js_string_property(&data, "type").as_deref() == Some("error") {
             let message = js_string_property(&data, "message")
                 .unwrap_or_else(|| "Unknown worker error".into());
-            if matches!(js_string_property(&data, "operation").as_deref(), Some("insertDisc" | "removeDisc")) {
+            if matches!(
+                js_string_property(&data, "operation").as_deref(),
+                Some("insertDisc" | "removeDisc")
+            ) {
                 disc_error(discs, message);
                 return;
             }
