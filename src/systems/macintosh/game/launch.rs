@@ -4,6 +4,7 @@
 //! packs), runner initialization, and post-load configuration so all
 //! frontends behave identically.
 
+use crate::disk_image::HfsPlusRoot;
 use crate::loader::cfrg::{
     parse_cfrg_resource, select_powerpc_application_fragment, ARCH_POWERPC, LOCATION_ON_DISK_FLAT,
     USAGE_LIB, WHOLE_FORK,
@@ -363,7 +364,7 @@ pub fn load_game_from_path(
     runner.clear_executable_candidates();
     if let Ok(folder) = std::env::var("SYSTEMLESS_INSTALL_FOLDER") {
         let image = std::rc::Rc::new(read_host_file(path)?);
-        let (contents, shared) = extract_shared_disk_image(image)?
+        let (contents, shared) = extract_shared_disk_image(image, HfsPlusRoot::LaunchPath)?
             .ok_or_else(|| "--install-folder requires an HFS disk image".to_owned())?;
         return launch_installed_disc_folder(runner, contents, shared, &folder);
     }
@@ -489,7 +490,12 @@ pub fn insert_locked_volume_from_path(
     runner: &mut FixtureRunner,
     path: &std::path::Path,
 ) -> Result<MountedVolume, String> {
-    let volume = mount_locked_volume_from_path(runner, path)?;
+    let volume = if path.is_dir() {
+        mount_locked_volume_from_path(runner, path)?
+    } else {
+        let image = std::rc::Rc::new(read_host_file(path)?);
+        mount_locked_volume_shared_image(runner, image, HfsPlusRoot::VolumeName)?
+    };
     runner.notify_disk_insertion(volume.ref_num);
     Ok(volume)
 }
@@ -499,7 +505,9 @@ pub fn insert_locked_volume_image(
     runner: &mut FixtureRunner,
     bytes: &[u8],
 ) -> Result<MountedVolume, String> {
-    let volume = mount_locked_volume_image(runner, bytes)?;
+    let (image, _) = crate::disk_image::extract_disk_image(bytes, false, HfsPlusRoot::VolumeName)?
+        .ok_or_else(|| "not a supported disk image".to_string())?;
+    let volume = mount_locked_volume_contents(runner, image)?;
     runner.notify_disk_insertion(volume.ref_num);
     Ok(volume)
 }
@@ -510,7 +518,7 @@ pub fn insert_owned_volume_image(
     runner: &mut FixtureRunner,
     bytes: Vec<u8>,
 ) -> Result<MountedVolume, String> {
-    let volume = mount_locked_volume_shared_image(runner, std::rc::Rc::new(bytes))?;
+    let volume = mount_locked_volume_shared_image(runner, std::rc::Rc::new(bytes), HfsPlusRoot::VolumeName)?;
     runner.notify_disk_insertion(volume.ref_num);
     Ok(volume)
 }
@@ -528,7 +536,7 @@ pub fn mount_locked_volume_from_path(
 ) -> Result<MountedVolume, String> {
     if !path.is_dir() {
         let image: std::rc::Rc<dyn AsRef<[u8]>> = std::rc::Rc::new(read_host_file(path)?);
-        return mount_locked_volume_shared_image(runner, image);
+        return mount_locked_volume_shared_image(runner, image, HfsPlusRoot::LaunchPath);
     }
 
     let canonical = std::fs::canonicalize(path)
@@ -625,8 +633,9 @@ pub fn mount_locked_volume_image(
 fn mount_locked_volume_shared_image(
     runner: &mut FixtureRunner,
     image: std::rc::Rc<dyn AsRef<[u8]>>,
+    root: HfsPlusRoot,
 ) -> Result<MountedVolume, String> {
-    let (contents, shared) = extract_shared_disk_image(image)?.ok_or_else(|| {
+    let (contents, shared) = extract_shared_disk_image(image, root)?.ok_or_else(|| {
         "not a supported disk image (DiskCopy 4.2, raw HFS or HFS+, Apple partition map, or UDIF)"
             .to_string()
     })?;
@@ -1005,7 +1014,7 @@ fn load_shared_disk_image(
     runner: &mut FixtureRunner,
     image: std::rc::Rc<dyn AsRef<[u8]>>,
 ) -> Result<LoadedApp, String> {
-    let (contents, shared) = extract_shared_disk_image(image)?
+    let (contents, shared) = extract_shared_disk_image(image, HfsPlusRoot::LaunchPath)?
         .ok_or_else(|| "Not a DC42/raw HFS disk image".to_string())?;
     load_disk_image_payload(
         runner,
@@ -1093,6 +1102,7 @@ fn launch_installed_disc_folder(
 /// returning, per file, the range of `image` that holds it.
 fn extract_shared_disk_image(
     image: std::rc::Rc<dyn AsRef<[u8]>>,
+    root: HfsPlusRoot,
 ) -> Result<
     Option<(
         crate::disk_image::DiskImageContents,
@@ -1101,7 +1111,7 @@ fn extract_shared_disk_image(
     String,
 > {
     let Some((contents, ranges)) =
-        crate::disk_image::extract_dc42_or_hfs_deferring_data((*image).as_ref())?
+        crate::disk_image::extract_disk_image((*image).as_ref(), true, root)?
     else {
         return Ok(None);
     };
@@ -9240,6 +9250,7 @@ mod tests {
         let mut runner = new_runner();
         let before = runner.event_manager_snapshot().queue_len;
         let mounted = insert_locked_volume_image(&mut runner, &bytes).unwrap();
+        assert_eq!(mounted.name, "TestVolume");
         let event = runner.dispatcher().event_queue.get(before).unwrap();
         assert_eq!((event.what, event.message), (7, u32::from(mounted.ref_num.unsigned_abs())));
         assert!(runner.vfs_file_snapshot(&format!("{}/Data File", mounted.name)).is_some());
