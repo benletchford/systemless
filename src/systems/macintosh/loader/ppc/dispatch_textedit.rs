@@ -695,6 +695,20 @@ pub(super) fn dispatch_textedit_import(
             // Text (1993), p. 2-88: redraw the edit record within the caller's
             // update rectangle. The existing QuickDraw target clips writes to
             // its framebuffer; line layout comes from TECalText/TESetText.
+            if let Some(update_rect) = ppc_read_rect(memory, cpu.gpr[3]) {
+                ppc_te_erase_update_lines(
+                    memory,
+                    handles,
+                    gworlds,
+                    toolbox_startup,
+                    cpu.gpr[4],
+                    current_gworld,
+                    update_rect,
+                    *quickdraw_fore_color,
+                    *quickdraw_back_color,
+                    quickdraw_fore_indices,
+                );
+            }
             ppc_te_draw(
                 memory,
                 handles,
@@ -1330,6 +1344,98 @@ pub(super) fn ppc_te_apply_style_scrap_to_range(
         );
     }
     changed
+}
+
+/// TEUpdate -> Refresh -> DoDraw erases each line it redraws before drawing
+/// it (DoErase on teSelRect, which ChkBounds widens to the full view width).
+/// PrepLine skips lines that hold no characters, and space below the last
+/// line is left alone: "TEUpdate does not erase the update rectangle"
+/// (IM I-387). All strips are erased before any line is drawn, as the 68K
+/// `TeRepaint::Update` path does. Apple TextEdit.a, DoDraw/PrepLine/ChkBounds.
+#[allow(clippy::too_many_arguments)]
+fn ppc_te_erase_update_lines(
+    memory: &mut PpcSectionMem,
+    handles: &[PpcHandleRecord],
+    gworlds: &[PpcGWorldRecord],
+    toolbox_startup: &mut PpcToolboxStartupState,
+    te_handle: u32,
+    current_gworld: u32,
+    update_rect: (i16, i16, i16, i16),
+    fore_color: PpcRgbColor,
+    back_color: PpcRgbColor,
+    fore_indices: &HashMap<u32, u8>,
+) {
+    let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle) else {
+        return;
+    };
+    let Some(text) = ppc_te_text_bytes(memory, handles, te_handle) else {
+        return;
+    };
+    let Some(view) = ppc_read_rect(memory, te_ptr + PPC_TE_VIEW_RECT_OFFSET) else {
+        return;
+    };
+    let dest_top = ppc_read_rect(memory, te_ptr + PPC_TE_DEST_RECT_OFFSET)
+        .map(|rect| rect.0)
+        .unwrap_or(0);
+    let port = memory
+        .read_u32_be(te_ptr + PPC_TE_IN_PORT_OFFSET)
+        .filter(|port| *port != 0 && gworlds.iter().any(|g| g.port == *port))
+        .unwrap_or(current_gworld);
+    let styled = memory.read_u16_be(te_ptr + PPC_TE_TX_SIZE_OFFSET) == Some(0xffff);
+    let style_runs = if styled {
+        ppc_te_style_runs(memory, handles, te_handle, text.len())
+    } else {
+        Vec::new()
+    };
+    let (_, _, fallback_line_height, _) = ppc_te_metrics(memory, te_ptr);
+    let n_lines = usize::from(memory.read_u16_be(te_ptr + PPC_TE_N_LINES_OFFSET).unwrap_or(0));
+    let lines = crate::text_edit::record_lines(
+        n_lines,
+        |line| {
+            memory
+                .read_u16_be(te_ptr + PPC_TE_LINE_STARTS_OFFSET + line as u32 * 2)
+                .map(usize::from)
+        },
+        text.len(),
+    );
+    let tops = ppc_te_line_tops(
+        memory,
+        te_ptr,
+        &text,
+        &style_runs,
+        styled,
+        lines.len(),
+        dest_top,
+        fallback_line_height,
+    );
+    for (index, &(start, end)) in lines.iter().enumerate() {
+        let line_top = tops[index];
+        if line_top >= view.2 {
+            break;
+        }
+        let line_height = if styled {
+            ppc_te_line_metrics_for_range(&style_runs, start, end).0
+        } else {
+            fallback_line_height
+        };
+        let line_bottom = line_top.saturating_add(line_height);
+        if start >= end || line_bottom <= update_rect.0 || line_top >= update_rect.2 {
+            continue;
+        }
+        let strip = (line_top.max(view.0), view.1, line_bottom.min(view.2), view.3);
+        if strip.0 < strip.2 && strip.1 < strip.3 {
+            super::dispatch_quickdraw::ppc_fill_port_background(
+                memory,
+                gworlds,
+                toolbox_startup,
+                fore_indices,
+                port,
+                strip,
+                fore_color,
+                back_color,
+            );
+        }
+    }
 }
 
 /// Erases the record's view rectangle with its port's background, then draws

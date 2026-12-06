@@ -1390,6 +1390,76 @@ fn te_update_skips_text_lines_below_the_view_rectangle() {
 
 
 #[test]
+fn te_update_erases_each_drawn_line_strip_but_not_below_the_last_line() {
+    // TextEdit.a DoDraw erases every line it redraws across the full view
+    // width; space below the last line is left alone (IM I-387). Without the
+    // erase, The Incredible Machine 3's goal text drew on the window grey
+    // instead of the record's white back colour.
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"TEUpdate")).unwrap();
+    let rects = PPC_DATA_BASE + 0x1800;
+    loaded.memory.add_region(rects, vec![0; 24]);
+    ppc_write_rect(&mut loaded.memory, rects, 20, 10, 60, 100).unwrap();
+    ppc_write_rect(&mut loaded.memory, rects + 8, 20, 10, 60, 100).unwrap();
+    ppc_write_rect(&mut loaded.memory, rects + 16, 0, 0, 100, 200).unwrap();
+    let mut last_mem_error = PPC_NO_ERR;
+    let te_handle = ppc_te_initialize_record(
+        None,
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        &mut last_mem_error,
+        test_handles!(loaded),
+        rects,
+        rects + 8,
+        PPC_MAIN_GWORLD,
+        0,
+        PPC_QD_TEXT_MODE_SRC_OR,
+        12,
+        loaded.quickdraw_fore_color,
+        false,
+    );
+    assert_eq!(
+        ppc_te_set_text(
+            None,
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            &mut last_mem_error,
+            test_handles!(loaded),
+            te_handle,
+            b"A",
+        ),
+        PPC_NO_ERR
+    );
+    let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    for y in 20..60 {
+        for x in 10..100 {
+            let red = PpcRgbColor { red: 0xffff, green: 0, blue: 0 };
+            ppc_quickdraw_write_pixel(&mut loaded.memory, front, (x, y), red);
+        }
+    }
+    let stale = ppc_quickdraw_read_pixel(&mut loaded.memory, front, (10, 20));
+    assert!(stale.is_some());
+    loaded.cpu.gpr[3] = rects + 16;
+    loaded.cpu.gpr[4] = te_handle;
+
+    let probe = loaded.run_with_hle_imports(64);
+
+    assert_eq!(probe.unsupported_import_index, None);
+    let te_ptr = loaded.memory.read_u32_be(te_handle).unwrap();
+    let line_height = loaded.memory.read_u16_be(te_ptr + PPC_TE_LINE_HEIGHT_OFFSET).unwrap() as i32;
+    assert!(line_height > 0 && 20 + line_height < 60);
+    // The right of the only line, far past its one glyph, is erased...
+    assert!((20..20 + line_height).all(|y| (60..100).all(|x| {
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (x, y)) != stale
+    })));
+    // ...while the view below the last line keeps its pixels.
+    assert!((20 + line_height..60).all(|y| (10..100).all(|x| {
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (x, y)) == stale
+    })));
+}
+
+#[test]
 fn te_update_clips_partial_glyphs_at_the_view_bottom() {
     let mut loaded = load_pef_application(&synthetic_pef_with_import(b"TEUpdate")).unwrap();
     let rects = PPC_DATA_BASE + 0x1800;
