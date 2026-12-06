@@ -6821,6 +6821,22 @@ impl SharedClassicHeapAllocator {
         state.reserved_heap_ranges.sort_unstable();
     }
 
+    /// Whether reservations cover every address in `[start_addr, end_addr)`,
+    /// so no classic allocation can ever be placed there.
+    pub(crate) fn range_is_reserved(&self, start_addr: u32, end_addr: u32) -> bool {
+        let state = self.0.borrow();
+        let mut covered = start_addr;
+        for &(start, end) in &state.reserved_heap_ranges {
+            if covered >= end_addr {
+                break;
+            }
+            if start <= covered && covered < end {
+                covered = end;
+            }
+        }
+        covered >= end_addr
+    }
+
     fn bump_allocation_address(
         state: &ClassicHeapAllocatorState,
         size: u32,
@@ -11902,6 +11918,19 @@ impl ProcessContext {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn classic_heap_range_is_reserved_only_when_reservations_cover_it() {
+        let allocator = SharedClassicHeapAllocator::default();
+        allocator.reserve_range(0x2000, 0x3000);
+        allocator.reserve_range(0x1000, 0x2000);
+        allocator.reserve_range(0x5000, 0x6000);
+        assert!(allocator.range_is_reserved(0x1000, 0x3000));
+        assert!(allocator.range_is_reserved(0x1800, 0x2800));
+        assert!(!allocator.range_is_reserved(0x1000, 0x3004));
+        assert!(!allocator.range_is_reserved(0x0ffc, 0x2000));
+        assert!(!allocator.range_is_reserved(0x2000, 0x6000));
+    }
     use super::{ProcessForkBytes, SharedImageRange};
     use std::rc::Rc;
 
