@@ -1389,12 +1389,10 @@ fn te_update_skips_text_lines_below_the_view_rectangle() {
 }
 
 
-#[test]
-fn te_update_erases_each_drawn_line_strip_but_not_below_the_last_line() {
-    // TextEdit.a DoDraw erases every line it redraws across the full view
-    // width; space below the last line is left alone (IM I-387). Without the
-    // erase, The Incredible Machine 3's goal text drew on the window grey
-    // instead of the record's white back colour.
+/// Runs TEUpdate on a one-line record over a view filled with a stale colour,
+/// returning whether the strip right of the glyph and the space below the
+/// line still hold it.
+fn te_update_stale_pixels(custom_rect_proc: bool) -> (bool, bool) {
     let mut loaded = load_pef_application(&synthetic_pef_with_import(b"TEUpdate")).unwrap();
     let rects = PPC_DATA_BASE + 0x1800;
     loaded.memory.add_region(rects, vec![0; 24]);
@@ -1440,6 +1438,12 @@ fn te_update_erases_each_drawn_line_strip_but_not_below_the_last_line() {
     }
     let stale = ppc_quickdraw_read_pixel(&mut loaded.memory, front, (10, 20));
     assert!(stale.is_some());
+    if custom_rect_proc {
+        let procs = PPC_DATA_BASE + 0x1900;
+        loaded.memory.add_region(procs, vec![0; 80]);
+        loaded.memory.write_u32_be(procs + 8, 0x0123_4560).unwrap();
+        loaded.memory.write_u32_be(PPC_MAIN_GWORLD + 0x68, procs).unwrap();
+    }
     loaded.cpu.gpr[3] = rects + 16;
     loaded.cpu.gpr[4] = te_handle;
 
@@ -1449,14 +1453,29 @@ fn te_update_erases_each_drawn_line_strip_but_not_below_the_last_line() {
     let te_ptr = loaded.memory.read_u32_be(te_handle).unwrap();
     let line_height = loaded.memory.read_u16_be(te_ptr + PPC_TE_LINE_HEIGHT_OFFSET).unwrap() as i32;
     assert!(line_height > 0 && 20 + line_height < 60);
-    // The right of the only line, far past its one glyph, is erased...
-    assert!((20..20 + line_height).all(|y| (60..100).all(|x| {
-        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (x, y)) != stale
-    })));
-    // ...while the view below the last line keeps its pixels.
-    assert!((20 + line_height..60).all(|y| (10..100).all(|x| {
+    let strip_stale = (20..20 + line_height).all(|y| (60..100).all(|x| {
         ppc_quickdraw_read_pixel(&mut loaded.memory, front, (x, y)) == stale
-    })));
+    }));
+    let below_stale = (20 + line_height..60).all(|y| (10..100).all(|x| {
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (x, y)) == stale
+    }));
+    (strip_stale, below_stale)
+}
+
+#[test]
+fn te_update_erases_each_drawn_line_strip_but_not_below_the_last_line() {
+    // TextEdit.a DoDraw erases every line it redraws across the full view
+    // width; space below the last line is left alone (IM I-387). Without the
+    // erase, The Incredible Machine 3's goal text drew on the window grey
+    // instead of the record's white back colour.
+    assert_eq!(te_update_stale_pixels(false), (false, true));
+}
+
+#[test]
+fn te_update_leaves_the_erase_to_a_custom_rect_proc() {
+    // The erase goes through grafProcs.rectProc; Imperialism installs its own
+    // to keep its wood backdrop behind TEUpdate text.
+    assert_eq!(te_update_stale_pixels(true), (true, true));
 }
 
 #[test]

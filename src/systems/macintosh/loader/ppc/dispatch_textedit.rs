@@ -1381,6 +1381,16 @@ fn ppc_te_erase_update_lines(
         .read_u32_be(te_ptr + PPC_TE_IN_PORT_OFFSET)
         .filter(|port| *port != 0 && gworlds.iter().any(|g| g.port == *port))
         .unwrap_or(current_gworld);
+    // That EraseRect runs through the port's grafProcs.rectProc; a
+    // replacement proc owns the erase (Imperialism draws its sales text over
+    // wood through one), so leave the pixels alone, as the 68K path does.
+    let graf_procs = memory.read_u32_be(port.wrapping_add(0x68)).unwrap_or(0);
+    if graf_procs != 0 {
+        let rect_proc = memory.read_u32_be(graf_procs.wrapping_add(8)).unwrap_or(0);
+        if rect_proc != 0 && ppc_logical_trap_address(memory, 0xA8A0, true) != Some(rect_proc) {
+            return;
+        }
+    }
     let styled = memory.read_u16_be(te_ptr + PPC_TE_TX_SIZE_OFFSET) == Some(0xffff);
     let style_runs = if styled {
         ppc_te_style_runs(memory, handles, te_handle, text.len())
