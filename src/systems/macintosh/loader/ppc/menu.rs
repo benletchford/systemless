@@ -2857,6 +2857,8 @@ pub(crate) fn ppc_draw_tracked_menu(
             .saturating_add(i16::try_from(y).unwrap_or(i16::MAX));
         let indicator = (scroll_up && absolute_y < visible_item_top)
             || (scroll_down && absolute_y >= visible_item_bottom);
+        // The indicator row is erased to the menu background so the black
+        // arrow drawn below stays visible.
         if indicator {
             for x in 1..i32::from(state.popup_width()).saturating_sub(1) {
                 let _ = ppc_quickdraw_write_raw_pixel(
@@ -2866,7 +2868,7 @@ pub(crate) fn ppc_draw_tracked_menu(
                         i32::from(state.popup_left()) + x,
                         i32::from(state.popup_top()) + y,
                     ),
-                    black,
+                    background,
                 );
             }
         }

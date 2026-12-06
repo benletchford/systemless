@@ -7499,6 +7499,20 @@ fn hle_import_runner_popup_menu_select_tracks_oversized_content_from_shared_layo
         Some(black),
         "the hidden upper content must replace the first visible row with an indicator"
     );
+    let white =
+        ppc_physical_screen_color_pixel(front, PPC_RGB_WHITE, &loaded.screen_clut).unwrap();
+    assert_eq!(
+        ppc_quickdraw_read_pixel(
+            &mut loaded.memory,
+            front,
+            (
+                i32::from(tracking.popup_left + 4),
+                i32::from(tracking.popup_top + 4),
+            ),
+        ),
+        Some(white),
+        "the indicator row must be erased to the menu background around the arrow"
+    );
     assert_eq!(
         ppc_menu_tracking_item(
             &mut loaded.memory,
