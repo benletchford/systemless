@@ -29,6 +29,7 @@ static TRACE_FSSPEC: OnceLock<bool> = OnceLock::new();
 static TRACE_SOUND_RESOURCE: OnceLock<bool> = OnceLock::new();
 static TRACE_GETRESOURCE: OnceLock<bool> = OnceLock::new();
 static TRACE_LOADSEG: OnceLock<bool> = OnceLock::new();
+static TRACE_FILE_READ: OnceLock<bool> = OnceLock::new();
 
 const RESOURCE_DISPATCH_OPERATION_ROUTES: &[SelectorOperationRoute] =
     &include!("generated_resource_dispatch_operations.rs");
@@ -126,6 +127,10 @@ fn trace_getresource_enabled() -> bool {
 
 fn trace_loadseg_enabled() -> bool {
     *TRACE_LOADSEG.get_or_init(|| std::env::var_os("SYSTEMLESS_TRACE_LOADSEG").is_some())
+}
+
+fn trace_file_read_enabled() -> bool {
+    *TRACE_FILE_READ.get_or_init(|| std::env::var_os("SYSTEMLESS_TRACE_FILE_READ").is_some())
 }
 
 fn signed_byte_from_stack_word(word: u16) -> i16 {
@@ -4183,10 +4188,14 @@ impl super::TrapDispatcher {
                 let request_count = bus.read_long(pb + 36) as usize;
                 let pos_mode = bus.read_word(pb + 44);
                 let pos_offset = bus.read_long(pb + 46) as i32;
-                eprintln!(
-                    "[TRAP] PBRead ref={} buf=${:08X} count={} posMode={} posOff={}",
-                    ref_num, buffer, request_count, pos_mode, pos_offset
-                );
+                // A streaming title reads many times per tick; an
+                // unconditional line here costs more than the read itself.
+                if trace_file_read_enabled() {
+                    eprintln!(
+                        "[TRAP] PBRead ref={} buf=${:08X} count={} posMode={} posOff={}",
+                        ref_num, buffer, request_count, pos_mode, pos_offset
+                    );
+                }
 
                 if let Some(filename) = self.open_files.get(&ref_num).cloned() {
                     if let Some(file_buf) = self.vfs.get(&filename) {
