@@ -426,6 +426,96 @@ fn powerpc_app_delivers_68k_doubleback_inside_a_mixed_mode_call() {
 }
 
 #[test]
+fn doubleback_calling_the_interrupted_subroutine_still_returns_to_its_caller() {
+    // Trophy Bass Demo's music driver is interrupted on the RTS of a small
+    // helper that its doubleback callback calls too. The callback reaching
+    // that RTS through its own JSR is not its return; the next batch begins
+    // on the interrupted instruction and must still catch the callback's
+    // real return there. Otherwise the routine returns with the interrupt
+    // open, and a later call through the same helper restores stale
+    // registers mid-routine.
+    use crate::sound::PendingDoubleBackCallback;
+
+    const M68K_ENTRY: u32 = 0x0301_0000;
+    const CALLBACK: u32 = 0x0301_0100;
+    const RESULT: u32 = 0x0302_0000;
+    const HEADER: u32 = 0x0302_0100;
+    const BUFFER: u32 = 0x0302_0200;
+    const CHANNEL: u32 = 0x0302_0300;
+    const STACK_BASE: u32 = 0x0303_0000;
+    const INITIAL_SP: u32 = STACK_BASE + 0x80;
+    const RETURN_PC: u32 = 0x0304_0000;
+
+    let app = halted_ppc_app_with_sound(PpcSoundState::default());
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.set_launch_state(41, 1, 0);
+    runner.init_app(&app);
+
+    let ppc_app = runner.native.application_mut().expect("PPC app");
+    // The interrupted routine is the helper itself: a lone RTS.
+    ppc_app.memory.add_region(M68K_ENTRY, vec![0x4e, 0x75]);
+    ppc_app.memory.add_region(
+        CALLBACK,
+        vec![
+            0x4e, 0xb9, 0x03, 0x01, 0x00, 0x00, // JSR M68K_ENTRY: the helper
+            0x26, 0x3c, 0x00, 0x00, 0x12, 0x34, // MOVE.L #$1234,D3
+            0x23, 0xc3, 0x03, 0x02, 0x00, 0x00, // MOVE.L D3,RESULT
+            0x20, 0x5f, // MOVEA.L (SP)+,A0
+            0x50, 0x8f, // ADDQ.L #8,SP
+            0x4e, 0xd0, // JMP (A0): Pascal return to the interrupted RTS
+        ],
+    );
+    ppc_app.memory.add_region(RESULT, vec![0; 4]);
+    ppc_app.memory.add_region(HEADER, vec![0; 0x400]);
+    ppc_app.memory.write_u32_be(HEADER + 12, BUFFER).unwrap();
+    ppc_app.memory.write_u32_be(BUFFER + 4, 1).unwrap();
+    ppc_app.memory.add_region(STACK_BASE, vec![0; 0x100]);
+    ppc_app.memory.write_u32_be(INITIAL_SP, RETURN_PC).unwrap();
+    assert!(ppc_app
+        .toolbox_startup
+        .execution
+        .calls()
+        .begin_powerpc_to_m68k(
+            crate::guest_call::GuestCallTarget {
+                isa: crate::guest_procedure::GuestIsa::M68k,
+                entry: M68K_ENTRY,
+                rtoc: 0,
+            },
+            M68K_ENTRY,
+            INITIAL_SP,
+            RETURN_PC,
+            INITIAL_SP + 4,
+            crate::guest_call::M68kRegisterState::default(),
+            Some(crate::guest_call::M68kResultSource::Data(0)),
+            PPC_CODE_BASE,
+            0,
+            PpcNativeReturnGpr3::Preserve,
+        ));
+    runner
+        .dispatcher
+        .sound_manager
+        .queue_doubleback_callback(PendingDoubleBackCallback {
+            callback_addr: CALLBACK,
+            chan_ptr: CHANNEL,
+            header_ptr: HEADER,
+            exhausted_buffer_index: 0,
+        });
+
+    let (_, running) = runner.run_steps(64, None);
+
+    assert!(running);
+    assert!(!runner.is_halted());
+    assert_eq!(runner.bus.read_long(RESULT), 0x1234, "the callback ran");
+    assert!(
+        runner.active_interrupt_callback.is_none(),
+        "the callback's return to the interrupted RTS closed the interrupt"
+    );
+    assert!(runner.dispatcher.guest_calls.is_empty());
+    let ppc_app = runner.native.application_mut().expect("PPC app retained");
+    assert_eq!(ppc_app.cpu.pc, PPC_CODE_BASE);
+}
+
+#[test]
 fn parked_powerpc_to_68k_call_obeys_guest_vector_10() {
     const M68K_ENTRY: u32 = 0x0301_1000;
     const HANDLER: u32 = 0x0301_1100;

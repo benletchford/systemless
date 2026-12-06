@@ -9985,11 +9985,18 @@ impl FixtureRunner {
             watch_buf.push(pending.return_pc);
             if let Some(callback) = self
                 .active_interrupt_callback
-                .filter(|callback| {
-                    is_sound_interrupt_source(callback.source) && callback.resume_pc != entry_pc
-                })
+                .filter(|callback| is_sound_interrupt_source(callback.source))
             {
-                watch_buf.push(callback.resume_pc);
+                if callback.resume_pc == entry_pc {
+                    // The callback reached the interrupted instruction
+                    // without returning to it, for instance through a
+                    // subroutine whose RTS is that instruction. Step past it
+                    // alone, so the next batch watches for the callback's
+                    // own return there again.
+                    batch_max = batch_max.min(1);
+                } else {
+                    watch_buf.push(callback.resume_pc);
+                }
             }
             self.dispatcher
                 .append_pending_native_trap_return_pcs(&mut watch_buf);
