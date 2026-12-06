@@ -947,26 +947,42 @@ fn service_pending_sound_work_budgeted(
     // application execution. Give them reserved time even when the GUI frame
     // has spent its foreground budget, but cap that reserve per host frame so
     // audio refills cannot monopolize the single-threaded event loop.
-    let remaining = slice_budget.saturating_sub(total_steps);
-    let using_reserved_slice = remaining == 0;
-    let callback_budget = if using_reserved_slice {
-        let reserved_remaining =
-            SOUND_CALLBACK_RESERVED_INSTRUCTIONS_PER_FRAME.saturating_sub(*reserved_sound_steps);
-        if reserved_remaining == 0 {
-            return None;
-        }
-        reserved_remaining.min(SOUND_CALLBACK_SLICE_INSTRUCTIONS)
-    } else {
-        remaining.min(SOUND_CALLBACK_SLICE_INSTRUCTIONS)
-    };
+    let mut serviced = 0usize;
+    loop {
+        let remaining = slice_budget.saturating_sub(total_steps.saturating_add(serviced));
+        let using_reserved_slice = remaining == 0;
+        let callback_budget = if using_reserved_slice {
+            let reserved_remaining = SOUND_CALLBACK_RESERVED_INSTRUCTIONS_PER_FRAME
+                .saturating_sub(*reserved_sound_steps);
+            if reserved_remaining == 0 {
+                break;
+            }
+            reserved_remaining.min(SOUND_CALLBACK_SLICE_INSTRUCTIONS)
+        } else {
+            remaining.min(SOUND_CALLBACK_SLICE_INSTRUCTIONS)
+        };
 
-    // This slice services audio interrupts, not a presentation frame. The
-    // outer presentation pass restores native chrome once.
-    let (steps, _running) = runner.run_gui_pending_sound_work(callback_budget);
-    if using_reserved_slice {
-        *reserved_sound_steps = reserved_sound_steps.saturating_add(steps);
+        // This slice services audio interrupts, not a presentation frame. The
+        // outer presentation pass restores native chrome once.
+        let (steps, _running) = runner.run_gui_pending_sound_work(callback_budget);
+        if using_reserved_slice {
+            *reserved_sound_steps = reserved_sound_steps.saturating_add(steps);
+        }
+        serviced = serviced.saturating_add(steps);
+
+        // A refill that outlasts one slice is still the same interrupt. The
+        // caller mixes the next audio chunk as soon as this returns, and a
+        // buffer whose refill is half done plays as silence, so keep going
+        // until the callback returns or one frame's callback reserve is spent.
+        if steps < callback_budget
+            || !runner.has_pending_sound_work()
+            || runner.is_halted()
+            || serviced >= SOUND_CALLBACK_RESERVED_INSTRUCTIONS_PER_FRAME
+        {
+            break;
+        }
     }
-    Some(steps)
+    (serviced > 0).then_some(serviced)
 }
 
 #[cfg(target_os = "macos")]
@@ -5986,41 +6002,14 @@ mod tests {
         )
         .expect("first reserved sound slice should run");
 
-        assert_eq!(first_steps, SOUND_CALLBACK_SLICE_INSTRUCTIONS);
-        assert_eq!(reserved_sound_steps, SOUND_CALLBACK_SLICE_INSTRUCTIONS);
+        // A callback that never returns takes the whole per-frame reserve in
+        // one call, and nothing more in that frame.
+        assert_eq!(first_steps, SOUND_CALLBACK_RESERVED_INSTRUCTIONS_PER_FRAME);
+        assert_eq!(reserved_sound_steps, SOUND_CALLBACK_RESERVED_INSTRUCTIONS_PER_FRAME);
         assert!(
             runner.has_pending_sound_work(),
-            "spinning callback should remain pending after one reserved sound slice"
+            "spinning callback should remain pending after the frame's reserve"
         );
-
-        let second_steps = service_pending_sound_work(
-            &mut runner,
-            spent_deadline,
-            0,
-            SOUND_CALLBACK_SLICE_INSTRUCTIONS + first_steps,
-            &mut reserved_sound_steps,
-        );
-
-        assert_eq!(second_steps, Some(SOUND_CALLBACK_SLICE_INSTRUCTIONS));
-        assert!(runner.has_pending_sound_work());
-        assert!(!runner.is_halted());
-
-        let final_partial_steps = service_pending_sound_work(
-            &mut runner,
-            spent_deadline,
-            0,
-            SOUND_CALLBACK_SLICE_INSTRUCTIONS * 2 + first_steps,
-            &mut reserved_sound_steps,
-        );
-
-        assert_eq!(
-            final_partial_steps,
-            Some(
-                SOUND_CALLBACK_RESERVED_INSTRUCTIONS_PER_FRAME
-                    - SOUND_CALLBACK_SLICE_INSTRUCTIONS * 2
-            )
-        );
-        assert!(runner.has_pending_sound_work());
         assert!(!runner.is_halted());
 
         let exhausted_steps = service_pending_sound_work(
@@ -6039,6 +6028,66 @@ mod tests {
             reserved_sound_steps,
             SOUND_CALLBACK_RESERVED_INSTRUCTIONS_PER_FRAME
         );
+    }
+
+    #[test]
+    fn service_pending_sound_work_finishes_a_refill_longer_than_one_slice() {
+        use systemless::systems::macintosh::cpu::Register;
+        use systemless::systems::macintosh::memory::MemoryBus;
+        use systemless::systems::macintosh::runner::FixtureRunnerConfig;
+        use systemless::systems::macintosh::sound::{PendingSoundCallback, SndCommand};
+
+        // A callback a little longer than one slice, as a refill routine that
+        // mixes a few hundred samples in 68K code can be. The caller mixes
+        // the next audio chunk as soon as servicing returns, so the callback
+        // has to be finished by then.
+        const LOOP_COUNT: u16 = 12_000;
+        let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+        let resume_pc = runner.bus_mut().alloc(16);
+        runner.bus_mut().write_word(resume_pc, 0x4E71); // NOP
+        let callback_addr = runner.bus_mut().alloc(16);
+        for (index, word) in [0x303C, LOOP_COUNT, 0x51C8, 0xFFFE, 0x4E75]
+            .into_iter()
+            .enumerate()
+        {
+            // MOVE.W #count,D0 / DBRA D0,* / RTS
+            runner.bus_mut().write_word(callback_addr + index as u32 * 2, word);
+        }
+        runner.cpu_mut().write_reg(Register::PC, resume_pc);
+        runner.cpu_mut().write_reg(Register::A7, 0x0008_0000);
+        runner
+            .dispatcher_mut()
+            .queue_sound_callback(PendingSoundCallback::Command {
+                architecture: systemless::systems::macintosh::callback_manager::CallbackTaskArchitecture::M68k,
+                callback_addr,
+                chan_ptr: 0x0001_2340,
+                cmd: SndCommand {
+                    cmd: systemless::systems::macintosh::sound::cmd::CALLBACK,
+                    param1: 0,
+                    param2: 0,
+                },
+            });
+
+        let mut reserved_sound_steps = 0usize;
+        let steps = service_pending_sound_work_budgeted(
+            &mut runner,
+            game::MAX_INSTRUCTIONS_PER_FRAME,
+            0,
+            &mut reserved_sound_steps,
+        )
+        .expect("the pending callback should run");
+
+        assert!(
+            steps > SOUND_CALLBACK_SLICE_INSTRUCTIONS,
+            "the callback needs more than one slice ({steps} instructions)"
+        );
+        assert!(steps < SOUND_CALLBACK_RESERVED_INSTRUCTIONS_PER_FRAME);
+        assert!(
+            !runner.has_pending_sound_work(),
+            "one call finishes the refill before more audio is mixed"
+        );
+        assert_eq!(runner.cpu().read_reg(Register::PC), resume_pc);
+        assert_eq!(reserved_sound_steps, 0, "foreground budget remained");
     }
 
     #[test]
