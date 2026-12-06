@@ -58,7 +58,9 @@ mod tests {
                 .data_fork,
             b"disc movie"
         );
-        assert!(runner.dispatcher().vfs_path_is_read_only(&format!("{name}/Movie")));
+        assert!(runner
+            .dispatcher()
+            .vfs_path_is_read_only(&format!("{name}/Movie")));
         assert!(discs.insert(&mut runner, bytes.clone()).is_err());
         assert!(discs.take_changes(&mut runner).is_none());
         runner.unmount_removable_volume(first).unwrap();
