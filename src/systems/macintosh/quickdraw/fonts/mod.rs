@@ -58,7 +58,7 @@ pub(super) fn system_control_glyph(
     static ARROW_INK: std::sync::LazyLock<[u8; 50]> = std::sync::LazyLock::new(|| {
         std::array::from_fn(|pixel| {
             let (x, y) = (pixel % 5, pixel / 5);
-            let ink = if y < 7 { x == 2 && y % 2 == 0 } else { x.abs_diff(2) <= 9 - y };
+            let ink = if y < 7 { x == 2 && y % 3 != 2 } else { x.abs_diff(2) <= 9 - y };
             if ink { 255 } else { 0 }
         })
     });
@@ -643,7 +643,8 @@ mod tests {
         );
         let (system, data) = crate::quickdraw::text::get_glyph(0, 12, '\u{10}').unwrap();
         assert_eq!((system.width, system.height, system.origin_x, system.advance), (5, 10, 1, 9));
-        assert!(data.contains(&255));
+        let stem: Vec<_> = data.chunks_exact(5).take(7).map(|row| row[2]).collect();
+        assert_eq!(stem, [255, 255, 0, 255, 255, 0, 255]);
         let (missing, _) = crate::quickdraw::text::get_glyph(0, 12, '\u{4}').unwrap();
         assert_eq!((missing.width, missing.height, missing.origin_x, missing.advance), (4, 9, 0, 6));
     }
