@@ -6,6 +6,7 @@ mod catalogue;
 #[cfg(test)]
 mod compact_vectors;
 mod components;
+mod discs;
 mod emulator;
 #[cfg(target_arch = "wasm32")]
 mod gpu_compute_worker;
