@@ -39,6 +39,42 @@ pub struct Glyph {
     pub data_offset: usize,
 }
 
+/// Fallback for the two control bytes drawn by the Chicago 12 strike in #1753.
+/// Generate a dotted arrow and a hollow box from their measured ink bounds.
+pub(super) fn system_control_glyph(
+    family: i16,
+    size: i16,
+    ch: char,
+) -> Option<(&'static Glyph, &'static [u8])> {
+    if !matches!(family, FONT_CHICAGO | FONT_APPLICATION) || !matches!(size, 0 | 12) {
+        return None;
+    }
+    const ARROW: Glyph = Glyph {
+        width: 5, height: 10, origin_x: 1, origin_y: -9, advance: 9, data_offset: 0,
+    };
+    const MISSING: Glyph = Glyph {
+        width: 4, height: 9, origin_x: 0, origin_y: -9, advance: 6, data_offset: 0,
+    };
+    static ARROW_INK: std::sync::LazyLock<[u8; 50]> = std::sync::LazyLock::new(|| {
+        std::array::from_fn(|pixel| {
+            let (x, y) = (pixel % 5, pixel / 5);
+            let ink = if y < 7 { x == 2 && y % 3 != 2 } else { x.abs_diff(2) <= 9 - y };
+            if ink { 255 } else { 0 }
+        })
+    });
+    static MISSING_INK: std::sync::LazyLock<[u8; 36]> = std::sync::LazyLock::new(|| {
+        std::array::from_fn(|pixel| {
+            let (x, y) = (pixel % 4, pixel / 4);
+            if x == 0 || x == 3 || y == 0 || y == 8 { 255 } else { 0 }
+        })
+    });
+    match ch {
+        '\u{10}' => Some((&ARROW, &ARROW_INK[..])),
+        '\u{4}' => Some((&MISSING, &MISSING_INK[..])),
+        _ => None,
+    }
+}
+
 /// Mac-style font metrics for a single (face, size) pair.
 /// Returned by `GetFontInfo` ($A88B) via `get_font_metrics`.
 #[derive(Copy, Clone)]
@@ -592,6 +628,25 @@ mod tests {
         assert_eq!(face.font_id, family_id);
         assert_eq!(face.size, 17);
         assert_eq!(face.metrics.ascent, 1);
+    }
+
+    #[test]
+    fn function_key_glyph_prefers_the_guest_bitmap_and_has_system_ink() {
+        let mut font = minimal_nfnt();
+        font[2..4].copy_from_slice(&16u16.to_be_bytes());
+        font[4..6].copy_from_slice(&16u16.to_be_bytes());
+        assert!(register_resource_font_strike_for_family(30016, 17, &font));
+        let (guest, data) = crate::quickdraw::text::get_glyph(30016, 17, '\u{10}').unwrap();
+        assert_eq!(
+            (guest.width, guest.advance, data[guest.data_offset]),
+            (1, 1, 255)
+        );
+        let (system, data) = crate::quickdraw::text::get_glyph(0, 12, '\u{10}').unwrap();
+        assert_eq!((system.width, system.height, system.origin_x, system.advance), (5, 10, 1, 9));
+        let stem: Vec<_> = data.chunks_exact(5).take(7).map(|row| row[2]).collect();
+        assert_eq!(stem, [255, 255, 0, 255, 255, 0, 255]);
+        let (missing, _) = crate::quickdraw::text::get_glyph(0, 12, '\u{4}').unwrap();
+        assert_eq!((missing.width, missing.height, missing.origin_x, missing.advance), (4, 9, 0, 6));
     }
 
     #[test]
