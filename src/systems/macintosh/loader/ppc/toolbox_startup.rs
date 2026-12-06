@@ -74,6 +74,10 @@ pub struct PpcToolboxStartupState {
     pub(super) standard_file_get_filtering: Option<PpcStandardFileFilteringState>,
     pub(super) standard_file_get_tracking: Option<PpcStandardFileGetTrackingState>,
     pub(super) standard_file_put_tracking: Option<PpcStandardFilePutTrackingState>,
+    /// Folder the last Standard File dialog closed in, with the CurDirStore
+    /// value seen at that moment. The next dialog reopens there unless the
+    /// application has since changed CurDirStore itself.
+    pub(super) standard_file_last_folder: Option<(u32, u32)>,
     pub text_edit_initialized: bool,
     pub(crate) printing_error: i16,
     /// SetWindowContentColor colours, keyed by window.
@@ -218,6 +222,7 @@ impl Default for PpcToolboxStartupState {
             standard_file_get_filtering: None,
             standard_file_get_tracking: None,
             standard_file_put_tracking: None,
+            standard_file_last_folder: None,
             text_edit_initialized: false,
             printing_error: 0,
             window_content_colors: std::collections::BTreeMap::new(),

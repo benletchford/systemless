@@ -1956,6 +1956,43 @@ fn ppc_standard_file_write_put_reply(
     }
 }
 
+/// Inside Macintosh: Files (1992), p. 3-65: Standard File keeps the
+/// directory it last displayed in CurDirStore and SFSaveDisk, so the next
+/// dialog opens in the folder the user last chose from. Systemless also uses
+/// CurDirStore as the File Manager default directory, so the folder is kept
+/// on the side and used only while CurDirStore is still the value seen when
+/// the dialog closed; an application that sets CurDirStore itself wins.
+fn ppc_standard_file_initial_dir(
+    memory: &mut PpcSectionMem,
+    startup: &PpcToolboxStartupState,
+    vfs_directories: &[PpcVfsDirectory],
+    default_dir_id: u32,
+) -> u32 {
+    let cur_dir_store = memory
+        .read_u32_be(crate::memory::globals::addr::CUR_DIR_STORE)
+        .unwrap_or(default_dir_id);
+    let remembered = startup
+        .standard_file_last_folder
+        .filter(|&(_, seen)| seen == cur_dir_store)
+        .map(|(dir_id, _)| dir_id);
+    remembered
+        .into_iter()
+        .chain([cur_dir_store, default_dir_id])
+        .find(|&dir_id| ppc_directory_path_for_id(vfs_directories, dir_id).is_some())
+        .unwrap_or(PPC_ROOT_DIR_ID)
+}
+
+fn ppc_standard_file_remember_folder(
+    memory: &mut PpcSectionMem,
+    startup: &mut PpcToolboxStartupState,
+    dir_id: u32,
+) {
+    let cur_dir_store = memory.read_u32_be(crate::memory::globals::addr::CUR_DIR_STORE);
+    if let Some(seen) = cur_dir_store {
+        startup.standard_file_last_folder = Some((dir_id, seen));
+    }
+}
+
 fn ppc_standard_file_finish_get(
     memory: &mut PpcSectionMem,
     startup: &mut PpcToolboxStartupState,
@@ -1966,6 +2003,7 @@ fn ppc_standard_file_finish_get(
     accepted: bool,
 ) -> PpcImportAction {
     ppc_standard_file_restore_pixels(memory, &tracking.saved_pixels, tracking.front_buffer);
+    ppc_standard_file_remember_folder(memory, startup, tracking.current_dir_id);
     if accepted
         && tracking
             .entries
@@ -2016,6 +2054,7 @@ fn ppc_standard_file_finish_put(
 ) -> PpcImportAction {
     ppc_standard_file_restore_pixels(memory, &tracking.saved_pixels, tracking.front_buffer);
     startup.standard_file_put_tracking = None;
+    ppc_standard_file_remember_folder(memory, startup, tracking.dir_id);
     if tracking.call.mode == PpcStandardFileMode::PutNavigation {
         let replacing = ppc_fsspec_target_exists(
             vfs_directories,
@@ -2447,9 +2486,8 @@ fn ppc_standard_file_get_start(
         ppc_standard_file_write_cancel_reply(memory, mode, reply);
         return PpcImportAction::ReturnPreserve;
     };
-    let current_dir_id = ppc_directory_path_for_id(vfs_directories, default_dir_id)
-        .map(|_| default_dir_id)
-        .unwrap_or(PPC_ROOT_DIR_ID);
+    let current_dir_id =
+        ppc_standard_file_initial_dir(memory, startup, vfs_directories, default_dir_id);
     let entries = ppc_standard_file_get_entries(
         vfs_directories,
         vfs_files,
@@ -2578,9 +2616,7 @@ fn ppc_standard_file_put_start(
         PPC_STANDARD_FILE_PUT_DIALOG_HEIGHT,
         requested_origin,
     );
-    let dir_id = ppc_directory_path_for_id(vfs_directories, default_dir_id)
-        .map(|_| default_dir_id)
-        .unwrap_or(PPC_ROOT_DIR_ID);
+    let dir_id = ppc_standard_file_initial_dir(memory, startup, vfs_directories, default_dir_id);
     let tracking = PpcStandardFilePutTrackingState {
         call: ppc_standard_file_call(mode, cpu, c_strings),
         vref: PPC_BOOT_VOLUME_REF_NUM,
