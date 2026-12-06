@@ -743,21 +743,14 @@ impl PpcLoadedApp {
                 if let Some(target) = dispatcher_target.as_ref() {
                     process_input.note_presentation_settled(target.settles_presentation());
                 }
-                let is_tick_count_import = matches!(
-                    dispatcher_target,
-                    Some(PpcImportDispatcherTarget::TickCount)
-                );
                 // Most per-frame imports are handled by the small fast path
                 // below. Defer copying their library and symbol strings into
                 // the reusable scratch binding until tracing or the general
                 // dispatcher actually needs them.
                 let mut binding_loaded = trace_recent_on_halt
                     && import_run_state.copy_binding_into(index, &mut scratch_binding);
-                // MPYield without other preemptive tasks preserves the idle poll.
-                let is_mp_yield_import = matches!(dispatcher_target, Some(PpcImportDispatcherTarget::MpYield));
-                if !is_tick_count_import && !is_mp_yield_import {
-                    tick_count_idle_poll.reset();
-                }
+                tick_count_idle_poll
+                    .note_import(dispatcher_target.as_ref(), quicktime.movies_task_work_epoch);
                 if !trace_imports && !trace_ppc && !trace_qd3d {
                     if matches!(
                         dispatcher_target,

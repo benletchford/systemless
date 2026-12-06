@@ -225,11 +225,44 @@ impl PpcTickCountPollFingerprint {
 pub(super) struct PpcTickCountIdlePollState {
     pub(super) context: Option<(u32, u32, PpcTickCountPollFingerprint)>,
     pub(super) repeat_count: u32,
+    movies_task_work_epoch: u64,
 }
 
 impl PpcTickCountIdlePollState {
     pub(super) fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    /// Record the import about to be dispatched, ending the run of identical
+    /// TickCount polls unless the import leaves such a wait as it was.
+    ///
+    /// A wait may poll input and service movies between its clock reads.
+    /// MPYield without other preemptive tasks is such an import too.
+    /// Input polls return the slice's one input snapshot whether or not a
+    /// key or button is held. A MoviesTask that neither drew nor entered a
+    /// callback changed nothing; `movies_task_work_epoch` counts the calls
+    /// that did, and a change since the last import ends the run.
+    pub(super) fn note_import(
+        &mut self,
+        target: Option<&PpcImportDispatcherTarget>,
+        movies_task_work_epoch: u64,
+    ) {
+        let keeps_poll = matches!(
+            target,
+            Some(
+                PpcImportDispatcherTarget::TickCount
+                    | PpcImportDispatcherTarget::MpYield
+                    | PpcImportDispatcherTarget::GetKeys
+                    | PpcImportDispatcherTarget::GetMouse
+                    | PpcImportDispatcherTarget::Button
+                    | PpcImportDispatcherTarget::StillDown
+                    | PpcImportDispatcherTarget::QtMoviesTask
+            )
+        );
+        if !keeps_poll || self.movies_task_work_epoch != movies_task_work_epoch {
+            self.reset();
+            self.movies_task_work_epoch = movies_task_work_epoch;
+        }
     }
 }
 

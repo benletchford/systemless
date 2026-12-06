@@ -986,6 +986,49 @@ fn tick_count_poll_fast_forward_requires_stable_caller_and_tick() {
 }
 
 #[test]
+fn tick_count_poll_run_survives_input_polls_and_idle_movie_service_only() {
+    let mut cpu = PpcCpu::new();
+    cpu.lr = 0x0103_4560;
+    let polled = |idle_poll: &mut PpcTickCountIdlePollState| {
+        idle_poll.note_import(Some(&PpcImportDispatcherTarget::TickCount), 7);
+        dispatch_tick_count_import(&cpu, 42, 500, Some(idle_poll));
+        idle_poll.repeat_count
+    };
+
+    for target in [
+        PpcImportDispatcherTarget::GetKeys,
+        PpcImportDispatcherTarget::GetMouse,
+        PpcImportDispatcherTarget::Button,
+        PpcImportDispatcherTarget::StillDown,
+        PpcImportDispatcherTarget::MpYield,
+        PpcImportDispatcherTarget::QtMoviesTask,
+    ] {
+        let mut idle_poll = PpcTickCountIdlePollState::default();
+        idle_poll.note_import(None, 7);
+        assert_eq!(polled(&mut idle_poll), 1);
+        idle_poll.note_import(Some(&target), 7);
+        assert_eq!(polled(&mut idle_poll), 2, "{target:?} keeps the run");
+    }
+
+    let mut idle_poll = PpcTickCountIdlePollState::default();
+    idle_poll.note_import(None, 7);
+    assert_eq!(polled(&mut idle_poll), 1);
+    idle_poll.note_import(Some(&PpcImportDispatcherTarget::Random), 7);
+    assert_eq!(polled(&mut idle_poll), 1, "any other import restarts detection");
+
+    // A MoviesTask that drew or entered a callback has moved the epoch by
+    // the time the next import is noted.
+    assert_eq!(polled(&mut idle_poll), 2);
+    idle_poll.note_import(Some(&PpcImportDispatcherTarget::QtMoviesTask), 7);
+    idle_poll.note_import(Some(&PpcImportDispatcherTarget::TickCount), 8);
+    assert_eq!(idle_poll.repeat_count, 0, "movie work restarts detection");
+    dispatch_tick_count_import(&cpu, 42, 500, Some(&mut idle_poll));
+    idle_poll.note_import(Some(&PpcImportDispatcherTarget::TickCount), 8);
+    dispatch_tick_count_import(&cpu, 42, 500, Some(&mut idle_poll));
+    assert_eq!(idle_poll.repeat_count, 2, "and the new epoch is the baseline");
+}
+
+#[test]
 fn hle_import_runner_fast_forwards_tick_count_poll_to_boundary() {
     let pef = synthetic_pef_with_import(b"LMGetTicks");
     let mut loaded = load_pef_application(&pef).unwrap();

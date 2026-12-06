@@ -1243,3 +1243,65 @@ fn tick_count_poll_with_mp_yield_waits_for_the_tick_boundary() {
         probe.handled_import_count
     );
 }
+
+/// A frame-rate wait that services movies and reads the keyboard between
+/// clock reads: `do { MoviesTask(...); GetKeys(keys); } while (TickCount() <
+/// deadline);`. `third` replaces GetKeys.
+fn run_tick_count_wait_through(third: PpcImportDispatcherTarget) -> (PpcHleRunProbe, u32) {
+    let pef = synthetic_pef_with_loader(synthetic_loader_with_repeated_imports(3));
+    let mut loaded = load_pef_application(&pef).unwrap();
+    loaded.imports[1].dispatcher_target = PpcImportDispatcherTarget::QtMoviesTask;
+    loaded.imports[2].dispatcher_target = third;
+    let key_map = PPC_DATA_BASE + 0x1800;
+    loaded.memory.add_region(key_map, vec![0; PPC_KEY_MAP_SIZE as usize]);
+    let mut input = PpcInputSnapshot::default();
+    input.key_map[11] = 0x01; // keypad 6 held
+    loaded.set_input_snapshot(input);
+    let loop_pc = PPC_DATA_BASE + 0x1100;
+    let mut loop_code = Vec::new();
+    for import in 0..3 {
+        let trap = loaded.imports[import].trap_pc;
+        for word in [
+            d_form_u(15, 3, 0, (key_map >> 16) as u16),    // lis r3, key_map@h
+            d_form_u(24, 3, 3, (key_map & 0xffff) as u16), // ori r3, r3, key_map@l
+            d_form_u(15, 12, 0, (trap >> 16) as u16),      // lis r12, trap@h
+            d_form_u(24, 12, 12, (trap & 0xffff) as u16),  // ori r12, r12, trap@l
+            xfx_form(31, 12, 9, 467),                      // mtctr r12
+            xl_form(19, 20, 0, 528, true),                 // bctrl
+        ] {
+            loop_code.extend_from_slice(&word.to_be_bytes());
+        }
+    }
+    loop_code.extend_from_slice(&0x4bff_ffb8u32.to_be_bytes()); // b -72
+    loaded.memory.add_region(loop_pc, loop_code);
+    loaded.cpu.pc = loop_pc;
+    loaded.set_tick_count(42);
+    loaded.set_clock_cycle_timing(1_000, 250);
+    let probe = loaded.run_with_hle_imports(750);
+    let key_byte = loaded.memory.read_u8(key_map + 11).unwrap();
+    (probe, u32::from(key_byte))
+}
+
+#[test]
+fn tick_count_poll_through_held_keys_and_idle_movie_service_waits_for_the_tick_boundary() {
+    let (probe, key_byte) = run_tick_count_wait_through(PpcImportDispatcherTarget::GetKeys);
+    assert_eq!(ppc_run_result_cycles(probe.result), 750);
+    assert_eq!(key_byte, 0x01, "GetKeys still delivered the held key");
+    assert!(
+        probe.handled_import_count
+            <= 3 * PPC_TICK_COUNT_IDLE_POLL_FAST_FORWARD_THRESHOLD.saturating_add(1),
+        "wait executed {} imports instead of returning at the tick boundary",
+        probe.handled_import_count
+    );
+}
+
+#[test]
+fn tick_count_poll_through_another_import_keeps_running() {
+    let (probe, _) = run_tick_count_wait_through(PpcImportDispatcherTarget::Random);
+    assert!(
+        probe.handled_import_count
+            > 3 * PPC_TICK_COUNT_IDLE_POLL_FAST_FORWARD_THRESHOLD.saturating_add(1),
+        "a loop that does other work must not be cut short ({} imports)",
+        probe.handled_import_count
+    );
+}

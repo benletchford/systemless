@@ -355,6 +355,9 @@ pub struct PpcQuickTimeState {
     pub movie_preferred_volume: i16,
     pub movie_task_count: u32,
     pub movie_task_fraction: u16,
+    /// Counts MoviesTask calls that drew a frame or entered a callback. A
+    /// call that leaves it unchanged did nothing a waiting loop could see.
+    pub movies_task_work_epoch: u64,
     pub movie_clock_subtick: Option<u64>,
     pub movie_clock_remainder: i128,
     pub movie_tasks_until_done: u32,
@@ -445,6 +448,7 @@ impl Default for PpcQuickTimeState {
             movie_preferred_volume: 0x0100,
             movie_task_count: 0,
             movie_task_fraction: 0,
+            movies_task_work_epoch: 0,
             movie_clock_subtick: None,
             movie_clock_remainder: 0,
             movie_tasks_until_done: PPC_QT_FALLBACK_MOVIE_TASKS_UNTIL_DONE,
