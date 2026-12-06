@@ -242,7 +242,7 @@ fn journal_complete_traps_do_not_cancel_an_idle_probe() {
         0xA972u16, 0xA973, 0xA974, 0xA975, 0xA976, 0xA9EB, 0xA9EC, 0xA870, 0xA871, 0xA917, 0xA924,
         0xA92C, 0xA9DA, 0xA8AD, 0xAC70, 0xAC71, 0xAD17, 0xAD24, 0xAD2C, 0xADDA, 0xACAD,
         0xA851, 0xAC51, 0xA858, 0xA85D, 0xA86B, 0xA873, 0xA875, 0xA9F1, 0xAC58, 0xAC5D, 0xAC6B,
-        0xAC73, 0xAC75, 0xADF1, 0xA97F, 0xAD7F, 0xAA2A, 0xAE2A, 0xA193,
+        0xAC73, 0xAC75, 0xADF1, 0xA97F, 0xAD7F, 0xAA2A, 0xAE2A, 0xA193, 0xA8E8, 0xACE8,
     ] {
         runner.note_idle_cycle_trap_result(opcode, runner.m68k.cpu.read_reg(Register::D0), false);
         assert!(
@@ -923,6 +923,101 @@ fn microseconds_deadline_wait_that_has_expired_leaves_the_loop() {
     assert!(runner.idle_cycle_sleep.is_none());
     assert_eq!(runner.m68k.cpu.core.pc, code + 28, "fell through the BGT");
     assert_eq!(runner.bus.read_long(0x0020_0008), 0, "remaining reached zero");
+}
+
+/// A hit-testing wait: each pass asks whether a point held in a global lies
+/// in a region, then polls TickCount against a deadline.
+///
+///   loop: SUBQ.W  #2,SP
+///         MOVE.L  (pt).L,-(SP)
+///         MOVE.L  (rgn).L,-(SP)
+///         _PtInRgn
+///         MOVE.W  (SP)+,D1
+///         SUBQ.L  #4,SP
+///         _TickCount
+///         MOVE.L  (SP)+,D0
+///         CMP.L   (end).L,D0
+///         BLT.S   loop
+///
+/// The region is the rectangle (0,0)-(100,100); `point` is (v, h).
+fn region_hit_test_wait(tick: u32, end_tick: u32, point: (i16, i16)) -> (FixtureRunner, u32) {
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let code = 0x0002_0000u32;
+    let pt = 0x0020_0000u32;
+    let rgn = pt + 4;
+    let end = pt + 8;
+    let handle = pt + 0x20;
+    let region = pt + 0x40;
+    let long = |address: u32| [(address >> 16) as u16, address as u16];
+    let mut words = vec![0x554F, 0x2F39];
+    words.extend(long(pt));
+    words.push(0x2F39);
+    words.extend(long(rgn));
+    words.extend([0xA8E8, 0x321F, 0x598F, 0xA975, 0x201F, 0xB0B9]);
+    words.extend(long(end));
+    words.extend([0x6DE0, 0x4E71]);
+    for (index, word) in words.into_iter().enumerate() {
+        runner.bus.write_word(code + index as u32 * 2, word);
+    }
+    runner.bus.write_word(pt, point.0 as u16);
+    runner.bus.write_word(pt + 2, point.1 as u16);
+    runner.bus.write_long(rgn, handle);
+    runner.bus.write_long(end, end_tick);
+    runner.bus.write_long(handle, region);
+    for (index, word) in [10u16, 0, 0, 100, 100].into_iter().enumerate() {
+        runner.bus.write_word(region + index as u32 * 2, word);
+    }
+    runner.m68k.cpu.write_reg(Register::PC, code);
+    runner.m68k.cpu.write_reg(Register::A7, 0x0010_0000);
+    runner.bus.write_long(0x016A, tick);
+    runner.set_guest_tick_for_test(tick);
+    runner.dispatcher.set_sent_open_app_event_for_test(true);
+    (runner, code)
+}
+
+#[test]
+fn region_hit_test_wait_proves_and_parks_until_the_next_tick() {
+    for (point, inside) in [((10, 20), 0x0100), ((10, 200), 0)] {
+        let (mut runner, code) = region_hit_test_wait(100, 102, point);
+        runner.m68k.cpu.write_reg(Register::D1, 0xFFFF_FFFF);
+        let (steps, running) = runner.run_steps_internal(
+            1_000,
+            Some(100),
+            0,
+            true,
+            false,
+            FrameFinalization::Deferred,
+        );
+        assert!(running);
+        assert!(steps < 1_000, "the wait parks instead of spinning out the slice");
+        let sleep = runner
+            .idle_cycle_sleep
+            .as_ref()
+            .expect("a PtInRgn hit test that changes nothing should not cancel the proof");
+        assert_eq!(sleep.trap_pc, code + 20, "anchored on the TickCount poll");
+        assert_eq!(sleep.wake_tick, 101);
+        assert_eq!(
+            runner.m68k.cpu.read_reg(Register::D1) & 0xFFFF,
+            inside,
+            "the hit test still ran and returned its result"
+        );
+    }
+}
+
+#[test]
+fn region_hit_test_wait_that_has_expired_leaves_the_loop() {
+    let (mut runner, code) = region_hit_test_wait(100, 100, (10, 20));
+    let (_, running) = runner.run_steps_internal(
+        10,
+        Some(100),
+        0,
+        true,
+        false,
+        FrameFinalization::Deferred,
+    );
+    assert!(running);
+    assert!(runner.idle_cycle_sleep.is_none());
+    assert_eq!(runner.m68k.cpu.core.pc, code + 32, "fell through the BLT");
 }
 
 #[test]

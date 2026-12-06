@@ -1424,6 +1424,11 @@ fn idle_cycle_trap_is_journal_complete(
         // PtInRect: reads pt+rect from the stack/RAM, writes a Boolean at
         // sp+8 (journaled) and pops A7 (CPU state the proof compares).
         (true, 0x00AD) => true, // PtInRect
+        // PtInRgn (quickdraw.rs) is PtInRect's region counterpart: it reads
+        // pt from the stack and the region through its handle from guest
+        // RAM, writes a Boolean at sp+8 (journaled) and pops A7. It keeps
+        // no host state.
+        (true, 0x00E8) => true, // PtInRgn
         // QDExtensions ($AB1D) multiplexes on the D0 selector; admit only
         // the GetGWorld/SetGWorld save/restore pair (quickdraw.rs) games
         // bracket their poll-loop hit-testing with. GetGWorld writes its
