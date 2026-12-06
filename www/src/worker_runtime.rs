@@ -391,17 +391,23 @@ impl WorkerMachine {
 
     #[wasm_bindgen(js_name = insertDisc)]
     pub fn insert_disc(&mut self, bytes: Uint8Array) -> Result<(), JsValue> {
-        self.machine.insert_disc(bytes.to_vec()).map_err(|error| JsValue::from_str(&error))
+        self.machine
+            .insert_disc(bytes.to_vec())
+            .map_err(|error| JsValue::from_str(&error))
     }
 
     #[wasm_bindgen(js_name = removeDisc)]
     pub fn remove_disc(&mut self, reference: i16) -> Result<(), JsValue> {
-        self.machine.remove_disc(reference).map_err(|error| JsValue::from_str(&error))
+        self.machine
+            .remove_disc(reference)
+            .map_err(|error| JsValue::from_str(&error))
     }
 
     #[wasm_bindgen(js_name = takeDiscChanges)]
     pub fn take_disc_changes(&mut self) -> Option<String> {
-        self.machine.take_disc_changes().map(|discs| serde_json::to_string(discs).unwrap())
+        self.machine
+            .take_disc_changes()
+            .map(|discs| serde_json::to_string(discs).unwrap())
     }
 
     #[wasm_bindgen(js_name = importSave)]
