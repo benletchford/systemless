@@ -291,6 +291,7 @@ pub struct Machine {
     persisted_save_paths: HashSet<String>,
     save_files: Vec<DownloadableSaveFile>,
     save_files_version: u64,
+    discs: crate::discs::Discs,
     save_scan_frame: u8,
     pending_launch_modifiers: Vec<LaunchModifier>,
     launch_modifiers_release_tick: Option<u32>,
@@ -546,6 +547,7 @@ impl Machine {
             persisted_save_paths,
             save_files: Vec::new(),
             save_files_version: 0,
+            discs: Default::default(),
             save_scan_frame: 0,
             pending_launch_modifiers: launch_modifiers.to_vec(),
             launch_modifiers_release_tick,
@@ -930,6 +932,18 @@ impl Machine {
 
     pub fn take_save_error(&self) -> Option<String> {
         save_store::take_save_error(&self.game_id)
+    }
+
+    pub fn insert_disc(&mut self, bytes: Vec<u8>) -> Result<(), String> {
+        self.discs.insert(&mut self.runner, bytes)
+    }
+
+    pub fn remove_disc(&mut self, reference: i16) -> Result<(), String> {
+        self.discs.remove(&mut self.runner, reference)
+    }
+
+    pub fn take_disc_changes(&mut self) -> Option<&[(i16, String)]> {
+        self.discs.take_changes(&mut self.runner)
     }
 
     pub fn save_files_version(&self) -> u64 {

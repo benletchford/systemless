@@ -199,6 +199,7 @@ pub(crate) use idle::*;
 pub(crate) use interrupt::*;
 pub(crate) use ppc_exec::*;
 pub use vfs::*;
+pub use crate::process_context::UnmountedVolume;
 pub(crate) use virtual_idle::*;
 
 // Cache env-var lookups (per-call syscall otherwise).
@@ -3443,6 +3444,26 @@ impl FixtureRunner {
 
         self.bus
             .write_bytes(addr::KEY_MAP_LM, &self.dispatcher.key_map_bytes());
+    }
+
+    /// Unmount additional read-only media by the reference returned on insert.
+    /// Open user files keep the volume mounted and return fBsyErr.
+    pub fn unmount_removable_volume(&mut self, ref_num: i16) -> std::result::Result<(), i16> {
+        self.dispatcher.unmount_removable_volume(ref_num)
+    }
+
+    /// Drain successful unmounts so the host can release its backing media.
+    pub fn take_unmounted_volumes(&mut self) -> Vec<UnmountedVolume> {
+        self.dispatcher.take_unmounted_volumes()
+    }
+
+    pub(crate) fn notify_disk_insertion(&mut self, volume_ref: i16) {
+        self.dispatcher.read_tick_count(&self.bus);
+        let mask = self.bus.read_word(crate::memory::globals::addr::SYS_EVT_MASK);
+        if self.dispatcher.with_process_state(|d| d.post_disk_insertion(volume_ref.unsigned_abs(), mask)) {
+            self.wake_pending_wait_next_event_if_input_available();
+            self.wake_foreground_after_input();
+        }
     }
 
     /// Inject a key-down event, applying arrow→numpad remapping if configured.
