@@ -929,6 +929,9 @@ pub struct MacMemoryBus {
     /// guest memory unchanged, while still allowing temporary stack writes
     /// that are restored before the cycle closes.
     write_probe_original: Option<WriteProbeJournal>,
+    /// Guest stores journaled since the probe began; see
+    /// [`WRITE_PROBE_MAX_STORES`].
+    write_probe_stores: u32,
     /// Accesses to a few bytes of guest RAM, recorded while the runner
     /// verifies which instructions touch an idle loop's counter. While
     /// armed, fast-memory windows are withdrawn so every guest access
@@ -1055,6 +1058,14 @@ fn protected_ranges_overlap(ranges: &[(u32, u32)], address: u64, end: u64) -> bo
 /// resume immediately, and the runner backs off from that site for the rest
 /// of the tick.
 pub(crate) const WRITE_PROBE_MAX_ENTRIES: usize = 4096;
+
+/// Stores a write probe journals before it is voided, counting repeats to
+/// the same word. A wait pass stores little: in the measured titles a cap of
+/// 2,048 lost proofs and 4,096 lost none, so this keeps twice that. Past it
+/// the journal is
+/// costing a hash update per store, with fastmem off, on work that will
+/// not prove, so it is dropped exactly as for [`WRITE_PROBE_MAX_ENTRIES`].
+pub(crate) const WRITE_PROBE_MAX_STORES: u32 = 8192;
 
 /// Stable shared ownership of flat RAM or runtime-generated system code.
 ///
@@ -1883,6 +1894,7 @@ impl MacMemoryBus {
             store_attention_span: None,
             legacy_sound_watch: None,
             write_probe_original: None,
+            write_probe_stores: 0,
             access_watch: None,
             presentation: Default::default(),
             quickdraw_gpu_renderer: Default::default(),
@@ -1980,6 +1992,7 @@ impl MacMemoryBus {
             store_attention_span: None,
             legacy_sound_watch: None,
             write_probe_original: None,
+            write_probe_stores: 0,
             access_watch: None,
             presentation: Default::default(),
             quickdraw_gpu_renderer: Default::default(),
@@ -2352,6 +2365,7 @@ impl MacMemoryBus {
         self.write_probe_generations_issued += 1;
         self.write_probe_generation = self.write_probe_generations_issued;
         self.write_probe_original = Some(journal);
+        self.write_probe_stores = 0;
         self.write_probe_invalid = false;
         self.write_probe_overflowed = false;
         self.write_probe_uncapped = false;
@@ -2568,6 +2582,14 @@ impl MacMemoryBus {
         // bookkeeping out of line: every guest write calls this function.
         if self.access_watch.is_some() {
             note_watched_write(address, len);
+        }
+        self.write_probe_stores = self.write_probe_stores.saturating_add(1);
+        if !self.write_probe_uncapped && self.write_probe_stores > WRITE_PROBE_MAX_STORES {
+            // Many stores, even to a few words, is work rather than a wait:
+            // void the probe as for too many distinct words.
+            self.park_write_probe_journal();
+            self.write_probe_overflowed = true;
+            return;
         }
         let end = u64::from(address) + u64::from(len);
         if end > u64::from(self.ram_size) {
@@ -5356,6 +5378,37 @@ mod tests {
     }
 
     #[test]
+    fn write_probe_voids_after_too_many_stores_to_one_word() {
+        // Repeated stores to one word never reach the distinct-word cap,
+        // but that many stores in one pass is work, not a wait.
+        let mut bus = MacMemoryBus::new(64 * 1024);
+
+        bus.begin_write_probe();
+        for i in 1..WRITE_PROBE_MAX_STORES {
+            bus.write_byte(0x1000, i as u8);
+        }
+        bus.write_byte(0x1000, 0); // store number WRITE_PROBE_MAX_STORES
+        assert!(
+            !bus.take_write_probe_overflow(),
+            "the cap itself is allowed"
+        );
+        assert!(bus.finish_write_probe_unchanged(), "the word was restored");
+
+        bus.begin_write_probe();
+        for _ in 0..=WRITE_PROBE_MAX_STORES {
+            bus.write_byte(0x1000, 0);
+        }
+        assert!(
+            bus.take_write_probe_overflow(),
+            "one store past the cap voids it"
+        );
+        assert!(
+            bus.fast_mem_window().is_some(),
+            "fast paths come back at once"
+        );
+    }
+
+    #[test]
     fn write_probe_overflow_voids_the_journal_and_restores_fast_paths() {
         let mut bus = MacMemoryBus::new(64 * 1024);
 
@@ -5380,9 +5433,11 @@ mod tests {
             "the overflow verdict is consumed once"
         );
 
-        // Rewriting one address many times is one journal entry, not many.
+        // Rewriting one address many times is one journal entry, not many
+        // (the store count has its own, larger cap; see
+        // `write_probe_voids_after_too_many_stores_to_one_word`).
         bus.begin_write_probe();
-        for _ in 0..(4 * WRITE_PROBE_MAX_ENTRIES) {
+        for _ in 0..(WRITE_PROBE_MAX_STORES - 1) as usize {
             bus.write_long(0x2000, 0x1234_5678);
         }
         assert!(bus.fast_mem_window().is_none());
