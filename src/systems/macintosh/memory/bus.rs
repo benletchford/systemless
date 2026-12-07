@@ -1280,7 +1280,11 @@ type WriteProbeJournal = HashMap<u32, (u32, u8), BuildHasherDefault<AddressHashe
 /// An armed write journal temporarily detached from the bus by
 /// [`MacMemoryBus::suspend_write_probe`]; hand it back with
 /// [`MacMemoryBus::resume_write_probe`].
-pub(crate) struct SuspendedWriteProbe(WriteProbeJournal, u64);
+pub(crate) struct SuspendedWriteProbe {
+    journal: WriteProbeJournal,
+    generation: u64,
+    stores: u32,
+}
 
 /// RAM storage - either a stable owned allocation or borrowed slice.
 enum RamStorage {
@@ -2406,14 +2410,19 @@ impl MacMemoryBus {
         let generation = self.write_probe_generation;
         self.write_probe_original
             .take()
-            .map(|journal| SuspendedWriteProbe(journal, generation))
+            .map(|journal| SuspendedWriteProbe {
+                journal,
+                generation,
+                stores: self.write_probe_stores,
+            })
     }
 
     pub(crate) fn resume_write_probe(&mut self, suspended: SuspendedWriteProbe) {
         super::note_store_filter_event();
-        self.write_probe_original = Some(suspended.0);
+        self.write_probe_original = Some(suspended.journal);
         // The same journal again, whatever was armed in between.
-        self.write_probe_generation = suspended.1;
+        self.write_probe_generation = suspended.generation;
+        self.write_probe_stores = suspended.stores;
     }
 
     /// Every word the armed write probe has journaled, with the value it
@@ -5406,6 +5415,26 @@ mod tests {
             bus.fast_mem_window().is_some(),
             "fast paths come back at once"
         );
+    }
+
+    #[test]
+    fn resumed_write_probe_preserves_guest_store_count() {
+        let mut bus = MacMemoryBus::new(64 * 1024);
+        bus.begin_write_probe();
+        for _ in 1..WRITE_PROBE_MAX_STORES {
+            bus.write_byte(0x1000, 0);
+        }
+        let guest = bus.suspend_write_probe().unwrap();
+        bus.begin_uncapped_write_probe();
+        for _ in 0..=WRITE_PROBE_MAX_STORES {
+            bus.write_byte(0x1004, 0);
+        }
+        assert!(bus.finish_write_probe_unchanged());
+        bus.resume_write_probe(guest);
+        bus.write_byte(0x1000, 0);
+        assert!(!bus.take_write_probe_overflow());
+        bus.write_byte(0x1000, 0);
+        assert!(bus.take_write_probe_overflow());
     }
 
     #[test]
