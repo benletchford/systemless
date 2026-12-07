@@ -3395,6 +3395,14 @@ impl SharedGuestCallStack {
         })
     }
 
+    /// Whether the current task was entered as PowerPC code, so 68K code it
+    /// runs is a Mixed Mode callee (a code resource such as a CDEF) rather
+    /// than a classic application.
+    pub(crate) fn current_task_has_native_entry(&self) -> bool {
+        let tasks = self.0.borrow();
+        tasks.kernel.task_entry_isa(tasks.kernel.current_task()) == Some(GuestIsa::PowerPc)
+    }
+
     /// Whether the running current task has a native entry and already owns
     /// the native CPU, so a call it submits starts on the registers installed
     /// now and its continuation stays on a native execution route.

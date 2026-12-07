@@ -25676,6 +25676,70 @@ fn copy_bits_converts_between_direct_color_depths() {
     }
 
     #[test]
+    fn disposegworld_in_powerpc_process_releases_pixel_storage() {
+        // IWQD 1994 p. 6-25: DisposeGWorld releases the offscreen world's
+        // PixMap and pixel image. In a PowerPC process the 68K caller is a
+        // Mixed Mode code resource; SCS Mines' CDEF builds and disposes a
+        // GWorld on every draw, so retained storage exhausted the heap.
+        use crate::guest_call::ExecutionTaskId;
+        use crate::guest_procedure::GuestIsa;
+        let (mut d, mut cpu, mut bus) = setup();
+        assert!(d
+            .guest_calls
+            .bind_task_entry_isa(ExecutionTaskId::APPLICATION, GuestIsa::PowerPc));
+        let first = new_and_dispose_gworld(&mut d, &mut cpu, &mut bus);
+        for _ in 0..50 {
+            // Freed blocks are reused, so the world keeps landing in place.
+            assert_eq!(new_and_dispose_gworld(&mut d, &mut cpu, &mut bus), first);
+        }
+    }
+
+    /// NewGWorld then DisposeGWorld through _QDExtensions; asserts every
+    /// block the world owned is released and returns the world's address.
+    fn new_and_dispose_gworld<C: CpuOps>(
+        d: &mut TrapDispatcher,
+        cpu: &mut C,
+        bus: &mut MacMemoryBus,
+    ) -> u32 {
+        let bounds_ptr = 0x300000u32;
+        let gworld_ptr_ptr = 0x300100u32;
+        write_rect(bus, bounds_ptr, 0, 0, 20, 58);
+        cpu.write_reg(Register::A7, TEST_SP);
+        cpu.write_reg(Register::D0, 0x0016_0000);
+        bus.write_long(TEST_SP, 0u32);
+        bus.write_long(TEST_SP + 4, 0u32);
+        bus.write_long(TEST_SP + 8, 0u32);
+        bus.write_long(TEST_SP + 12, bounds_ptr);
+        bus.write_word(TEST_SP + 16, 8u16);
+        bus.write_long(TEST_SP + 18, gworld_ptr_ptr);
+        assert!(d.dispatch_quickdraw(true, 0x31D, cpu, bus).unwrap().is_ok());
+
+        let gworld = bus.read_long(gworld_ptr_ptr);
+        let pixmap_handle = bus.read_long(gworld + 2);
+        let pixmap = bus.read_long(pixmap_handle);
+        let pixel_handle = bus.read_long(pixmap);
+        let pixels = bus.read_long(pixel_handle);
+        let ctab_handle = bus.read_long(pixmap + 42);
+        let ctab = bus.read_long(ctab_handle);
+        let gd = bus.read_long(d.gworld_devices[&gworld]);
+        let itable_handle = bus.read_long(gd + 6);
+        let owned = [pixmap_handle, pixmap, pixel_handle, pixels, ctab_handle, ctab, itable_handle];
+        for address in owned {
+            assert_ne!(bus.get_alloc_size(address), None, "${address:08X} not allocated");
+        }
+
+        cpu.write_reg(Register::A7, TEST_SP);
+        cpu.write_reg(Register::D0, 0x0004_0004);
+        bus.write_long(TEST_SP, gworld);
+        assert!(d.dispatch_quickdraw(true, 0x31D, cpu, bus).unwrap().is_ok());
+        for address in owned {
+            assert_eq!(bus.get_alloc_size(address), None, "${address:08X} still allocated");
+        }
+        assert!(!d.gworld_pixel_states.has_quickdraw_pixel_state(pixmap_handle));
+        gworld
+    }
+
+    #[test]
     fn disposegworld_stale_portbits_pointer_still_resolves_pixmap() {
         let (mut d, mut cpu, mut bus) = setup();
         let bounds_ptr = 0x300000u32;
