@@ -10158,6 +10158,121 @@ fn popup_dialog_fixture() -> (PpcLoadedApp, u32, u32, (i16, i16)) {
 }
 
 #[test]
+fn modal_dialog_slider_thumb_follows_the_held_mouse_to_the_release_point() {
+    // Reckless Drivin's Preferences dialog has a Sound Volume slider (CNTL
+    // procID 50) and no filter, so ModalDialog tracks it. ModalDialog only
+    // tracked pop-up controls: it reported the item at mouse-down without
+    // moving the thumb, so the volume could never change. Like TrackControl
+    // (Mac OS 8 Control Manager Reference), the thumb follows the mouse
+    // while the button is held and settles at the release point.
+    let pef = synthetic_pef_with_import(b"GetNewDialog");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let mut dlog = vec![0; 22];
+    for (offset, value) in [(0, 60i16), (2, 80), (4, 240), (6, 400)] {
+        dlog[offset..offset + 2].copy_from_slice(&value.to_be_bytes());
+    }
+    dlog[10] = 1;
+    dlog[18..20].copy_from_slice(&128i16.to_be_bytes());
+    let mut ditl = vec![0; 18];
+    for (offset, value) in [(6, 38i16), (8, 20), (10, 62), (12, 131)] {
+        ditl[offset..offset + 2].copy_from_slice(&value.to_be_bytes());
+    }
+    ditl[14] = PPC_DIALOG_ITEM_RESOURCE_CONTROL;
+    ditl[15] = 2;
+    ditl[16..18].copy_from_slice(&200i16.to_be_bytes());
+    let mut cntl = vec![0; 23];
+    cntl[4..6].copy_from_slice(&24i16.to_be_bytes());
+    cntl[6..8].copy_from_slice(&111i16.to_be_bytes());
+    cntl[8..10].copy_from_slice(&5i16.to_be_bytes());
+    cntl[10] = 1;
+    cntl[12..14].copy_from_slice(&10i16.to_be_bytes());
+    cntl[16..18].copy_from_slice(&50i16.to_be_bytes());
+    for (res_type, res_id, data) in [(*b"DLOG", 128, dlog), (*b"DITL", 128, ditl), (*b"CNTL", 200, cntl)] {
+        let current_resource_refnum = *loaded.process_file_system.current_resource_file;
+        loaded
+            .process_file_system
+            .push_vfs_resource(PpcVfsResourceRecord {
+                ref_num: current_resource_refnum,
+                path: String::new(),
+                res_type: u32::from_be_bytes(res_type),
+                res_id,
+                name: Vec::new(),
+                data: data.into(),
+                raw_data: None,
+                raw_attrs: None,
+                attrs: 0,
+                handle: 0,
+            });
+    }
+    loaded.cpu.gpr[3] = 128;
+    let probe = loaded.run_with_hle_imports(128);
+    assert_eq!(probe.unsupported_import_index, None);
+    let dialog = loaded.cpu.gpr[3];
+    let items_handle = loaded
+        .memory
+        .read_u32_be(dialog + PPC_DIALOG_ITEMS_OFFSET)
+        .unwrap();
+    let items_ptr = loaded.memory.read_u32_be(items_handle).unwrap();
+    let control_handle = loaded.memory.read_u32_be(items_ptr + 2).unwrap();
+    let control = loaded.memory.read_u32_be(control_handle).unwrap();
+    let value = |loaded: &mut PpcLoadedApp| {
+        loaded.memory.read_u16_be(control + PPC_CONTROL_VALUE_OFFSET)
+    };
+    assert_eq!(value(&mut loaded), Some(5));
+    let bounds = ppc_dialog_global_bounds(&mut loaded.memory, &loaded.gworlds, dialog).unwrap();
+    // The thumb centre travels 111 - 11 = 100 pixels from h = 20 + 5.
+    let press_v = bounds.0 + 50;
+    let at_value = |value: i16| bounds.1 + 25 + value * 10;
+
+    let item_hit_ptr = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(item_hit_ptr, vec![0; 2]);
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::ModalDialog;
+    loaded
+        .current_gworld
+        .with_mut(|current_gworld| *current_gworld = dialog);
+    let run_modal = |loaded: &mut PpcLoadedApp, button: bool, h: i16| {
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_button: button,
+            mouse_v: press_v,
+            mouse_h: h,
+            ..PpcInputSnapshot::default()
+        });
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = PPC_HALT_PC;
+        loaded.cpu.gpr[3] = 0;
+        loaded.cpu.gpr[4] = item_hit_ptr;
+        loaded.run_with_hle_imports(64)
+    };
+    loaded.set_event_queue([PpcQueuedEvent {
+        what: 1,
+        message: 0,
+        when: 0,
+        where_v: press_v,
+        where_h: at_value(5),
+        modifiers: 0,
+    }]);
+
+    // Mouse-down on the thumb, already dragged to 8 with the button held:
+    // the thumb follows and ModalDialog keeps tracking.
+    let probe = run_modal(&mut loaded, true, at_value(8));
+    assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+    assert_eq!(loaded.memory.read_u16_be(item_hit_ptr), Some(0));
+    assert_eq!(value(&mut loaded), Some(8));
+
+    // Still held, dragged to 2.
+    let probe = run_modal(&mut loaded, true, at_value(2));
+    assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+    assert_eq!(value(&mut loaded), Some(2));
+
+    // Released past the right end: the thumb pins to the maximum and
+    // ModalDialog reports the slider item.
+    let probe = run_modal(&mut loaded, false, bounds.1 + 300);
+    assert!(!matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+    assert_eq!(loaded.memory.read_u16_be(item_hit_ptr), Some(1));
+    assert_eq!(value(&mut loaded), Some(10));
+}
+
+#[test]
 fn modal_dialog_tracks_popup_control_menu_until_release() {
     // StarCraft's Startup Options and other PPC dialogs leave pop-up controls
     // to ModalDialog. ModalDialog tracks the control like TrackControl: the

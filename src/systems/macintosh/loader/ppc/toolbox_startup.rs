@@ -35,6 +35,9 @@ pub struct PpcToolboxStartupState {
     pub(super) system_allocations: PpcSystemAllocationPool,
     pub(super) definition_stack: Vec<PpcDefinitionFrame>,
     pub(super) definition_globals: u32,
+    /// A ModalDialog slider drag still in progress: the dialog, the item
+    /// number and its control handle.
+    pub(super) modal_dialog_slider: Option<(u32, u16, u32)>,
     /// Clip region handles not lent to a window definition's wDraw. Each
     /// active draw has its own, because a definition may cause another
     /// exposure before it returns.
@@ -199,6 +202,7 @@ impl Default for PpcToolboxStartupState {
             system_allocations: PpcSystemAllocationPool::default(),
             definition_stack: Vec::new(),
             definition_globals: 0,
+            modal_dialog_slider: None,
             definition_clips_free: Vec::new(),
             window_definition_messages: VecDeque::new(),
             clip_above_frames: Vec::new(),
