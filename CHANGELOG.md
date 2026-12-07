@@ -1,5 +1,59 @@
 # Changelog
 
+## [0.131.0](https://github.com/benletchford/systemless/compare/v0.130.0...v0.131.0) (2026-12-07)
+
+
+### Features
+
+* **desktop:** report GPU execution time for compact Metal submissions ([1b659c9](https://github.com/benletchford/systemless/commit/1b659c90ef5ebfe25aa38cd5e396f143fbfc33d8))
+* **mac:** expose guest system settings to frontends ([ec66abe](https://github.com/benletchford/systemless/commit/ec66abe3faf6999769c4f597ebebabefba452bac))
+* **mac:** round-trip Finder layout in host snapshots ([3659240](https://github.com/benletchford/systemless/commit/365924054a884e4d0aac1f519a93dc6099af61ee))
+
+
+### Bug Fixes
+
+* **desktop:** let a two-tick catch-up frame run two whole ticks ([#7086](https://github.com/benletchford/systemless/issues/7086)) ([d0a5c79](https://github.com/benletchford/systemless/commit/d0a5c792a5784b2071ba489137ab16b97b1fd2c0))
+* **mac:** preserve Finder layout in catalog parameter blocks ([3d3a818](https://github.com/benletchford/systemless/commit/3d3a818f2ee3d3c0da3fb61b34232b6f2d9e1ae1))
+* **mac:** preserve write provenance for tracked RAM stores ([#7100](https://github.com/benletchford/systemless/issues/7100)) ([a5e8477](https://github.com/benletchford/systemless/commit/a5e84771cac2b1e03c39e1411c2c57c79bb989c4))
+* **mac:** stop indexed catalog lookup at the selected directory ([dcb7473](https://github.com/benletchford/systemless/commit/dcb7473860eaa4a22306ae235a7c95545695aef1))
+* **ppc:** bind CallComponentUPP as data that CallUniversalProc answers ([#7059](https://github.com/benletchford/systemless/issues/7059)) ([31b5e86](https://github.com/benletchford/systemless/commit/31b5e86dedf69ac412c3da37362c8170f26a6add))
+* **ppc:** catch a sound callback returning to the instruction a batch starts on ([#7114](https://github.com/benletchford/systemless/issues/7114)) ([9539f11](https://github.com/benletchford/systemless/commit/9539f116c0bd094627d8b2d004b8555186555be6))
+* **ppc:** clip list cell text to the list view ([#7089](https://github.com/benletchford/systemless/issues/7089)) ([d602957](https://github.com/benletchford/systemless/commit/d602957f2c1a807ffa0034817ec6f2c7611aa855))
+* **ppc:** draw icon-suite menu titles as their small icon ([#7074](https://github.com/benletchford/systemless/issues/7074)) ([667c47b](https://github.com/benletchford/systemless/commit/667c47b96c1e4fa62cb1121640f555e70f49d26a))
+* **ppc:** erase each redrawn line strip in TEUpdate ([#7116](https://github.com/benletchford/systemless/issues/7116)) ([8426c08](https://github.com/benletchford/systemless/commit/8426c081be9c9238c97f667ac770276254e15c8b))
+* **ppc:** erase scrolling menu indicator rows to the menu background ([#7110](https://github.com/benletchford/systemless/issues/7110)) ([a649f38](https://github.com/benletchford/systemless/commit/a649f380ae200e1d41c7cfb5ebac29d7e0470f0d))
+* **ppc:** frame and erase dialogs created visible ([#7080](https://github.com/benletchford/systemless/issues/7080)) ([4079ba4](https://github.com/benletchford/systemless/commit/4079ba492b95c056bbd912f1b776a43e8754b439))
+* **ppc:** hide the menu bar while a DrawSprocket context is active ([#7123](https://github.com/benletchford/systemless/issues/7123)) ([038649b](https://github.com/benletchford/systemless/commit/038649b9a35c943b7efedae501399450b6d38d23))
+* **ppc:** open and track pop-up control menus from DialogSelect and ModalDialog ([#7069](https://github.com/benletchford/systemless/issues/7069)) ([29ca85d](https://github.com/benletchford/systemless/commit/29ca85dea00054589bd0040c9836a8d486341591))
+* **ppc:** open pop-up control menus at least as wide as the pop-up box ([#7071](https://github.com/benletchford/systemless/issues/7071)) ([3ed16a4](https://github.com/benletchford/systemless/commit/3ed16a454ea5cbbdd4f3471ed5851fc65fa41e37))
+* **ppc:** release disposed GWorld storage for 68K callees in PowerPC processes ([#7120](https://github.com/benletchford/systemless/issues/7120)) ([c811da8](https://github.com/benletchford/systemless/commit/c811da8274c64886ad777335ddcc91e43e37eb58))
+* **ppc:** reopen standard file dialogs in the last folder shown ([#7104](https://github.com/benletchford/systemless/issues/7104)) ([168e770](https://github.com/benletchford/systemless/commit/168e7707a24d31cef025556405f4af9c61ea72f4))
+* **ppc:** repaint the host matte when classic drawing overwrites it ([#7076](https://github.com/benletchford/systemless/issues/7076)) ([412dccf](https://github.com/benletchford/systemless/commit/412dccfd148be25daf158129edb36610feb972e5))
+* **ppc:** report channelBusy for SndStartFilePlay on a channel already playing a file ([#7078](https://github.com/benletchford/systemless/issues/7078)) ([4f78e4d](https://github.com/benletchford/systemless/commit/4f78e4d23359eca70372935ae1832d085949fb47))
+* **ppc:** select Standard File entries by typing their names ([#7108](https://github.com/benletchford/systemless/issues/7108)) ([8033138](https://github.com/benletchford/systemless/commit/8033138cad53dfde938307c07c156df3c08f4fbf))
+* **ppc:** suspend for the Finder and resume on the next user event ([#7091](https://github.com/benletchford/systemless/issues/7091)) ([f7b271d](https://github.com/benletchford/systemless/commit/f7b271d4421d13ed7f7b745060dfe6d10e2f81fd))
+* **ppc:** take the TextEdit length from hText in TECalText ([#7118](https://github.com/benletchford/systemless/issues/7118)) ([fe6e5b9](https://github.com/benletchford/systemless/commit/fe6e5b96bd42f6d94c028277a821a73b3224409a))
+* **ppc:** treat Appearance pop-up buttons as pop-up controls ([#7064](https://github.com/benletchford/systemless/issues/7064)) ([3057549](https://github.com/benletchford/systemless/commit/3057549b09517bd7e9e0a3e6995ad0f250b940fc))
+* **quickdraw:** use measured Chicago 12 character advances ([012b84e](https://github.com/benletchford/systemless/commit/012b84e0cc4bcc0562d0a599957c47a5a20e310a))
+* **runner:** end a slice at the tick cap when a parked wait wakes there ([#7095](https://github.com/benletchford/systemless/issues/7095)) ([c9a35e5](https://github.com/benletchford/systemless/commit/c9a35e5961931cd4f88172f0a081d8e9d6839085))
+* **sound:** end frontend audio slices where a playing buffer runs out ([#7094](https://github.com/benletchford/systemless/issues/7094)) ([9cdace0](https://github.com/benletchford/systemless/commit/9cdace010982e4cbdede357ccce596dbc2500afc))
+* **sound:** finish a sound callback before mixing the next audio chunk ([#7112](https://github.com/benletchford/systemless/issues/7112)) ([8cdd3a5](https://github.com/benletchford/systemless/commit/8cdd3a5dbe734fff4fa4dfaadfd38cec3812329b))
+* **text:** break StyledLineBreak lines after carriage returns ([#7098](https://github.com/benletchford/systemless/issues/7098)) ([d36bf32](https://github.com/benletchford/systemless/commit/d36bf323754ade018d034f20f0cce472ec3e5ef7))
+
+
+### Performance Improvements
+
+* **file:** print the PBRead trace line only when asked ([42fac3d](https://github.com/benletchford/systemless/commit/42fac3d986d9e079ae7bb142dec14519833d9314))
+* **ppc:** draw a full-canvas PowerPC main screen straight into the host screen ([#7032](https://github.com/benletchford/systemless/issues/7032)) ([e736d5c](https://github.com/benletchford/systemless/commit/e736d5c69f34bbe3dda0540a817336ac3dd9a34e))
+* **ppc:** keep a TickCount wait detected across input polls and idle movie service ([439e054](https://github.com/benletchford/systemless/commit/439e054a042fd2bf8ce8b3147cc7d8b7fe9e74e8))
+* **runner:** keep idle-cycle proofs across PtInRgn hit tests ([#7101](https://github.com/benletchford/systemless/issues/7101)) ([f73e493](https://github.com/benletchford/systemless/commit/f73e493b2b75df16cfa28ff95d7db81bce238911))
+* **runner:** let the idle-cycle prover anchor on Microseconds polls ([#7096](https://github.com/benletchford/systemless/issues/7096)) ([45344a3](https://github.com/benletchford/systemless/commit/45344a3a4b59075f7a9242c741b8d38e8e74592a))
+
+
+### Code Refactoring
+
+* **quickdraw:** decode region rows in one shared routine for 68K and PowerPC ([7b38cdc](https://github.com/benletchford/systemless/commit/7b38cdc997c0f0453ffdfd24d13f4bb6ff2b2248))
+
 ## [0.130.0](https://github.com/benletchford/systemless/compare/v0.129.2...v0.130.0) (2026-12-04)
 
 
