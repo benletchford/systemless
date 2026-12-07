@@ -112,6 +112,36 @@ pub struct PpcDrawSprocketState {
     pub(crate) switch_contexts: Vec<(u32, PpcDspContextAttributes)>,
     /// Index of the switch-set entry currently owning the display.
     pub(crate) switch_current: usize,
+    /// Menu bar height saved while an active context hides the menu bar.
+    pub(crate) hidden_menu_bar_height: Option<u16>,
+}
+
+/// An active context hides the menu bar (and other system adornments);
+/// pausing or deactivating it restores the bar. Apple Game Sprockets Guide,
+/// "Context States" and DSpContext_SetState. Returns true when the menu
+/// bar has just been restored and needs redrawing.
+pub(crate) fn ppc_dsp_sync_menu_bar_visibility(
+    memory: &mut PpcSectionMem,
+    draw_sprocket: &mut PpcDrawSprocketState,
+    host_menu_bar_hidden: &mut bool,
+) -> bool {
+    let active = draw_sprocket.context_state == PpcDspContextPlayState::Active;
+    match (active, draw_sprocket.hidden_menu_bar_height) {
+        (true, None) => {
+            let height = memory.read_u16_be(PPC_MBAR_HEIGHT_ADDR).unwrap_or(20);
+            draw_sprocket.hidden_menu_bar_height = Some(height);
+            *host_menu_bar_hidden = true;
+            let _ = memory.write_u16_be(PPC_MBAR_HEIGHT_ADDR, 0);
+            false
+        }
+        (false, Some(height)) => {
+            draw_sprocket.hidden_menu_bar_height = None;
+            *host_menu_bar_hidden = false;
+            let _ = memory.write_u16_be(PPC_MBAR_HEIGHT_ADDR, height);
+            true
+        }
+        _ => false,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,6 +193,7 @@ impl Default for PpcDrawSprocketState {
             context_clut: None,
             switch_contexts: Vec::new(),
             switch_current: 0,
+            hidden_menu_bar_height: None,
         }
     }
 }

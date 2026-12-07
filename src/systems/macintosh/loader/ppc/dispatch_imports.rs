@@ -1184,6 +1184,18 @@ pub(crate) fn dispatch_supported_import(
             screen_bits,
         },
     ) {
+        if ppc_dsp_sync_menu_bar_visibility(
+            memory,
+            draw_sprocket,
+            &mut toolbox_startup.host_menu_bar_hidden,
+        ) {
+            // A bar the application hid itself stays hidden.
+            if toolbox_startup.hidden_menu_bar_height.is_some() {
+                toolbox_startup.host_menu_bar_hidden = true;
+            } else {
+                event_queue.invalidate_menu_bar();
+            }
+        }
         return Some(action);
     }
     if let Some(action) = inputsprocket_drivers::dispatch_driver_import(
