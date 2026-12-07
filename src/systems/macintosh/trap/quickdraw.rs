@@ -19391,6 +19391,39 @@ impl super::TrapDispatcher {
         self.set_gworld_pixels_state(pmh, state);
     }
 
+    /// Free a disposed GWorld's PixMap, its pixel image and, when the GWorld
+    /// had its own device, the colour table NewGWorld built for it.
+    /// Imaging With QuickDraw (1994), p. 6-25.
+    fn release_gworld_pixmap(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        pixmap_handle: u32,
+        owns_color_table: bool,
+    ) {
+        let pixmap = bus.read_long(pixmap_handle);
+        if pixmap != 0 {
+            // baseAddr holds the pixel handle, or the dereferenced image
+            // while the pixels are locked (pp. 6-38 to 6-39).
+            let pixel_handle = match Self::offscreen_pixmap_base_handle(bus, pixmap) {
+                0 => self.handle_for_ptr(bus.read_long(pixmap)).unwrap_or(0),
+                handle => handle,
+            };
+            if pixel_handle != 0 {
+                let pixels = bus.read_long(pixel_handle);
+                if pixels != 0 {
+                    self.untrack_handle_ptr(pixels);
+                }
+                Self::free_handle_and_target(bus, pixel_handle);
+            }
+            if owns_color_table {
+                Self::free_handle_and_target(bus, bus.read_long(pixmap + 42));
+            }
+        }
+        self.gworld_pixel_states
+            .remove_quickdraw_pixel_state(pixmap_handle);
+        Self::free_handle_and_target(bus, pixmap_handle);
+    }
+
     fn dispose_gworld_port<C: CpuOps>(&mut self, cpu: &mut C, bus: &mut MacMemoryBus, port: u32) {
         if port == 0 {
             return;
@@ -19431,17 +19464,32 @@ impl super::TrapDispatcher {
         // compatibility compromise: some games retain those raw guest pointers
         // after disposal, and eagerly recycling them aliases later scratch
         // buffers into stale restore paths.
+        //
+        // That compromise is for classic applications. In a PowerPC process
+        // the only 68K code is Mixed Mode callees such as an application's
+        // CDEF, which may create and dispose a GWorld on every draw; keeping
+        // its storage there exhausts the shared heap within seconds (SCS
+        // Mines' Field Size dialog), so release all of it.
+        let releases_storage = self.guest_calls.current_task_has_native_entry();
         if pixmap_handle != 0 {
-            // Compatibility path for stale `&gworld->portBits` pointers:
-            // preserve a mapping from the disposed `port+2` address to the
-            // still-live PixMap pointer so resolve_copy_bitmap can recover.
-            self.cache_portbits_pixmap_handle(bus, port + 2, pixmap_handle);
+            if releases_storage {
+                self.release_gworld_pixmap(bus, pixmap_handle, owns_attached_gdevice);
+            } else {
+                // Compatibility path for stale `&gworld->portBits` pointers:
+                // preserve a mapping from the disposed `port+2` address to the
+                // still-live PixMap pointer so resolve_copy_bitmap can recover.
+                self.cache_portbits_pixmap_handle(bus, port + 2, pixmap_handle);
+            }
         }
         Self::free_handle_and_target(bus, bus.read_long(port + 24));
         Self::free_handle_and_target(bus, bus.read_long(port + 28));
         if owns_attached_gdevice {
             let gd_ptr = bus.read_long(attached_gdevice);
             if gd_ptr != 0 {
+                if releases_storage {
+                    // gdITable: the inverse table built for this device alone.
+                    Self::free_handle_and_target(bus, bus.read_long(gd_ptr + 6));
+                }
                 bus.free(gd_ptr);
             }
             bus.free(attached_gdevice);
