@@ -3867,11 +3867,9 @@ pub(crate) fn ppc_invert_rect_bounds(
         return false;
     };
     let front_buffer = surface.front_buffer;
-    let mask = match front_buffer.depth {
-        depth @ (1 | 2 | 4 | 8) => (1u16 << depth) - 1,
-        16 => 0x7fff,
-        _ => return false,
-    };
+    if !matches!(front_buffer.depth, 1 | 2 | 4 | 8 | 16) {
+        return false;
+    }
     let (top, left, bottom, right) = surface.local_rect(rect);
     let left = left.max(0).min(front_buffer.width as i32);
     let top = top.max(0).min(front_buffer.height as i32);
@@ -3880,28 +3878,18 @@ pub(crate) fn ppc_invert_rect_bounds(
     if left >= right || top >= bottom {
         return false;
     }
+    let Some(area) = ppc_local_to_port_rect(surface, top, left, bottom, right) else {
+        return false;
+    };
 
     // Inside Macintosh: Imaging With QuickDraw (1994), pp. 3-42--3-43:
     // InvertRect complements every destination pixel in the rectangle and is
-    // independent of the current foreground color and pen pattern. The same
-    // volume, pp. 2-13--2-14, defines a basic BitMap as one bit per pixel, so
-    // monochrome offscreen ports must participate in that complement too.
-    if front_buffer.depth == 1 {
-        if let Some(area) = ppc_local_to_port_rect(surface, top, left, bottom, right) {
-            if let Some(wrote) = ppc_invert_1bpp_rect(memory, surface, area) {
-                return wrote;
-            }
-        }
-    }
-    let mut wrote = false;
-    for y in top..bottom {
-        for x in left..right {
-            if let Some(pixel) = ppc_quickdraw_read_pixel(memory, front_buffer, (x, y)) {
-                wrote |= ppc_invert_pixel_detail(memory, front_buffer, (x, y), pixel, mask);
-            }
-        }
-    }
-    wrote
+    // independent of the current foreground color and pen pattern. Like every
+    // QuickDraw drawing call it is limited to the port's visRgn and clipRgn
+    // (pp. 2-10--2-11), so a highlight wider than the clip rectangle must not
+    // spill into scroll bars or neighbouring windows.
+    let rows = vec![vec![area.left, area.right]; (area.bottom - area.top) as usize];
+    ppc_invert_rows(memory, gworlds, current_gworld, area.top, rows)
 }
 
 pub(crate) fn ppc_frame_rect(
