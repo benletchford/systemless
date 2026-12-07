@@ -478,6 +478,45 @@ fn paused_draw_sprocket_retains_display_and_window_until_inactive() {
 }
 
 #[test]
+fn active_draw_sprocket_context_hides_the_menu_bar_until_paused() {
+    // Heroes III activates a 800x600 context and then calls DrawMenuBar; an
+    // active context hides the menu bar, so that draw must not cover the
+    // game's top rows. Pausing or deactivating restores the bar.
+    let pef = synthetic_pef_with_library_import(b"DrawSprocketLib", b"DSpContext_SetState");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let height = loaded.memory.read_u16_be(PPC_MBAR_HEIGHT_ADDR).unwrap();
+    assert_ne!(height, 0);
+    loaded.draw_sprocket.started = true;
+    loaded.draw_sprocket.reserved_context = Some(PPC_DSP_CONTEXT);
+    loaded.draw_sprocket.context_attributes.width = 640;
+    loaded.draw_sprocket.context_attributes.height = 480;
+    loaded.draw_sprocket.context_attributes.display_depth = 16;
+    let set_state = |loaded: &mut PpcLoadedApp, state| {
+        loaded.cpu.gpr[3] = PPC_DSP_CONTEXT;
+        loaded.cpu.gpr[4] = state;
+        run_test_import(loaded, PpcImportDispatcherTarget::DSpContextSetState);
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    };
+
+    set_state(&mut loaded, PPC_DSP_CONTEXT_STATE_ACTIVE);
+    assert_eq!(loaded.memory.read_u16_be(PPC_MBAR_HEIGHT_ADDR), Some(0));
+    assert!(loaded.toolbox_startup.host_menu_bar_hidden);
+    let front = loaded.presented_front_buffer().unwrap();
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::DrawMenuBar);
+    assert_eq!(loaded.presented_front_buffer().unwrap(), front);
+
+    set_state(&mut loaded, PPC_DSP_CONTEXT_STATE_PAUSED);
+    assert_eq!(loaded.memory.read_u16_be(PPC_MBAR_HEIGHT_ADDR), Some(height));
+    assert!(!loaded.toolbox_startup.host_menu_bar_hidden);
+
+    set_state(&mut loaded, PPC_DSP_CONTEXT_STATE_ACTIVE);
+    assert_eq!(loaded.memory.read_u16_be(PPC_MBAR_HEIGHT_ADDR), Some(0));
+    set_state(&mut loaded, PPC_DSP_CONTEXT_STATE_INACTIVE);
+    assert_eq!(loaded.memory.read_u16_be(PPC_MBAR_HEIGHT_ADDR), Some(height));
+    assert!(!loaded.toolbox_startup.host_menu_bar_hidden);
+}
+
+#[test]
 fn draw_sprocket_temporary_context_restores_desktop_mode_and_pixels() {
     let pef = synthetic_pef_with_import(b"SetPort");
     let mut loaded = load_pef_application(&pef).unwrap();
