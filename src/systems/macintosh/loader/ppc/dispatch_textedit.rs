@@ -691,8 +691,10 @@ pub(super) fn dispatch_textedit_import(
         }
         PpcImportDispatcherTarget::TEIdle => {
             // Text (1993), p. 2-51: TEIdle blinks the insertion caret of an
-            // active record. The blink toggles caretState and redraws, as
-            // the 68K TEIdle does, so a hidden caret's pixels are erased.
+            // active record. The blink toggles caretState and repaints only the
+            // caret's line, as the 68K TEIdle does (TeRepaint::CaretLine), so
+            // a hidden caret's pixels are erased without painting the port
+            // background over the rest of the view rectangle.
             if ppc_te_idle_blink_due(memory, cpu.gpr[3], tick_count) {
                 if let Some(te_ptr) = ppc_te_record_ptr(memory, cpu.gpr[3]) {
                     let state = memory
@@ -703,7 +705,7 @@ pub(super) fn dispatch_textedit_import(
                         crate::text_edit::toggled_caret_state(state),
                     );
                     let _ = memory.write_u32_be(te_ptr + PPC_TE_CARET_TIME_OFFSET, tick_count);
-                    ppc_te_redraw(
+                    ppc_te_redraw_caret_line(
                         memory,
                         handles,
                         gworlds,
@@ -1473,6 +1475,110 @@ fn ppc_te_erase_update_lines(
             );
         }
     }
+}
+
+/// The full-width strip of the visible line holding the insertion point
+/// (selStart), clipped to the view rectangle: the only area a caret blink
+/// changes. Falls back to the last visible line, as the 68K
+/// `TeRepaint::CaretLine` path does. An empty record still has one line.
+fn ppc_te_caret_line_strip(
+    memory: &mut PpcSectionMem,
+    handles: &[PpcHandleRecord],
+    te_handle: u32,
+) -> Option<(i16, i16, i16, i16)> {
+    let te_ptr = ppc_te_record_ptr(memory, te_handle)?;
+    let text = ppc_te_text_bytes(memory, handles, te_handle)?;
+    let view = ppc_read_rect(memory, te_ptr + PPC_TE_VIEW_RECT_OFFSET)?;
+    let dest_top = ppc_read_rect(memory, te_ptr + PPC_TE_DEST_RECT_OFFSET)?.0;
+    let selection = usize::from(memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET)?);
+    let styled = memory.read_u16_be(te_ptr + PPC_TE_TX_SIZE_OFFSET) == Some(0xffff);
+    let style_runs = if styled {
+        ppc_te_style_runs(memory, handles, te_handle, text.len())
+    } else {
+        Vec::new()
+    };
+    let (_, _, fallback_line_height, _) = ppc_te_metrics(memory, te_ptr);
+    let n_lines = usize::from(memory.read_u16_be(te_ptr + PPC_TE_N_LINES_OFFSET).unwrap_or(0));
+    let lines = crate::text_edit::record_lines(
+        n_lines,
+        |line| {
+            memory
+                .read_u16_be(te_ptr + PPC_TE_LINE_STARTS_OFFSET + line as u32 * 2)
+                .map(usize::from)
+        },
+        text.len(),
+    );
+    let tops = ppc_te_line_tops(
+        memory,
+        te_ptr,
+        &text,
+        &style_runs,
+        styled,
+        lines.len(),
+        dest_top,
+        fallback_line_height,
+    );
+    let mut affected = None;
+    for (index, &(start, end)) in lines.iter().enumerate() {
+        let line_top = tops[index];
+        let line_height = if styled {
+            ppc_te_line_metrics_for_range(&style_runs, start, end).0
+        } else {
+            fallback_line_height
+        };
+        let line_bottom = line_top.saturating_add(line_height);
+        if line_bottom > view.0 && line_top < view.2 {
+            affected = Some((line_top.max(view.0), line_bottom.min(view.2)));
+            if selection >= start && selection <= end {
+                break;
+            }
+        }
+    }
+    let (top, bottom) = affected?;
+    (top < bottom && view.1 < view.3).then_some((top, view.1, bottom, view.3))
+}
+
+/// TEIdle's caret blink: erases the caret's line strip with the port's
+/// background and redraws the record. The rest of the view rectangle is left
+/// alone, so space below the text keeps whatever the application drew there
+/// (TIM3's grey Goal panel). Inside Macintosh: Text (1993), p. 2-84.
+#[allow(clippy::too_many_arguments)]
+fn ppc_te_redraw_caret_line(
+    memory: &mut PpcSectionMem,
+    handles: &[PpcHandleRecord],
+    gworlds: &[PpcGWorldRecord],
+    toolbox_startup: &mut PpcToolboxStartupState,
+    te_handle: u32,
+    current_gworld: u32,
+    fore_color: PpcRgbColor,
+    back_color: PpcRgbColor,
+    fore_indices: &HashMap<u32, u8>,
+) {
+    if let Some(strip) = ppc_te_caret_line_strip(memory, handles, te_handle) {
+        let port = ppc_te_record_ptr(memory, te_handle)
+            .and_then(|te_ptr| memory.read_u32_be(te_ptr + PPC_TE_IN_PORT_OFFSET))
+            .filter(|port| *port != 0 && gworlds.iter().any(|g| g.port == *port))
+            .unwrap_or(current_gworld);
+        super::dispatch_quickdraw::ppc_fill_port_background(
+            memory,
+            gworlds,
+            toolbox_startup,
+            fore_indices,
+            port,
+            strip,
+            fore_color,
+            back_color,
+        );
+    }
+    ppc_te_draw(
+        memory,
+        handles,
+        gworlds,
+        te_handle,
+        current_gworld,
+        fore_color,
+        fore_indices,
+    );
 }
 
 /// Erases the record's view rectangle with its port's background, then draws
