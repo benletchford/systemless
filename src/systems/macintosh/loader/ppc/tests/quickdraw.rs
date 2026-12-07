@@ -6214,6 +6214,78 @@ fn frame_rect_is_clipped_to_clip_and_visible_regions() {
 }
 
 #[test]
+fn invert_rect_is_clipped_to_clip_and_visible_regions() {
+    // Odyssey clips its Objects list to the column left of the window's
+    // scroll bar, then inverts a selection bar that is far wider; only the
+    // clipped part may change.
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"InvertRect")).unwrap();
+    let rect = PPC_DATA_BASE + 0x1000;
+    let clip = rect + 8;
+    loaded.memory.add_region(rect, vec![0; 16]);
+    ppc_write_rect(&mut loaded.memory, rect, 10, 5, 20, 60).unwrap();
+    ppc_write_rect(&mut loaded.memory, clip, 0, 0, 40, 30).unwrap();
+    let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    for y in 0..40 {
+        for x in 0..70 {
+            ppc_quickdraw_write_raw_pixel(&mut loaded.memory, front, (x, y), 17);
+        }
+    }
+    let vis_rgn = loaded
+        .memory
+        .read_u32_be(PPC_MAIN_GWORLD + PPC_CGRAF_PORT_VIS_RGN_OFFSET)
+        .unwrap();
+    let vis_before = ppc_read_rgn_bbox(&mut loaded.memory, vis_rgn).unwrap();
+
+    loaded.cpu.gpr[3] = clip;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::ClipRect);
+    loaded.cpu.gpr[3] = rect;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::InvertRect);
+    let inverted = ppc_quickdraw_read_pixel(&mut loaded.memory, front, (5, 10)).unwrap();
+    assert_ne!(inverted, 17, "inside rect and clipRgn");
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (29, 19)),
+        Some(inverted),
+        "last column inside clipRgn"
+    );
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (30, 10)),
+        Some(17),
+        "first column outside clipRgn"
+    );
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (59, 15)),
+        Some(17),
+        "far end of the bar outside clipRgn"
+    );
+
+    // An unrestricted clipRgn with a visRgn covering only the top rows, as
+    // for a window partly behind another.
+    for y in 0..40 {
+        for x in 0..70 {
+            ppc_quickdraw_write_raw_pixel(&mut loaded.memory, front, (x, y), 17);
+        }
+    }
+    ppc_write_rect(&mut loaded.memory, clip, -32768, -32768, 32767, 32767).unwrap();
+    loaded.cpu.gpr[3] = clip;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::ClipRect);
+    ppc_write_rgn_bbox(&mut loaded.memory, vis_rgn, 0, 0, 15, 640).unwrap();
+    loaded.cpu.gpr[3] = rect;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::InvertRect);
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (59, 14)),
+        Some(inverted),
+        "inside visRgn"
+    );
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (59, 15)),
+        Some(17),
+        "outside visRgn"
+    );
+    let (top, left, bottom, right) = vis_before;
+    ppc_write_rgn_bbox(&mut loaded.memory, vis_rgn, top, left, bottom, right).unwrap();
+}
+
+#[test]
 fn erase_round_rect_uses_background_pattern_and_original_curves_under_clipping() {
     let mut loaded = load_pef_application(&synthetic_pef_with_import(b"EraseRoundRect")).unwrap();
     let rect = PPC_DATA_BASE + 0x1000;

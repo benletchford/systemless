@@ -192,36 +192,6 @@ fn ppc_core_mono_rect<M: RasterMemory>(
     None
 }
 
-/// Complements a `1`-bpp rectangle on `surface` without clip regions, matching
-/// PowerPC `InvertRect`.
-pub(super) fn ppc_invert_1bpp_rect(
-    memory: &mut PpcSectionMem,
-    surface: PpcQuickDrawSurface,
-    area: Rect,
-) -> Option<bool> {
-    if surface.front_buffer.depth != 1 {
-        return None;
-    }
-    let raster_surface = ppc_raster_surface(surface, Depth::D1);
-    let clip = ClipRows::rectangular(ClipRows::UNBOUNDED);
-    let mut scratch = Vec::new();
-    let mut memory = PpcPixelFallback {
-        memory,
-        pixel_len: 1,
-    };
-    match paint_solid_1bpp_rect(
-        &mut memory,
-        &raster_surface,
-        &clip,
-        area,
-        BitRowOp::Toggle,
-        &mut scratch,
-    ) {
-        DrawOutcome::Drawn { wrote, .. } => Some(wrote),
-        DrawOutcome::Declined => None,
-    }
-}
-
 /// `None` when nothing can be drawn at all (no surface, or a colour that
 /// cannot be resolved); the earlier path draws nothing in those cases too.
 fn ppc_fill_rect_with_core(

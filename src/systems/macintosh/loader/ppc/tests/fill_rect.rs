@@ -3875,7 +3875,7 @@ fn ppc_shared_raster_rect_routes_preserve_bg_clip_erase_paint_invert_and_hidden_
         }
     }
 
-    // 4. 1-bpp InvertRect complements unaligned bit spans without clip regions.
+    // 4. 1-bpp InvertRect complements unaligned bit spans inside visRgn and clipRgn.
     let mut loaded = load_pef_application(&synthetic_pef_with_import(b"InvertRect")).unwrap();
     install_port(&mut loaded, &fixture, 1);
     let before_1 = read_pixels(&mut loaded, seed.len());
@@ -3891,7 +3891,7 @@ fn ppc_shared_raster_rect_routes_preserve_bg_clip_erase_paint_invert_and_hidden_
             let lx = (x - BOUNDS.1) as usize;
             let off = (y - BOUNDS.0) as usize * usize::from(ROW_BYTES) + lx / 8;
             let mask = 0x80u8 >> (lx % 8);
-            let inside = (-1..6).contains(&y) && (-2..14).contains(&x);
+            let inside = (-1..6).contains(&y) && (-2..14).contains(&x) && in_clip(x, y);
             let expected = if inside {
                 before_1[off] ^ mask
             } else {
