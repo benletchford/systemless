@@ -1403,13 +1403,15 @@ const PPC_STANDARD_FILE_GET_NAME_INSET: i16 = 20;
 
 /// Draw the small monochrome folder or document glyph that precedes each
 /// Standard File list entry (the same glyphs the 68k list uses). Selected
-/// rows are inverted, so the glyph is drawn white on the black highlight.
+/// rows are inverted, so the glyph is drawn white on the black highlight;
+/// dimmed entries draw it in the disabled gray.
 fn ppc_standard_file_draw_entry_icon(
     memory: &mut PpcSectionMem,
     front: PpcFrontBuffer,
     origin: (i16, i16),
     directory: bool,
     selected: bool,
+    dimmed: bool,
 ) {
     use crate::systems::macintosh::ui_art::{
         STANDARD_FILE_DOCUMENT_ICON_ROWS, STANDARD_FILE_FOLDER_ICON_ROWS,
@@ -1420,8 +1422,17 @@ fn ppc_standard_file_draw_entry_icon(
     } else {
         STANDARD_FILE_DOCUMENT_ICON_ROWS
     };
-    let ink = if selected { PPC_RGB_WHITE } else { PPC_RGB_BLACK };
-    let Some(pixel) = ppc_front_rgb_pixel(memory, front, ink) else {
+    let pixel = if dimmed {
+        match front.depth {
+            1..=8 => ppc_sf_gray_index(memory, front)
+                .map(u16::from)
+                .or_else(|| ppc_front_rgb_pixel(memory, front, PPC_SF_DISABLED_GRAY)),
+            _ => ppc_front_rgb_pixel(memory, front, PPC_SF_DISABLED_GRAY),
+        }
+    } else {
+        ppc_front_rgb_pixel(memory, front, if selected { PPC_RGB_WHITE } else { PPC_RGB_BLACK })
+    };
+    let Some(pixel) = pixel else {
         return;
     };
     let (top, left) = (i32::from(origin.0), i32::from(origin.1));
@@ -1441,7 +1452,10 @@ fn ppc_standard_file_draw_entry_icon(
 
 /// The Standard File list: a folder or document glyph and the name of each
 /// visible entry, with the selection inverted (draw_standard_file_get_list
-/// and draw_standard_file_put_list).
+/// and draw_standard_file_put_list). With `dim_files`, as in the put dialog,
+/// documents are listed in gray and never highlighted: only folders can be
+/// chosen there.
+#[allow(clippy::too_many_arguments)]
 fn ppc_standard_file_draw_list(
     memory: &mut PpcSectionMem,
     gworlds: &[PpcGWorldRecord],
@@ -1450,6 +1464,7 @@ fn ppc_standard_file_draw_list(
     list_rect: (i16, i16, i16, i16),
     entries: &[PpcStandardFileEntry],
     selected: Option<usize>,
+    dim_files: bool,
 ) {
     let (top, left, bottom, right) = ppc_standard_file_global_rect(bounds, list_rect);
     ppc_sf_fill(memory, front, (top, left, bottom, right), false);
@@ -1466,7 +1481,8 @@ fn ppc_standard_file_draw_list(
         };
         let row_top = top + 2 + row as i16 * PPC_STANDARD_FILE_GET_ROW_HEIGHT;
         let row_bottom = (row_top + PPC_STANDARD_FILE_GET_ROW_HEIGHT).min(bottom - 1);
-        let is_selected = selected == Some(index);
+        let dimmed = dim_files && !entry.is_directory;
+        let is_selected = selected == Some(index) && !dimmed;
         if is_selected {
             ppc_sf_fill(memory, front, (row_top, left + 2, row_bottom, right - 2), true);
         }
@@ -1476,6 +1492,7 @@ fn ppc_standard_file_draw_list(
             (row_top + 1, left + 4),
             entry.is_directory,
             is_selected,
+            dimmed,
         );
         // Names past 36 characters end in an ellipsis.
         let name = if entry.name.len() > 36 {
@@ -1488,7 +1505,13 @@ fn ppc_standard_file_draw_list(
             gworlds,
             (left + PPC_STANDARD_FILE_GET_NAME_INSET, row_top + 11),
             &name,
-            if is_selected { PPC_RGB_WHITE } else { PPC_RGB_BLACK },
+            if is_selected {
+                PPC_RGB_WHITE
+            } else if dimmed {
+                PPC_SF_DISABLED_GRAY
+            } else {
+                PPC_RGB_BLACK
+            },
             Some((row_top, left + PPC_STANDARD_FILE_GET_NAME_INSET, row_bottom, right - 3)),
         );
     }
@@ -1638,6 +1661,7 @@ fn ppc_standard_file_draw_get_dialog(
         PPC_STANDARD_FILE_GET_LIST_RECT,
         &tracking.entries,
         Some(tracking.selected),
+        false,
     );
     ppc_standard_file_draw_scrollbar(
         memory,
@@ -1731,6 +1755,7 @@ pub(super) fn ppc_standard_file_draw_put_dialog(
         PPC_STANDARD_FILE_PUT_LIST_RECT,
         &tracking.entries,
         tracking.selected,
+        true,
     );
     ppc_standard_file_draw_scrollbar(
         memory,
@@ -2812,10 +2837,12 @@ fn ppc_standard_file_put_service(
                 / PPC_STANDARD_FILE_GET_ROW_HEIGHT)
                 .max(0) as usize;
             let index = ppc_standard_file_first_visible(tracking.selected).saturating_add(row);
-            if index < tracking.entries.len() {
+            // Documents are dimmed in the put list, so a click on one
+            // changes nothing.
+            if index < tracking.entries.len() && tracking.entries[index].is_directory {
                 // A click on the folder already selected opens it, as a
                 // double click does.
-                if tracking.selected == Some(index) && tracking.entries[index].is_directory {
+                if tracking.selected == Some(index) {
                     show_folder = Some(tracking.entries[index].dir_id);
                 } else {
                     tracking.selected = Some(index);
@@ -2861,15 +2888,25 @@ fn ppc_standard_file_put_service(
         } else if command && character.eq_ignore_ascii_case(&b'a') {
             tracking.sel_start = 0;
             tracking.sel_end = tracking.name.len();
-        } else if (key_code == 0x7e || character == 0x1e) && !tracking.entries.is_empty() {
-            tracking.selected = Some(tracking.selected.unwrap_or(0).saturating_sub(1));
-        } else if (key_code == 0x7d || character == 0x1f) && !tracking.entries.is_empty() {
-            tracking.selected = Some(
-                tracking
-                    .selected
-                    .map_or(0, |selected| selected + 1)
-                    .min(tracking.entries.len() - 1),
-            );
+        } else if key_code == 0x7e || character == 0x1e {
+            // The arrows step between folders; dimmed documents are skipped.
+            let end = tracking.selected.unwrap_or(0).min(tracking.entries.len());
+            if let Some(index) = tracking.entries[..end]
+                .iter()
+                .rposition(|entry| entry.is_directory)
+            {
+                tracking.selected = Some(index);
+            }
+        } else if key_code == 0x7d || character == 0x1f {
+            let start = tracking.selected.map_or(0, |selected| selected + 1);
+            if let Some(offset) = tracking
+                .entries
+                .iter()
+                .skip(start)
+                .position(|entry| entry.is_directory)
+            {
+                tracking.selected = Some(start + offset);
+            }
         } else if character == 0x08 || key_code == 0x33 {
             ppc_standard_file_backspace_name(&mut tracking);
         } else if !command
