@@ -3586,18 +3586,15 @@ impl FixtureRunner {
                     ..
                 } => self.native.application().is_some(),
             });
-        self.active_interrupt_callback
-            .map(|callback| {
-                matches!(
-                    callback.source,
-                    ActiveInterruptCallbackSource::SoundCallback
-                        | ActiveInterruptCallbackSource::SoundFileCompletion
-                        | ActiveInterruptCallbackSource::SoundDoubleBack
-                )
-            })
-            .unwrap_or(false)
+        self.has_active_sound_callback()
             || has_routable_process_callback
             || !self.dispatcher.sound_manager.pending_callbacks.is_empty()
+    }
+
+    /// Whether a 68K sound interrupt still owns the guest CPU after a slice.
+    pub fn has_active_sound_callback(&self) -> bool {
+        self.active_interrupt_callback
+            .is_some_and(|callback| is_sound_interrupt_source(callback.source))
     }
 
     /// Enable or disable settled-frame presentation. Off by default.
