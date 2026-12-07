@@ -3849,6 +3849,113 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     }
 
     #[test]
+    fn save_list_dims_documents_and_keeps_them_unselectable() {
+        // The put list shows existing documents dimmed so the user can see
+        // what a name would replace; only folders can be chosen (Mac OS 8.1
+        // reference capture sheepshaver-ppc/overview-12-save.png).
+        let pef = synthetic_pef_with_import(b"StandardPutFile");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        loaded.set_ui_theme(UiThemeId::ClassicSystem7);
+        loaded.vfs_directories.push(PpcVfsDirectory {
+            dir_id: 43,
+            parent_dir_id: PPC_ROOT_DIR_ID,
+            path: "Archive".to_string(),
+            creator: PPC_DIRECTORY_CREATOR,
+            file_type: PPC_DIRECTORY_FILE_TYPE,
+            finder_flags: 0,
+            dirty: false,
+        });
+        loaded.push_test_vfs_file(PpcVfsFileRecord {
+            path: "Notes".to_string(),
+            data: b"saved".to_vec().into(),
+            creator: u32::from_be_bytes(*b"ttxt"),
+            file_type: u32::from_be_bytes(*b"TEXT"),
+            finder_flags: 0,
+            dirty: false,
+        });
+        start_put_dialog_with_saves_folder(&mut loaded);
+        put_dialog_command_key(&mut loaded, 0x02, b'd');
+        let tracking = loaded.toolbox_startup.standard_file_put_tracking.clone().unwrap();
+        let index_of = |name: &[u8]| {
+            tracking
+                .entries
+                .iter()
+                .position(|entry| entry.name == name)
+                .unwrap_or_else(|| panic!("{} is listed", String::from_utf8_lossy(name)))
+        };
+        let (archive, notes, saves) = (index_of(b"Archive"), index_of(b"Notes"), index_of(b"Saves"));
+        assert_eq!((notes, saves), (archive + 1, archive + 2), "sorted by name");
+        assert!(saves < 8, "all three rows are visible");
+
+        // The document's glyph and name are gray; a folder's are black.
+        ppc_standard_file_draw_put_dialog(&mut loaded.memory, &loaded.gworlds, &tracking);
+        let front = tracking.front_buffer;
+        let black = ppc_front_rgb_pixel(&mut loaded.memory, front, PPC_RGB_BLACK);
+        let white = ppc_front_rgb_pixel(&mut loaded.memory, front, PPC_RGB_WHITE);
+        let list = PPC_STANDARD_FILE_PUT_LIST_RECT;
+        let (list_top, list_left, list_right) = (
+            tracking.bounds.0 + list.0,
+            tracking.bounds.1 + list.1,
+            tracking.bounds.1 + list.3,
+        );
+        let mut row_inks = |index: usize| {
+            let top = list_top + 2 + index as i16 * PPC_STANDARD_FILE_GET_ROW_HEIGHT;
+            let mut inks = std::collections::BTreeSet::new();
+            for y in top..top + PPC_STANDARD_FILE_GET_ROW_HEIGHT {
+                for x in list_left + 2..list_right - 2 {
+                    inks.insert(ppc_quickdraw_read_pixel(
+                        &mut loaded.memory,
+                        front,
+                        (i32::from(x), i32::from(y)),
+                    ));
+                }
+            }
+            inks.remove(&white);
+            inks
+        };
+        let folder_inks = row_inks(archive);
+        let document_inks = row_inks(notes);
+        assert_eq!(folder_inks, std::collections::BTreeSet::from([black]));
+        assert_eq!(document_inks.len(), 1, "one gray ink: {document_inks:?}");
+        assert!(!document_inks.contains(&black));
+
+        // A click on the document leaves the selection alone.
+        let row = |index: usize| {
+            (
+                PPC_STANDARD_FILE_PUT_LIST_RECT.0 + 2 + index as i16 * PPC_STANDARD_FILE_GET_ROW_HEIGHT + 4,
+                PPC_STANDARD_FILE_PUT_LIST_RECT.1 + 30,
+            )
+        };
+        let selected = |loaded: &PpcLoadedApp| {
+            loaded.toolbox_startup.standard_file_put_tracking.as_ref().unwrap().selected
+        };
+        put_dialog_click(&mut loaded, row(archive));
+        assert_eq!(selected(&loaded), Some(archive));
+        put_dialog_click(&mut loaded, row(notes));
+        assert_eq!(selected(&loaded), Some(archive));
+
+        // The arrows step over the document between the two folders.
+        let arrow = |loaded: &mut PpcLoadedApp, key_code: u8, character: u8| {
+            let result = put_dialog_event(
+                loaded,
+                PpcQueuedEvent {
+                    what: 3,
+                    message: (u32::from(key_code) << 8) | u32::from(character),
+                    when: 0,
+                    where_v: 0,
+                    where_h: 0,
+                    modifiers: 0,
+                },
+            );
+            assert!(matches!(result, PpcRunResult::CycleLimit { .. }));
+        };
+        arrow(&mut loaded, 0x7d, 0x1f);
+        assert_eq!(selected(&loaded), Some(saves));
+        arrow(&mut loaded, 0x7e, 0x1e);
+        assert_eq!(selected(&loaded), Some(archive));
+    }
+
+    #[test]
     fn classic_put_dialog_draws_the_68k_package_geometry() {
         // The PowerPC put dialog draws as the 68K Standard File package does:
         // plainDBox's frame one pixel outside the dialog, the name field's
