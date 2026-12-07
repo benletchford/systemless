@@ -6539,6 +6539,29 @@ fn ppc_modal_dialog(
         ) {
             return Done(action);
         }
+        // A slider thumb dragged by an earlier mouse-down keeps following
+        // the mouse; the item is reported once the button is released.
+        if let Some((slider_dialog, item_no, handle)) = startup.modal_dialog_slider.take() {
+            if slider_dialog == dialog {
+                let _ = ppc_track_scroll_control_value(
+                    memory,
+                    handles,
+                    controls,
+                    gworlds,
+                    vfs_resources,
+                    current_resource_refnum,
+                    handle,
+                    input.mouse_v.saturating_sub(bounds.0),
+                    input.mouse_h.saturating_sub(bounds.1),
+                );
+                if input.mouse_button {
+                    startup.modal_dialog_slider = Some((slider_dialog, item_no, handle));
+                    return Done(PpcImportAction::Yield(u64::MAX));
+                }
+                let _ = memory.write_u16_be(params.item_hit_ptr(), item_no);
+                return Done(PpcImportAction::ReturnPreserve);
+            }
+        }
     }
     let event = match event {
         // The filter has seen this event and declined it.
@@ -6684,6 +6707,31 @@ fn ppc_modal_dialog(
                         local_h,
                     ) {
                         popup_action = Some(action);
+                        return None;
+                    }
+                }
+                // ModalDialog tracks a slider with TrackControl too: the
+                // thumb follows the mouse until the button is released
+                // (Mac OS 8 Control Manager Reference, TrackControl).
+                let slider = item.is_resource_control()
+                    && controls.iter().any(|record| {
+                        record.handle == item.handle && (48..=63).contains(&record.proc_id)
+                    });
+                if slider {
+                    let _ = ppc_track_scroll_control_value(
+                        memory,
+                        handles,
+                        controls,
+                        gworlds,
+                        vfs_resources,
+                        current_resource_refnum,
+                        item.handle,
+                        input.mouse_v.saturating_sub(bounds.0),
+                        input.mouse_h.saturating_sub(bounds.1),
+                    );
+                    if input.mouse_button {
+                        startup.modal_dialog_slider = Some((dialog, hit, item.handle));
+                        popup_action = Some(PpcImportAction::Yield(u64::MAX));
                         return None;
                     }
                 }
