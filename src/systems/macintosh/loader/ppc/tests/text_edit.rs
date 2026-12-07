@@ -1479,6 +1479,91 @@ fn te_update_leaves_the_erase_to_a_custom_rect_proc() {
 }
 
 #[test]
+fn te_idle_blink_erases_only_the_caret_line() {
+    // The 68K TEIdle repaints only the caret's line (TeRepaint::CaretLine).
+    // Erasing the whole view rectangle on every blink painted The Incredible
+    // Machine 3's grey Goal panel white below its one-line text field.
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"TEIdle")).unwrap();
+    loaded.set_clock_cycle_timing(1_000_000, 0);
+    let rects = PPC_DATA_BASE + 0x1800;
+    loaded.memory.add_region(rects, vec![0; 16]);
+    ppc_write_rect(&mut loaded.memory, rects, 20, 10, 60, 100).unwrap();
+    ppc_write_rect(&mut loaded.memory, rects + 8, 20, 10, 60, 100).unwrap();
+    let mut last_mem_error = PPC_NO_ERR;
+    let te_handle = ppc_te_initialize_record(
+        None,
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        &mut last_mem_error,
+        test_handles!(loaded),
+        rects,
+        rects + 8,
+        PPC_MAIN_GWORLD,
+        0,
+        PPC_QD_TEXT_MODE_SRC_OR,
+        12,
+        loaded.quickdraw_fore_color,
+        false,
+    );
+    assert_eq!(
+        ppc_te_set_text(
+            None,
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            &mut last_mem_error,
+            test_handles!(loaded),
+            te_handle,
+            b"A",
+        ),
+        PPC_NO_ERR
+    );
+    let te_ptr = loaded.memory.read_u32_be(te_handle).unwrap();
+    loaded.memory.write_u16_be(te_ptr + PPC_TE_ACTIVE_OFFSET, 1).unwrap();
+    loaded.memory.write_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET, 1).unwrap();
+    loaded.memory.write_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET, 1).unwrap();
+    loaded.memory.write_u32_be(te_ptr + PPC_TE_CARET_TIME_OFFSET, 100).unwrap();
+    loaded
+        .memory
+        .write_u32_be(crate::memory::globals::addr::CARET_TIME, 30)
+        .unwrap();
+    loaded.set_tick_count(200);
+    let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    for y in 20..60 {
+        for x in 10..100 {
+            let red = PpcRgbColor { red: 0xffff, green: 0, blue: 0 };
+            ppc_quickdraw_write_pixel(&mut loaded.memory, front, (x, y), red);
+        }
+    }
+    let stale = ppc_quickdraw_read_pixel(&mut loaded.memory, front, (10, 20));
+    assert!(stale.is_some());
+    loaded.cpu.gpr[3] = te_handle;
+
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::TEIdle);
+
+    assert_eq!(
+        loaded.memory.read_u32_be(te_ptr + PPC_TE_CARET_TIME_OFFSET),
+        Some(200),
+        "the caret should have blinked"
+    );
+    let line_height = loaded.memory.read_u16_be(te_ptr + PPC_TE_LINE_HEIGHT_OFFSET).unwrap() as i32;
+    assert!(line_height > 0 && 20 + line_height < 60);
+    assert!(
+        (20..20 + line_height).all(|y| (60..100).all(|x| {
+            ppc_quickdraw_read_pixel(&mut loaded.memory, front, (x, y)) != stale
+        })),
+        "the caret line strip should be erased"
+    );
+    assert!(
+        (20 + line_height..60).all(|y| (10..100).all(|x| {
+            ppc_quickdraw_read_pixel(&mut loaded.memory, front, (x, y)) == stale
+        })),
+        "space below the caret line should keep its pixels"
+    );
+}
+
+#[test]
 fn te_update_clips_partial_glyphs_at_the_view_bottom() {
     let mut loaded = load_pef_application(&synthetic_pef_with_import(b"TEUpdate")).unwrap();
     let rects = PPC_DATA_BASE + 0x1800;
@@ -1870,14 +1955,21 @@ fn a_caret_blink_erases_and_redraws_the_caret() {
             view_pixels(loaded),
         )
     };
-    // Each blink erases the view and redraws it: hidden, the view is all
-    // background; shown, it holds the caret; hidden again, it is as before.
+    // Each blink erases the caret's line and redraws it: hidden, that line
+    // is all background; shown, it holds the caret; hidden again, the view
+    // is as before. The 68K TEIdle repaints only the caret line too.
     let (state, hidden) = blink(&mut loaded, 130);
     assert_eq!(state, Some(1));
-    assert!(hidden.iter().all(|pixel| *pixel == hidden[0]), "no caret");
+    let line_height = loaded
+        .memory
+        .read_u16_be(record + PPC_TE_LINE_HEIGHT_OFFSET)
+        .unwrap() as usize;
+    assert!(line_height > 0 && line_height < 30);
+    let caret_line = &hidden[..line_height * 200];
+    assert!(caret_line.iter().all(|pixel| *pixel == caret_line[0]), "no caret");
     let (state, shown) = blink(&mut loaded, 160);
     assert_eq!(state, Some(0));
-    assert!(shown.iter().any(|pixel| *pixel != hidden[0]), "the caret");
+    assert!(shown.iter().any(|pixel| *pixel != caret_line[0]), "the caret");
     let (state, hidden_again) = blink(&mut loaded, 190);
     assert_eq!(state, Some(1));
     assert_eq!(hidden_again, hidden);
