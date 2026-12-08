@@ -4846,6 +4846,11 @@ impl SharedProcessEventQueue {
         self.0.attach_to(&process_state.0, EventQueue::is_pristine);
     }
 
+    #[inline]
+    pub(crate) fn events_version(&self) -> u64 {
+        self.0.with_ref(EventQueue::events_version)
+    }
+
     pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&EventQueue) -> R) -> R {
         self.0.with_ref(operation)
     }

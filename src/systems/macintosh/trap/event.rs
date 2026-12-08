@@ -347,6 +347,20 @@ impl super::TrapDispatcher {
         bus.write_word(ptr + Self::EVQEL_MODIFIERS_OFFSET, event.modifiers);
     }
 
+    #[inline]
+    fn encode_evqel_node(next: u32, event: &super::dispatch::QueuedEvent) -> [u8; 22] {
+        let mut raw = [0u8; 22];
+        raw[0..4].copy_from_slice(&next.to_be_bytes());
+        raw[4..6].copy_from_slice(&Self::EVQEL_QTYPE.to_be_bytes());
+        raw[6..8].copy_from_slice(&event.what.to_be_bytes());
+        raw[8..12].copy_from_slice(&event.message.to_be_bytes());
+        raw[12..16].copy_from_slice(&event.when.to_be_bytes());
+        raw[16..18].copy_from_slice(&(event.where_v as u16).to_be_bytes());
+        raw[18..20].copy_from_slice(&(event.where_h as u16).to_be_bytes());
+        raw[20..22].copy_from_slice(&event.modifiers.to_be_bytes());
+        raw
+    }
+
     /// Read `(qLink, qType, QueuedEvent)` from a 22-byte guest `EvQEl` in one
     /// contiguous bus read so the unchanged fast path avoids 7 separate bus
     /// lookups per node.
@@ -405,6 +419,26 @@ impl super::TrapDispatcher {
             || bus.read_word(node + 4) != Self::EVQEL_QTYPE
     }
 
+    #[inline]
+    pub(super) fn os_event_queue_flat_ram_unchanged(
+        &self,
+        bus: &MacMemoryBus,
+        host_version: u64,
+    ) -> bool {
+        if self.os_event_queue_host_version != Some(host_version) {
+            return false;
+        }
+        let Some(ram) = bus.flat_identity_ram_for_unwatched_read() else {
+            return false;
+        };
+        let head_offset = (Self::EVENT_QUEUE_HEADER + 2) as usize;
+        ram.get(head_offset..head_offset + 4) == Some(self.os_event_queue_head_bytes.as_slice())
+            && self.os_event_queue_raw.iter().all(|(ptr, expected)| {
+                let start = *ptr as usize;
+                ram.get(start..start + 22) == Some(expected.as_slice())
+            })
+    }
+
     /// Keep the low-memory `EventQueue` header ($014A) and its EvQEl chain in
     /// step with the queued OS events. Applications read the queue through
     /// `GetEvQHdr`, edit elements returned by `PPostEvent`, and move elements
@@ -417,8 +451,19 @@ impl super::TrapDispatcher {
         if !self.os_event_queue_published {
             self.init_os_event_queue_header(bus);
         }
+        let host_version = self.event_queue.events_version();
+        if self.os_event_queue_flat_ram_unchanged(bus, host_version) {
+            return;
+        }
+        self.reconcile_os_event_queue_fallback(bus, host_version);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn reconcile_os_event_queue_fallback(&mut self, bus: &mut MacMemoryBus, host_version: u64) {
         let head = bus.read_long(Self::EVENT_QUEUE_HEADER + 2);
         if self.os_event_queue_unchanged(bus, head) {
+            self.os_event_queue_host_version = Some(host_version);
             return;
         }
         self.reconcile_os_event_queue_slow(bus, head);
@@ -433,6 +478,9 @@ impl super::TrapDispatcher {
             bus.write_byte(Self::EVENT_QUEUE_HEADER + offset, 0);
         }
         self.os_event_queue_published = true;
+        self.os_event_queue_raw.clear();
+        self.os_event_queue_head_bytes = [0; 4];
+        self.os_event_queue_host_version = None;
     }
 
     #[cold]
@@ -461,6 +509,7 @@ impl super::TrapDispatcher {
         let host_changed = host != previous_events;
         if !guest_changed && !host_changed {
             self.os_event_queue_nodes = previous;
+            self.os_event_queue_host_version = Some(self.event_queue.events_version());
             return;
         }
 
@@ -510,14 +559,21 @@ impl super::TrapDispatcher {
                 self.os_event_queue_free_nodes.push(*ptr);
             }
         }
+        self.os_event_queue_raw.clear();
+        self.os_event_queue_raw.reserve(nodes.len());
         for (index, (ptr, event)) in nodes.iter().enumerate() {
             let next = nodes.get(index + 1).map_or(0, |(next, _)| *next);
             bus.write_long(*ptr, next);
             Self::write_evqel(bus, *ptr, event);
+            self.os_event_queue_raw
+                .push((*ptr, Self::encode_evqel_node(next, event)));
         }
-        bus.write_long(Self::EVENT_QUEUE_HEADER + 2, nodes.first().map_or(0, |(ptr, _)| *ptr));
+        let new_head = nodes.first().map_or(0, |(ptr, _)| *ptr);
+        bus.write_long(Self::EVENT_QUEUE_HEADER + 2, new_head);
         bus.write_long(Self::EVENT_QUEUE_HEADER + 6, nodes.last().map_or(0, |(ptr, _)| *ptr));
+        self.os_event_queue_head_bytes = new_head.to_be_bytes();
         self.os_event_queue_nodes = nodes;
+        self.os_event_queue_host_version = Some(self.event_queue.events_version());
     }
 
     fn allocate_os_event_queue_node(&mut self, bus: &mut MacMemoryBus) -> u32 {

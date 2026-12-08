@@ -2450,6 +2450,17 @@ impl MacMemoryBus {
         self.addressing_32_bit && self.foreign_address_space.is_none()
     }
 
+    /// Borrow the full flat RAM buffer when guest addresses `0..ram_size` are
+    /// identity-mapped with no foreign address space, access watch, or read
+    /// tracer.
+    #[inline]
+    pub(crate) fn flat_identity_ram_for_unwatched_read(&self) -> Option<&[u8]> {
+        (self.guest_ram_is_identity_mapped()
+            && self.access_watch.is_none()
+            && !mem_read_trace_active())
+        .then(|| self.ram_slice(0, self.ram_size))
+    }
+
     /// Report -- and clear -- whether the most recent probe's journal
     /// overflowed [`WRITE_PROBE_MAX_ENTRIES`] and was dropped.
     pub(crate) fn take_write_probe_overflow(&mut self) -> bool {

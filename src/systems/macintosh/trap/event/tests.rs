@@ -1975,3 +1975,66 @@ fn reconcile_os_event_queue_fast_path_detects_every_guest_and_host_change() {
     assert_eq!(bus.read_word(third + 6), 2);
     assert!(disp.os_event_queue_unchanged(&bus, head));
 }
+
+#[test]
+fn reconcile_os_event_queue_flat_ram_version_fast_path_guards_mutations_and_observers() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    bus.write_word(crate::memory::globals::addr::SYS_EVT_MASK, u16::MAX);
+    bus.set_addressing_32_bit(true);
+
+    // Empty queue caches version and passes the flat-RAM fast path.
+    disp.reconcile_os_event_queue(&mut bus);
+    assert!(disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+
+    // Post an OS event: host version bumps, rejecting the fast path until reconciled.
+    cpu.write_reg(Register::A0, 3);
+    cpu.write_reg(Register::D0, 0x0B61);
+    disp.dispatch_event(false, 0x2F, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert!(!disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+    disp.reconcile_os_event_queue(&mut bus);
+    let head = bus.read_long(0x014A + 2);
+    assert_ne!(head, 0);
+    assert!(disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+
+    // In-place guest write to a published EvQEl byte invalidates the flat-RAM check.
+    bus.write_word(head + 20, 0x0400);
+    assert!(!disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+    disp.reconcile_os_event_queue(&mut bus);
+    assert!(disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+
+    // Guest overwrite of qHead invalidates the flat-RAM check.
+    bus.write_long(0x014A + 2, 0);
+    assert!(!disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+    bus.write_long(0x014A + 2, head);
+    assert!(disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+
+    // Active access watch and 24-bit addressing mode bypass the flat-RAM shortcut.
+    bus.arm_access_watch(head, head + 22);
+    assert!(!disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+    let _ = bus.take_access_watch();
+    assert!(disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+
+    bus.set_addressing_32_bit(false);
+    assert!(!disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+    bus.set_addressing_32_bit(true);
+    assert!(disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+
+    // Detaching/cloning or merging EventQueue yields a distinct version while preserving PartialEq.
+    let mut cloned = disp.event_queue.with_ref(|q| q.clone());
+    assert_eq!(disp.event_queue.with_ref(|q| q == &cloned), true);
+    assert_ne!(disp.event_queue.events_version(), cloned.events_version());
+    let v_before_merge = cloned.events_version();
+    let mut other = crate::event_queue::EventQueue::new();
+    other.push_back(QueuedEvent {
+        what: 1,
+        message: 0,
+        when: 7,
+        where_v: 1,
+        where_h: 2,
+        modifiers: 0,
+    });
+    cloned.merge(other);
+    assert_ne!(cloned.events_version(), v_before_merge);
+}
