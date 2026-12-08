@@ -1938,13 +1938,13 @@ pub struct FixtureRunner {
     /// journal plus CPU/input/event checks revoke it before any reuse.
     idle_cycle_sleep: Option<ProvenIdleCycleSleep>,
     /// A pass being recorded for a virtual idle cycle (see `virtual_idle`).
-    pass_recorder: Option<PassRecorder>,
+    pass_recorder: Option<Box<PassRecorder>>,
     /// A recorded cycle whose passes are being skipped.
     virtual_idle_cycle: Option<VirtualIdleCycle>,
     /// A recording carried from the previous slice, journal armed.
     virtual_idle_kept: Option<KeptIdleRecording>,
-    /// Recordings started at (site, tick).
-    virtual_idle_attempts: [(u32, u32, u8); IDLE_CYCLE_SITE_SLOTS],
+    /// Failed pass-recording attempts and cross-tick cooldown per recent site.
+    virtual_idle_attempts: [VirtualIdleSiteAttempt; IDLE_CYCLE_SITE_SLOTS],
     /// Off, every cycle the parking prover leaves alone executes.
     pub(crate) virtual_idle_enabled: bool,
     /// Recorded cycles the cursor has entered.
@@ -2223,7 +2223,7 @@ impl FixtureRunner {
             pass_recorder: None,
             virtual_idle_cycle: None,
             virtual_idle_kept: None,
-            virtual_idle_attempts: [(0, 0, 0); IDLE_CYCLE_SITE_SLOTS],
+            virtual_idle_attempts: [VirtualIdleSiteAttempt::default(); IDLE_CYCLE_SITE_SLOTS],
             virtual_idle_enabled: std::env::var_os("SYSTEMLESS_DISABLE_VIRTUAL_IDLE").is_none(),
             virtual_idle_entries: 0,
             frozen_ticks: None,

@@ -42,6 +42,22 @@ use super::*;
 /// rather than observed again, so only sites that keep failing are capped.
 const VIRTUAL_IDLE_FAILED_ATTEMPTS_PER_TICK: u8 = 3;
 
+/// Maximum exponential backoff shift (64 ticks, ~1.07s) for a site whose
+/// pass observations keep failing without producing a recorded cycle.
+const VIRTUAL_IDLE_MAX_BACKOFF_SHIFT: u8 = 6;
+
+/// Per-site failed observation tracking and cross-tick cooldown for
+/// [`FixtureRunner::pass_recorder`].
+#[derive(Clone, Copy, Default)]
+pub(crate) struct VirtualIdleSiteAttempt {
+    pub(crate) site: u32,
+    pub(crate) tick: u32,
+    pub(crate) tick_failures: u8,
+    pub(crate) consecutive_failures: u8,
+    pub(crate) backoff_shift: u8,
+    pub(crate) retry_tick: u32,
+}
+
 /// Longest pass observed or recorded. Poll loops are a few hundred steps;
 /// an observation still open well past that is following ordinary code
 /// with the write journal (and so the slow store paths) armed.
@@ -268,7 +284,7 @@ impl FixtureRunner {
     /// Start observing a pass from the poll site at `trap_pc`.
     fn begin_pass_recording(&mut self, trap_pc: u32, tick: u32, cpu: CpuArchitecturalSnapshot) {
         self.bus.begin_write_probe();
-        self.pass_recorder = Some(PassRecorder {
+        self.pass_recorder = Some(Box::new(PassRecorder {
             prover: self.idle_prover_state(),
             host: IdleCycleHostSnapshot::capture(&self.dispatcher),
             trap_pc,
@@ -282,7 +298,7 @@ impl FixtureRunner {
             reads_event_queue: false,
             browser_bounded: true,
             native_returns: self.native_trap_return_pcs(),
-        });
+        }));
     }
 
     fn native_trap_call_count(&self) -> usize {
@@ -305,6 +321,7 @@ impl FixtureRunner {
     /// Check a trap dispatched during an observed pass: an unadmitted trap
     /// or outcome, a callback, a guest patch, or the parking prover taking
     /// the journal ends the observation.
+    #[inline]
     pub(crate) fn record_pass_trap(
         &mut self,
         opcode: u16,
@@ -312,21 +329,43 @@ impl FixtureRunner {
         input_selector: u32,
         extra_units: i32,
     ) {
-        let Some(mut recorder) = self.pass_recorder.take() else {
+        if self.pass_recorder.is_none() {
+            return;
+        }
+        self.record_pass_trap_active(opcode, null_event, input_selector, extra_units);
+    }
+
+    #[inline(never)]
+    fn record_pass_trap_active(
+        &mut self,
+        opcode: u16,
+        null_event: bool,
+        input_selector: u32,
+        extra_units: i32,
+    ) {
+        let Some((start_instructions, native_return_count)) = self
+            .pass_recorder
+            .as_ref()
+            .map(|r| (r.start_instructions, r.native_returns.len()))
+        else {
             return;
         };
-        let offset = self.total_instructions - recorder.start_instructions;
-        recorder.reads_event_queue |= virtual_idle_trap_reads_event_queue(opcode);
-        recorder.browser_bounded &= self.dispatcher.last_trap_is_bounded_query(&self.bus);
+        let offset = self.total_instructions - start_instructions;
+        let reads_event_queue = virtual_idle_trap_reads_event_queue(opcode);
+        let browser_bounded = self.dispatcher.last_trap_is_bounded_query(&self.bus);
         let plain = offset <= VIRTUAL_IDLE_MAX_PASS_STEPS
-            && self.native_trap_call_count() == recorder.native_returns.len()
+            && self.native_trap_call_count() == native_return_count
             && self.virtual_pass_trap_is_plain(opcode, null_event, input_selector);
-        if extra_units > 0 {
-            recorder.extra_units.push((offset, i64::from(extra_units)));
-        }
-        self.pass_recorder = Some(recorder);
         if !plain {
             self.cancel_pass_recording();
+            return;
+        }
+        if let Some(recorder) = self.pass_recorder.as_deref_mut() {
+            recorder.reads_event_queue |= reads_event_queue;
+            recorder.browser_bounded &= browser_bounded;
+            if extra_units > 0 {
+                recorder.extra_units.push((offset, i64::from(extra_units)));
+            }
         }
     }
 
@@ -413,26 +452,66 @@ impl FixtureRunner {
         {
             return;
         }
-        // Failed observations per (site, tick), one slot per recent site
-        // (several poll sites interleave within a tick).
+        // Failed observations per site, one slot per recent site (several poll
+        // sites interleave within a tick). Device anchors bypass the parking
+        // prover's per-site backoff, so back off repeatedly failing device
+        // anchors across ticks instead of re-arming the write journal every
+        // tick during active rendering. Poll anchors already wait for the
+        // parking prover and must stay ready on the next tick.
         let slot = self
             .virtual_idle_attempts
             .iter()
-            .position(|&(site, _, _)| site == trap_pc)
+            .position(|entry| entry.site == trap_pc)
             .unwrap_or_else(|| {
                 self.virtual_idle_attempts
                     .iter()
                     .enumerate()
-                    .min_by_key(|(_, &(_, at, _))| at)
+                    .min_by_key(|(_, entry)| entry.tick)
                     .map(|(index, _)| index)
                     .unwrap()
             });
-        let (site, at, failures) = self.virtual_idle_attempts[slot];
-        let failures = if site == trap_pc && at == tick { failures } else { 0 };
-        if failures >= VIRTUAL_IDLE_FAILED_ATTEMPTS_PER_TICK {
-            return;
-        }
-        self.virtual_idle_attempts[slot] = (trap_pc, tick, failures + 1);
+        let entry = self.virtual_idle_attempts[slot];
+        let (tick_failures, consecutive_failures, backoff_shift) = if entry.site == trap_pc {
+            if entry.retry_tick.wrapping_sub(tick) as i32 > 0 {
+                return;
+            }
+            if entry.tick == tick && entry.tick_failures >= VIRTUAL_IDLE_FAILED_ATTEMPTS_PER_TICK {
+                return;
+            }
+            (
+                if entry.tick == tick {
+                    entry.tick_failures
+                } else {
+                    0
+                },
+                entry.consecutive_failures,
+                entry.backoff_shift,
+            )
+        } else {
+            (0, 0, 0)
+        };
+        let next_tick_failures = tick_failures + 1;
+        let next_consecutive_failures = consecutive_failures.saturating_add(1);
+        let (next_backoff_shift, next_retry_tick) =
+            if device_anchor && next_consecutive_failures >= VIRTUAL_IDLE_FAILED_ATTEMPTS_PER_TICK {
+                let cooldown = 1u32 << backoff_shift.min(VIRTUAL_IDLE_MAX_BACKOFF_SHIFT);
+                (
+                    backoff_shift
+                        .saturating_add(1)
+                        .min(VIRTUAL_IDLE_MAX_BACKOFF_SHIFT),
+                    tick.wrapping_add(cooldown),
+                )
+            } else {
+                (backoff_shift, tick)
+            };
+        self.virtual_idle_attempts[slot] = VirtualIdleSiteAttempt {
+            site: trap_pc,
+            tick,
+            tick_failures: next_tick_failures,
+            consecutive_failures: next_consecutive_failures,
+            backoff_shift: next_backoff_shift,
+            retry_tick: next_retry_tick,
+        };
         let cpu = snapshot(self);
         self.begin_pass_recording(trap_pc, tick, cpu);
     }
@@ -464,9 +543,12 @@ impl FixtureRunner {
         if let Some(slot) = self
             .virtual_idle_attempts
             .iter_mut()
-            .find(|(site, _, _)| *site == recorder_site)
+            .find(|entry| entry.site == recorder_site)
         {
-            slot.2 = 0;
+            slot.tick_failures = 0;
+            slot.consecutive_failures = 0;
+            slot.backoff_shift = 0;
+            slot.retry_tick = tick;
         }
         self.virtual_idle_entries += 1;
         self.virtual_idle_cycle = Some(VirtualIdleCycle {
@@ -875,6 +957,96 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn device_anchor_backs_off_across_ticks_while_poll_anchors_retry_each_tick() {
+        let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+        let dev_anchor = 0x0002_0000u32;
+        let poll_anchor = 0x0002_0100u32;
+        let set_tick = |runner: &mut FixtureRunner, tick: u32| {
+            runner.bus.write_long(0x016A, tick);
+            runner.set_guest_tick_for_test(tick);
+        };
+
+        // Device anchor: 3 failed observations on tick 100 arm 1-tick cooldown
+        // (retry_tick = 101); subsequent failures double cooldown (2, 4, ...).
+        set_tick(&mut runner, 100);
+        for _ in 0..VIRTUAL_IDLE_FAILED_ATTEMPTS_PER_TICK {
+            runner.note_virtual_device_anchor_arrival(dev_anchor);
+            assert!(runner.pass_recorder.is_some());
+            // Plain trap records metadata in place, unadmitted trap cancels.
+            runner.record_pass_trap(0xA975, false, 0, 5); // TickCount (admitted)
+            assert!(runner.pass_recorder.is_some());
+            assert_eq!(runner.pass_recorder.as_ref().unwrap().extra_units, vec![(0, 5)]);
+            runner.record_pass_trap(0xA8EC, false, 0, 0); // CopyBits (unadmitted)
+            assert!(runner.pass_recorder.is_none());
+        }
+        // 4th arrival on tick 100 is capped.
+        runner.note_virtual_device_anchor_arrival(dev_anchor);
+        assert!(runner.pass_recorder.is_none());
+
+        // Tick 101: 1 retry allowed; failure sets cooldown = 2 -> retry_tick = 103.
+        set_tick(&mut runner, 101);
+        runner.note_virtual_device_anchor_arrival(dev_anchor);
+        assert!(runner.pass_recorder.is_some());
+        runner.cancel_pass_recording();
+        set_tick(&mut runner, 102);
+        runner.note_virtual_device_anchor_arrival(dev_anchor);
+        assert!(runner.pass_recorder.is_none(), "tick 102 must stay in cooldown");
+
+        // Tick 103: retry allowed; failure sets cooldown = 4 -> retry_tick = 107.
+        set_tick(&mut runner, 103);
+        runner.note_virtual_device_anchor_arrival(dev_anchor);
+        assert!(runner.pass_recorder.is_some());
+        runner.cancel_pass_recording();
+        for skipped in 104..=106 {
+            set_tick(&mut runner, skipped);
+            runner.note_virtual_device_anchor_arrival(dev_anchor);
+            assert!(runner.pass_recorder.is_none(), "tick {skipped} must stay in cooldown");
+        }
+
+        // Tick 107: a successful pass recording resets backoff completely.
+        set_tick(&mut runner, 107);
+        runner.note_virtual_device_anchor_arrival(dev_anchor);
+        assert!(runner.pass_recorder.is_some());
+        runner.total_instructions += 1;
+        runner.tick_budget -= 1;
+        runner.pass_recorder.as_mut().unwrap().executed = 1;
+        runner.note_virtual_device_anchor_arrival(dev_anchor);
+        assert!(runner.virtual_idle_cycle.is_some());
+        runner.virtual_idle_cycle = None;
+        set_tick(&mut runner, 108);
+        runner.note_virtual_device_anchor_arrival(dev_anchor);
+        assert!(runner.pass_recorder.is_some(), "backoff must reset after a recorded pass");
+        runner.cancel_pass_recording();
+
+        // Poll anchor (device_anchor == false): per-tick cap still applies,
+        // but next tick retries immediately without cross-tick cooldown.
+        let arm_busy_poll = |runner: &mut FixtureRunner, tick: u32| {
+            set_tick(runner, tick);
+            runner.idle_cycle_sites[0].site = poll_anchor;
+            runner.idle_cycle_sites[0].tick = tick;
+            runner.idle_cycle_sites[0].probes = IDLE_CYCLE_MAX_PROBES_PER_TICK + 1;
+        };
+        arm_busy_poll(&mut runner, 200);
+        for _ in 0..VIRTUAL_IDLE_FAILED_ATTEMPTS_PER_TICK {
+            runner.note_virtual_anchor_arrival(poll_anchor);
+            assert!(runner.pass_recorder.is_some());
+            runner.cancel_pass_recording();
+        }
+        runner.note_virtual_anchor_arrival(poll_anchor);
+        assert!(runner.pass_recorder.is_none(), "poll anchor capped within tick 200");
+
+        arm_busy_poll(&mut runner, 201);
+        for attempt in 0..VIRTUAL_IDLE_FAILED_ATTEMPTS_PER_TICK {
+            runner.note_virtual_anchor_arrival(poll_anchor);
+            assert!(
+                runner.pass_recorder.is_some(),
+                "poll anchor must retry immediately on tick 201 (attempt {attempt})"
+            );
+            runner.cancel_pass_recording();
         }
     }
 }
