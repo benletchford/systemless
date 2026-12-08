@@ -65,6 +65,7 @@ pub(super) fn dispatch_list_import(context: PpcListDispatchContext<'_>) -> Optio
             let mut allocator = PpcProcessAllocatorView {
                 memory_manager: process_memory_manager,
             };
+            let proc_id = cpu.gpr[6] as u16 as i16;
             let list = ppc_list_new(
                 cpu,
                 Some(&mut allocator),
@@ -81,6 +82,30 @@ pub(super) fn dispatch_list_import(context: PpcListDispatchContext<'_>) -> Optio
             } else {
                 PPC_NO_ERR
             };
+            // An application LDEF draws the list's cells; LNew sends it
+            // lInitMsg first (More Macintosh Toolbox (1993), p. 4-102).
+            if list != 0
+                && super::dispatch_control_definition::ppc_application_list_definition(
+                    memory,
+                    vfs_resources,
+                    current_resource_refnum,
+                    proc_id,
+                )
+                .is_some()
+            {
+                // The standard LDEF sets indent in its own lInitMsg; an
+                // application definition starts from LNew's cleared record.
+                if let Some(list_ptr) = memory.read_u32_be(list).filter(|ptr| *ptr != 0) {
+                    let _ = memory.write_u32_be(list_ptr + PPC_LIST_INDENT_OFFSET, 0);
+                }
+                list_manager.with_record_mut(list, |record| {
+                    record.definition = proc_id;
+                    record.definition_messages.borrow_mut().push((
+                        super::dispatch_control_definition::PPC_LIST_INIT_MSG,
+                        (0, 0),
+                    ));
+                });
+            }
             list_manager.with_record_ref(list, |record| {
                 if record.draw_enabled {
                     ppc_list_redraw(
@@ -992,7 +1017,7 @@ fn ppc_list_recompute_visible(record: &mut PpcListRecord) {
     ppc_list_set_visible_origin(record, old_origin.0, old_origin.1);
 }
 
-fn ppc_list_cell_index(record: &PpcListRecord, v: i16, h: i16) -> Option<usize> {
+pub(super) fn ppc_list_cell_index(record: &PpcListRecord, v: i16, h: i16) -> Option<usize> {
     let (columns, rows) = ppc_list_dimensions(record.data_bounds);
     let column = usize::try_from(i32::from(h) - i32::from(record.data_bounds.1)).ok()?;
     let row = usize::try_from(i32::from(v) - i32::from(record.data_bounds.0)).ok()?;
@@ -1348,6 +1373,8 @@ fn ppc_list_new(
         selected: std::collections::BTreeSet::new(),
         last_click: (-1, -1),
         last_click_tick: 0,
+        definition: 0,
+        definition_messages: Default::default(),
     };
     let v_scroll = if scroll_vert {
         ppc_new_control_record_values(
@@ -1471,6 +1498,27 @@ pub(super) fn ppc_list_draw(
     let Some(list_ptr) = memory.read_u32_be(record.handle).filter(|ptr| *ptr != 0) else {
         return;
     };
+    if record.definition != 0 {
+        // An application LDEF draws each visible cell in response to
+        // lDrawMsg, sent once the List Manager call returns (More Macintosh
+        // Toolbox (1993), pp. 4-102--4-104). A newer redraw replaces any
+        // draws still queued.
+        let mut messages = record.definition_messages.borrow_mut();
+        messages.retain(|&(message, _)| {
+            message != super::dispatch_control_definition::PPC_LIST_DRAW_MSG
+        });
+        for row in record.visible.0..record.visible.2 {
+            for column in record.visible.1..record.visible.3 {
+                if ppc_list_cell_index(record, row, column).is_some() {
+                    messages.push((
+                        super::dispatch_control_definition::PPC_LIST_DRAW_MSG,
+                        (row, column),
+                    ));
+                }
+            }
+        }
+        return;
+    }
     let Some((view_top, view_left, view_bottom, view_right)) =
         ppc_read_rect(memory, list_ptr + PPC_LIST_VIEW_OFFSET)
     else {

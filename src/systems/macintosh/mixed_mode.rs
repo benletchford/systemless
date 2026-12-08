@@ -205,9 +205,9 @@ fn selector_size(proc_info: u32) -> Option<Option<ValueSize>> {
     }
 }
 
-fn read_stack_value(bus: &MacMemoryBus, address: u32, size: ValueSize, think_c: bool) -> u32 {
+fn read_stack_value(bus: &MacMemoryBus, address: u32, size: ValueSize, high_byte: bool) -> u32 {
     match size {
-        ValueSize::One if think_c => u32::from(bus.read_byte(address)),
+        ValueSize::One if high_byte => u32::from(bus.read_byte(address)),
         ValueSize::One => u32::from(bus.read_byte(address.wrapping_add(1))),
         ValueSize::Two => u32::from(bus.read_word(address)),
         ValueSize::Four => bus.read_long(address),
@@ -224,8 +224,10 @@ fn read_stack_arguments(
     let mut cursor = sp.checked_add(4)?;
     let mut values = Vec::with_capacity(sizes.len());
     if pascal {
+        // A Pascal caller pushes a one-byte argument with MOVE.B to -(SP):
+        // the high-order byte of its stack word.
         for size in sizes.iter().copied().rev() {
-            values.push(read_stack_value(bus, cursor, size, false));
+            values.push(read_stack_value(bus, cursor, size, true));
             cursor = cursor.checked_add(size.stack_bytes())?;
         }
         values.reverse();
@@ -937,7 +939,9 @@ mod tests {
         install_powerpc_target(&mut bus);
         bus.write_long(TEST_SP + 4, 0xcafe_babe);
         bus.write_word(TEST_SP + 8, 0x4321);
-        bus.write_word(TEST_SP + 10, 0x0078);
+        // MOVE.B #$78,-(SP): a Pascal byte argument is the high-order byte
+        // of its stack word.
+        bus.write_word(TEST_SP + 10, 0x7800);
 
         enter(&mut cpu, &mut bus, &calls);
 

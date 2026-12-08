@@ -35,6 +35,8 @@ pub struct PpcToolboxStartupState {
     pub(super) system_allocations: PpcSystemAllocationPool,
     pub(super) definition_stack: Vec<PpcDefinitionFrame>,
     pub(super) definition_globals: u32,
+    /// The rectangle an application LDEF message points lRect at.
+    pub(super) list_definition_rect: u32,
     /// A ModalDialog slider drag still in progress: the dialog, the item
     /// number and its control handle.
     pub(super) modal_dialog_slider: Option<(u32, u16, u32)>,
@@ -202,6 +204,7 @@ impl Default for PpcToolboxStartupState {
             system_allocations: PpcSystemAllocationPool::default(),
             definition_stack: Vec::new(),
             definition_globals: 0,
+            list_definition_rect: 0,
             modal_dialog_slider: None,
             definition_clips_free: Vec::new(),
             window_definition_messages: VecDeque::new(),

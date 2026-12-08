@@ -15997,6 +15997,8 @@ mod tests {
                 selected: [(0, 0)].into(),
                 last_click: (0, 0),
                 last_click_tick: 10,
+                definition: 0,
+                definition_messages: Default::default(),
             },
         );
         context.attach_list_manager(&mut native);
