@@ -3739,16 +3739,6 @@ impl super::TrapDispatcher {
                 };
 
                 let dst_ctab_handle = self.copy_bits_destination_ctab_handle(bus, port, &dst_info);
-                let src_clut_resolution = matches!(src_info.pixel_size, 2 | 4 | 8)
-                    .then(|| self.read_port_clut_with_provenance(bus, src_info.ctab_handle));
-                let src_clut = src_clut_resolution.as_ref().map(|(clut, _)| *clut);
-                let dst_clut_resolution = self.read_indexed_destination_clut_with_provenance(
-                    bus,
-                    dst_ctab_handle,
-                    dst_info.pixel_size,
-                    screen_copybits_rect.is_some(),
-                );
-                let dst_clut = dst_clut_resolution.as_ref().map(|(clut, _)| *clut);
                 let src_ctab_seed = Self::ctab_seed(bus, src_info.ctab_handle);
                 // Executor's translation gate compares the source PixMap's
                 // CTab seed against `CTAB_SEED(PIXMAP_TABLE(GD_PMAP(the_gd)))` —
@@ -3768,6 +3758,70 @@ impl super::TrapDispatcher {
                 } else {
                     Self::ctab_seed(bus, dst_ctab_handle)
                 };
+                // references/executor/src/quickdraw/qStdBits.cpp
+                // A device ColorTable (ctFlags high bit set) explicitly
+                // describes positional device indices. Preserve those
+                // indices when its seed identifies the destination screen's
+                // table, even if SetEntries has temporarily changed the
+                // device RGB entries without changing the logical inverse-
+                // table baseline. During a recognized full-table fade, the
+                // same preservation applies while the hardware CLUT is being
+                // rewritten. A pixMap ColorTable instead associates RGB
+                // values with source pixels and must be matched. Inside
+                // Macintosh Volume V (1986), pp. V-57..V-58, V-138,
+                // V-143..V-145.
+                let source_ctab_ptr = Self::color_table_ptr(bus, src_info.ctab_handle);
+                let source_uses_device_ctab =
+                    source_ctab_ptr != 0 && bus.read_word(source_ctab_ptr + 4) & 0x8000 != 0;
+                let source_is_destination_device = src_ctab_seed.is_some()
+                    && src_ctab_seed == dst_ctab_seed;
+                let skip_device_translation_to_screen = src_info.pixel_size == 8
+                    && dst_ctab_handle == 0
+                    && source_uses_device_ctab
+                    && (source_is_destination_device || self.screen_palette_fade_active);
+                // An all-explicit palette assigns stable device indices, so
+                // same-depth copies preserve those indices. Packed 2/4-bit
+                // sources copied into an 8-bit destination cannot preserve
+                // their indices across the depth change; their RGB values
+                // must still be matched into the destination CTable.
+                let skip_explicit_palette_translation = src_info.pixel_size == dst_info.pixel_size
+                    && self.explicit_palette_ctabs.contains(&src_info.ctab_handle);
+                let fast_identical_8bpp = if src_info.pixel_size == 8
+                    && dst_info.pixel_size == 8
+                    && !trace_copybits_all_enabled()
+                {
+                    if skip_device_translation_to_screen || skip_explicit_palette_translation {
+                        Some(true)
+                    } else {
+                        self.ctab_handles_decode_identically_8bpp(
+                            bus,
+                            src_info.ctab_handle,
+                            dst_ctab_handle,
+                            screen_copybits_rect.is_some(),
+                        )
+                    }
+                } else {
+                    None
+                };
+                let mut src_clut_resolution = if fast_identical_8bpp.is_none()
+                    && matches!(src_info.pixel_size, 2 | 4 | 8)
+                {
+                    Some(self.read_port_clut_with_provenance(bus, src_info.ctab_handle))
+                } else {
+                    None
+                };
+                let mut dst_clut_resolution = if fast_identical_8bpp.is_none() {
+                    self.read_indexed_destination_clut_with_provenance(
+                        bus,
+                        dst_ctab_handle,
+                        dst_info.pixel_size,
+                        screen_copybits_rect.is_some(),
+                    )
+                } else {
+                    None
+                };
+                let mut src_clut = src_clut_resolution.as_ref().map(|(clut, _)| *clut);
+                let mut dst_clut = dst_clut_resolution.as_ref().map(|(clut, _)| *clut);
                 // One-shot offscreen dump triggered by SYSTEMLESS_TRACE_OFFSCREEN_002EAD50.
                 if trace_offscreen_002ead50_enabled() && src_info.base == 0x002EAD50 {
                     let src_rb = src_info.row_bytes;
@@ -3865,34 +3919,6 @@ impl super::TrapDispatcher {
                 // zero seed continues to mean that the pixels already carry
                 // destination-device indices.
                 // Imaging With QuickDraw 1994, 3-71.
-                // references/executor/src/quickdraw/qStdBits.cpp
-                // A device ColorTable (ctFlags high bit set) explicitly
-                // describes positional device indices. Preserve those
-                // indices when its seed identifies the destination screen's
-                // table, even if SetEntries has temporarily changed the
-                // device RGB entries without changing the logical inverse-
-                // table baseline. During a recognized full-table fade, the
-                // same preservation applies while the hardware CLUT is being
-                // rewritten. A pixMap ColorTable instead associates RGB
-                // values with source pixels and must be matched. Inside
-                // Macintosh Volume V (1986), pp. V-57..V-58, V-138,
-                // V-143..V-145.
-                let source_ctab_ptr = Self::color_table_ptr(bus, src_info.ctab_handle);
-                let source_uses_device_ctab =
-                    source_ctab_ptr != 0 && bus.read_word(source_ctab_ptr + 4) & 0x8000 != 0;
-                let source_is_destination_device = src_ctab_seed.is_some()
-                    && src_ctab_seed == dst_ctab_seed;
-                let skip_device_translation_to_screen = src_info.pixel_size == 8
-                    && dst_ctab_handle == 0
-                    && source_uses_device_ctab
-                    && (source_is_destination_device || self.screen_palette_fade_active);
-                // An all-explicit palette assigns stable device indices, so
-                // same-depth copies preserve those indices. Packed 2/4-bit
-                // sources copied into an 8-bit destination cannot preserve
-                // their indices across the depth change; their RGB values
-                // must still be matched into the destination CTable.
-                let skip_explicit_palette_translation = src_info.pixel_size == dst_info.pixel_size
-                    && self.explicit_palette_ctabs.contains(&src_info.ctab_handle);
                 // A CTable seed is an invalidation token, not proof that two
                 // tables contain the same RGB entries. Applications may reuse
                 // a seed while changing a table in place, and the screen's
@@ -3908,14 +3934,20 @@ impl super::TrapDispatcher {
                     && src_ctab_seed.is_some()
                     && src_ctab_seed == dst_ctab_seed
                     && dst_ctab_seed == self.palette_animation_device_seed;
-                let indexed_tables_differ = match (src_clut.as_ref(), dst_clut.as_ref()) {
-                    _ if source_seed_matches_animated_device => false,
-                    (Some(src_clut), Some(dst_clut)) => src_clut != dst_clut,
-                    _ => src_ctab_seed != dst_ctab_seed,
+                let indexed_tables_differ = if fast_identical_8bpp.is_some()
+                    || source_seed_matches_animated_device
+                {
+                    false
+                } else {
+                    match (src_clut.as_ref(), dst_clut.as_ref()) {
+                        (Some(src_clut), Some(dst_clut)) => src_clut != dst_clut,
+                        _ => src_ctab_seed != dst_ctab_seed,
+                    }
                 };
                 let indexed_palette_identity_known = src_info.pixel_size == 8
                     && dst_info.pixel_size == 8
                     && (src_info.ctab_handle == dst_info.ctab_handle
+                        || fast_identical_8bpp == Some(true)
                         || matches!(
                             (src_clut_resolution.as_ref(), dst_clut_resolution.as_ref()),
                             (Some((src_clut, true)), Some((dst_clut, true)))
@@ -3944,17 +3976,7 @@ impl super::TrapDispatcher {
                 } else {
                     None
                 };
-                let src_clut = src_clut.as_ref();
-                let dst_clut = dst_clut.as_ref();
                 let palette_translation = palette_translation.as_ref();
-                let shared_indexed_pixel_mask = Self::shared_indexed_pixel_mask(
-                    src_info.pixel_size,
-                    dst_info.pixel_size,
-                    src_info.ctab_handle,
-                    dst_ctab_handle,
-                    src_clut,
-                    dst_clut,
-                );
                 let transformed_blit = !no_scaling
                     || palette_translation.is_some()
                     || src_info.pixel_size != dst_info.pixel_size
@@ -4034,6 +4056,29 @@ impl super::TrapDispatcher {
                         return Some(Ok(()));
                     }
                 }
+                if fast_identical_8bpp.is_some() {
+                    src_clut_resolution = Some(
+                        self.read_port_clut_with_provenance(bus, src_info.ctab_handle),
+                    );
+                    dst_clut_resolution = self.read_indexed_destination_clut_with_provenance(
+                        bus,
+                        dst_ctab_handle,
+                        dst_info.pixel_size,
+                        screen_copybits_rect.is_some(),
+                    );
+                    src_clut = src_clut_resolution.as_ref().map(|(clut, _)| *clut);
+                    dst_clut = dst_clut_resolution.as_ref().map(|(clut, _)| *clut);
+                }
+                let src_clut = src_clut.as_ref();
+                let dst_clut = dst_clut.as_ref();
+                let shared_indexed_pixel_mask = Self::shared_indexed_pixel_mask(
+                    src_info.pixel_size,
+                    dst_info.pixel_size,
+                    src_info.ctab_handle,
+                    dst_ctab_handle,
+                    src_clut,
+                    dst_clut,
+                );
 
                 // SYSTEMLESS_TRACE_COPYBITS logs "interesting" CopyBits (mask,
                 // scale, or translation). SYSTEMLESS_TRACE_COPYBITS_ALL logs
@@ -14561,33 +14606,6 @@ impl super::TrapDispatcher {
                 // 3-119--3-120. In particular, equal ctSeed values do not make
                 // raw indices interchangeable when the tables contain
                 // different colors.
-                let dst_ctab_handle =
-                    self.copy_bits_destination_ctab_handle(bus, *self.current_port, &dst_info);
-                let src_clut = matches!(src_info.pixel_size, 2 | 4 | 8)
-                    .then(|| self.read_port_clut(bus, src_info.ctab_handle));
-                let screen_destination = dst_info.base == self.screen_mode.0
-                    && dst_info.row_bytes == self.screen_mode.1
-                    && dst_info.pixel_size == u32::from(self.screen_mode.4);
-                let dst_clut = self.read_indexed_destination_clut(
-                    bus,
-                    dst_ctab_handle,
-                    dst_info.pixel_size,
-                    screen_destination,
-                );
-                let palette_translation = match (src_clut.as_ref(), dst_clut.as_ref()) {
-                    (Some(src_clut), Some(dst_clut)) if src_clut != dst_clut => {
-                        Some(self.build_palette_translation(
-                            bus,
-                            src_clut,
-                            dst_clut,
-                            dst_ctab_handle,
-                            src_info.pixel_size,
-                            dst_info.pixel_size,
-                        ))
-                    }
-                    _ => None,
-                };
-
                 if src_bottom <= src_top
                     || src_right <= src_left
                     || mask_bottom <= mask_top
@@ -14605,6 +14623,47 @@ impl super::TrapDispatcher {
                 if clip_b <= clip_t || clip_r <= clip_l {
                     return Some(Ok(()));
                 }
+
+                let dst_ctab_handle =
+                    self.copy_bits_destination_ctab_handle(bus, *self.current_port, &dst_info);
+                let screen_destination = dst_info.base == self.screen_mode.0
+                    && dst_info.row_bytes == self.screen_mode.1
+                    && dst_info.pixel_size == u32::from(self.screen_mode.4);
+                let palette_translation = if src_info.pixel_size == 8
+                    && dst_info.pixel_size == 8
+                    && self
+                        .ctab_handles_decode_identically_8bpp(
+                            bus,
+                            src_info.ctab_handle,
+                            dst_ctab_handle,
+                            screen_destination,
+                        )
+                        .is_some()
+                {
+                    None
+                } else {
+                    let src_clut = matches!(src_info.pixel_size, 2 | 4 | 8)
+                        .then(|| self.read_port_clut(bus, src_info.ctab_handle));
+                    let dst_clut = self.read_indexed_destination_clut(
+                        bus,
+                        dst_ctab_handle,
+                        dst_info.pixel_size,
+                        screen_destination,
+                    );
+                    match (src_clut.as_ref(), dst_clut.as_ref()) {
+                        (Some(src_clut), Some(dst_clut)) if src_clut != dst_clut => {
+                            Some(self.build_palette_translation(
+                                bus,
+                                src_clut,
+                                dst_clut,
+                                dst_ctab_handle,
+                                src_info.pixel_size,
+                                dst_info.pixel_size,
+                            ))
+                        }
+                        _ => None,
+                    }
+                };
 
                 let src_w = i32::from(src_right) - i32::from(src_left);
                 let src_h = i32::from(src_bottom) - i32::from(src_top);
@@ -17946,6 +18005,115 @@ impl super::TrapDispatcher {
         let table_len = 8usize + entry_count as usize * 8;
         let known = handle_is_mapped && bus.is_guest_address_mapped(ctab_ptr, table_len);
         (clut, known)
+    }
+
+    /// Prove that two 8bpp ColorTable handles decode to identical 256-entry
+    /// CLUTs without materializing either `[[u16; 3]; 256]` table. Returns
+    /// `Some(both_provenance_known)` when proven equal, or `None` when the
+    /// tables may differ or cannot be compared directly in flat RAM.
+    pub(super) fn ctab_handles_decode_identically_8bpp(
+        &self,
+        bus: &MacMemoryBus,
+        src_handle: u32,
+        dst_handle: u32,
+        screen_destination: bool,
+    ) -> Option<bool> {
+        let effective_dst_handle =
+            if screen_destination && dst_handle == 0 && self.main_gdevice_handle != 0 {
+                Self::gdevice_ctab_handle(bus, self.main_gdevice_handle)
+            } else {
+                dst_handle
+            };
+        let resolve = |handle: u32| -> (u32, bool) {
+            if handle == 0 {
+                (0, true)
+            } else {
+                let mapped = bus.is_guest_address_mapped(handle, 4);
+                let ptr = bus.read_long(handle);
+                (ptr, mapped && ptr != 0)
+            }
+        };
+        if src_handle == effective_dst_handle {
+            let (ptr, ptr_valid) = resolve(src_handle);
+            let known = if src_handle == 0 {
+                true
+            } else if !ptr_valid {
+                false
+            } else {
+                let entry_count = crate::quickdraw::color::color_table_entry_count(
+                    bus.read_word(ptr.wrapping_add(6)),
+                );
+                let table_len = 8usize + entry_count * 8;
+                bus.is_guest_address_mapped(ptr, table_len)
+            };
+            return Some(known);
+        }
+        let (src_ptr, src_valid) = resolve(src_handle);
+        let (dst_ptr, dst_valid) = resolve(effective_dst_handle);
+        if src_ptr == dst_ptr {
+            if src_ptr == 0 {
+                return Some(src_handle == 0 && effective_dst_handle == 0);
+            }
+            let entry_count = crate::quickdraw::color::color_table_entry_count(
+                bus.read_word(src_ptr.wrapping_add(6)),
+            );
+            let table_len = 8usize + entry_count * 8;
+            let table_mapped = bus.is_guest_address_mapped(src_ptr, table_len);
+            return Some(src_valid && dst_valid && table_mapped);
+        }
+        if src_ptr == 0 || dst_ptr == 0 {
+            return None;
+        }
+        let src_hdr = bus.untraced_ram_slice(src_ptr.wrapping_add(4), 4)?;
+        let dst_hdr = bus.untraced_ram_slice(dst_ptr.wrapping_add(4), 4)?;
+        let src_flags = u16::from_be_bytes([src_hdr[0], src_hdr[1]]);
+        let dst_flags = u16::from_be_bytes([dst_hdr[0], dst_hdr[1]]);
+        let src_size = u16::from_be_bytes([src_hdr[2], src_hdr[3]]);
+        let dst_size = u16::from_be_bytes([dst_hdr[2], dst_hdr[3]]);
+        let entry_count = crate::quickdraw::color::color_table_entry_count(src_size);
+        if entry_count != crate::quickdraw::color::color_table_entry_count(dst_size) {
+            return None;
+        }
+        let byte_count = entry_count * 8;
+        let src_entries = bus.untraced_ram_slice(src_ptr.wrapping_add(8), byte_count)?;
+        let dst_entries = bus.untraced_ram_slice(dst_ptr.wrapping_add(8), byte_count)?;
+        let src_is_device = src_flags & 0x8000 != 0;
+        let dst_is_device = dst_flags & 0x8000 != 0;
+        let equal = if src_is_device == dst_is_device {
+            if src_is_device {
+                // Device tables ignore ColorSpec.value (bytes 0..2); only RGB
+                // (bytes 2..8) determines the decoded CLUT.
+                src_entries == dst_entries
+                    || src_entries
+                        .chunks_exact(8)
+                        .zip(dst_entries.chunks_exact(8))
+                        .all(|(s, d)| s[2..8] == d[2..8])
+            } else {
+                src_entries == dst_entries
+            }
+        } else {
+            // One device table (positional) and one image table (indexed by
+            // ColorSpec.value): decoded CLUTs match whenever every entry's RGB
+            // matches and the image table assigns each slot i to index i.
+            let image_entries = if src_is_device { dst_entries } else { src_entries };
+            src_entries
+                .chunks_exact(8)
+                .zip(dst_entries.chunks_exact(8))
+                .zip(image_entries.chunks_exact(8))
+                .enumerate()
+                .all(|(i, ((s, d), img))| {
+                    s[2..8] == d[2..8] && usize::from(u16::from_be_bytes([img[0], img[1]])) == i
+                })
+        };
+        if !equal {
+            return None;
+        }
+        let table_len = 8usize + byte_count;
+        let known = src_valid
+            && dst_valid
+            && bus.is_guest_address_mapped(src_ptr, table_len)
+            && bus.is_guest_address_mapped(dst_ptr, table_len);
+        Some(known)
     }
 
     pub(crate) fn read_port_clut(&self, bus: &MacMemoryBus, ctab_handle: u32) -> [[u16; 3]; 256] {
