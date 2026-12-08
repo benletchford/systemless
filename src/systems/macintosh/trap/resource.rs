@@ -9171,9 +9171,18 @@ impl super::TrapDispatcher {
         filename: &str,
         fdir_index: i16,
     ) -> Option<super::dispatch::VfsCatalogEntry> {
-        if fdir_index > 0 {
-            let parent = self.resolve_directory_id(vref, dir_id);
-            return self.lookup_catalog_entry(parent, filename, fdir_index);
+        // Indexed and directory-by-ID lookups name exactly one directory, so
+        // they never retry in the working directory. ROM GetCatInfo
+        // (TFSDIR3.a retDirInfo) fails with fnfErr when that directory is
+        // FSRtParID or has no catalog entry; a path walk that climbs to the
+        // root's parent relies on that error to stop.
+        if fdir_index != 0 {
+            const FS_RT_PAR_ID: u32 = 1;
+            if dir_id == FS_RT_PAR_ID {
+                return None;
+            }
+            let directory = self.resolve_directory_id(vref, dir_id);
+            return self.lookup_catalog_entry(directory, filename, fdir_index);
         }
 
         for candidate_dir_id in self.hfs_lookup_directory_ids(vref, dir_id) {

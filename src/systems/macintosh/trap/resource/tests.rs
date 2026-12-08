@@ -8847,6 +8847,54 @@ fn fsdispatch_pbgetcatinfo_indexed_lookup_stops_at_selected_directory() {
 }
 
 #[test]
+fn fsdispatch_pbgetcatinfo_directory_walk_stops_at_root_parent() {
+    // The Journeyman Project builds a full pathname by asking for each
+    // directory by ID (ioFDirIndex = -1) and following ioDrParID until the
+    // call fails. ROM GetCatInfo (TFSDIR3.a retDirInfo) fails with fnfErr
+    // for FSRtParID and for unknown directory IDs instead of falling back to
+    // the working directory, which would restart the walk forever.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let working = disp.ensure_vfs_directory("Working");
+    let wd = disp
+        .open_working_directory(super::super::dispatch::BOOT_VOLUME_REF_NUM, working, 0)
+        .unwrap();
+
+    let pb = 0x300000;
+    let mut walked = Vec::new();
+    let mut dir_id = 0;
+    let result = loop {
+        let name_ptr = setup_param_block(&mut bus, &mut cpu, pb, b"");
+        bus.write_word(pb + 22, wd as u16);
+        bus.write_word(pb + 28, (-1i16) as u16);
+        bus.write_long(pb + 48, dir_id);
+        cpu.write_reg(Register::D0, 9);
+        call(&mut disp, false, 0x60, &mut cpu, &mut bus).unwrap();
+        let result = bus.read_word(pb + 16) as i16;
+        assert_eq!(cpu.read_reg(Register::D0) as i32, i32::from(result));
+        if result != 0 || walked.len() > 4 {
+            break result;
+        }
+        walked.push((bus.read_long(pb + 48), bus.read_pstring(name_ptr)));
+        dir_id = bus.read_long(pb + 100);
+    };
+
+    assert_eq!(result, -43, "fnfErr ends the walk at the root's parent");
+    assert_eq!(walked.len(), 2, "walk visited {walked:?}");
+    assert_eq!(walked[0], (working, b"Working".to_vec()));
+    assert_eq!(walked[1].0, 2, "second step is the volume root");
+
+    for unknown in [1, 0x7FFF_0000] {
+        setup_param_block(&mut bus, &mut cpu, pb, b"");
+        bus.write_word(pb + 22, wd as u16);
+        bus.write_word(pb + 28, (-1i16) as u16);
+        bus.write_long(pb + 48, unknown);
+        cpu.write_reg(Register::D0, 9);
+        call(&mut disp, false, 0x60, &mut cpu, &mut bus).unwrap();
+        assert_eq!(bus.read_word(pb + 16) as i16, -43, "dirID {unknown}");
+    }
+}
+
+#[test]
 fn fsdispatch_pbgetcatinfo_indexed_metadata_only_file_is_not_found() {
     // Step On It! walks the System Folder by index. A catalog entry that has
     // metadata but no fork data used to answer noErr without filling the
