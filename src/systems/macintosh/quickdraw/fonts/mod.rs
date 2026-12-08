@@ -46,7 +46,7 @@ pub(super) fn system_control_glyph(
     size: i16,
     ch: char,
 ) -> Option<(&'static Glyph, &'static [u8])> {
-    if !matches!(family, FONT_CHICAGO | FONT_APPLICATION) || !matches!(size, 0 | 12) {
+    if family != FONT_CHICAGO || !matches!(size, 0 | 12) {
         return None;
     }
     const ARROW: Glyph = Glyph {
@@ -647,6 +647,20 @@ mod tests {
         assert_eq!(stem, [255, 255, 0, 255, 255, 0, 255]);
         let (missing, _) = crate::quickdraw::text::get_glyph(0, 12, '\u{4}').unwrap();
         assert_eq!((missing.width, missing.height, missing.origin_x, missing.advance), (4, 9, 0, 6));
+    }
+
+    #[test]
+    fn application_font_control_glyphs_follow_geneva() {
+        for byte in ['\u{4}', '\u{10}'] {
+            let rendered = |family| {
+                crate::quickdraw::text::get_glyph(family, 12, byte).map(|(glyph, data)| {
+                    let pixels = usize::from(glyph.width) * usize::from(glyph.height);
+                    let ink = &data[glyph.data_offset..glyph.data_offset + pixels];
+                    (glyph.width, glyph.height, glyph.origin_x, glyph.origin_y, glyph.advance, ink)
+                })
+            };
+            assert_eq!(rendered(FONT_APPLICATION), rendered(FONT_GENEVA));
+        }
     }
 
     #[test]
