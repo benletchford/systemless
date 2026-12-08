@@ -388,6 +388,7 @@ pub(crate) struct IdleCycleHostSnapshot {
     pub(crate) qddone_seen_ports: crate::fast_hash::FastHashSet<u32>,
     pub(crate) gworld_devices: crate::fast_hash::FastHashMap<u32, u32>,
     pub(crate) disposed_gworld_portbits: crate::fast_hash::FastHashMap<u32, crate::trap::dispatch::CachedCopyBitmapInfo>,
+    pub(crate) movie_state_snapshot: (i16, i16, Vec<(u32, bool, i32, i32, Option<u32>, Option<usize>)>),
 }
 
 impl IdleCycleHostSnapshot {
@@ -427,6 +428,7 @@ impl IdleCycleHostSnapshot {
             qddone_seen_ports: dispatcher.qddone_seen_ports.clone(),
             gworld_devices: dispatcher.gworld_devices.clone(),
             disposed_gworld_portbits: dispatcher.disposed_gworld_portbits.clone(),
+            movie_state_snapshot: dispatcher.movie_idle_snapshot(),
         }
     }
 }

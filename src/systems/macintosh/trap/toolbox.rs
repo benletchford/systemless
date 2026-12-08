@@ -5827,6 +5827,78 @@ impl super::TrapDispatcher {
         }
     }
 
+    /// Whether `MoviesTask(movie, _)` at the current guest tick is a pure
+    /// host/RAM no-op (every movie is already serviced for this tick with no
+    /// pending frame render or finish transition, and `record_movie_error`
+    /// already holds the resulting error).
+    pub(crate) fn movies_task_is_noop(&self, bus: &MacMemoryBus, movie: u32) -> bool {
+        let now = bus.read_long(0x016A);
+        if now != self.current_tick() {
+            return false;
+        }
+        let err = if movie == 0 || self.movie_states.contains_key(&movie) {
+            0
+        } else {
+            QUICKTIME_INVALID_MOVIE
+        };
+        if self.movie_error != err || (err != 0 && self.movie_sticky_error == 0) {
+            return false;
+        }
+        const TIME_DENOMINATOR: i128 = 60 * 65536;
+        self.movie_states.values().all(|state| {
+            if state.last_service_tick != Some(now) {
+                return false;
+            }
+            if !state.active || state.rate == 0 {
+                return true;
+            }
+            if state.subunit_time < 0
+                || state.subunit_time >= TIME_DENOMINATOR
+                || state.current_time < 0
+                || state.current_time >= state.duration
+            {
+                return false;
+            }
+            let Some(media) = state.media.as_ref() else {
+                return true;
+            };
+            if media.samples.is_empty() || !matches!(&media.codec, b"cvid" | b"rle " | b"smc ") {
+                return true;
+            }
+            let media_time = if state.time_scale > 0 {
+                ((state.current_time as i64 * media.time_scale as i64) / state.time_scale as i64)
+                    as u32
+            } else {
+                state.current_time.max(0) as u32
+            };
+            match media.sample_for_time(media_time) {
+                Some(target) => state.rendered_sample == Some(target),
+                None => true,
+            }
+        })
+    }
+
+    pub(crate) fn movie_idle_snapshot(
+        &self,
+    ) -> (i16, i16, Vec<(u32, bool, i32, i32, Option<u32>, Option<usize>)>) {
+        let mut states: Vec<_> = self
+            .movie_states
+            .iter()
+            .map(|(&handle, state)| {
+                (
+                    handle,
+                    state.active,
+                    state.rate,
+                    state.current_time,
+                    state.last_service_tick,
+                    state.rendered_sample,
+                )
+            })
+            .collect();
+        states.sort_unstable_by_key(|entry| entry.0);
+        (self.movie_error, self.movie_sticky_error, states)
+    }
+
     /// Advance the clock of every active, playing movie by the real guest
     /// time elapsed since it was last serviced, then decode and blit the frame
     /// due at the new movie time. Called from MoviesTask and the movie
