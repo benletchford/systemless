@@ -2034,6 +2034,65 @@ fn ppc_window_geometry_exposure_preserves_newly_covered_pixels() {
     );
 }
 
+#[test]
+fn ppc_window_frame_only_exposure_posts_no_update_event() {
+    // The Incredible Machine 3: shrinking Playfield uncovered only the edge
+    // of the Goal window's title bar; the update event that followed made
+    // the app repaint Goal and lose its white text box. PaintBehind adds
+    // only exposed content to updateRgn, so a frame-only exposure is silent.
+    let pef = synthetic_pef_with_import(b"NewCWindow");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(scratch, vec![0; 32]);
+    ppc_write_rect(&mut loaded.memory, scratch, 60, 20, 120, 80).unwrap();
+    ppc_write_pstring_bytes(&mut loaded.memory, scratch + 8, b"Goal");
+    loaded.cpu.gpr[3] = 0;
+    loaded.cpu.gpr[4] = scratch;
+    loaded.cpu.gpr[5] = scratch + 8;
+    loaded.cpu.gpr[6] = 1;
+    loaded.cpu.gpr[7] = 0;
+    loaded.cpu.gpr[8] = u32::MAX;
+    loaded.cpu.gpr[9] = 1;
+    loaded.cpu.gpr[10] = 0;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::NewCWindow);
+    let window = loaded.cpu.gpr[3];
+    assert_ne!(window, 0);
+
+    // Exposed band ends inside the title bar, above content top 60.
+    let mut event_queue = VecDeque::new();
+    ppc_restore_window_removal_exposure(
+        &mut loaded.memory,
+        &loaded.gworlds,
+        &loaded.window_list,
+        None,
+        Some((0, 0, 50, 200)),
+        true,
+        &mut event_queue,
+        0,
+        PpcInputSnapshot::default(),
+        None,
+    );
+    assert!(
+        event_queue.is_empty(),
+        "frame-only exposure must not post an updateEvt"
+    );
+
+    // Uncovering content still posts one.
+    ppc_restore_window_removal_exposure(
+        &mut loaded.memory,
+        &loaded.gworlds,
+        &loaded.window_list,
+        None,
+        Some((0, 0, 70, 200)),
+        true,
+        &mut event_queue,
+        0,
+        PpcInputSnapshot::default(),
+        None,
+    );
+    assert_eq!(event_queue.len(), 1);
+}
+
 /// Creates a visible `proc_id` window at (20,20)-(80,80), marks its content
 /// pixel (40,40) with index 17 and repaints the area a removed window
 /// exposed over it. Returns the content pixel afterwards.

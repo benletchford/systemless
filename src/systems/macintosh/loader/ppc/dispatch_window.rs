@@ -3215,6 +3215,19 @@ pub(super) fn ppc_restore_window_removal_exposure(
                 frames.queue(window);
             }
         }
+        // PaintBehind only adds the exposed part of the content region to
+        // updateRgn; uncovering just the frame (a neighbour's drop shadow
+        // touching this title bar) leaves updateRgn empty, so no updateEvt
+        // follows (Macintosh Toolbox Essentials (1992), pp. 4-137, 4-82).
+        // Apps that repaint everything on any update (The Incredible
+        // Machine 3's Goal box) otherwise lose state only update draws skip.
+        let content_exposed = content.0 < exposed.2
+            && exposed.0 < content.2
+            && content.1 < exposed.3
+            && exposed.1 < content.3;
+        if !content_exposed {
+            continue;
+        }
         if let Some(handles) = handles {
             ppc_erase_exposed_window_content(memory, gworlds, window_list, handles, window, exposed);
         }
