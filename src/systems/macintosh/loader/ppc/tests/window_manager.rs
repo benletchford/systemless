@@ -4616,6 +4616,60 @@ fn calc_vis_behind_reaches_a_menu_bar_strip_added_to_gray_rgn() {
 }
 
 #[test]
+fn union_rgn_adds_the_menu_bar_strip_to_the_system_gray_rgn() {
+    // Return of the Incredible Machine: Contraptions hides the menu bar with
+    // CopyRgn(GetGrayRgn(), saved); RectRgn(mBar, menu bar);
+    // UnionRgn(saved, mBar, GetGrayRgn()). GrayRgn lives in fixed system
+    // storage, so the union must be written in place rather than failing
+    // with nilHandleErr and leaving the strip outside every window visRgn.
+    let pef = synthetic_pef_with_import(b"UnionRgn");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let mut last_mem_error = loaded.last_mem_error();
+    let gray_rgn = loaded.memory.read_u32_be(PPC_GRAY_RGN_ADDR).unwrap();
+    let (gray_top, gray_left, gray_bottom, gray_right) =
+        ppc_read_rgn_bbox(&mut loaded.memory, gray_rgn).unwrap();
+    assert_eq!(gray_top, 20);
+
+    let saved_rgn = ppc_new_rgn(
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        &mut last_mem_error,
+        test_handles!(loaded),
+    );
+    ppc_write_rgn_bbox(
+        &mut loaded.memory,
+        saved_rgn,
+        gray_top,
+        gray_left,
+        gray_bottom,
+        gray_right,
+    )
+    .unwrap();
+    let menu_bar_rgn = ppc_new_rgn(
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        &mut last_mem_error,
+        test_handles!(loaded),
+    );
+    ppc_write_rgn_bbox(&mut loaded.memory, menu_bar_rgn, 0, gray_left, 20, gray_right).unwrap();
+    loaded.cpu.gpr[3] = saved_rgn;
+    loaded.cpu.gpr[4] = menu_bar_rgn;
+    loaded.cpu.gpr[5] = gray_rgn;
+
+    let probe = loaded.run_with_hle_imports(64);
+
+    assert_eq!(probe.handled_import_count, 1);
+    assert_eq!(probe.unsupported_import_index, None);
+    assert_eq!(loaded.last_mem_error(), PPC_NO_ERR);
+    assert_eq!(
+        ppc_read_rgn_bbox(&mut loaded.memory, gray_rgn),
+        Some((0, gray_left, gray_bottom, gray_right))
+    );
+}
+
+#[test]
 fn paint_behind_nil_draws_the_classic_desktop_inside_the_clobbered_region() {
     let pef = synthetic_pef_with_import(b"PaintBehind");
     let mut loaded = load_pef_application(&pef).unwrap();
