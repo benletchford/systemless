@@ -264,6 +264,17 @@ pub(super) fn dispatch_cursor_import(
                 result.err().unwrap_or(0),
             )))
         }
+        PpcImportDispatcherTarget::PtInIconSuite => {
+            let inside = ppc_pt_in_icon_suite(
+                cpu.gpr[3],
+                cpu.gpr[4],
+                cpu.gpr[5] as u16,
+                cpu.gpr[6],
+                memory,
+                handles,
+            );
+            Some(PpcImportAction::Return(u32::from(inside)))
+        }
         PpcImportDispatcherTarget::PlotIconID => {
             let result = ppc_plot_icon_id(
                 cpu.gpr[3],
@@ -1279,6 +1290,127 @@ fn ppc_plot_icon_suite(
         );
     }
     Err(-1000)
+}
+
+/// PtInIconSuite: whether `point` lies in the mask of the suite member that
+/// PlotIconSuite would draw into `rect` with `alignment`.
+/// More Macintosh Toolbox (1993), Icon Utilities, p. 5-36.
+fn ppc_pt_in_icon_suite(
+    point: u32,
+    rect: u32,
+    alignment: u16,
+    suite: u32,
+    memory: &mut PpcSectionMem,
+    handles: &[PpcHandleRecord],
+) -> bool {
+    let v = i32::from((point >> 16) as u16 as i16);
+    let h = i32::from(point as u16 as i16);
+    if alignment & !0x000f != 0 {
+        return false;
+    }
+    let Some(bytes) = ppc_handle_bytes(memory, handles, suite) else {
+        return false;
+    };
+    if bytes.len() < 10 || &bytes[..4] != b"ISUT" {
+        return false;
+    }
+    let count = usize::from(u16::from_be_bytes([bytes[8], bytes[9]]));
+    if count > 9 || bytes.len() < 10 + count * 8 {
+        return false;
+    }
+    let Some((top, left, bottom, right)) = ppc_read_rect(memory, rect) else {
+        return false;
+    };
+    let (top, left, bottom, right) = (
+        i32::from(top),
+        i32::from(left),
+        i32::from(bottom),
+        i32::from(right),
+    );
+    let width = right - left;
+    let height = bottom - top;
+    if width <= 0 || height <= 0 {
+        return false;
+    }
+    // Same size preference as ppc_plot_icon_suite.
+    let order = if width > 16 || height > 16 {
+        [0, 1, 2]
+    } else if height > 12 {
+        [1, 0, 2]
+    } else {
+        [2, 1, 0]
+    };
+    let entries = &bytes[10..10 + count * 8];
+    for family in order {
+        let (w, hgt, mono) = match family {
+            0 => (32usize, 32usize, *b"ICN#"),
+            1 => (16, 16, *b"ics#"),
+            _ => (16, 12, *b"icm#"),
+        };
+        let plane = w * hgt / 8;
+        let Some(bitmap) = entries
+            .chunks_exact(8)
+            .find(|e| e[..4] == mono)
+            .map(|e| u32::from_be_bytes(e[4..].try_into().unwrap()))
+            .and_then(|handle| ppc_handle_bytes(memory, handles, handle))
+            .filter(|b| b.len() >= plane * 2)
+        else {
+            continue;
+        };
+        let mask = &bitmap[plane..plane * 2];
+        let row_bytes = w / 8;
+        let mask_at = |x: usize, y: usize| mask[y * row_bytes + x / 8] & (0x80 >> (x % 8)) != 0;
+        let mut ink: Option<(usize, usize, usize, usize)> = None;
+        for y in 0..hgt {
+            for x in 0..w {
+                if mask_at(x, y) {
+                    ink = Some(match ink {
+                        None => (y, x, y + 1, x + 1),
+                        Some((t, l, b, r)) => (t.min(y), l.min(x), b.max(y + 1), r.max(x + 1)),
+                    });
+                }
+            }
+        }
+        let Some((ink_top, ink_left, ink_bottom, ink_right)) = ink else {
+            return false;
+        };
+        // Stretch first, then align the mask edges (as PlotCIcon does).
+        let (mut dv, mut dh) = (0, 0);
+        if alignment != 0 {
+            let project = |value: usize, source: usize, start: i32, size: i32| {
+                start + ((value as i32 * size + source as i32 - 1) / source as i32)
+            };
+            let shift = |mode: u16, start: i32, end: i32, first: i32, last: i32| match mode {
+                1 => (start + end - first - last) / 2,
+                2 => start - first,
+                3 => end - last,
+                _ => 0,
+            };
+            dv = shift(
+                alignment & 3,
+                top,
+                bottom,
+                project(ink_top, hgt, top, height),
+                project(ink_bottom, hgt, top, height),
+            );
+            dh = shift(
+                (alignment >> 2) & 3,
+                left,
+                right,
+                project(ink_left, w, left, width),
+                project(ink_right, w, left, width),
+            );
+        }
+        let local_v = v - top - dv;
+        let local_h = h - left - dh;
+        if local_v < 0 || local_h < 0 || local_v >= height || local_h >= width {
+            return false;
+        }
+        let sy = (local_v * hgt as i32 / height) as usize;
+        let sx = (local_h * w as i32 / width) as usize;
+        return mask_at(sx, sy);
+    }
+    false
 }
 
 #[allow(clippy::too_many_arguments)]
