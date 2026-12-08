@@ -22,7 +22,7 @@ use std::sync::OnceLock;
 use super::dispatch::{
     raw_trap_route, selector_operation_route, AeCoercionHandler, AeDescriptor, AeObjectAccessor,
     AePrivateHashTable, AeResolveLevel, AeResolveState, DialogItem, EventProbeResult,
-    EventRecordSnapshot, MovieState, OsRoutineVariant, SelectorOperationRoute,
+    EventRecordSnapshot, MovieState, MovieTrack, OsRoutineVariant, SelectorOperationRoute,
     StandardFileGetEntry, StandardFileGetTrackingState, StandardFilePutTrackingState,
     SyntheticAppleEvent,
 };
@@ -864,6 +864,54 @@ fn read_allocated_bytes(bus: &MacMemoryBus, ptr: u32) -> Vec<u8> {
         Vec::new()
     } else {
         bus.read_bytes(ptr, size)
+    }
+}
+
+// Movie Toolbox result codes (MPW Universal Headers Movies.h / MacErrors.h).
+const QUICKTIME_INVALID_MEDIA: i16 = -2008;
+const QUICKTIME_INVALID_TRACK: i16 = -2009;
+const QUICKTIME_BAD_TRACK_INDEX: i16 = -2028;
+
+/// Give each `trak` of a movie atom guest Track and Media identifiers.
+/// Applications only compare and pass these back, so a small tagged block
+/// each is enough and keeps the identifiers unique while the movie lives.
+fn allocate_movie_tracks(bus: &mut MacMemoryBus, moov: &[u8]) -> Vec<MovieTrack> {
+    super::movie_media::parse_track_kinds(moov)
+        .into_iter()
+        .filter_map(|(media_type, enabled)| {
+            let handle = bus.alloc(8);
+            let media = bus.alloc(8);
+            if handle == 0 || media == 0 {
+                bus.free(handle);
+                bus.free(media);
+                return None;
+            }
+            bus.write_long(handle, u32::from_be_bytes(*b"TraK"));
+            bus.write_long(media, u32::from_be_bytes(*b"MedI"));
+            Some(MovieTrack {
+                handle,
+                media,
+                media_type,
+                enabled,
+            })
+        })
+        .collect()
+}
+
+impl super::TrapDispatcher {
+    fn movie_track(&self, matches: impl Fn(&MovieTrack) -> bool) -> Option<MovieTrack> {
+        self.movie_states
+            .values()
+            .flat_map(|state| state.tracks.iter())
+            .find(|t| matches(t))
+            .copied()
+    }
+}
+
+fn free_movie_tracks(bus: &mut MacMemoryBus, tracks: &[MovieTrack]) {
+    for track in tracks {
+        bus.free(track.handle);
+        bus.free(track.media);
     }
 }
 
@@ -5428,6 +5476,16 @@ impl super::TrapDispatcher {
             let Some(notes) = state.music.as_ref() else {
                 continue;
             };
+            // A disabled music track does not play (SetTrackEnabled).
+            let music = u32::from_be_bytes(*b"musi");
+            if state.tracks.iter().any(|t| t.media_type == music)
+                && !state
+                    .tracks
+                    .iter()
+                    .any(|t| t.media_type == music && t.enabled)
+            {
+                continue;
+            }
             output.resize(frames * 2, 128);
             let rate = state.rate as f64 / 65536.0;
             let duration = state.duration as f64 / state.time_scale as f64;
@@ -16173,6 +16231,7 @@ impl super::TrapDispatcher {
                         );
                         movie_state.music =
                             super::movie_media::parse_music_track(&movie_data, &data_fork);
+                        movie_state.tracks = allocate_movie_tracks(bus, &movie_data);
                         movie_state.media = media;
                         movie_state.data_fork = data_fork;
                         self.movie_states.insert(movie, movie_state);
@@ -16279,6 +16338,7 @@ impl super::TrapDispatcher {
                                     eprintln!("[QUICKTIME] NewMovieFromDataFork offset={} duration={} scale={} notes={}",
                                                     offset, duration, scale, state.music.as_ref().map_or(0, Vec::len));
                                 }
+                                let track_kinds = atom.to_vec();
                                 state.data_fork = data;
                                 let movie = bus.alloc(16);
                                 if movie == 0 {
@@ -16288,6 +16348,7 @@ impl super::TrapDispatcher {
                                     error = -50;
                                 } else {
                                     bus.write_long(movie, u32::from_be_bytes(*b"MooV"));
+                                    state.tracks = allocate_movie_tracks(bus, &track_kinds);
                                     self.movie_states.insert(movie, state);
                                     bus.write_long(out, movie);
                                     if changed != 0 {
@@ -16590,7 +16651,8 @@ impl super::TrapDispatcher {
                         // Inside Macintosh: QuickTime 1993, p. 2-96.
                         let sp = cpu.read_reg(Register::A7);
                         let movie = bus.read_long(sp);
-                        let err = if self.movie_states.remove(&movie).is_some() {
+                        let err = if let Some(state) = self.movie_states.remove(&movie) {
+                            free_movie_tracks(bus, &state.tracks);
                             for controller in self.movie_controllers.values_mut() {
                                 if controller.movie == movie { controller.movie = 0; }
                             }
@@ -16858,6 +16920,131 @@ impl super::TrapDispatcher {
                         };
                         cpu.write_reg(Register::A7, sp + 6);
                         cpu.write_reg(Register::D0, err as u32);
+                        record_movie_error(self, err);
+                        Ok(())
+                    }
+                    0x003F => {
+                        // GetMovieTrackCount ($AAAA selector $003F)
+                        // pascal long GetMovieTrackCount(Movie theMovie);
+                        // MPW Universal Headers Movies.h (Movie Toolbox, QuickTime 1.x).
+                        let sp = cpu.read_reg(Register::A7);
+                        let movie = bus.read_long(sp);
+                        let (count, err) = match self.movie_states.get(&movie) {
+                            Some(state) => (state.tracks.len() as u32, 0),
+                            None => (0, QUICKTIME_INVALID_MOVIE),
+                        };
+                        bus.write_long(sp + 4, count);
+                        cpu.write_reg(Register::A7, sp + 4);
+                        record_movie_error(self, err);
+                        Ok(())
+                    }
+                    0x0117 => {
+                        // GetMovieIndTrack ($AAAA selector $0117)
+                        // pascal Track GetMovieIndTrack(Movie theMovie, long index);
+                        // Index 1 is the first track; out-of-range indexes
+                        // return NIL with badTrackIndex.
+                        // MPW Universal Headers Movies.h (Movie Toolbox, QuickTime 1.x).
+                        let sp = cpu.read_reg(Register::A7);
+                        let index = bus.read_long(sp) as i32;
+                        let movie = bus.read_long(sp + 4);
+                        let (track, err) = match self.movie_states.get(&movie) {
+                            Some(state) => index
+                                .checked_sub(1)
+                                .and_then(|i| usize::try_from(i).ok())
+                                .and_then(|i| state.tracks.get(i))
+                                .map_or((0, QUICKTIME_BAD_TRACK_INDEX), |t| (t.handle, 0)),
+                            None => (0, QUICKTIME_INVALID_MOVIE),
+                        };
+                        bus.write_long(sp + 8, track);
+                        cpu.write_reg(Register::A7, sp + 8);
+                        record_movie_error(self, err);
+                        Ok(())
+                    }
+                    0x0062 => {
+                        // GetTrackMedia ($AAAA selector $0062)
+                        // pascal Media GetTrackMedia(Track theTrack);
+                        // MPW Universal Headers Movies.h (Movie Toolbox, QuickTime 1.x).
+                        let sp = cpu.read_reg(Register::A7);
+                        let handle = bus.read_long(sp);
+                        let (media, err) = self
+                            .movie_track(|t| t.handle == handle)
+                            .map_or((0, QUICKTIME_INVALID_TRACK), |t| (t.media, 0));
+                        bus.write_long(sp + 4, media);
+                        cpu.write_reg(Register::A7, sp + 4);
+                        record_movie_error(self, err);
+                        Ok(())
+                    }
+                    0x006F => {
+                        // GetMediaHandlerDescription ($AAAA selector $006F)
+                        // pascal void GetMediaHandlerDescription(Media theMedia,
+                        //   OSType *mediaType, Str255 creatorName,
+                        //   OSType *creatorManufacturer);
+                        // Each output pointer may be NIL.
+                        // MPW Universal Headers Movies.h (Movie Toolbox, QuickTime 1.x).
+                        let sp = cpu.read_reg(Register::A7);
+                        let manufacturer_ptr = bus.read_long(sp);
+                        let name_ptr = bus.read_long(sp + 4);
+                        let type_ptr = bus.read_long(sp + 8);
+                        let media = bus.read_long(sp + 12);
+                        let err = match self.movie_track(|t| t.media == media) {
+                            Some(track) => {
+                                if type_ptr != 0 {
+                                    bus.write_long(type_ptr, track.media_type);
+                                }
+                                if name_ptr != 0 {
+                                    bus.write_byte(name_ptr, 0);
+                                }
+                                if manufacturer_ptr != 0 {
+                                    bus.write_long(manufacturer_ptr, u32::from_be_bytes(*b"appl"));
+                                }
+                                0
+                            }
+                            None => QUICKTIME_INVALID_MEDIA,
+                        };
+                        cpu.write_reg(Register::A7, sp + 16);
+                        record_movie_error(self, err);
+                        Ok(())
+                    }
+                    0x01A1 => {
+                        // SetMoviePlayHints ($AAAA selector $01A1)
+                        // pascal void SetMoviePlayHints(Movie theMovie,
+                        //   long flags, long flagsMask);
+                        // Hints (hintsLoop, hintsScrubMode, ...) only tune how
+                        // media handlers schedule work; playback looping is
+                        // still governed by the time base flags. Pop the
+                        // arguments and validate the movie.
+                        // MPW Universal Headers Movies.h (Movie Toolbox).
+                        let sp = cpu.read_reg(Register::A7);
+                        let movie = bus.read_long(sp + 8);
+                        let err = if self.movie_states.contains_key(&movie) {
+                            0
+                        } else {
+                            QUICKTIME_INVALID_MOVIE
+                        };
+                        cpu.write_reg(Register::A7, sp + 12);
+                        record_movie_error(self, err);
+                        Ok(())
+                    }
+                    0x0046 => {
+                        // SetTrackEnabled ($AAAA selector $0046)
+                        // pascal void SetTrackEnabled(Track theTrack, Boolean isEnabled);
+                        // MPW Universal Headers Movies.h (Movie Toolbox, QuickTime 1.x).
+                        let sp = cpu.read_reg(Register::A7);
+                        let enabled = bus.read_byte(sp) != 0;
+                        let handle = bus.read_long(sp + 2);
+                        let err = match self
+                            .movie_states
+                            .values_mut()
+                            .flat_map(|state| state.tracks.iter_mut())
+                            .find(|t| t.handle == handle)
+                        {
+                            Some(track) => {
+                                track.enabled = enabled;
+                                0
+                            }
+                            None => QUICKTIME_INVALID_TRACK,
+                        };
+                        cpu.write_reg(Register::A7, sp + 6);
                         record_movie_error(self, err);
                         Ok(())
                     }

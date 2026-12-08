@@ -2557,9 +2557,23 @@ pub(crate) struct ClassicMovieControllerPalette {
     pub previous: Option<(u32, i16)>,
 }
 
+/// One track of a 68K movie. `handle` and `media` are small guest blocks that
+/// stand in for the opaque Track and Media identifiers the Movie Toolbox
+/// returns (GetMovieIndTrack, GetTrackMedia).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MovieTrack {
+    pub handle: u32,
+    pub media: u32,
+    /// Media handler subtype from the track's `hdlr` atom (`soun`, `musi`, ...).
+    pub media_type: u32,
+    pub enabled: bool,
+}
+
 /// Movie Toolbox state for NewMovieFromFile/NewMovie handles.
 #[derive(Clone, Debug)]
 pub(crate) struct MovieState {
+    /// Tracks in movie order (GetMovieIndTrack index 1 is `tracks[0]`).
+    pub tracks: Vec<MovieTrack>,
     pub box_rect: (i16, i16, i16, i16),
     pub gworld_port: u32,
     pub gworld_gdh: u32,
@@ -2604,6 +2618,7 @@ impl MovieState {
         time_scale: i32,
     ) -> Self {
         Self {
+            tracks: Vec::new(),
             box_rect,
             gworld_port: 0,
             gworld_gdh: 0,

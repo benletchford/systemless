@@ -21168,6 +21168,141 @@ fn movie_music_controls_stop_mute_seek_and_loop() {
     assert!(output.is_empty());
 }
 
+/// Step On It! walks every track of its music movie with GetMovieTrackCount,
+/// GetMovieIndTrack, GetTrackMedia, GetMediaHandlerDescription and
+/// SetTrackEnabled. Each selector must pop exactly its Pascal arguments: the
+/// old fallback left them on the stack and returned the movie handle as the
+/// track count, so the loop ran millions of times and crashed the game.
+#[test]
+fn movie_track_selectors_enumerate_tracks_and_pop_pascal_arguments() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let mut mvhd = vec![0; 100];
+    mvhd[12..16].copy_from_slice(&600u32.to_be_bytes());
+    mvhd[16..20].copy_from_slice(&1200u32.to_be_bytes());
+    let trak = |media_type: &[u8; 4], enabled: bool| {
+        let mut tkhd = vec![0; 84];
+        tkhd[3] = u8::from(enabled);
+        let mut hdlr = vec![0; 24];
+        hdlr[4..8].copy_from_slice(b"mhlr");
+        hdlr[8..12].copy_from_slice(media_type);
+        let mut payload = quicktime_atom(*b"tkhd", &tkhd);
+        payload.extend(quicktime_atom(*b"mdia", &quicktime_atom(*b"hdlr", &hdlr)));
+        quicktime_atom(*b"trak", &payload)
+    };
+    let mut moov = quicktime_atom(*b"mvhd", &mvhd);
+    moov.extend(trak(b"vide", false));
+    moov.extend(trak(b"musi", true));
+    disp.vfs
+        .insert("song".to_string(), quicktime_atom(*b"moov", &moov));
+    disp.open_files.insert(128, "song".to_string());
+
+    // NewMovieFromDataFork(&movie, 128, 0, newMovieActive, NIL)
+    cpu.write_reg(Register::A7, TEST_SP);
+    cpu.write_reg(Register::D0, 0x01B3);
+    bus.write_long(TEST_SP, 0);
+    bus.write_word(TEST_SP + 4, 1);
+    bus.write_long(TEST_SP + 6, 0);
+    bus.write_word(TEST_SP + 10, 128);
+    bus.write_long(TEST_SP + 12, 0x300000);
+    disp.dispatch_toolbox(true, 0x2AA, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(bus.read_word(TEST_SP + 16), 0);
+    let movie = bus.read_long(0x300000);
+
+    let call = |disp: &mut TrapDispatcher,
+                cpu: &mut MockCpu,
+                bus: &mut MacMemoryBus,
+                selector: u32,
+                args: &[u32]|
+     -> u32 {
+        // `args` are 32-bit stack longs in push order; the result slot
+        // (when present) sits just above them.
+        let sp = TEST_SP;
+        for (i, arg) in args.iter().rev().enumerate() {
+            bus.write_long(sp + 4 * i as u32, *arg);
+        }
+        cpu.write_reg(Register::A7, sp);
+        cpu.write_reg(Register::D0, selector);
+        disp.dispatch_toolbox(true, 0x2AA, cpu, bus)
+            .unwrap()
+            .unwrap();
+        cpu.read_reg(Register::A7) - sp
+    };
+
+    bus.write_long(TEST_SP + 4, 0xDEAD_BEEF);
+    assert_eq!(call(&mut disp, &mut cpu, &mut bus, 0x003F, &[movie]), 4);
+    assert_eq!(bus.read_long(TEST_SP + 4), 2, "GetMovieTrackCount");
+
+    assert_eq!(call(&mut disp, &mut cpu, &mut bus, 0x0117, &[movie, 2]), 8);
+    let music_track = bus.read_long(TEST_SP + 8);
+    assert_ne!(music_track, 0, "GetMovieIndTrack(movie, 2)");
+    assert_eq!(disp.movie_error, 0);
+    call(&mut disp, &mut cpu, &mut bus, 0x0117, &[movie, 3]);
+    assert_eq!(bus.read_long(TEST_SP + 8), 0);
+    assert_eq!(disp.movie_error, -2028, "badTrackIndex");
+
+    assert_eq!(
+        call(&mut disp, &mut cpu, &mut bus, 0x0062, &[music_track]),
+        4
+    );
+    let media = bus.read_long(TEST_SP + 4);
+    assert_ne!(media, 0, "GetTrackMedia");
+
+    let type_ptr = 0x300020;
+    assert_eq!(
+        call(
+            &mut disp,
+            &mut cpu,
+            &mut bus,
+            0x006F,
+            &[media, type_ptr, 0, 0]
+        ),
+        16
+    );
+    assert_eq!(&bus.read_long(type_ptr).to_be_bytes(), b"musi");
+
+    assert_eq!(
+        call(&mut disp, &mut cpu, &mut bus, 0x01A1, &[movie, 2, 2]),
+        12
+    );
+    assert_eq!(disp.movie_error, 0, "SetMoviePlayHints");
+
+    // Start the movie with one note so the music mixer has work to do.
+    disp.movie_states.get_mut(&movie).unwrap().music =
+        Some(vec![super::super::movie_media::MusicNote {
+            start: 0.0,
+            duration: 0.8,
+            pitch: 60.0,
+            velocity: 1.0,
+            part: 0,
+        }]);
+    call(&mut disp, &mut cpu, &mut bus, 0x000B, &[movie]);
+    let mut output = Vec::new();
+    disp.mix_movie_music(&mut output, 2205);
+    assert!(output.iter().any(|&b| b != 128));
+
+    // SetTrackEnabled(track, FALSE): BOOLEAN word on top, track below it.
+    bus.write_word(TEST_SP, 0);
+    bus.write_long(TEST_SP + 2, music_track);
+    cpu.write_reg(Register::A7, TEST_SP);
+    cpu.write_reg(Register::D0, 0x0046);
+    disp.dispatch_toolbox(true, 0x2AA, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 6);
+    output.clear();
+    disp.mix_movie_music(&mut output, 2205);
+    assert!(
+        output.iter().all(|&b| b == 128),
+        "disabled music track is silent"
+    );
+
+    call(&mut disp, &mut cpu, &mut bus, 0x0023, &[movie]);
+    call(&mut disp, &mut cpu, &mut bus, 0x0062, &[music_track]);
+    assert_eq!(disp.movie_error, -2009, "tracks go away with their movie");
+}
+
 #[test]
 fn movietoolboxdispatch_new_movie_from_file_returns_movie_and_resource_id() {
     let (mut disp, mut cpu, mut bus) = setup();
