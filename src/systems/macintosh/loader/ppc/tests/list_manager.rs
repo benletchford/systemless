@@ -568,6 +568,8 @@ fn cloned_native_adapter_detaches_list_manager_state() {
             selected: [(0, 0)].into(),
             last_click: (0, 0),
             last_click_tick: 10,
+            definition: 0,
+            definition_messages: Default::default(),
         },
     );
     let detached = original.clone();
@@ -594,6 +596,8 @@ fn cloned_native_adapter_detaches_list_manager_state() {
             selected: Default::default(),
             last_click: (-1, -1),
             last_click_tick: 0,
+            definition: 0,
+            definition_messages: Default::default(),
         },
     );
 
@@ -724,5 +728,188 @@ fn lautoscroll_pins_the_origin_when_every_row_fits() {
     assert_eq!(
         ppc_read_rect(&mut loaded.memory, list_ptr + PPC_LIST_VISIBLE_OFFSET),
         Some((0, 0, 2, 1))
+    );
+}
+
+const LOGGING_LDEF_VECTOR: u32 = 0x0180_0000;
+/// The logging LDEF's call count, then one 32-byte entry per call from +16:
+/// message, select, cell, data offset, data length and the lRect words.
+const LOGGING_LDEF_LOG: u32 = LOGGING_LDEF_VECTOR + 0x80;
+
+/// Installs application LDEF 128 as native code behind a routine descriptor
+/// that logs every message it receives.
+fn install_logging_ldef(loaded: &mut PpcLoadedApp) {
+    let code = [
+        0x3d80_0180u32, // lis r12, LOG@h
+        0x618c_0080,    // ori r12, r12, 0x80
+        0x816c_0000,    // lwz r11, 0(r12)
+        0x556a_2834,    // slwi r10, r11, 5
+        0x7d4a_6214,    // add r10, r10, r12
+        0x906a_0010,    // stw r3, 16(r10): lMessage
+        0x908a_0014,    // stw r4, 20(r10): lSelect
+        0x90ca_0018,    // stw r6, 24(r10): lCell
+        0x90ea_001c,    // stw r7, 28(r10): lDataOffset
+        0x910a_0020,    // stw r8, 32(r10): lDataLen
+        0x8005_0000,    // lwz r0, 0(r5): lRect top/left
+        0x900a_0024,    // stw r0, 36(r10)
+        0x8005_0004,    // lwz r0, 4(r5): lRect bottom/right
+        0x900a_0028,    // stw r0, 40(r10)
+        0x396b_0001,    // addi r11, r11, 1
+        0x916c_0000,    // stw r11, 0(r12)
+        0x4e80_0020,    // blr
+    ];
+    loaded
+        .memory
+        .add_region(LOGGING_LDEF_VECTOR, vec![0; 0x800]);
+    loaded
+        .memory
+        .write_u32_be(LOGGING_LDEF_VECTOR, LOGGING_LDEF_VECTOR + 8)
+        .unwrap();
+    loaded
+        .memory
+        .write_u32_be(LOGGING_LDEF_VECTOR + 4, PPC_DATA_BASE)
+        .unwrap();
+    for (index, &word) in code.iter().enumerate() {
+        loaded
+            .memory
+            .write_u32_be(LOGGING_LDEF_VECTOR + 8 + index as u32 * 4, word)
+            .unwrap();
+    }
+    let mut descriptor =
+        vec![0; (PPC_ROUTINE_DESCRIPTOR_HEADER_SIZE + PPC_ROUTINE_RECORD_SIZE) as usize];
+    descriptor[..2].copy_from_slice(&PPC_MIXED_MODE_TRAP.to_be_bytes());
+    descriptor[2] = PPC_ROUTINE_DESCRIPTOR_VERSION;
+    let record = PPC_ROUTINE_DESCRIPTOR_HEADER_SIZE as usize;
+    descriptor[record..record + 4].copy_from_slice(&0x000e_bd80u32.to_be_bytes());
+    descriptor[record + 5] = PPC_ROUTINE_RECORD_POWERPC_ISA;
+    descriptor[record + 6..record + 8]
+        .copy_from_slice(&PPC_ROUTINE_FLAG_USE_NATIVE_ISA.to_be_bytes());
+    descriptor[record + 8..record + 12].copy_from_slice(&LOGGING_LDEF_VECTOR.to_be_bytes());
+    let ref_num = *loaded.process_file_system.current_resource_file;
+    loaded
+        .process_file_system
+        .push_vfs_resource(PpcVfsResourceRecord {
+            ref_num,
+            path: String::new(),
+            res_type: u32::from_be_bytes(*b"LDEF"),
+            res_id: 128,
+            name: Vec::new(),
+            data: descriptor.into(),
+            raw_data: None,
+            raw_attrs: None,
+            attrs: 0,
+            handle: 0,
+        });
+}
+
+/// (message, select, (row, column), data offset, data length, lRect) for
+/// each logging LDEF call after the first `skip`.
+#[allow(clippy::type_complexity)]
+fn logging_ldef_calls(
+    loaded: &mut PpcLoadedApp,
+    skip: u32,
+) -> Vec<(u32, u32, (i16, i16), u32, u32, (i16, i16, i16, i16))> {
+    let count = loaded.memory.read_u32_be(LOGGING_LDEF_LOG).unwrap();
+    (skip..count)
+        .map(|call| {
+            let entry = LOGGING_LDEF_LOG + 16 + call * 32;
+            let word = |memory: &mut PpcSectionMem, offset: u32| {
+                memory.read_u32_be(entry + offset).unwrap()
+            };
+            let cell = word(&mut loaded.memory, 8);
+            (
+                word(&mut loaded.memory, 0),
+                word(&mut loaded.memory, 4),
+                ((cell >> 16) as i16, cell as u16 as i16),
+                word(&mut loaded.memory, 12),
+                word(&mut loaded.memory, 16),
+                ppc_read_rect(&mut loaded.memory, entry + 20).unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn run_list_import(loaded: &mut PpcLoadedApp, target: PpcImportDispatcherTarget, args: &[u32]) {
+    loaded.imports[0].dispatcher_target = target;
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    for (index, &arg) in args.iter().enumerate() {
+        loaded.cpu.gpr[3 + index] = arg;
+    }
+    let probe = loaded.run_with_hle_imports(512);
+    assert!(
+        matches!(probe.result, PpcRunResult::Halted { .. }),
+        "{target:?}: {:?}",
+        probe.result
+    );
+}
+
+#[test]
+fn application_ldef_draws_each_cell_with_its_selection_and_data() {
+    // LNew with an application LDEF sends it lInitMsg, then the List
+    // Manager sends lDrawMsg for each visible cell with the cell's rectangle,
+    // selection and data location, instead of drawing the standard text
+    // cells (More Macintosh Toolbox (1993), pp. 4-102--4-104). Escape
+    // Velocity Nova's mission BBS list (LDEF 128) drew its highlight on the
+    // wrong row because its own definition never ran.
+    let pef = synthetic_pef_with_import(b"LNew");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    install_logging_ldef(&mut loaded);
+    let scratch = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(scratch, vec![0; 64]);
+    ppc_write_rect(&mut loaded.memory, scratch, 10, 20, 50, 120).unwrap();
+    ppc_write_rect(&mut loaded.memory, scratch + 8, 0, 0, 2, 1).unwrap();
+    loaded.memory.write_bytes(scratch + 20, b"Xyon").unwrap();
+    let clip_before = loaded
+        .memory
+        .read_u32_be(PPC_MAIN_GWORLD + PPC_CGRAF_PORT_CLIP_RGN_OFFSET)
+        .unwrap();
+    run_list_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::LNew,
+        &[scratch, scratch + 8, (20 << 16) | 100, 128, PPC_MAIN_GWORLD, 1, 0, 0],
+    );
+    let list = loaded.cpu.gpr[3];
+    assert_ne!(list, 0);
+    let list_ptr = loaded.memory.read_u32_be(list).unwrap();
+    assert_eq!(
+        loaded.memory.read_u32_be(list_ptr + PPC_LIST_INDENT_OFFSET),
+        Some(0),
+        "only the standard LDEF sets indent"
+    );
+    assert_eq!(
+        logging_ldef_calls(&mut loaded, 0),
+        vec![
+            (0, 0, (0, 0), 0, 0, (10, 20, 50, 120)),
+            (1, 0, (0, 0), 0, 0, (10, 20, 30, 120)),
+            (1, 0, (1, 0), 0, 0, (30, 20, 50, 120)),
+        ]
+    );
+
+    run_list_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::LSetCell,
+        &[scratch + 20, 4, 1 << 16, list],
+    );
+    let before = loaded.memory.read_u32_be(LOGGING_LDEF_LOG).unwrap();
+    run_list_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::LSetSelect,
+        &[1, 1 << 16, list],
+    );
+    assert_eq!(
+        logging_ldef_calls(&mut loaded, before),
+        vec![
+            (1, 0, (0, 0), 0, 0, (10, 20, 30, 120)),
+            (1, 1, (1, 0), 0, 4, (30, 20, 50, 120)),
+        ],
+        "the selected cell is drawn selected"
+    );
+    assert_eq!(
+        loaded
+            .memory
+            .read_u32_be(PPC_MAIN_GWORLD + PPC_CGRAF_PORT_CLIP_RGN_OFFSET),
+        Some(clip_before),
+        "the port's own clip region is restored"
     );
 }

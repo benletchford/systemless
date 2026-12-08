@@ -1800,8 +1800,11 @@ fn ppc_begin_m68k_universal_proc_inner(
             ppc_push_m68k_stack_value(memory, &mut sp, value, size, think_c)?;
         }
     } else {
+        // Pascal pushes a one-byte argument with MOVE.B to -(SP), so it is
+        // the high-order byte of its stack word; 68K Pascal routines test
+        // it there (an LDEF's TST.B lSelect(A6), for example).
         for (value, size) in stack_arguments {
-            ppc_push_m68k_stack_value(memory, &mut sp, value, size, think_c)?;
+            ppc_push_m68k_stack_value(memory, &mut sp, value, size, true)?;
         }
     }
     if !special_stack.is_empty() {

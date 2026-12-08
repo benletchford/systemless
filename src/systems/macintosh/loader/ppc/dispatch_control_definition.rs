@@ -11,7 +11,23 @@ pub(super) enum PpcDefinitionTarget {
     Control(u32),
     /// A window, by its WindowPtr ('WDEF').
     Window(u32),
+    /// A list, by its ListHandle ('LDEF'); the message parameter is the
+    /// cell, row in the high word.
+    List(u32),
 }
+
+/// A port, its own clip region handle and the clip region lent to it.
+type PpcLentClip = (u32, u32, u32);
+
+/// The List Manager's lDrawMsg. More Macintosh Toolbox (1993), p. 4-102.
+pub(super) const PPC_LIST_DRAW_MSG: u16 = 1;
+/// The List Manager's lInitMsg, sent when LNew creates the list.
+pub(super) const PPC_LIST_INIT_MSG: u16 = 0;
+/// uppListDefProcInfo: Pascal (short lMessage, Boolean lSelect, Rect *lRect,
+/// Cell lCell, short lDataOffset, short lDataLen, ListHandle lHandle).
+const PPC_LIST_DEF_PROC_INFO: u32 = 0x000E_BD80;
+/// ListRec.listDefProc, the handle of the definition the List Manager calls.
+const PPC_LIST_DEF_PROC_OFFSET: u32 = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PpcDefinitionFrame {
@@ -190,6 +206,27 @@ pub(super) fn ppc_application_control_definition(
     ppc_definition_resource_is_callable(memory, &resources[index]).then_some(index)
 }
 
+/// The VFS resource of an application list definition the guest can call.
+/// procID 0 is the standard text LDEF, which the host draws.
+pub(super) fn ppc_application_list_definition(
+    memory: &mut PpcSectionMem,
+    resources: &[PpcVfsResourceRecord],
+    resource_file: i16,
+    proc_id: i16,
+) -> Option<usize> {
+    if proc_id == 0 {
+        return None;
+    }
+    let index = ppc_vfs_resource_index(
+        resources,
+        resource_file,
+        u32::from_be_bytes(*b"LDEF"),
+        proc_id,
+        false,
+    )?;
+    ppc_definition_resource_is_callable(memory, &resources[index]).then_some(index)
+}
+
 fn ppc_definition_resource_is_callable(
     memory: &mut PpcSectionMem,
     resource: &PpcVfsResourceRecord,
@@ -259,6 +296,7 @@ pub(super) fn ppc_definition_continuation(
     resource_file: i16,
     last_resource_error: &mut i16,
     startup: &mut PpcToolboxStartupState,
+    lists: &crate::list_manager::ProcessListManagerState,
     port: &mut u32,
     device: &mut u32,
     completion: Option<PpcImportAction>,
@@ -281,6 +319,7 @@ pub(super) fn ppc_definition_continuation(
         frame
     } else if let Some(completion) = completion {
         if startup.window_definition_messages.is_empty()
+            && !lists.has_definition_messages()
             && !controls.iter().any(|control| {
                 control.native_definition_pending_init
                     || !control.native_definition_draws.borrow().is_empty()
@@ -339,6 +378,15 @@ pub(super) fn ppc_definition_continuation(
                 .into_iter()
                 .map(|(_, handle)| (PpcDefinitionTarget::Control(handle), 0, 0)),
         );
+        pending.extend(lists.take_definition_messages().into_iter().map(
+            |(list, message, (row, column))| {
+                (
+                    PpcDefinitionTarget::List(list),
+                    message,
+                    (u32::from(row as u16) << 16) | u32::from(column as u16),
+                )
+            },
+        ));
         if pending.is_empty() {
             return Some(completion);
         }
@@ -509,6 +557,56 @@ pub(super) fn ppc_definition_continuation(
                     PPC_MAIN_GWORLD,
                 )
             }
+            PpcDefinitionTarget::List(list) => {
+                let Some(proc_id) = lists.with_record_ref(list, |record| record.definition) else {
+                    continue;
+                };
+                let Some(list_ptr) = memory.read_u32_be(list).filter(|ptr| *ptr != 0) else {
+                    continue;
+                };
+                // The List Manager calls the definition listDefProc holds,
+                // loading the LDEF resource there first (More Macintosh
+                // Toolbox (1993), p. 4-70).
+                let mut handle = memory
+                    .read_u32_be(list_ptr + PPC_LIST_DEF_PROC_OFFSET)
+                    .unwrap_or(0);
+                let resource = if handle == 0 {
+                    ppc_application_list_definition(memory, resources, resource_file, proc_id)
+                } else if memory.read_u32_be(handle) == Some(0) {
+                    resources.iter().position(|record| record.handle == handle)
+                } else {
+                    None
+                };
+                if let Some(index) = resource {
+                    let mut handles = manager.native_handle_records().to_vec();
+                    handle = ppc_materialize_vfs_resource_handle(
+                        manager,
+                        memory,
+                        heap_cursor,
+                        heap_limit,
+                        last_mem_error,
+                        &mut handles,
+                        resources,
+                        index,
+                        true,
+                        last_resource_error,
+                    );
+                    // Loading the resource can move the list record.
+                    if let Some(list_ptr) = memory.read_u32_be(list).filter(|ptr| *ptr != 0) {
+                        if handle != 0 {
+                            let _ = memory
+                                .write_u32_be(list_ptr + PPC_LIST_DEF_PROC_OFFSET, handle);
+                        }
+                    }
+                }
+                let list_port = memory
+                    .read_u32_be(list)
+                    .and_then(|ptr| {
+                        memory.read_u32_be(ptr + super::dispatch_list::PPC_LIST_PORT_OFFSET)
+                    })
+                    .unwrap_or(frame.port);
+                (handle, list, 0, list_port)
+            }
         };
         // Materializing a definition resource can fail and return a nil
         // handle; never read through it.
@@ -559,12 +657,42 @@ pub(super) fn ppc_definition_continuation(
                 frame.lent_bounds = Some((window, bounds.saved));
             }
         }
-        let arguments = vec![u32::from(variation), record, u32::from(message), parameter];
-        // uppControlDefProcInfo and uppWindowDefProcInfo describe the same
-        // Pascal signature.
-        let proc_info = match definition {
-            PpcDefinitionTarget::Control(_) => 0x3bb0,
-            PpcDefinitionTarget::Window(_) => window_definition::PROC_INFO,
+        let (arguments, proc_info) = match definition {
+            PpcDefinitionTarget::List(list) => {
+                let Some((arguments, lent_clip)) = ppc_list_definition_arguments(
+                    manager,
+                    memory,
+                    heap_cursor,
+                    last_mem_error,
+                    startup,
+                    lists,
+                    list,
+                    message,
+                    parameter,
+                    definition_port,
+                ) else {
+                    continue;
+                };
+                frame.lent_clip = lent_clip;
+                if ppc_hle_trace_enabled() {
+                    eprintln!(
+                        "[PPC-TRACE] LDEF list=${list:08X} entry=${:08X} isa={:?} \
+                         port=${definition_port:08X} args={arguments:08X?}",
+                        target.entry, target.isa
+                    );
+                }
+                (arguments, PPC_LIST_DEF_PROC_INFO)
+            }
+            // uppControlDefProcInfo and uppWindowDefProcInfo describe the
+            // same Pascal signature.
+            PpcDefinitionTarget::Control(_) => (
+                vec![u32::from(variation), record, u32::from(message), parameter],
+                0x3bb0,
+            ),
+            PpcDefinitionTarget::Window(_) => (
+                vec![u32::from(variation), record, u32::from(message), parameter],
+                window_definition::PROC_INFO,
+            ),
         };
         cpu.lr = frame.import_pc;
         let action = match target.isa {
@@ -653,4 +781,103 @@ pub(super) fn ppc_definition_continuation(
         let _ = memory.write_u32_be(startup.init_graf_global_ptr, *port);
     }
     frame.completion
+}
+
+/// The arguments of an application LDEF message for `list`, with the cell
+/// rectangle written to the shared parameter rectangle. A draw message also
+/// clips the list's port to the cell within the list's view, as the List
+/// Manager does before sending lDrawMsg (More Macintosh Toolbox (1993),
+/// pp. 4-102--4-104); the frame puts the port's own clip region back.
+#[allow(clippy::too_many_arguments)]
+fn ppc_list_definition_arguments(
+    manager: &mut ProcessNativeMemoryManager,
+    memory: &mut PpcSectionMem,
+    heap_cursor: &mut u32,
+    last_mem_error: &mut i16,
+    startup: &mut PpcToolboxStartupState,
+    lists: &crate::list_manager::ProcessListManagerState,
+    list: u32,
+    message: u16,
+    parameter: u32,
+    port: u32,
+) -> Option<(Vec<u32>, Option<PpcLentClip>)> {
+    let mut lent_clip = None;
+    let cell = ((parameter >> 16) as u16 as i16, parameter as u16 as i16);
+    let (view, visible, cell_size, active, selected, index) =
+        lists.with_record_ref(list, |record| {
+            (
+                record.view_rect,
+                record.visible,
+                record.cell_size,
+                record.active,
+                record.selected.contains(&cell),
+                super::dispatch_list::ppc_list_cell_index(record, cell.0, cell.1),
+            )
+        })?;
+    let top =
+        i32::from(view.0) + (i32::from(cell.0) - i32::from(visible.0)) * i32::from(cell_size.0);
+    let left =
+        i32::from(view.1) + (i32::from(cell.1) - i32::from(visible.1)) * i32::from(cell_size.1);
+    let clamp = |value: i32| value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+    let rect = if message == PPC_LIST_DRAW_MSG {
+        (
+            clamp(top),
+            clamp(left),
+            clamp(top + i32::from(cell_size.0)),
+            clamp(left + i32::from(cell_size.1)),
+        )
+    } else {
+        view
+    };
+    if startup.list_definition_rect == 0 {
+        let rect_ptr = manager.new_native_ptr(memory, 8, true);
+        ppc_apply_process_native_allocator(manager, memory, heap_cursor, last_mem_error);
+        if rect_ptr == 0 {
+            return None;
+        }
+        startup.list_definition_rect = rect_ptr;
+    }
+    let rect_ptr = startup.list_definition_rect;
+    ppc_write_rect(memory, rect_ptr, rect.0, rect.1, rect.2, rect.3)?;
+    let (data_offset, data_len) = index
+        .and_then(|index| {
+            let list_ptr = memory.read_u32_be(list).filter(|ptr| *ptr != 0)?;
+            let array = list_ptr + super::dispatch_list::PPC_LIST_CELL_ARRAY_OFFSET;
+            let start = memory.read_u16_be(array + index as u32 * 2)? & 0x7fff;
+            let end = memory.read_u16_be(array + index as u32 * 2 + 2)? & 0x7fff;
+            Some((start, end.saturating_sub(start)))
+        })
+        .unwrap_or((0, 0));
+    if message == PPC_LIST_DRAW_MSG {
+        let clip = (
+            rect.0.max(view.0),
+            rect.1.max(view.1),
+            rect.2.min(view.2),
+            rect.3.min(view.3),
+        );
+        let mut storage = vec![0, 10];
+        for value in [clip.0, clip.1, clip.2.max(clip.0), clip.3.max(clip.1)] {
+            storage.extend_from_slice(&value.to_be_bytes());
+        }
+        let (own, lent) = ppc_lend_definition_clip(
+            manager,
+            memory,
+            heap_cursor,
+            last_mem_error,
+            startup,
+            port,
+            &storage,
+        )?;
+        lent_clip = Some((port, own, lent));
+    }
+    let arguments = vec![
+        u32::from(message),
+        u32::from(active && selected),
+        rect_ptr,
+        (u32::from(cell.0 as u16) << 16) | u32::from(cell.1 as u16),
+        u32::from(data_offset),
+        u32::from(data_len),
+        list,
+    ];
+    Some((arguments, lent_clip))
 }

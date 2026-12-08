@@ -7885,6 +7885,8 @@ fn pack0_lnextcell_advances_across_rows() {
             selected: Default::default(),
             last_click: (-1, -1),
             last_click_tick: 0,
+            definition: 0,
+            definition_messages: Default::default(),
         },
     );
     bus.write_word(cell, 0);

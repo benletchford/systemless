@@ -2071,8 +2071,9 @@ fn hle_import_runner_call_universal_proc_lays_out_m68k_pascal_stack_sizes() {
     assert_eq!(loaded.memory.read_u32_be(frame), Some(pending.return_pc));
     assert_eq!(loaded.memory.read_u32_be(frame + 4), Some(0xcafe_babe));
     assert_eq!(loaded.memory.read_u16_be(frame + 8), Some(0x4321));
-    assert_eq!(loaded.memory.read_u8(frame + 10), Some(0));
-    assert_eq!(loaded.memory.read_u8(frame + 11), Some(0x78));
+    // A Pascal Boolean or Char is the high-order byte of its stack word.
+    assert_eq!(loaded.memory.read_u8(frame + 10), Some(0x78));
+    assert_eq!(loaded.memory.read_u8(frame + 11), Some(0));
     assert_eq!(pending.final_sp, frame + 12);
     drain_test_m68k_guest_calls(&mut loaded);
 }

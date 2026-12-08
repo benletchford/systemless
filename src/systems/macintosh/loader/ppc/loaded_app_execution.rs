@@ -2426,7 +2426,7 @@ impl PpcLoadedApp {
                                                 binding, cpu, memory, &mut *process_memory_manager, &mut heap_cursor,
                                                 heap_limit, &mut last_mem_error, controls, &gworlds, window_list,
                                                 vfs_resources, *current_resource_refnum, &mut last_resource_error,
-                                                &mut toolbox_startup, current_gworld, current_gdevice, None,
+                                                &mut toolbox_startup, list_manager, current_gworld, current_gdevice, None,
                                             );
                                             let action = if let Some(action) = resumed_control { Some(action) } else {
                                             let previous_file = *current_resource_refnum;
@@ -2548,7 +2548,7 @@ impl PpcLoadedApp {
                                             launched_app_path: launched_app_path.as_deref(),
                                             param_text: &param_text,
                                             scrap: &mut scrap,
-                                            list_manager,
+                                            list_manager: &mut *list_manager,
                                             collections: &collections,
                                             drag_manager: &drag_manager,
                                             input,
@@ -2583,7 +2583,7 @@ impl PpcLoadedApp {
                                                 binding, cpu, memory, &mut *process_memory_manager, &mut heap_cursor,
                                                 heap_limit, &mut last_mem_error, controls, &gworlds, window_list,
                                                 vfs_resources, *current_resource_refnum, &mut last_resource_error,
-                                                &mut toolbox_startup, current_gworld, current_gdevice, Some(action),
+                                                &mut toolbox_startup, list_manager, current_gworld, current_gdevice, Some(action),
                                             ))
                                             };
                                             // QDGlobals.thePort is guest-visible state. Keep it

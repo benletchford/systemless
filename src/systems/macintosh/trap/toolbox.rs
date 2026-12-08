@@ -12382,6 +12382,8 @@ impl super::TrapDispatcher {
                             selected: std::collections::BTreeSet::new(),
                             last_click: Self::list_no_click_cell(),
                             last_click_tick: 0,
+                            definition: 0,
+                            definition_messages: Default::default(),
                         };
                         let (v_scroll, v_scroll_ptr) = if scroll_v {
                             self.create_list_scrollbar(bus, &state, true)
@@ -13698,6 +13700,8 @@ impl super::TrapDispatcher {
                             selected: std::collections::BTreeSet::new(),
                             last_click: Self::list_no_click_cell(),
                             last_click_tick: 0,
+                            definition: 0,
+                            definition_messages: Default::default(),
                         };
 
                         let (v_scroll, v_scroll_ptr) = if scroll_v {
