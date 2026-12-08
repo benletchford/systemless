@@ -389,7 +389,11 @@ impl super::TrapDispatcher {
         let previous = std::mem::take(&mut self.os_event_queue_nodes);
         let previous_events: Vec<_> = previous.iter().map(|(_, event)| *event).collect();
         let guest_changed = guest != previous;
-        let host_changed = host != previous_events;
+        // Only the first EVENT_QUEUE_MIRROR_LIMIT events are mirrored, so
+        // compare just those: a longer backlog would otherwise count as a
+        // change at every trap boundary and rewrite the whole chain.
+        let mirrored = host.len().min(Self::EVENT_QUEUE_MIRROR_LIMIT);
+        let host_changed = host[..mirrored] != previous_events[..];
         if !guest_changed && !host_changed {
             self.os_event_queue_nodes = previous;
             return;
