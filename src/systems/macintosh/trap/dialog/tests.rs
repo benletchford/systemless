@@ -15691,6 +15691,76 @@
         );
     }
 
+    fn shorten_ditl_update_after_removing_second_item(
+        visible: bool,
+    ) -> (Option<(i16, i16, i16, i16)>, bool) {
+        let (mut disp, mut cpu, mut bus) = setup();
+        install_new_dialog_test_screen(&mut disp, &mut bus, 0x77);
+        // Two static-text items: (10,10,30,80) "OK" and (30,20,50,120) "Old".
+        let ditl_ptr = bus.alloc(36);
+        bus.write_word(ditl_ptr, 1);
+        for (offset, rect) in [(2u32, (10u16, 10u16, 30u16, 80u16)), (18, (30, 20, 50, 120))] {
+            bus.write_long(ditl_ptr + offset, 0);
+            bus.write_word(ditl_ptr + offset + 4, rect.0);
+            bus.write_word(ditl_ptr + offset + 6, rect.1);
+            bus.write_word(ditl_ptr + offset + 8, rect.2);
+            bus.write_word(ditl_ptr + offset + 10, rect.3);
+        }
+        bus.write_byte(ditl_ptr + 14, 8);
+        bus.write_byte(ditl_ptr + 15, 2);
+        bus.write_bytes(ditl_ptr + 16, b"OK");
+        bus.write_byte(ditl_ptr + 30, 8);
+        bus.write_byte(ditl_ptr + 31, 3);
+        bus.write_bytes(ditl_ptr + 32, b"Old");
+        let items_handle = bus.alloc(4);
+        bus.write_long(items_handle, ditl_ptr);
+
+        let (_sp, dialog_ptr) = call_new_dialog_for_test(
+            &mut disp,
+            &mut cpu,
+            &mut bus,
+            0,
+            (80, 90, 150, 260),
+            visible,
+            2,
+            0xFFFF_FFFF,
+            items_handle,
+        );
+        // Pretend the app has already handled the initial update.
+        disp.validate_window_rect(&mut bus, dialog_ptr, (-1000, -1000, 1000, 1000));
+        disp.event_queue.clear();
+        assert_eq!(
+            TrapDispatcher::region_handle_rect(&bus, bus.read_long(dialog_ptr + 122)),
+            None
+        );
+
+        assert_eq!(disp.shorten_ditl_in_dialog(&mut bus, dialog_ptr, 1), 1);
+        (
+            TrapDispatcher::region_handle_rect(&bus, bus.read_long(dialog_ptr + 122)),
+            disp.event_queue
+                .iter()
+                .any(|event| event.what == 6 && event.message == dialog_ptr),
+        )
+    }
+
+    #[test]
+    fn shorten_ditl_invalidates_the_erased_area_of_removed_items() {
+        // ShortenDITL erases each removed item; like HideControl (IM I-322)
+        // that area joins the update region so retained user items drawn
+        // under it (Marathon 2's preference pane frame) redraw on the update.
+        let (update, queued) = shorten_ditl_update_after_removing_second_item(true);
+        // Item 2 (30,20,50,120) widened by the 2-pixel erase margin, global.
+        assert_eq!(update, Some((80 + 28, 90 + 18, 80 + 52, 90 + 122)));
+        assert!(queued, "ShortenDITL must post an update event");
+    }
+
+    #[test]
+    fn shorten_ditl_on_hidden_dialog_posts_no_update() {
+        let (update, queued) = shorten_ditl_update_after_removing_second_item(false);
+        assert_eq!(update, None);
+        assert!(!queued);
+    }
+
     #[test]
     fn dialog_item_handle_addr_skips_zero_len_resctrl_resource_id() {
         let (mut disp, _cpu, mut bus) = setup();

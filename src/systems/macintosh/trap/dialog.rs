@@ -3923,6 +3923,7 @@ impl super::TrapDispatcher {
             return;
         }
         let bounds = Self::dialog_screen_bounds(bus, dialog_ptr);
+        let visible = self.window_visible(bus, dialog_ptr);
         for item in removed_items {
             let (top, left, bottom, right) = Self::dialog_item_screen_rect(bounds, item.rect);
             self.fill_dialog_content_rect(
@@ -3931,6 +3932,22 @@ impl super::TrapDispatcher {
                 bounds,
                 (top - 2, left - 2, bottom + 2, right + 2),
             );
+            // Like HideControl (Inside Macintosh I-322), the erased area
+            // joins the update region so retained items under it (Marathon
+            // 2's user-item pane frame) redraw on the next update.
+            if visible {
+                let (top, left, bottom, right) = item.rect;
+                self.invalidate_window_rect(
+                    bus,
+                    dialog_ptr,
+                    (
+                        top.saturating_sub(2),
+                        left.saturating_sub(2),
+                        bottom.saturating_add(2),
+                        right.saturating_add(2),
+                    ),
+                );
+            }
         }
         if self.dialog_visible_snapshots.contains_key(&dialog_ptr) {
             let pixels = self.save_dialog_pixels(bus, bounds);
