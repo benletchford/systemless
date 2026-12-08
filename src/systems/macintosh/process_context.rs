@@ -10638,8 +10638,17 @@ impl ProcessNativeMemoryManager {
             return Self::MEM_FULL_ERR;
         };
         // Locked blocks may grow in place but cannot move to a new block.
-        // Inside Macintosh: Memory (1992), pp. 2-40--2-41.
-        if new_ptr != record.ptr && self.state_for_handle(handle).unwrap_or(0) & 0x80 != 0 {
+        // Inside Macintosh: Memory (1992), pp. 2-40--2-41. An empty block
+        // holds no bytes the application could address, so it may still
+        // move. This heap keeps master pointers between data blocks, unlike
+        // the separate master-pointer blocks of the real Memory Manager
+        // (pp. 1-18--1-20), so an empty block reusing a small freed gap can
+        // have no room to grow. Quake's options dialog locks each empty
+        // NewHandle before SetHandleSize and crashes if that fails.
+        if new_ptr != record.ptr
+            && record.size != 0
+            && self.state_for_handle(handle).unwrap_or(0) & 0x80 != 0
+        {
             self.set_native_mem_error(Self::MEM_FULL_ERR);
             return Self::MEM_FULL_ERR;
         }
@@ -13779,6 +13788,56 @@ mod tests {
                 assert_eq!(native.read_u8(original + offset), Some(0));
             }
         }
+    }
+
+    #[test]
+    fn locked_empty_native_handle_moves_to_grow_but_locked_data_stays() {
+        // Quake's options dialog locks each empty NewHandle before sizing it.
+        // An empty block has no bytes to keep in place, so it may move;
+        // a locked block with data still cannot. Inside Macintosh: Memory
+        // (1992), pp. 2-40--2-41.
+        const HEAP_BASE: u32 = 0x0300_0000;
+        let mut native = GuestAddressSpace::new();
+        native.add_region(HEAP_BASE, vec![0xA5; 0x200]);
+        let mut manager = ProcessMemoryManager::default();
+        manager.publish_native_allocator(
+            ProcessNativeHeapState {
+                heap_base: HEAP_BASE,
+                heap_cursor: HEAP_BASE,
+                heap_limit: HEAP_BASE + 0x200,
+                last_mem_error: 0,
+                heap_maximized: false,
+                master_pointer_blocks_requested: 0,
+            },
+            &[],
+            &[],
+            &[],
+        );
+        let empty = manager.new_native_handle(&mut native, 0, false);
+        let filled = manager.new_native_handle(&mut native, 8, false);
+        let _pinned = manager.new_native_ptr(&mut native, 16, false);
+        let empty_block = manager.native_allocation(empty).unwrap().ptr;
+        let filled_block = manager.native_allocation(filled).unwrap().ptr;
+        manager.set_state_for_handle(empty, 0x80);
+        manager.set_state_for_handle(filled, 0x80);
+
+        assert_eq!(
+            manager.set_native_handle_size(&mut native, empty, 28),
+            ProcessMemoryManager::NO_ERR
+        );
+        let grown = manager.native_allocation(empty).unwrap();
+        assert_ne!(grown.ptr, empty_block);
+        assert_eq!(grown.size, 28);
+        assert_eq!(native.read_u32_be(empty), Some(grown.ptr));
+        assert!((0..28).all(|offset| native.read_u8(grown.ptr + offset) == Some(0)));
+        assert_eq!(manager.state_for_handle(empty), Some(0x80));
+
+        assert_eq!(
+            manager.set_native_handle_size(&mut native, filled, 28),
+            ProcessMemoryManager::MEM_FULL_ERR
+        );
+        let kept = manager.native_allocation(filled).unwrap();
+        assert_eq!((kept.ptr, kept.size), (filled_block, 8));
     }
 
     #[test]
