@@ -17272,6 +17272,47 @@
     }
 
     #[test]
+    fn modal_dialog_tracks_checkbox_and_radio_until_mouse_up() {
+        for kind in [5, 6] {
+            for (disabled, release_inside) in [(false, true), (false, false), (true, true)] {
+                let (mut disp, mut cpu, mut bus) = setup();
+                let dialog = bus.alloc(170);
+                let result = bus.alloc(2);
+                let mut tracking = dialog_tracking_state_for_test(dialog);
+                tracking.bounds = (100, 200, 200, 360);
+                tracking.item_hit_ptr = result;
+                tracking.items.push(DialogItem {
+                    item_type: kind | if disabled { 128 } else { 0 },
+                    rect: (20, 30, 60, 110),
+                    ..Default::default()
+                });
+                disp.dialog_tracking = Some(tracking);
+                let down = crate::trap::dispatch::QueuedEvent {
+                    what: 1, message: 0, when: 0, where_v: 130, where_h: 240, modifiers: 0,
+                };
+                disp.input_state.set_mouse_button_for_test(true);
+                disp.input_state.set_mouse_position_for_test((130, 240));
+                disp.event_queue.push_back(down.clone());
+                disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus).unwrap().unwrap();
+                assert_eq!(bus.read_word(result), 0);
+                assert!(disp.dialog_tracking.is_some());
+                let release_h = if release_inside { 240 } else { 320 };
+                disp.input_state.set_mouse_button_for_test(false);
+                disp.event_queue.push_back(crate::trap::dispatch::QueuedEvent {
+                    what: 2, where_h: release_h, ..down
+                });
+                for _ in 0..2 {
+                    if disp.dialog_tracking.is_some() {
+                        disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus).unwrap().unwrap();
+                    }
+                }
+                assert_eq!(bus.read_word(result), u16::from(!disabled && release_inside));
+                assert!(disp.pending_modal_button_dispose_dialog.is_none());
+            }
+        }
+    }
+
+    #[test]
     fn modal_dialog_plain_user_item_returns_on_mouse_down() {
         // A plain userItem's content and mouse tracking are application-owned
         // (IM:I I-405). ModalDialog returns the item on the initial press so

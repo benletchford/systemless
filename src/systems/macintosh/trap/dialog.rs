@@ -11380,8 +11380,37 @@ impl super::TrapDispatcher {
         };
 
         let (top, left, bottom, right) = Self::dialog_item_screen_rect(bounds, rect);
-        let (mouse_v, mouse_h) = self.input_state.mouse_position();
+        let choice = matches!(dialog_item_base_type(item_type), DIALOG_ITEM_CHECKBOX | DIALOG_ITEM_RADIO);
+        // A complete click can be queued before the next guest slice. Use
+        // the release event's position even if the pointer has since moved.
+        let release = choice.then(|| self.event_queue.iter().find(|e| matches!(e.what, 1 | 2)))
+            .flatten().filter(|e| e.what == 2);
+        let (mouse_v, mouse_h) = release.map(|e| (e.where_v, e.where_h))
+            .unwrap_or_else(|| self.input_state.mouse_position());
         let inside = mouse_v >= top && mouse_v < bottom && mouse_h >= left && mouse_h < right;
+        if choice {
+            let pressed = release.is_none() && self.input_state.mouse_button_pressed();
+            let armed = pressed && inside;
+            if highlighted != armed {
+                let size = Self::STANDARD_CONTROL_MARK_SIZE;
+                let y = top + (bottom - top - size) / 2;
+                let x = left + Self::STANDARD_CONTROL_MARK_LEFT_INSET;
+                self.invert_rect_exact(bus, y, x, y + size, x + size);
+            }
+            let tracking = self.dialog_tracking.as_mut().unwrap();
+            if pressed {
+                tracking.active_button.as_mut().unwrap().highlighted = armed;
+            } else {
+                tracking.active_button = None;
+                if inside {
+                    tracking.flash_item = item_no;
+                    tracking.flash_remaining = 1;
+                    tracking.flash_delay = 0;
+                }
+                self.consume_or_retain_dialog_mouse_up(&mouse_down);
+            }
+            return;
+        }
 
         if self.input_state.mouse_button_pressed() {
             if inside != highlighted {
@@ -13258,7 +13287,9 @@ impl super::TrapDispatcher {
                             self.persist_visible_dialog_snapshot(bus, &saved);
                             self.dialog_saved_pixels
                                 .insert(saved_dialog_ptr, saved.saved_pixels);
-                            self.pending_modal_button_dispose_dialog = Some(saved_dialog_ptr);
+                            if item_type.is_some_and(is_dialog_item_button) {
+                                self.pending_modal_button_dispose_dialog = Some(saved_dialog_ptr);
+                            }
 
                             if item_hit_ptr != 0 {
                                 bus.write_word(item_hit_ptr, flash_item as u16);
@@ -13447,48 +13478,31 @@ impl super::TrapDispatcher {
                                                     );
                                                 }
                                             }
-                                            // Checkbox click: return item number immediately
-                                            // The dialog stays on screen — the app toggles
-                                            // the checkbox value and calls ModalDialog again.
-                                            // Inside Macintosh Volume I, I-415
-                                            5 => {
-                                                let (dlg_ptr, edit_item, edit_text, items) = {
-                                                    let tracking =
-                                                        self.dialog_tracking.as_mut().unwrap();
-                                                    Self::sync_tracking_active_edit_item(tracking);
-                                                    (
-                                                        tracking.dialog_ptr,
-                                                        tracking.edit_item,
-                                                        tracking.edit_text.clone(),
-                                                        tracking.items.clone(),
-                                                    )
-                                                };
-                                                self.flush_dialog_edit_item_texts(
-                                                    bus, dlg_ptr, &items, edit_item, &edit_text,
-                                                );
-                                                // Preserve saved background pixels for re-entry
-                                                let saved = self.dialog_tracking.take().unwrap();
-                                                let saved_dialog_ptr = saved.dialog_ptr;
-                                                let saved_bounds = saved.bounds;
-                                                self.persist_visible_dialog_snapshot(bus, &saved);
-                                                self.dialog_saved_pixels
-                                                    .insert(saved_dialog_ptr, saved.saved_pixels);
-                                                self.consume_or_retain_dialog_mouse_up(&e);
-                                                // Don't restore pixels — dialog stays visible
-                                                if item_hit_ptr != 0 {
-                                                    bus.write_word(item_hit_ptr, hit as u16);
+                                            DIALOG_ITEM_CHECKBOX | DIALOG_ITEM_RADIO => {
+                                                if self.dialog_control_visible(bus, dialog_ptr, hit)
+                                                    && !self.dialog_control_inactive(bus, dialog_ptr, hit)
+                                                {
+                                                    let rect = self.dialog_control_handle_for_item(dialog_ptr, hit)
+                                                        .map(|handle| bus.read_long(handle))
+                                                        .filter(|ptr| *ptr != 0)
+                                                        .map(|ptr| (
+                                                            bus.read_word(ptr + 8) as i16,
+                                                            bus.read_word(ptr + 10) as i16,
+                                                            bus.read_word(ptr + 12) as i16,
+                                                            bus.read_word(ptr + 14) as i16,
+                                                        ))
+                                                        .unwrap_or(item.rect);
+                                                    self.dialog_tracking.as_mut().unwrap().active_button =
+                                                        Some(super::dispatch::DialogButtonTrackingState {
+                                                            mouse_down: e.clone(),
+                                                            item_no: hit,
+                                                            rect,
+                                                            title: item.text.clone(),
+                                                            is_default: false,
+                                                            highlighted: false,
+                                                        });
+                                                    self.handle_dialog_button_tracking(bus);
                                                 }
-                                                self.record_modal_dialog_input_trace(
-                                                    "mouse_down",
-                                                    saved_dialog_ptr,
-                                                    saved_bounds,
-                                                    hit,
-                                                    Some(item.item_type),
-                                                    None,
-                                                    "returned",
-                                                    "checkbox_item_hit_retained",
-                                                );
-                                                cpu.write_reg(Register::A7, stack_ptr + 8);
                                             }
                                             // EditText click: set as active
                                             16 => {
