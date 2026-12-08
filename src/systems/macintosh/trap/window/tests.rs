@@ -8985,10 +8985,17 @@ fn standard_zoom_window_creation_installs_wstate_data() {
 #[test]
 fn zoomwindow_inzoomin_uses_userstate_rect_from_wstatedata() {
     let (mut disp, mut cpu, mut bus) = setup();
+    // ZoomWindow repaints the desktop it uncovers; keep the screen clear of
+    // the hand-built window record at $300000.
+    let screen_base = bus.alloc(320 * 240);
+    bus.write_long(0x0824, screen_base);
+    disp.screen_mode = (screen_base, 320, 320, 240, 8);
     let window = 0x300000u32;
     let front_window = 0x300100u32;
+    // The window sits at its stdState, so ZoomWindow keeps the userState
+    // (StandardWDEF.a IsItSmall only records a window away from stdState).
     setup_full_window_with_regions(&mut bus, window, 0, 0, 20, 20);
-    install_wstate_data(&mut bus, window, (30, 40, 130, 190), (10, 12, 50, 70));
+    install_wstate_data(&mut bus, window, (30, 40, 130, 190), (0, 0, 20, 20));
     bus.write_byte(window + 110, 0xFF);
     bus.write_byte(front_window + 110, 0xFF);
     disp.window_list.replace(vec![front_window, window]);
@@ -9024,6 +9031,11 @@ fn zoomwindow_inzoomin_uses_userstate_rect_from_wstatedata() {
 #[test]
 fn zoomwindow_inzoomout_uses_stdstate_rect_from_wstatedata() {
     let (mut disp, mut cpu, mut bus) = setup();
+    // ZoomWindow repaints the desktop it uncovers; keep the screen clear of
+    // the hand-built window record at $300000.
+    let screen_base = bus.alloc(320 * 240);
+    bus.write_long(0x0824, screen_base);
+    disp.screen_mode = (screen_base, 320, 320, 240, 8);
     let window = 0x300000u32;
     setup_full_window_with_regions(&mut bus, window, 0, 0, 20, 20);
     install_wstate_data(&mut bus, window, (12, 18, 52, 90), (50, 60, 170, 250));
@@ -9051,6 +9063,107 @@ fn zoomwindow_inzoomout_uses_stdstate_rect_from_wstatedata() {
     assert_eq!(bus.read_word(cont_ptr + 4) as i16, 60, "contRgn.left");
     assert_eq!(bus.read_word(cont_ptr + 6) as i16, 170, "contRgn.bottom");
     assert_eq!(bus.read_word(cont_ptr + 8) as i16, 250, "contRgn.right");
+}
+
+// MoveGuts copies the moved window's image under ClipAbove, so a window
+// moved behind another one cannot paste its old pixels over the window in
+// front. Inside Macintosh Volume I (1985), I-289 and I-296.
+#[test]
+fn move_window_behind_another_keeps_the_front_windows_pixels() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let screen_base = bus.alloc(320 * 240);
+    bus.write_long(0x0824, screen_base);
+    disp.screen_mode = (screen_base, 320, 320, 240, 8);
+    disp.menu_bar_hidden = true;
+
+    let back = bus.alloc(256);
+    let front = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, back, screen_base, 20, 20, 100, 100, "", 2, true, false, false, 0,
+    );
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, front, screen_base, 50, 150, 150, 250, "", 2, true, false, false, 0,
+    );
+    // Back-window content that lands under the front window after the move.
+    bus.write_byte(screen_base + 60 * 320 + 80, 200);
+    let front_pixel = screen_base + 100 * 320 + 200;
+    bus.write_byte(front_pixel, 77);
+
+    disp.move_window_to_global(&mut bus, &mut cpu, back, 140, 60, false);
+
+    assert_eq!(disp.window_list.first(), Some(front));
+    assert_eq!(
+        bus.read_byte(front_pixel),
+        77,
+        "the moved window's old image must not cover the window in front"
+    );
+}
+
+// WindowMgr.a ZoomWindow shares MoveGuts/SizeGuts with MoveWindow and
+// SizeWindow: the zoomed window's visRgn excludes the windows in front of
+// it, the application's clipRgn is untouched, and IsItSmall records the
+// window's rect as the userState so inZoomIn returns it there. Gryphon
+// Bricks zooms its document behind a floating tool palette.
+#[test]
+fn zoomwindow_clips_to_front_windows_and_returns_to_the_users_rect() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.menu_bar_hidden = true;
+    let document = bus.alloc(256);
+    let palette = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, document, disp.screen_mode.0, 60, 100, 160, 300, "", 8, true, false,
+        false, 0,
+    );
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, palette, disp.screen_mode.0, 40, 0, 200, 80, "", 2, true, false,
+        false, 0,
+    );
+    let state = bus.read_long(bus.read_long(document + 130));
+    assert_ne!(state, 0, "zoomDocProc windows own WStateData");
+    for (offset, value) in [(0, 10i16), (2, 10), (4, 20), (6, 20), (8, 40), (10, 2), (12, 400), (14, 600)] {
+        bus.write_word(state + offset, value as u16);
+    }
+    let clip = bus.read_long(document + 28);
+    super::super::TrapDispatcher::write_region_handle_rect(&mut bus, clip, Some((-5, -5, 50, 50)));
+
+    fn zoom(
+        disp: &mut super::super::TrapDispatcher,
+        cpu: &mut super::super::test_helpers::MockCpu,
+        bus: &mut crate::memory::MacMemoryBus,
+        window: u32,
+        part: u16,
+    ) {
+        let sp = TEST_SP - 8;
+        cpu.write_reg(Register::A7, sp);
+        bus.write_byte(sp, 0); // front = FALSE
+        bus.write_word(sp + 2, part);
+        bus.write_long(sp + 4, window);
+        assert!(dispatch(disp, 0x03A, cpu, bus).unwrap().is_ok());
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP);
+    }
+    zoom(&mut disp, &mut cpu, &mut bus, document, 8); // inZoomOut
+
+    let vis = bus.read_long(document + 24);
+    // Local = global - (40, 2) once zoomed to the stdState.
+    assert!(
+        !super::super::TrapDispatcher::region_contains_point(&bus, vis, 100 - 40, 40 - 2),
+        "the zoomed window must not draw over the palette in front of it"
+    );
+    assert!(
+        super::super::TrapDispatcher::region_contains_point(&bus, vis, 300 - 40, 400 - 2),
+        "the zoomed window must see its newly covered area"
+    );
+    let clip_ptr = bus.read_long(clip);
+    assert_eq!(
+        (bus.read_word(clip_ptr + 2) as i16, bus.read_word(clip_ptr + 8) as i16),
+        (-5, 50),
+        "ZoomWindow leaves the application's clipRgn alone"
+    );
+    let user_state: Vec<i16> = (0..4).map(|i| bus.read_word(state + i * 2) as i16).collect();
+    assert_eq!(user_state, vec![60, 100, 160, 300], "IsItSmall records the user's rect");
+
+    zoom(&mut disp, &mut cpu, &mut bus, document, 7); // inZoomIn
+    assert_eq!(disp.window_global_port_rect(&bus, document), (60, 100, 160, 300));
 }
 
 // IM:IV IV-50: front=TRUE brings the zoomed window to the front.

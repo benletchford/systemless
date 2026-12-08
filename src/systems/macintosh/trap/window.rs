@@ -2896,6 +2896,169 @@ impl super::TrapDispatcher {
         self.move_window_to_global(bus, cpu, window, h_global, v_global, false);
     }
 
+    /// StandardWDEF.a IsItSmall/ChkPoint: whether the window's global
+    /// portRect lies within 7 pixels of the stdState in the WStateData
+    /// record at `state`. Inside Macintosh Volume IV (1986), IV-50.
+    fn zoom_window_in_standard_state(&self, bus: &MacMemoryBus, window: u32, state: u32) -> bool {
+        let standard = (
+            bus.read_word(state + 8) as i16,
+            bus.read_word(state + 10) as i16,
+            bus.read_word(state + 12) as i16,
+            bus.read_word(state + 14) as i16,
+        );
+        crate::window_manager::zoom_content_is_standard_state(
+            self.window_global_port_rect(bus, window),
+            standard,
+        )
+    }
+
+    /// IsItSmall's side effect: a window away from its stdState has its
+    /// global portRect recorded as the userState. The standard WDEF does
+    /// this on each region calculation, so ZoomWindow(inZoomIn) returns a
+    /// moved or resized window to where the user left it.
+    fn record_zoom_user_state(&self, bus: &mut MacMemoryBus, window: u32, state: u32) {
+        if self.zoom_window_in_standard_state(bus, window, state) {
+            return;
+        }
+        let (top, left, bottom, right) = self.window_global_port_rect(bus, window);
+        for (offset, value) in [(0, top), (2, left), (4, bottom), (6, right)] {
+            bus.write_word(state + offset, value as u16);
+        }
+    }
+
+    /// SizeWindow's work, shared with ZoomWindow (WindowMgr.a SizeGuts):
+    /// set the new portRect, recalculate the window regions and every
+    /// visRgn, repaint what the old structure exposed and, when
+    /// `f_update` is set, invalidate newly uncovered content.
+    /// Inside Macintosh Volume I (1985), I-290 and I-296--I-297.
+    fn size_window_to<C: CpuOps>(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        cpu: &mut C,
+        the_window: u32,
+        w: i16,
+        h: i16,
+        f_update: bool,
+    ) {
+        if the_window == 0 {
+            return;
+        }
+        // Capture the old content rect before we resize so
+        // the fUpdate branch can invalidate the diff.
+        let old_content_rect = self.window_content_rect(bus, the_window);
+        let old_visible = self.window_visible(bus, the_window)
+            .then(|| self.snapshot_window_visibility(bus, the_window));
+        let old_structure = self.window_visible(bus, the_window)
+            .then(|| self.window_structure_rect(bus, the_window))
+            .flatten();
+
+        // portRect in local coords: (0, 0, h, w)
+        bus.write_word(the_window + 16, 0u16);
+        bus.write_word(the_window + 18, 0u16);
+        bus.write_word(the_window + 20, h as u16);
+        bus.write_word(the_window + 22, w as u16);
+        let content_top = old_content_rect.map(|rect| rect.0).unwrap_or(0);
+        let content_rect = (content_top, 0, h, w);
+        let global_content =
+            self.window_local_rect_to_global(bus, the_window, content_rect);
+        let global_structure = self.window_structure_global_rect_for_window(
+            bus,
+            the_window,
+            global_content,
+        );
+        Self::write_region_handle_rect(
+            bus,
+            bus.read_long(the_window + Self::WINDOW_CONT_RGN_OFFSET),
+            Some(global_content),
+        );
+        Self::write_region_handle_rect(
+            bus,
+            bus.read_long(the_window + Self::WINDOW_STRUC_RGN_OFFSET),
+            Some(global_structure),
+        );
+        // A window created with an empty rectangle on the screen
+        // edge (MaciGame: NewCWindow at (40,0,40,0), then
+        // ShowWindow and SizeWindow to 640x400) was marked as
+        // parked off-screen. Its new size puts it on the screen,
+        // so it must draw its frame and occlude what is behind.
+        // Inside Macintosh Volume I (1985), I-289 and I-290.
+        self.refresh_window_offscreen_placement(the_window, global_content);
+
+        // Update visRgn in local coords. A hidden window's visRgn
+        // stays empty: the Window Manager only gives visible
+        // windows a visRgn (CalcVis skips hidden ones), so
+        // writing the new size into an empty region would let a
+        // hidden window paint over the screen. SimEarth resizes
+        // its hidden GAIA World window and then CopyBits its
+        // terrain into it every frame. Inside Macintosh Volume I,
+        // I-283 and I-297.
+        let vis_rgn_handle = bus.read_long(the_window + 24);
+        if vis_rgn_handle != 0 && self.window_visible(bus, the_window) {
+            let vis_rgn = bus.read_long(vis_rgn_handle);
+            if vis_rgn != 0 {
+                // Keep existing top (may clip menu bar)
+                bus.write_word(vis_rgn + 4, 0u16);
+                bus.write_word(vis_rgn + 6, h as u16);
+                bus.write_word(vis_rgn + 8, w as u16);
+            }
+        }
+
+        // clipRgn belongs to the application. SizeWindow
+        // changes portRect and the window regions only, so a
+        // port that later calls SetOrigin can still draw at
+        // negative local coordinates. Inside Macintosh
+        // Volume I (1985), pp. I-166 and I-290.
+
+        // Resizing changes the content and structure regions that
+        // determine occlusion for this window and every window
+        // behind it. Rebuild visRgn data instead of editing only
+        // its bounding words, which leaves stale complex runs.
+        // Inside Macintosh Volume I, I-287 and I-297.
+        self.recalculate_window_vis_regions(bus);
+
+        // Derive screen origin from pixmap bounds to update hit-test bounds.
+        if the_window == self.front_window {
+            let port_version = bus.read_word(the_window + 6);
+            let is_cgraf = (port_version & 0xC000) == 0xC000;
+            let (screen_top, screen_left) = if is_cgraf {
+                let pm_h = bus.read_long(the_window + 2);
+                let pm = bus.read_long(pm_h);
+                let bt = bus.read_word(pm + 6) as i16;
+                let bl = bus.read_word(pm + 8) as i16;
+                (-bt, -bl)
+            } else {
+                let bt = bus.read_word(the_window + 8) as i16;
+                let bl = bus.read_word(the_window + 10) as i16;
+                (-bt, -bl)
+            };
+            self.window_bounds =
+                (screen_top, screen_left, screen_top + h, screen_left + w);
+        }
+
+        if let Some(previous) = old_structure {
+            self.repaint_resize_exposure(bus, the_window, previous, global_structure);
+        }
+
+        // Paint newly exposed content through QuickDraw so the
+        // port's background pattern and palette are respected.
+        // fUpdate controls update-region accumulation, not erasing.
+        // Inside Macintosh Volume I, I-290, I-296.
+        if let Some(old_visible) = old_visible {
+            self.paint_newly_exposed_window(bus, cpu, the_window, old_visible, f_update, true);
+        }
+
+        // fUpdate=TRUE invalidates the newly-exposed area.
+        // Only invalidate if the new content grew past the old
+        // (shrinking doesn't expose new area).
+        if f_update {
+            let old_h = old_content_rect.map(|(t, _, b, _)| b - t).unwrap_or(0);
+            let old_w = old_content_rect.map(|(_, l, _, r)| r - l).unwrap_or(0);
+            if h > old_h || w > old_w {
+                self.invalidate_window_rect(bus, the_window, content_rect);
+            }
+        }
+    }
+
     pub(crate) fn move_window_to_global<C: CpuOps>(
         &mut self,
         bus: &mut MacMemoryBus,
@@ -3107,14 +3270,45 @@ impl super::TrapDispatcher {
             );
         }
         if let Some((top, left, width, height, pixels)) = moved_pixels {
-            self.restore_screen_rect_pixels(
-                bus,
+            let destination = (
                 top.wrapping_add(delta_v),
                 left.wrapping_add(delta_h),
+                top.wrapping_add(delta_v).wrapping_add(height),
+                left.wrapping_add(delta_h).wrapping_add(width),
+            );
+            // MoveGuts copies the window's image under ClipAbove: windows in
+            // front of the moved one keep their pixels. A window moved or
+            // zoomed behind a floating palette (Gryphon Bricks) must not
+            // paste its old image over the palette.
+            // Inside Macintosh Volume I (1985), I-289 and I-296.
+            let mut above = Vec::new();
+            for window in self.window_list.windows() {
+                if window == the_window {
+                    break;
+                }
+                if !self.window_visible(bus, window) {
+                    continue;
+                }
+                if let Some(covered) = self
+                    .window_structure_rect(bus, window)
+                    .and_then(|structure| Self::rect_intersection(structure, destination))
+                {
+                    if let Some(saved) = self.save_screen_rect_pixels(bus, covered) {
+                        above.push(saved);
+                    }
+                }
+            }
+            self.restore_screen_rect_pixels(
+                bus,
+                destination.0,
+                destination.1,
                 width,
                 height,
                 &pixels,
             );
+            for (top, left, width, height, saved) in above {
+                self.restore_screen_rect_pixels(bus, top, left, width, height, &saved);
+            }
         }
 
         // Pixels entering from offscreen or previously obscured have no valid
@@ -3251,21 +3445,13 @@ impl super::TrapDispatcher {
             .standard_zoom_rect(bus, window_ptr)
             .is_some_and(|hit_rect| Self::point_in_rect(pt_v, pt_h, hit_rect))
         {
+            // StandardWDEF.a HitDoc asks IsItSmall: a window within 7
+            // pixels of its stdState answers inZoomIn, otherwise inZoomOut.
+            // ZoomWindow records the userState itself (its CallWCalc).
             let data_handle = bus.read_long(window_ptr + Self::WINDOW_DATA_HANDLE_OFFSET);
-            let is_zoomed_out = if data_handle != 0 {
-                let data_ptr = bus.read_long(data_handle);
-                if data_ptr != 0 {
-                    let std_t = bus.read_word(data_ptr + 8) as i16;
-                    let std_l = bus.read_word(data_ptr + 10) as i16;
-                    let std_b = bus.read_word(data_ptr + 12) as i16;
-                    let std_r = bus.read_word(data_ptr + 14) as i16;
-                    (top, left, bottom, right) == (std_t, std_l, std_b, std_r)
-                } else {
-                    false
-                }
-            } else {
-                false
-            };
+            let data_ptr = if data_handle != 0 { bus.read_long(data_handle) } else { 0 };
+            let is_zoomed_out =
+                data_ptr != 0 && self.zoom_window_in_standard_state(bus, window_ptr, data_ptr);
             return Some(if is_zoomed_out { 7 } else { 8 });
         }
 
@@ -5977,122 +6163,7 @@ impl super::TrapDispatcher {
                 let w = bus.read_word(sp + 4) as i16;
                 let the_window = bus.read_long(sp + 6);
 
-                if the_window != 0 {
-                    // Capture the old content rect before we resize so
-                    // the fUpdate branch can invalidate the diff.
-                    let old_content_rect = self.window_content_rect(bus, the_window);
-                    let old_visible = self.window_visible(bus, the_window)
-                        .then(|| self.snapshot_window_visibility(bus, the_window));
-                    let old_structure = self.window_visible(bus, the_window)
-                        .then(|| self.window_structure_rect(bus, the_window))
-                        .flatten();
-
-                    // portRect in local coords: (0, 0, h, w)
-                    bus.write_word(the_window + 16, 0u16);
-                    bus.write_word(the_window + 18, 0u16);
-                    bus.write_word(the_window + 20, h as u16);
-                    bus.write_word(the_window + 22, w as u16);
-                    let content_top = old_content_rect.map(|rect| rect.0).unwrap_or(0);
-                    let content_rect = (content_top, 0, h, w);
-                    let global_content =
-                        self.window_local_rect_to_global(bus, the_window, content_rect);
-                    let global_structure = self.window_structure_global_rect_for_window(
-                        bus,
-                        the_window,
-                        global_content,
-                    );
-                    Self::write_region_handle_rect(
-                        bus,
-                        bus.read_long(the_window + Self::WINDOW_CONT_RGN_OFFSET),
-                        Some(global_content),
-                    );
-                    Self::write_region_handle_rect(
-                        bus,
-                        bus.read_long(the_window + Self::WINDOW_STRUC_RGN_OFFSET),
-                        Some(global_structure),
-                    );
-                    // A window created with an empty rectangle on the screen
-                    // edge (MaciGame: NewCWindow at (40,0,40,0), then
-                    // ShowWindow and SizeWindow to 640x400) was marked as
-                    // parked off-screen. Its new size puts it on the screen,
-                    // so it must draw its frame and occlude what is behind.
-                    // Inside Macintosh Volume I (1985), I-289 and I-290.
-                    self.refresh_window_offscreen_placement(the_window, global_content);
-
-                    // Update visRgn in local coords. A hidden window's visRgn
-                    // stays empty: the Window Manager only gives visible
-                    // windows a visRgn (CalcVis skips hidden ones), so
-                    // writing the new size into an empty region would let a
-                    // hidden window paint over the screen. SimEarth resizes
-                    // its hidden GAIA World window and then CopyBits its
-                    // terrain into it every frame. Inside Macintosh Volume I,
-                    // I-283 and I-297.
-                    let vis_rgn_handle = bus.read_long(the_window + 24);
-                    if vis_rgn_handle != 0 && self.window_visible(bus, the_window) {
-                        let vis_rgn = bus.read_long(vis_rgn_handle);
-                        if vis_rgn != 0 {
-                            // Keep existing top (may clip menu bar)
-                            bus.write_word(vis_rgn + 4, 0u16);
-                            bus.write_word(vis_rgn + 6, h as u16);
-                            bus.write_word(vis_rgn + 8, w as u16);
-                        }
-                    }
-
-                    // clipRgn belongs to the application. SizeWindow
-                    // changes portRect and the window regions only, so a
-                    // port that later calls SetOrigin can still draw at
-                    // negative local coordinates. Inside Macintosh
-                    // Volume I (1985), pp. I-166 and I-290.
-
-                    // Resizing changes the content and structure regions that
-                    // determine occlusion for this window and every window
-                    // behind it. Rebuild visRgn data instead of editing only
-                    // its bounding words, which leaves stale complex runs.
-                    // Inside Macintosh Volume I, I-287 and I-297.
-                    self.recalculate_window_vis_regions(bus);
-
-                    // Derive screen origin from pixmap bounds to update hit-test bounds.
-                    if the_window == self.front_window {
-                        let port_version = bus.read_word(the_window + 6);
-                        let is_cgraf = (port_version & 0xC000) == 0xC000;
-                        let (screen_top, screen_left) = if is_cgraf {
-                            let pm_h = bus.read_long(the_window + 2);
-                            let pm = bus.read_long(pm_h);
-                            let bt = bus.read_word(pm + 6) as i16;
-                            let bl = bus.read_word(pm + 8) as i16;
-                            (-bt, -bl)
-                        } else {
-                            let bt = bus.read_word(the_window + 8) as i16;
-                            let bl = bus.read_word(the_window + 10) as i16;
-                            (-bt, -bl)
-                        };
-                        self.window_bounds =
-                            (screen_top, screen_left, screen_top + h, screen_left + w);
-                    }
-
-                    if let Some(previous) = old_structure {
-                        self.repaint_resize_exposure(bus, the_window, previous, global_structure);
-                    }
-
-                    // Paint newly exposed content through QuickDraw so the
-                    // port's background pattern and palette are respected.
-                    // fUpdate controls update-region accumulation, not erasing.
-                    // Inside Macintosh Volume I, I-290, I-296.
-                    if let Some(old_visible) = old_visible {
-                        self.paint_newly_exposed_window(bus, cpu, the_window, old_visible, f_update, true);
-                    }
-
-                    // fUpdate=TRUE invalidates the newly-exposed area.
-                    // Only invalidate if the new content grew past the old
-                    // (shrinking doesn't expose new area).
-                    if f_update {
-                        let old_h = old_content_rect.map(|(t, _, b, _)| b - t).unwrap_or(0);
-                        let old_w = old_content_rect.map(|(_, l, _, r)| r - l).unwrap_or(0);
-                        if h > old_h || w > old_w {
-                            self.invalidate_window_rect(bus, the_window, content_rect);
-                        }
-                    }
-                }
+                self.size_window_to(bus, cpu, the_window, w, h, f_update);
 
                 cpu.write_reg(Register::A7, sp + 10);
                 if the_window != 0 {
@@ -7292,12 +7363,18 @@ impl super::TrapDispatcher {
             }
 
             // ZoomWindow ($A83A)
-            // Moves a window between user state and standard state using
-            // the WStateData record stored in the window's dataHandle.
             // PROCEDURE ZoomWindow(theWindow: WindowPtr; partCode: INTEGER; front: BOOLEAN);
             // Stack: SP+0=front(2), SP+2=partCode(2), SP+4=theWindow(4). Pop 8.
-            // Inside Macintosh Volume IV, IV-66
-            // ZoomWindow ($A83A): Reads WStateData from dataHandle, updates portRect/pixmap/regions for inZoomIn(7)/inZoomOut(8) per IM:IV IV-66
+            //
+            // WindowMgr.a ZoomWindow: CallWCalc first (the standard WDEF's
+            // IsItSmall records a moved or resized window's rect as the
+            // WStateData userState), then MoveGuts and SizeGuts, the code
+            // MoveWindow and SizeWindow share. Those recalculate the regions
+            // of this window and every window behind it, clip drawing to the
+            // windows above, and repaint what the old structure uncovered.
+            // A front window is then selected and the whole portRect
+            // invalidated; clipRgn is the application's and is untouched.
+            // Inside Macintosh Volume IV (1986), IV-50 and IV-66.
             (true, 0x03A) => {
                 let sp = cpu.read_reg(Register::A7);
                 let front_flag = bus.read_byte(sp) != 0;
@@ -7305,100 +7382,41 @@ impl super::TrapDispatcher {
                 let the_window = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
 
-                if the_window != 0 {
+                let state = if the_window != 0 {
                     let data_handle = bus.read_long(the_window + Self::WINDOW_DATA_HANDLE_OFFSET);
-                    if data_handle != 0 {
-                        let data_ptr = bus.read_long(data_handle);
-                        if data_ptr != 0 {
-                            // WStateData: userState at +0 (8 bytes), stdState at +8 (8 bytes)
-                            // inZoomIn=7 → userState; inZoomOut=8 → stdState
-                            // Rect field order in memory: top(+0), left(+2), bottom(+4), right(+6)
-                            let rect_off: u32 = if part_code == 7 { 0 } else { 8 };
-                            let t = bus.read_word(data_ptr + rect_off) as i16;
-                            let l = bus.read_word(data_ptr + rect_off + 2) as i16;
-                            let b = bus.read_word(data_ptr + rect_off + 4) as i16;
-                            let r = bus.read_word(data_ptr + rect_off + 6) as i16;
-                            let new_h = b - t;
-                            let new_w = r - l;
-                            let v_global = t;
-                            let h_global = l;
+                    if data_handle != 0 { bus.read_long(data_handle) } else { 0 }
+                } else {
+                    0
+                };
+                if state != 0 {
+                    self.record_zoom_user_state(bus, the_window, state);
+                    // inZoomIn=7 -> userState (+0); inZoomOut=8 -> stdState (+8).
+                    let rect_off: u32 = if part_code == 7 { 0 } else { 8 };
+                    let top = bus.read_word(state + rect_off) as i16;
+                    let left = bus.read_word(state + rect_off + 2) as i16;
+                    let bottom = bus.read_word(state + rect_off + 4) as i16;
+                    let right = bus.read_word(state + rect_off + 6) as i16;
 
-                            // portRect in local coords: (0, 0, new_h, new_w)
-                            bus.write_word(the_window + 16, 0u16);
-                            bus.write_word(the_window + 18, 0u16);
-                            bus.write_word(the_window + 20, new_h as u16);
-                            bus.write_word(the_window + 22, new_w as u16);
-
-                            // Update pixmap bounds (CGrafPort path) so local (0,0)
-                            // maps to the new global position.
-                            let (_, _, screen_w, screen_h, _) = self.screen_mode;
-                            let port_version = bus.read_word(the_window + 6);
-                            if (port_version & 0xC000) == 0xC000 {
-                                let pm_h = bus.read_long(the_window + 2);
-                                let pm = bus.read_long(pm_h);
-                                bus.write_word(pm + 6, (-v_global) as u16);
-                                bus.write_word(pm + 8, (-h_global) as u16);
-                                bus.write_word(pm + 10, (screen_h as i16 - v_global) as u16);
-                                bus.write_word(pm + 12, (screen_w as i16 - h_global) as u16);
-                            } else {
-                                bus.write_word(the_window + 8, (-v_global) as u16);
-                                bus.write_word(the_window + 10, (-h_global) as u16);
-                                bus.write_word(
-                                    the_window + 12,
-                                    (screen_h as i16 - v_global) as u16,
-                                );
-                                bus.write_word(
-                                    the_window + 14,
-                                    (screen_w as i16 - h_global) as u16,
-                                );
-                            }
-
-                            // WindowRecord manager regions are in global coords.
-                            let global_content =
-                                (v_global, h_global, v_global + new_h, h_global + new_w);
-                            let global_structure = self.window_structure_global_rect_for_window(
-                                bus,
-                                the_window,
-                                global_content,
-                            );
-                            Self::write_region_handle_rect(
-                                bus,
-                                bus.read_long(the_window + Self::WINDOW_CONT_RGN_OFFSET),
-                                Some(global_content),
-                            );
-                            Self::write_region_handle_rect(
-                                bus,
-                                bus.read_long(the_window + Self::WINDOW_STRUC_RGN_OFFSET),
-                                Some(global_structure),
-                            );
-                            self.refresh_window_offscreen_placement(the_window, global_content);
-
-                            // visRgn and clipRgn in local coords
-                            let local_rect = Some((0i16, 0i16, new_h, new_w));
-                            Self::write_region_handle_rect(
-                                bus,
-                                bus.read_long(the_window + 24),
-                                local_rect,
-                            );
-                            Self::write_region_handle_rect(
-                                bus,
-                                bus.read_long(the_window + 28),
-                                local_rect,
-                            );
-
-                            // Keep FindWindow hit-test bounds in sync
-                            if the_window == self.front_window {
-                                self.window_bounds =
-                                    (v_global, h_global, v_global + new_h, h_global + new_w);
-                            }
-
-                            // Queue redraw and optionally bring to front
-                            self.queue_window_update_event(the_window);
-                            if front_flag {
-                                self.activate_as_front_window(bus, the_window);
-                            }
-                        }
+                    self.move_window_to_global(bus, cpu, the_window, left, top, false);
+                    self.size_window_to(
+                        bus,
+                        cpu,
+                        the_window,
+                        right.wrapping_sub(left),
+                        bottom.wrapping_sub(top),
+                        true,
+                    );
+                    if front_flag {
+                        self.activate_as_front_window(bus, the_window);
                     }
+                    let port_rect = self.window_port_rect(bus, the_window);
+                    self.invalidate_window_rect(bus, the_window, port_rect);
+                    self.arm_window_def_geometry(
+                        cpu,
+                        bus,
+                        the_window,
+                        WindowDefinitionEvent::Resize,
+                    );
                 }
                 Ok(())
             }
