@@ -1300,7 +1300,19 @@ pub(crate) struct ProcessWorkingDirectory {
     pub(crate) proc_id: u32,
 }
 
-/// A guest or frontend successfully unmounted this read-only volume.
+/// A guest or frontend successfully unmounted this volume. The reference
+/// identifies this insertion even if a later disc has the same name.
+/// The record can gain fields when writable volumes return their contents.
+///
+/// ```
+/// use systemless::systems::macintosh::runner::UnmountedVolume;
+///
+/// fn released_media(volume: UnmountedVolume) -> (i16, String) {
+///     let UnmountedVolume { ref_num, name, .. } = volume;
+///     (ref_num, name)
+/// }
+/// ```
+#[non_exhaustive]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UnmountedVolume {
     pub name: String,
