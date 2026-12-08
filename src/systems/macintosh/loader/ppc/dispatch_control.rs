@@ -3161,6 +3161,21 @@ pub(super) fn ppc_find_control_at_point(
         })
 }
 
+/// Vertical extent of a standard pop-up box inside its control rectangle.
+///
+/// The System 7 pop-up CDEF (PopupCDEF.c `ResizeControl`) ignores the
+/// rectangle's height when sizing the box: it uses the menu item height plus
+/// `popupSlopV` (3) and centres that box on the rectangle, so a short DITL
+/// rectangle still gets a full-height box instead of clipping the item text.
+pub(super) fn ppc_popup_box_vertical_bounds(top: i16, bottom: i16) -> (i16, i16) {
+    const POPUP_SLOP_V: i16 = 3;
+    let metrics = get_font_metrics(PPC_QD_TEXT_FONT_DEFAULT, PPC_QD_TEXT_SIZE_SYSTEM);
+    let line_height = metrics.ascent + metrics.descent + metrics.leading;
+    let box_height = line_height + POPUP_SLOP_V;
+    let box_top = top.saturating_add((bottom.saturating_sub(top) - box_height) >> 1);
+    (box_top, box_top.saturating_add(box_height))
+}
+
 pub(super) fn ppc_popup_control_selected_text(
     memory: &mut PpcSectionMem,
     vfs_resources: &[PpcVfsResourceRecord],
@@ -4432,8 +4447,7 @@ fn ppc_draw_control_with_pen_normal(
                     .unwrap_or(0)
                     .max(0);
                 let draw_left = draw_left.saturating_add(title_width);
-                let draw_top = draw_top.saturating_add(1);
-                let draw_bottom = draw_bottom.saturating_sub(2);
+                let (draw_top, draw_bottom) = ppc_popup_box_vertical_bounds(draw_top, draw_bottom);
                 let draw_right = draw_right.saturating_sub(1);
                 let mut wrote;
                 let enabled = memory
@@ -4557,7 +4571,7 @@ fn ppc_draw_control_with_pen_normal(
                         memory,
                         gworlds,
                         draw_owner,
-                        (text_left, draw_top.saturating_add(14)),
+                        (text_left, draw_top.saturating_add(1).saturating_add(get_font_metrics(PPC_QD_TEXT_FONT_DEFAULT, PPC_QD_TEXT_SIZE_SYSTEM).ascent)),
                         PPC_QD_TEXT_FONT_DEFAULT,
                         PPC_QD_TEXT_SIZE_SYSTEM,
                         PPC_QD_TEXT_MODE_SRC_OR,
