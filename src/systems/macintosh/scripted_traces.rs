@@ -693,6 +693,7 @@ pub fn scripted_modaldialog_preferences_checkbox_input_trace() -> Result<String,
         return Err("scripted ModalDialog preferences replay did not enter tracking".to_string());
     }
 
+    let pending_hit = bus.read_word(item_hit_ptr);
     dispatcher.push_mouse_down(174, 180);
     scripted_call_dialog_trap(
         &mut dispatcher,
@@ -701,6 +702,13 @@ pub fn scripted_modaldialog_preferences_checkbox_input_trace() -> Result<String,
         0x191,
         "ModalDialog preferences checkbox mouseDown",
     )?;
+    if dispatcher.dialog_tracking.is_none() || bus.read_word(item_hit_ptr) != pending_hit {
+        return Err("scripted ModalDialog returned the checkbox while held".into());
+    }
+    dispatcher.push_mouse_up(174, 180);
+    for step in ["checkbox release", "checkbox completion"] {
+        scripted_call_dialog_trap(&mut dispatcher, &mut cpu, &mut bus, 0x191, step)?;
+    }
     if dispatcher.dialog_tracking.is_some() {
         return Err(
             "scripted ModalDialog preferences replay did not return after checkbox hit".to_string(),
@@ -728,8 +736,6 @@ pub fn scripted_modaldialog_preferences_checkbox_input_trace() -> Result<String,
         );
     }
 
-    dispatcher.push_mouse_up(174, 180);
-    dispatcher.event_queue.pop_back_event();
     scripted_set_control_value(
         &mut dispatcher,
         &mut cpu,

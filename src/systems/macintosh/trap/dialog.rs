@@ -13302,7 +13302,11 @@ impl super::TrapDispatcher {
                                 item_type,
                                 None,
                                 "returned",
-                                "button_item_hit",
+                                match item_type.map(dialog_item_base_type) {
+                                    Some(DIALOG_ITEM_CHECKBOX) => "checkbox_item_hit_retained",
+                                    Some(DIALOG_ITEM_RADIO) => "radio_item_hit_retained",
+                                    _ => "button_item_hit",
+                                },
                             );
                             cpu.write_reg(Register::A7, stack_ptr + 8);
                         }
@@ -13501,6 +13505,11 @@ impl super::TrapDispatcher {
                                                             is_default: false,
                                                             highlighted: false,
                                                         });
+                                                    self.record_modal_dialog_input_trace(
+                                                        "mouse_down", dialog_ptr, bounds, hit,
+                                                        Some(item.item_type), Some(true), "pending",
+                                                        "control_tracking_started",
+                                                    );
                                                     self.handle_dialog_button_tracking(bus);
                                                 }
                                             }
