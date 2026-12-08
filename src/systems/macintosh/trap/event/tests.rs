@@ -1516,6 +1516,53 @@ fn os_event_queue_header_lists_queued_events_and_adopts_guest_dequeue() {
 }
 
 #[test]
+fn os_event_queue_backlog_past_the_mirror_is_not_rewritten_at_each_boundary() {
+    // A game polling GetKeys/Button never dequeues, so posted events pile
+    // up past the 64 mirrored EvQEls. An unchanged queue must leave the
+    // published chain alone at the next trap boundary: rewriting it there
+    // stores ~1.4 KB per trap and defeats idle-cycle proofs.
+    let (mut disp, mut cpu, mut bus) = setup();
+    bus.write_word(crate::memory::globals::addr::SYS_EVT_MASK, u16::MAX);
+    for key in 0..70u32 {
+        cpu.write_reg(Register::A0, 3);
+        cpu.write_reg(Register::D0, 0x0100 | key);
+        disp.dispatch_event(false, 0x2F, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+    }
+    disp.reconcile_os_event_queue(&mut bus);
+    let mirrored_tail = |bus: &MacMemoryBus| {
+        let mut node = bus.read_long(0x014A + 2);
+        let mut count = 0;
+        let mut tail = 0;
+        while node != 0 {
+            count += 1;
+            tail = node;
+            node = bus.read_long(node);
+        }
+        (count, bus.read_long(tail + 8))
+    };
+    assert_eq!(mirrored_tail(&bus), (64, 0x013F));
+
+    bus.begin_write_probe();
+    disp.reconcile_os_event_queue(&mut bus);
+    let mut written = Vec::new();
+    assert!(bus.write_probe_words(&mut written));
+    bus.cancel_write_probe();
+    assert!(
+        written.is_empty(),
+        "unchanged queue rewrote {} words",
+        written.len()
+    );
+
+    // Retrieving the oldest event brings the 65th into the mirror.
+    let (what, message, ..) = disp.dequeue_event(&bus, u16::MAX);
+    assert_eq!((what, message), (3, 0x0100));
+    disp.reconcile_os_event_queue(&mut bus);
+    assert_eq!(mirrored_tail(&bus), (64, 0x0140));
+}
+
+#[test]
 fn get_os_event_delivers_application_defined_events_in_queue_order() {
     // GetOSEvent and OSEventAvail return any event in the OS queue that the
     // mask selects, including app1-app4 posted with PostEvent (Inside
