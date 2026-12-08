@@ -10158,6 +10158,59 @@ fn popup_dialog_fixture() -> (PpcLoadedApp, u32, u32, (i16, i16)) {
 }
 
 #[test]
+fn popup_box_height_comes_from_the_font_not_a_short_control_rect() {
+    // Seismic Duck's View > Color... dialog gives its pop-up items
+    // 12-pixel DITL rectangles. The System 7 pop-up CDEF (PopupCDEF.c
+    // ResizeControl) sizes the box from the menu item height plus
+    // popupSlopV and centres it on the rectangle, so the selected item
+    // ("Linear") fits. Deriving the box from the short rectangle clipped
+    // the text through the box's bottom edge.
+    let (mut loaded, dialog, control, _) = popup_dialog_fixture();
+    let control_handle = loaded.controls.records()[0].handle;
+    ppc_write_rect(&mut loaded.memory, control + PPC_CONTROL_RECT_OFFSET, 38, 126, 50, 226)
+        .unwrap();
+    let handles = loaded.handles();
+    ppc_draw_control_inner(
+        &mut loaded.memory,
+        &handles,
+        &loaded.controls.records(),
+        &loaded.gworlds,
+        &loaded.process_file_system.vfs_resources,
+        *loaded.process_file_system.current_resource_file,
+        control_handle,
+        true,
+    );
+    let (box_top, box_bottom) = ppc_popup_box_vertical_bounds(38, 50);
+    let metrics = get_font_metrics(PPC_QD_TEXT_FONT_DEFAULT, PPC_QD_TEXT_SIZE_SYSTEM);
+    assert_eq!(
+        box_bottom - box_top,
+        metrics.ascent + metrics.descent + metrics.leading + 3
+    );
+    assert!(box_top < 38 && box_bottom > 50);
+    let bounds = ppc_dialog_global_bounds(&mut loaded.memory, &loaded.gworlds, dialog).unwrap();
+    let front = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, PPC_MAIN_GWORLD)
+        .unwrap()
+        .front_buffer;
+    let column: Vec<_> = (box_top - 2..box_bottom + 2)
+        .map(|v| {
+            ppc_quickdraw_read_pixel(
+                &mut loaded.memory,
+                front,
+                (i32::from(bounds.1) + 150, i32::from(bounds.0 + v)),
+            )
+        })
+        .collect();
+    let background = column[0];
+    assert_ne!(column[2], background, "box top edge sits above the short rect: {column:?}");
+    assert_ne!(
+        column[(box_bottom - 1 - (box_top - 2)) as usize],
+        background,
+        "box bottom edge sits below the short rect: {column:?}"
+    );
+    assert_eq!(column[(box_bottom + 1 - (box_top - 2)) as usize], background);
+}
+
+#[test]
 fn modal_dialog_slider_thumb_follows_the_held_mouse_to_the_release_point() {
     // Reckless Drivin's Preferences dialog has a Sound Volume slider (CNTL
     // procID 50) and no filter, so ModalDialog tracks it. ModalDialog only
