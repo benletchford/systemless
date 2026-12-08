@@ -9257,6 +9257,7 @@ mod redraw_chrome_tests {
             bounds: get_bounds,
             saved_pixels: SavedPixels::default(),
             active_button: None,
+            type_select: (Vec::new(), 0),
         });
         bus.fill_bytes(screen_base, row_bytes * u32::from(screen_h), 0x7E);
         let get_probe = screen_base + 50 * row_bytes;

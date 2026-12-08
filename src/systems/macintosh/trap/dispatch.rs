@@ -806,6 +806,8 @@ pub(crate) struct StandardFileGetTrackingState {
     pub bounds: (i16, i16, i16, i16),
     pub saved_pixels: SavedPixels,
     pub active_button: Option<((i16, i16, i16, i16), bool)>,
+    /// Characters typed for type-select and the tick of the last one.
+    pub type_select: (Vec<u8>, u32),
 }
 
 /// Popup-menu control state owned by an active ModalDialog loop.

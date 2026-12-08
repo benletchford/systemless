@@ -12886,6 +12886,64 @@ fn standard_get_file_gui_tracking_opens_selected_pilots_file() {
 }
 
 #[test]
+fn standard_get_file_gui_type_select_picks_the_first_name_at_or_after_the_typed_prefix() {
+    // Inside Macintosh: Files (1992), p. 3-8: typing selects a list entry by
+    // name, and a pause longer than twice KeyThresh starts a new search.
+    let _env = clear_standard_file_env();
+    let (mut disp, mut cpu, mut bus) = setup();
+    let screen_base = bus.alloc(800 * 600);
+    disp.set_screen_mode_for_test(screen_base, 800, 800, 600, 8);
+    let sp = TEST_SP;
+    let reply_ptr = 0x320B00u32;
+    let app_dir = disp.ensure_vfs_directory("Game");
+    disp.default_dir_id
+        .with_mut(|default_dir_id| *default_dir_id = app_dir);
+    disp.yield_for_ui = true;
+    for name in ["Alpha", "Bravo", "Brute", "Charlie", "Delta"] {
+        let path = format!("Game/{name}");
+        disp.vfs_rsrc.insert(path.clone(), vec![1]);
+        disp.set_vfs_entry_metadata(&path, *b"SAVE", *b"GAME", 0);
+    }
+    let type_list_ptr = 0x320C00u32;
+    bus.write_long(type_list_ptr, u32::from_be_bytes(*b"SAVE"));
+    bus.write_word(crate::memory::globals::addr::KEY_THRESH, 16);
+    bus.write_word(sp, 0x0006); // StandardGetFile selector
+    bus.write_long(sp + 2, reply_ptr);
+    bus.write_long(sp + 6, type_list_ptr);
+    bus.write_word(sp + 10, 1);
+    bus.write_long(sp + 12, 0);
+    assert!(disp
+        .dispatch_toolbox(true, 0x1EA, &mut cpu, &mut bus)
+        .unwrap()
+        .is_ok());
+    assert!(disp.is_standard_file_get_tracking());
+
+    let mut type_key = |character: u8, when: u32| {
+        disp.event_queue.push_back(QueuedEvent {
+            what: 3,
+            message: u32::from(character),
+            when,
+            where_v: 0,
+            where_h: 0,
+            modifiers: 0,
+        });
+        assert!(disp
+            .dispatch_toolbox(true, 0x1EA, &mut cpu, &mut bus)
+            .unwrap()
+            .is_ok());
+        let tracking = disp.standard_file_get_tracking.as_ref().unwrap();
+        tracking.entries[tracking.selected].display_name.clone()
+    };
+    assert_eq!(type_key(b'b', 1000), "Bravo");
+    assert_eq!(type_key(b'r', 1005), "Bravo");
+    assert_eq!(type_key(b'u', 1010), "Brute");
+    assert_eq!(type_key(b'x', 1015), "Charlie", "brux sorts after Brute");
+    // After a pause longer than 2 * KeyThresh the prefix restarts.
+    assert_eq!(type_key(b'd', 1200), "Delta");
+    assert_eq!(type_key(b'a', 1400), "Alpha");
+}
+
+#[test]
 fn standard_get_file_gui_empty_directory_uses_complete_classic_model() {
     let _env = clear_standard_file_env();
     let (mut disp, mut cpu, mut bus) = setup();
