@@ -2330,19 +2330,25 @@ fn ppc_dispatch_dialog_compatibility(
             for item in items.iter().skip(retained) {
                 let base_type = dialog_item_base_type(item.item_type);
                 if visible {
+                    // Edit text frames are drawn outside the item's rect.
+                    let erased = (
+                        item.rect.0.saturating_sub(4),
+                        item.rect.1.saturating_sub(4),
+                        item.rect.2.saturating_add(4),
+                        item.rect.3.saturating_add(4),
+                    );
                     let _ = ppc_paint_window_background_bounds(
                         memory,
                         gworlds,
                         params.dialog_ptr(),
-                        // Edit text frames are drawn outside the item's rect.
-                        (
-                            item.rect.0.saturating_sub(4),
-                            item.rect.1.saturating_sub(4),
-                            item.rect.2.saturating_add(4),
-                            item.rect.3.saturating_add(4),
-                        ),
+                        erased,
                         background,
                     );
+                    // Like HideControl, the erased area joins the update
+                    // region so retained items under it (Marathon 2's
+                    // user-item pane frame) redraw on the next update.
+                    ppc_invalidate_window_local_rect(memory, params.dialog_ptr(), erased);
+                    ppc_enqueue_window_update_event(event_queue, params.dialog_ptr(), tick_count, input);
                 }
                 if matches!(
                     base_type,
