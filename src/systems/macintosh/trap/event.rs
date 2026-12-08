@@ -347,6 +347,64 @@ impl super::TrapDispatcher {
         bus.write_word(ptr + Self::EVQEL_MODIFIERS_OFFSET, event.modifiers);
     }
 
+    /// Read `(qLink, qType, QueuedEvent)` from a 22-byte guest `EvQEl` in one
+    /// contiguous bus read so the unchanged fast path avoids 7 separate bus
+    /// lookups per node.
+    #[inline]
+    fn read_evqel_node(bus: &MacMemoryBus, ptr: u32) -> (u32, u16, super::dispatch::QueuedEvent) {
+        let mut raw = [0u8; 22];
+        bus.read_bytes_into(ptr, &mut raw);
+        let next = u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]);
+        let qtype = u16::from_be_bytes([raw[4], raw[5]]);
+        let event = super::dispatch::QueuedEvent {
+            what: u16::from_be_bytes([raw[6], raw[7]]),
+            message: u32::from_be_bytes([raw[8], raw[9], raw[10], raw[11]]),
+            when: u32::from_be_bytes([raw[12], raw[13], raw[14], raw[15]]),
+            where_v: i16::from_be_bytes([raw[16], raw[17]]),
+            where_h: i16::from_be_bytes([raw[18], raw[19]]),
+            modifiers: u16::from_be_bytes([raw[20], raw[21]]),
+        };
+        (next, qtype, event)
+    }
+
+    #[inline]
+    fn os_event_queue_unchanged(&self, bus: &MacMemoryBus, head: u32) -> bool {
+        if self.os_event_queue_nodes.is_empty() && head == 0 {
+            return !self
+                .event_queue
+                .with_ref(|queue| queue.iter().any(|event| Self::is_os_queue_event(event.what)));
+        }
+        let host_matches = self.event_queue.with_ref(|queue| {
+            let mut host_iter = queue
+                .iter()
+                .filter(|event| Self::is_os_queue_event(event.what));
+            for (_, expected) in &self.os_event_queue_nodes {
+                if host_iter.next() != Some(expected) {
+                    return false;
+                }
+            }
+            host_iter.next().is_none()
+        });
+        if !host_matches {
+            return false;
+        }
+        let mut node = head;
+        for &(expected_ptr, expected_event) in &self.os_event_queue_nodes {
+            if node != expected_ptr || node == 0 || node & 1 != 0 {
+                return false;
+            }
+            let (next, qtype, event) = Self::read_evqel_node(bus, node);
+            if qtype != Self::EVQEL_QTYPE || event != expected_event {
+                return false;
+            }
+            node = next;
+        }
+        self.os_event_queue_nodes.len() >= Self::EVENT_QUEUE_MIRROR_LIMIT
+            || node == 0
+            || node & 1 != 0
+            || bus.read_word(node + 4) != Self::EVQEL_QTYPE
+    }
+
     /// Keep the low-memory `EventQueue` header ($014A) and its EvQEl chain in
     /// step with the queued OS events. Applications read the queue through
     /// `GetEvQHdr`, edit elements returned by `PPostEvent`, and move elements
@@ -354,23 +412,32 @@ impl super::TrapDispatcher {
     /// Volume I, I-261). Called at every trap boundary and vertical retrace:
     /// a guest-side change since the last call is adopted first, then the
     /// chain is rewritten to match the queue.
+    #[inline]
     pub(crate) fn reconcile_os_event_queue(&mut self, bus: &mut MacMemoryBus) {
         if !self.os_event_queue_published {
-            // Nothing has published the header yet; do not mistake whatever
-            // low memory held for a queue.
-            for offset in 0..10 {
-                bus.write_byte(Self::EVENT_QUEUE_HEADER + offset, 0);
-            }
-            self.os_event_queue_published = true;
+            self.init_os_event_queue_header(bus);
         }
         let head = bus.read_long(Self::EVENT_QUEUE_HEADER + 2);
-        if self.os_event_queue_nodes.is_empty()
-            && head == 0
-            && !self.event_queue.iter().any(|event| Self::is_os_queue_event(event.what))
-        {
+        if self.os_event_queue_unchanged(bus, head) {
             return;
         }
+        self.reconcile_os_event_queue_slow(bus, head);
+    }
 
+    #[cold]
+    #[inline(never)]
+    fn init_os_event_queue_header(&mut self, bus: &mut MacMemoryBus) {
+        // Nothing has published the header yet; do not mistake whatever
+        // low memory held for a queue.
+        for offset in 0..10 {
+            bus.write_byte(Self::EVENT_QUEUE_HEADER + offset, 0);
+        }
+        self.os_event_queue_published = true;
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn reconcile_os_event_queue_slow(&mut self, bus: &mut MacMemoryBus, head: u32) {
         let mut guest = Vec::new();
         let mut node = head;
         while node != 0
@@ -381,11 +448,13 @@ impl super::TrapDispatcher {
             guest.push((node, Self::read_evqel(bus, node)));
             node = bus.read_long(node);
         }
-        let host: Vec<_> = self
-            .event_queue
-            .iter()
-            .filter(|event| Self::is_os_queue_event(event.what))
-            .collect();
+        let host: Vec<_> = self.event_queue.with_ref(|queue| {
+            queue
+                .iter()
+                .filter(|event| Self::is_os_queue_event(event.what))
+                .copied()
+                .collect()
+        });
         let previous = std::mem::take(&mut self.os_event_queue_nodes);
         let previous_events: Vec<_> = previous.iter().map(|(_, event)| *event).collect();
         let guest_changed = guest != previous;
@@ -408,11 +477,13 @@ impl super::TrapDispatcher {
                     nodes.push((self.allocate_os_event_queue_node(bus), *event));
                 }
             }
-            let others: Vec<_> = self
-                .event_queue
-                .iter()
-                .filter(|event| !Self::is_os_queue_event(event.what))
-                .collect();
+            let others: Vec<_> = self.event_queue.with_ref(|queue| {
+                queue
+                    .iter()
+                    .filter(|event| !Self::is_os_queue_event(event.what))
+                    .copied()
+                    .collect()
+            });
             let rebuilt = nodes
                 .iter()
                 .map(|(_, event)| *event)

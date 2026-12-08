@@ -1898,3 +1898,80 @@ fn get_os_event_mouse_up_reports_button_up_modifier() {
     assert_eq!(where_h, 150);
     assert_eq!(modifiers & 0x0080, 0x0080);
 }
+
+#[test]
+fn reconcile_os_event_queue_fast_path_detects_every_guest_and_host_change() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    bus.write_word(crate::memory::globals::addr::SYS_EVT_MASK, u16::MAX);
+    disp.reconcile_os_event_queue(&mut bus);
+
+    // Non-OS events (e.g. updateEvt = 6) do not live in the OS EventQueue.
+    disp.event_queue.push_back(QueuedEvent {
+        what: 6,
+        message: 0x1000,
+        when: 1,
+        where_v: 0,
+        where_h: 0,
+        modifiers: 0,
+    });
+    assert!(disp.os_event_queue_unchanged(&bus, 0));
+
+    // Post two OS events and reconcile so the low-memory chain is published.
+    for (what, message) in [(1u32, 0u32), (3, 0x0B61)] {
+        cpu.write_reg(Register::A0, what);
+        cpu.write_reg(Register::D0, message);
+        disp.dispatch_event(false, 0x2F, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+    }
+    disp.reconcile_os_event_queue(&mut bus);
+    let head = bus.read_long(0x014A + 2);
+    let second = bus.read_long(head);
+    assert_ne!(head, 0);
+    assert_ne!(second, 0);
+    assert!(disp.os_event_queue_unchanged(&bus, head));
+
+    // 1. Guest edits a field in-place on the second EvQEl (modifiers at +20).
+    bus.write_word(second + 20, 0x0200);
+    assert!(!disp.os_event_queue_unchanged(&bus, head));
+    disp.reconcile_os_event_queue(&mut bus);
+    assert!(disp.os_event_queue_unchanged(&bus, head));
+
+    // 2. Guest appends a third valid EvQEl onto the tail.
+    let extra = bus.alloc(22);
+    bus.write_long(extra, 0);
+    bus.write_word(extra + 4, 4); // EVQEL_QTYPE
+    bus.write_word(extra + 6, 14); // app1Evt
+    bus.write_long(extra + 8, 0xDEAD_BEEF);
+    bus.write_long(extra + 12, 42);
+    bus.write_word(extra + 16, 7);
+    bus.write_word(extra + 18, 9);
+    bus.write_word(extra + 20, 0x0100);
+    bus.write_long(second, extra);
+    assert!(!disp.os_event_queue_unchanged(&bus, head));
+    disp.reconcile_os_event_queue(&mut bus);
+    assert!(disp.os_event_queue_unchanged(&bus, head));
+
+    // 3. Guest corrupts qType on the appended tail -> truncates it.
+    bus.write_word(extra + 4, 0);
+    assert!(!disp.os_event_queue_unchanged(&bus, head));
+    disp.reconcile_os_event_queue(&mut bus);
+    assert_eq!(bus.read_long(second), 0);
+    assert!(disp.os_event_queue_unchanged(&bus, head));
+
+    // 4. Host pushes another OS event -> detected and published to guest chain.
+    disp.event_queue.push_back(QueuedEvent {
+        what: 2,
+        message: 0,
+        when: 99,
+        where_v: 12,
+        where_h: 34,
+        modifiers: 0x0080,
+    });
+    assert!(!disp.os_event_queue_unchanged(&bus, head));
+    disp.reconcile_os_event_queue(&mut bus);
+    let third = bus.read_long(second);
+    assert_ne!(third, 0);
+    assert_eq!(bus.read_word(third + 6), 2);
+    assert!(disp.os_event_queue_unchanged(&bus, head));
+}
