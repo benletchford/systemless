@@ -2046,6 +2046,7 @@ pub(crate) fn dispatch_supported_import(
         | PpcImportDispatcherTarget::PlotIconID
         | PpcImportDispatcherTarget::PlotCIconHandle
         | PpcImportDispatcherTarget::PlotIconSuite
+        | PpcImportDispatcherTarget::PtInIconSuite
         | PpcImportDispatcherTarget::DisposeCIcon => {
             unreachable!("cursor and cicon imports return through dispatch_cursor_import")
         }

@@ -7275,6 +7275,64 @@ fn ppc_plot_icon_suite_draws_selected_members_and_preserves_handles() {
 }
 
 #[test]
+fn ppc_pt_in_icon_suite_hit_tests_the_aligned_mask() {
+    // Quake's Options dialog hit-tests its speaker icons with PtInIconSuite;
+    // the unsupported import used to halt the game on the first click.
+    assert_eq!(
+        dispatcher_target_for_import("InterfaceLib", "PtInIconSuite"),
+        PpcImportDispatcherTarget::PtInIconSuite
+    );
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"PtInIconSuite")).unwrap();
+    let ref_num = *loaded.process_file_system.current_resource_file;
+    let mut mono = vec![0; 64];
+    mono[32] = 0xc0; // Two opaque pixels in the top-left of the mask.
+    loaded
+        .process_file_system
+        .push_vfs_resource(PpcVfsResourceRecord {
+            ref_num,
+            path: "Icon suite fixture".to_string(),
+            res_type: u32::from_be_bytes(*b"ics#"),
+            res_id: 128,
+            name: vec![],
+            data: mono.into(),
+            raw_data: None,
+            raw_attrs: None,
+            attrs: 0,
+            handle: 0,
+        });
+    let scratch = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(scratch, vec![0; 32]);
+    loaded.cpu.gpr[3] = scratch;
+    loaded.cpu.gpr[4] = 128;
+    loaded.cpu.gpr[5] = 0x0000_0500;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::GetIconSuite);
+    assert_eq!(loaded.cpu.gpr[3], 0);
+    let suite = loaded.memory.read_u32_be(scratch).unwrap();
+    let rect = scratch + 8;
+    ppc_write_rect(&mut loaded.memory, rect, 1, 2, 17, 18).unwrap();
+
+    let mut hit = |v: i16, h: i16, alignment: u32| {
+        loaded.cpu.gpr[3] = (u32::from(v as u16) << 16) | u32::from(h as u16);
+        loaded.cpu.gpr[4] = rect;
+        loaded.cpu.gpr[5] = alignment;
+        loaded.cpu.gpr[6] = suite;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::PtInIconSuite);
+        loaded.cpu.gpr[3]
+    };
+    // Unaligned: only the two masked pixels hit, not the rest of the rect.
+    assert_eq!(hit(1, 2, 0), 1);
+    assert_eq!(hit(1, 3, 0), 1);
+    assert_eq!(hit(1, 4, 0), 0);
+    assert_eq!(hit(2, 2, 0), 0);
+    assert_eq!(hit(0, 2, 0), 0);
+    // kAlignAbsoluteCenter moves the mask to the middle of the rect.
+    assert_eq!(hit(1, 2, 5), 0);
+    assert_eq!(hit(8, 9, 5), 1);
+    assert_eq!(hit(8, 10, 5), 1);
+    assert_eq!(hit(9, 9, 5), 0);
+}
+
+#[test]
 fn hle_plot_icon_id_uses_current_resource_mask_and_returns_errors() {
     let mut loaded = load_pef_application(&synthetic_pef_with_import(b"PlotIconID")).unwrap();
     loaded.set_current_resource_refnum(5);
