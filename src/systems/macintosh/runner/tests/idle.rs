@@ -5571,3 +5571,154 @@ fn track_control_custom_cdef_released_global_start_point_hits_local_part() {
     assert_eq!(runner.bus.read_byte(pointer + 17), 0);
     assert_eq!(runner.m68k.cpu.read_reg(Register::A7), sp + 12);
 }
+
+#[test]
+fn spin_fastfwd_template_i_elapsed_local_with_spill_prefix() {
+    // Elapsed unsigned delay with a sign-extending spill prefix inside the loop:
+    //   MOVEA.W D3,A0; MOVE.L A0,(-1062,A6); SUBQ.W #4,A7; _TickCount
+    //   MOVE.L (A7)+,D0; SUB.L D7,D0; CMP.L (-1062,A6),D0; BCS.S back
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let base = 0x0001_0000u32;
+    let sp = 0x0010_0000u32;
+    let a6 = 0x0004_0000u32;
+    let disp = 0xFBDA_u16; // -1062
+    for (offset, word) in [
+        0x3043, 0x2D48, disp, 0x594F, 0xA975, 0x201F, 0x9087, 0xB0AE, disp, 0x65EC, 0x4E71,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        runner.bus.write_word(base + offset as u32 * 2, word);
+    }
+    let local_addr = a6.wrapping_add(disp as i16 as i32 as u32);
+    runner.bus.write_long(local_addr, 3);
+    runner.bus.write_long(0x016A, 100);
+    runner.set_guest_tick_for_test(100);
+    runner.m68k.cpu.write_reg(Register::D3, 3);
+    runner.m68k.cpu.write_reg(Register::D7, 100);
+    runner.m68k.cpu.write_reg(Register::A0, 3);
+    runner.m68k.cpu.write_reg(Register::A6, a6);
+    runner.m68k.cpu.write_reg(Register::A7, sp - 4);
+    let pc_after_trap = base + 10;
+    runner.m68k.cpu.write_reg(Register::PC, pc_after_trap);
+    runner.bus.write_long(sp - 4, 100);
+
+    let mut count = 0usize;
+    let hit_cap = runner.try_tickcount_spin_fastfwd(pc_after_trap, None, &mut count);
+
+    assert!(!hit_cap);
+    assert_eq!(runner.guest_tick(), 103);
+    assert_eq!(runner.bus.read_long(sp - 4), 103);
+    assert_eq!(runner.m68k.cpu.read_reg(Register::PC), pc_after_trap);
+    assert_eq!(count, 0, "post-trap body remains for exact CPU execution");
+
+    for _ in 0..4 {
+        assert!(matches!(
+            runner.m68k.cpu.step(&mut runner.bus),
+            crate::cpu::StepResult::Ok
+        ));
+    }
+    assert_eq!(runner.m68k.cpu.read_reg(Register::D0), 3);
+    assert_eq!(runner.m68k.cpu.read_reg(Register::A7), sp);
+    assert_eq!(runner.m68k.cpu.read_reg(Register::PC), base + 20);
+}
+
+#[test]
+fn spin_fastfwd_template_i_direct_bls_and_tick_cap_boundary() {
+    // Direct loop with BLS.S (waits while elapsed <= delay, exits at base + delay + 1):
+    //   CLR.L -(A7); _TickCount; MOVE.L (A7)+,D1; SUB.L D6,D1
+    //   CMP.L (4,A5),D1; BLS.S back
+    for (cap, expected_tick, expected_hit_cap) in
+        [(Some(102), 102, true), (Some(103), 103, true), (Some(104), 103, false)]
+    {
+        let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+        let base = 0x0001_0000u32;
+        let sp = 0x0010_0000u32;
+        let a5 = 0x0004_0000u32;
+        for (offset, word) in [
+            0x42A7, 0xA975, 0x221F, 0x9286, 0xB2AD, 0x0004, 0x63F2, 0x4E71,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            runner.bus.write_word(base + offset as u32 * 2, word);
+        }
+        runner.bus.write_long(a5 + 4, 2);
+        runner.bus.write_long(0x016A, 100);
+        runner.set_guest_tick_for_test(100);
+        runner.m68k.cpu.write_reg(Register::D6, 100);
+        runner.m68k.cpu.write_reg(Register::A5, a5);
+        runner.m68k.cpu.write_reg(Register::A7, sp - 4);
+        runner.m68k.cpu.write_reg(Register::PC, base + 4);
+        runner.bus.write_long(sp - 4, 100);
+
+        let mut count = 0usize;
+        let hit_cap = runner.try_tickcount_spin_fastfwd(base + 4, cap, &mut count);
+
+        assert_eq!(hit_cap, expected_hit_cap, "cap={cap:?}");
+        assert_eq!(runner.guest_tick(), expected_tick, "cap={cap:?}");
+        assert_eq!(runner.bus.read_long(sp - 4), expected_tick, "cap={cap:?}");
+    }
+}
+
+#[test]
+fn spin_fastfwd_template_i_rejects_expired_stale_prefix_and_overlap() {
+    let base = 0x0001_0000u32;
+    let sp = 0x0010_0000u32;
+    let a6 = 0x0004_0000u32;
+    let disp = 0xFBDA_u16;
+
+    // 1. Stale Aj register in spill-prefix loop must not fast-forward.
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    for (offset, word) in [
+        0x3043, 0x2D48, disp, 0x594F, 0xA975, 0x201F, 0x9087, 0xB0AE, disp, 0x65EC, 0x4E71,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        runner.bus.write_word(base + offset as u32 * 2, word);
+    }
+    let local_addr = a6.wrapping_add(disp as i16 as i32 as u32);
+    runner.bus.write_long(local_addr, 3);
+    runner.bus.write_long(0x016A, 100);
+    runner.set_guest_tick_for_test(100);
+    runner.m68k.cpu.write_reg(Register::D3, 3);
+    runner.m68k.cpu.write_reg(Register::D7, 100);
+    runner.m68k.cpu.write_reg(Register::A0, 99); // stale Aj
+    runner.m68k.cpu.write_reg(Register::A6, a6);
+    runner.m68k.cpu.write_reg(Register::A7, sp - 4);
+    runner.bus.write_long(sp - 4, 100);
+    let mut count = 0usize;
+    assert!(!runner.try_tickcount_spin_fastfwd(base + 10, None, &mut count));
+    assert_eq!(runner.guest_tick(), 100);
+
+    // 2. Expired delay (elapsed >= delay) leaves tick untouched.
+    runner.m68k.cpu.write_reg(Register::A0, 3);
+    runner.m68k.cpu.write_reg(Register::D7, 97); // elapsed = 3 == delay
+    assert!(!runner.try_tickcount_spin_fastfwd(base + 10, None, &mut count));
+    assert_eq!(runner.guest_tick(), 100);
+
+    // 3. Stack-relative (d16,A7): disp=-4 overlaps the stacked TickCount slot
+    // after MOVE.L (A7)+,D0 pops 4 bytes (must reject), while disp=0 reads sp
+    // above the return slot (must advance).
+    for (stack_disp, expected_tick) in [(-4i16 as u16, 100u32), (0u16, 102u32)] {
+        let mut r = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+        for (offset, word) in [
+            0x594F, 0xA975, 0x201F, 0x9087, 0xB0AF, stack_disp, 0x65F2, 0x4E71,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            r.bus.write_word(base + offset as u32 * 2, word);
+        }
+        r.bus.write_long(sp, 2);
+        r.bus.write_long(0x016A, 100);
+        r.set_guest_tick_for_test(100);
+        r.m68k.cpu.write_reg(Register::D7, 100);
+        r.m68k.cpu.write_reg(Register::A7, sp - 4);
+        r.bus.write_long(sp - 4, 100);
+        let mut c = 0usize;
+        assert!(!r.try_tickcount_spin_fastfwd(base + 4, None, &mut c));
+        assert_eq!(r.guest_tick(), expected_tick, "disp={}", stack_disp as i16);
+    }
+}

@@ -6191,6 +6191,14 @@ impl FixtureRunner {
             return self.try_spin_template_h(pc_after_trap, dn, w1, tick_cap);
         }
 
+        // Template I: elapsed unsigned tick delay against a frame local.
+        //   [MOVEA.W Dk,Aj; MOVE.L Aj,(d16,An);]
+        //   CLR.L -(A7) or SUBQ #4,A7; _TickCount; MOVE.L (A7)+,Dn
+        //   SUB.L Dm,Dn; CMP.L (d16,An),Dn; BCS.S/BLS.S back
+        if (w1 & 0xF1F8) == 0x9080 && ((w1 >> 9) & 7) as usize == dn {
+            return self.try_spin_template_i(pc_after_trap, dn, w1, tick_cap);
+        }
+
         // Template A: SUBQ.L #imm, Dn; CMP.L Dn, Dm; BHI.S <back-to-SUBQ-#4,A7>
         if (w1 & 0xF1F8) == 0x5180 && (w1 & 0x0007) as usize == dn {
             return self.try_spin_template_a(pc_after_trap, dn, w1, tick_cap, count);
@@ -6276,6 +6284,123 @@ impl FixtureRunner {
             AdvanceResult::Advanced => {
                 self.bus.write_long(sp, self.guest_tick());
                 false
+            }
+            AdvanceResult::Interrupted | AdvanceResult::TooFar => false,
+        }
+    }
+
+    /// Template I: elapsed unsigned tick delay against a frame local.
+    ///   [MOVEA.W Dk,Aj; MOVE.L Aj,(d16,An);]
+    ///   CLR.L -(A7) or SUBQ #4,A7; _TickCount; MOVE.L (A7)+,Dn
+    ///   SUB.L Dm,Dn; CMP.L (d16,An),Dn; BCS.S/BLS.S back
+    ///
+    /// Loops while `(TickCount() - Dm) < delay` (BCS) or `<= delay` (BLS),
+    /// using unsigned 32-bit arithmetic. When the optional sign-extending
+    /// spill prefix is part of the loop body, verify that `Aj` and `(d16,An)`
+    /// already hold `sign_extend(Dk.w)` so every skipped iteration is
+    /// side-effect free. Only the stacked TickCount result is updated; all
+    /// post-trap instructions execute once on the CPU at the exit tick.
+    fn try_spin_template_i(
+        &mut self,
+        pc_after_trap: u32,
+        dn: usize,
+        w_sub: u16,
+        tick_cap: Option<u32>,
+    ) -> bool {
+        let dm = (w_sub & 7) as usize;
+        if dm == dn {
+            return false;
+        }
+        let w_cmp = self.bus.read_word(pc_after_trap.wrapping_add(4));
+        if (w_cmp & 0xF1F8) != 0xB0A8 || ((w_cmp >> 9) & 7) as usize != dn {
+            return false;
+        }
+        let an = (w_cmp & 7) as usize;
+        let disp = self.bus.read_word(pc_after_trap.wrapping_add(6)) as i16 as i32;
+        let branch_pc = pc_after_trap.wrapping_add(8);
+        let w_branch = self.bus.read_word(branch_pc);
+        if !matches!(w_branch & 0xFF00, 0x6300 | 0x6500) || (w_branch & 0x00FF) == 0 {
+            return false;
+        }
+        let displacement = (w_branch & 0xFF) as i8 as i32;
+        let target = (branch_pc.wrapping_add(2) as i32).wrapping_add(displacement) as u32;
+
+        let canonical_target = pc_after_trap.wrapping_sub(4);
+        if !matches!(
+            self.bus.read_word(canonical_target),
+            0x42A7 | 0x594F | 0x598F
+        ) || self.bus.read_word(canonical_target.wrapping_add(2)) != 0xA975
+        {
+            return false;
+        }
+
+        let sp = self.m68k.cpu.core.a(7);
+        let captured_tick = self.bus.read_long(sp);
+        if captured_tick != self.guest_tick() {
+            return false;
+        }
+        // CMP.L (d16,An),Dn executes after MOVE.L (A7)+,Dn pops 4 bytes,
+        // and the optional prefix executes before SUBQ #4,A7 pushes 4 bytes.
+        let base_reg = if an == 7 {
+            sp.wrapping_add(4)
+        } else {
+            self.m68k.cpu.core.a(an)
+        };
+        let delay_addr = (base_reg as i32).wrapping_add(disp) as u32;
+        // Reject overlap with the 4-byte TickCount return slot on the stack.
+        let sp64 = u64::from(sp);
+        let delay64 = u64::from(delay_addr);
+        if delay64 < sp64 + 4 && sp64 < delay64 + 4 {
+            return false;
+        }
+        let delay = self.bus.read_long(delay_addr);
+
+        if target != canonical_target {
+            // Optional prefix: MOVEA.W Dk,Aj; MOVE.L Aj,(d16,An) writing the
+            // exact same frame local before SUBQ #4,A7; _TickCount.
+            let prefix_target = pc_after_trap.wrapping_sub(10);
+            if target != prefix_target {
+                return false;
+            }
+            let w_movea = self.bus.read_word(prefix_target);
+            if (w_movea & 0xF1F8) != 0x3040 {
+                return false;
+            }
+            let aj = ((w_movea >> 9) & 7) as usize;
+            let dk = (w_movea & 7) as usize;
+            if aj == 7 || aj == an || dk == dn {
+                return false;
+            }
+            let w_store = self.bus.read_word(prefix_target.wrapping_add(2));
+            if (w_store & 0xF1F8) != 0x2148
+                || ((w_store >> 9) & 7) as usize != an
+                || (w_store & 7) as usize != aj
+                || self.bus.read_word(prefix_target.wrapping_add(4)) as i16 as i32 != disp
+            {
+                return false;
+            }
+            let expected_delay = self.m68k.cpu.core.d(dk) as i16 as i32 as u32;
+            if delay != expected_delay || self.m68k.cpu.core.a(aj) != expected_delay {
+                return false;
+            }
+        }
+
+        let base_tick = self.m68k.cpu.core.d(dm);
+        let elapsed = captured_tick.wrapping_sub(base_tick);
+        let remaining = match w_branch & 0xFF00 {
+            0x6500 if elapsed < delay => delay - elapsed,
+            0x6300 if elapsed <= delay && delay < u32::MAX => (delay - elapsed) + 1,
+            _ => return false,
+        };
+        let target_tick = captured_tick.wrapping_add(remaining);
+        match self.advance_until_tick(target_tick, tick_cap) {
+            AdvanceResult::CapHit => {
+                self.bus.write_long(sp, self.guest_tick());
+                true
+            }
+            AdvanceResult::Advanced => {
+                self.bus.write_long(sp, self.guest_tick());
+                tick_cap.is_some_and(|cap| self.guest_tick() >= cap)
             }
             AdvanceResult::Interrupted | AdvanceResult::TooFar => false,
         }
