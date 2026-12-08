@@ -4581,11 +4581,42 @@ pub(super) fn ppc_standard_window_part(
             && h >= right.saturating_sub(24)
             && h < right.saturating_sub(6)
         {
-            return Some(7);
+            return Some(ppc_zoom_box_part(memory, window, (top, left, bottom, right)));
         }
         return Some(4);
     }
     None
+}
+
+/// Zoom-box part for a window whose global content rect is `content`.
+///
+/// The standard WDEF (StandardWDEF.a HitDoc/IsItSmall) treats the window as
+/// being in its standard state when every corner lies within 7 pixels of the
+/// WStateData stdState rect, and answers inZoomIn (7). Otherwise it first
+/// saves the current content rect as the userState and answers inZoomOut (8),
+/// so ZoomWindow takes a resized or moved window to its standard state.
+pub(super) fn ppc_zoom_box_part(
+    memory: &mut PpcSectionMem,
+    window: u32,
+    content: (i16, i16, i16, i16),
+) -> i16 {
+    let Some(state) = memory
+        .read_u32_be(window.wrapping_add(PPC_CWINDOW_STATE_HANDLE_OFFSET))
+        .filter(|handle| *handle != 0)
+        .and_then(|handle| memory.read_u32_be(handle))
+        .filter(|state| *state != 0)
+    else {
+        return 7;
+    };
+    let Some(standard) = ppc_read_rect(memory, state.wrapping_add(8)) else {
+        return 7;
+    };
+    if crate::window_manager::zoom_content_is_standard_state(content, standard) {
+        return 7;
+    }
+    let (top, left, bottom, right) = content;
+    let _ = ppc_write_rect(memory, state, top, left, bottom, right);
+    8
 }
 
 #[allow(clippy::too_many_arguments)]
