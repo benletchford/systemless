@@ -1918,6 +1918,12 @@ pub struct FixtureRunner {
     /// slice. A second same-tick visit starts an exact-state cycle probe; no
     /// optimization is enabled by this observation alone.
     idle_cycle_last_seen: Option<(u32, u32)>,
+    /// Number of same-tick arrivals at other poll sites since
+    /// `idle_cycle_last_seen` was recorded. Preserves the original anchor
+    /// across small nested alternating loops (`A → B → A`), while releasing
+    /// a stale pre-loop anchor once execution settles into a different wait
+    /// loop (`B → C → B → C ...`) within the same tick.
+    idle_cycle_other_site_arrivals: u8,
     /// One-cycle proof in progress. The paired memory-bus journal disables
     /// direct fast-memory stores until this call site repeats or the proof is
     /// canceled by a non-quiescent trap.
@@ -2216,6 +2222,7 @@ impl FixtureRunner {
             tick_budget: crate::machine_profile::DEFAULT_HOST_EXECUTION_POLICY
                 .scripted_instructions_per_tick as i32,
             idle_cycle_last_seen: None,
+            idle_cycle_other_site_arrivals: 0,
             idle_cycle_probe: None,
             idle_counter: None,
             idle_cycle_sites: [IdleCycleSiteRecord::default(); IDLE_CYCLE_SITE_SLOTS],
@@ -6439,6 +6446,7 @@ impl FixtureRunner {
         }
         self.idle_cycle_probe = None;
         self.idle_cycle_last_seen = None;
+        self.idle_cycle_other_site_arrivals = 0;
     }
 
     fn cancel_idle_cycle_detector(&mut self) {
@@ -6449,6 +6457,7 @@ impl FixtureRunner {
         self.idle_counter = None;
         self.idle_cycle_probe = None;
         self.idle_cycle_last_seen = None;
+        self.idle_cycle_other_site_arrivals = 0;
         self.idle_cycle_sleep = None;
     }
 
@@ -6520,6 +6529,7 @@ impl FixtureRunner {
         rec.tick = tick;
         rec.probes = IDLE_CYCLE_MAX_PROBES_PER_TICK + 1;
         self.idle_cycle_last_seen = None;
+        self.idle_cycle_other_site_arrivals = 0;
     }
 
     /// A probe died to a non-admitted trap. One cancel is routine (a
@@ -6601,6 +6611,7 @@ impl FixtureRunner {
             budget: self.tick_budget,
         });
         self.idle_cycle_last_seen = Some((trap_pc, tick));
+        self.idle_cycle_other_site_arrivals = 0;
     }
 
     /// Whether an M68k Time Manager task falls due within the next `units`
@@ -6745,6 +6756,7 @@ impl FixtureRunner {
         self.bus.cancel_write_probe();
         self.idle_cycle_probe = None;
         self.idle_cycle_last_seen = None;
+        self.idle_cycle_other_site_arrivals = 0;
 
         let tick = self.guest_tick();
         self.idle_cycle_sleep = Some(ProvenIdleCycleSleep {
@@ -7183,6 +7195,7 @@ impl FixtureRunner {
             {
                 self.bus.cancel_write_probe();
                 self.idle_cycle_last_seen = None;
+                self.idle_cycle_other_site_arrivals = 0;
                 return false;
             }
             let same_site_tick = probe.trap_pc == trap_pc && probe.tick == tick;
@@ -7206,6 +7219,7 @@ impl FixtureRunner {
                 }
                 if memory_unchanged {
                     self.idle_cycle_last_seen = Some((trap_pc, tick));
+                    self.idle_cycle_other_site_arrivals = 0;
                     if tick_cap.is_some_and(|cap| tick >= cap) {
                         self.park_proven_idle_cycle_with_dependencies(trap_pc, wake_tick, probe.resources, probe.trap_queries, probe.memory_guards, probe.menus);
                         return true;
@@ -7368,6 +7382,7 @@ impl FixtureRunner {
                 self.begin_idle_cycle_probe(trap_pc, tick, cpu);
             } else {
                 self.idle_cycle_last_seen = Some((trap_pc, tick));
+                self.idle_cycle_other_site_arrivals = 0;
             }
             return false;
         }
@@ -7376,6 +7391,7 @@ impl FixtureRunner {
             self.begin_idle_cycle_probe(trap_pc, tick, cpu);
         } else {
             self.idle_cycle_last_seen = Some((trap_pc, tick));
+            self.idle_cycle_other_site_arrivals = 0;
         }
         false
     }
@@ -7388,6 +7404,7 @@ impl FixtureRunner {
     /// unlike a decoded timeout predicate, arbitrary guest code may begin
     /// tick-dependent work then.
     fn try_exact_null_event_cycle_fastfwd(&mut self, trap_pc: u32, tick_cap: Option<u32>) -> bool {
+        const IDLE_CYCLE_MAX_OTHER_SITE_ARRIVALS: u8 = 8;
         if wait_stats_enabled() {
             WS_ANCHOR_CALLS.fetch_add(1, AtomicOrdering::Relaxed);
         }
@@ -7402,8 +7419,14 @@ impl FixtureRunner {
             // anchor across other permitted polling sites. A nested event
             // loop may alternate A → B → A; replacing the anchor at B would
             // prevent the complete A-to-A cycle from ever being observed.
+            // Cap how many consecutive other-site arrivals may be ignored so a
+            // one-shot pre-loop poll at A cannot lock out an inner wait loop
+            // at B/C for the rest of the tick.
             if anchor_pc != trap_pc && anchor_tick == self.guest_tick() {
-                return false;
+                if self.idle_cycle_other_site_arrivals < IDLE_CYCLE_MAX_OTHER_SITE_ARRIVALS {
+                    self.idle_cycle_other_site_arrivals += 1;
+                    return false;
+                }
             }
         }
 
