@@ -5571,3 +5571,204 @@ fn track_control_custom_cdef_released_global_start_point_hits_local_part() {
     assert_eq!(runner.bus.read_byte(pointer + 17), 0);
     assert_eq!(runner.m68k.cpu.read_reg(Register::A7), sp + 12);
 }
+
+#[test]
+fn high_store_exact_idle_site_proves_and_keeps_extended_store_cap() {
+    use crate::memory::bus::WRITE_PROBE_MAX_STORES;
+
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let trap_pc = 0x0002_0000u32;
+    let scratch = 0x0020_0000u32;
+    runner.m68k.cpu.write_reg(Register::PC, trap_pc + 2);
+    runner.m68k.cpu.core.ppc = trap_pc;
+    runner.m68k.cpu.core.ir = 0xA970;
+    runner.m68k.cpu.write_reg(Register::A7, 0x0010_0000);
+    runner.bus.write_long(scratch, 0x1122_3344);
+    runner.bus.write_long(0x016A, 100);
+    runner.set_guest_tick_for_test(100);
+
+    // Tick 100: brand-new site starts at the base store cap and overflows on a
+    // tiny footprint (1 word), scheduling an extended-cap trial for next tick.
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, 101, Some(105)));
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, 101, Some(105)));
+    assert!(runner.idle_cycle_probe.is_some());
+    for i in 0..=WRITE_PROBE_MAX_STORES {
+        runner.bus.write_long(scratch, i);
+    }
+    runner.bus.write_long(scratch, 0x1122_3344);
+    assert!(
+        runner.bus.fast_mem_window().is_some(),
+        "base-capped first probe must void at WRITE_PROBE_MAX_STORES + 1"
+    );
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, 101, Some(105)));
+    let slot = runner.idle_cycle_site_slot(trap_pc);
+    assert!(runner.idle_cycle_sites[slot].extended_store_trial);
+    assert!(!runner.idle_cycle_sites[slot].extended_store_cap);
+
+    // Tick 101: extended trial proves the heavy restoring loop and promotes.
+    runner.bus.write_long(0x016A, 101);
+    runner.set_guest_tick_for_test(101);
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, 102, Some(105)));
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, 102, Some(105)));
+    for i in 0..WRITE_PROBE_MAX_STORES + 2_000 {
+        runner.bus.write_long(scratch, i);
+    }
+    runner.bus.write_long(scratch, 0x1122_3344);
+
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, 102, Some(105)));
+    assert_eq!(runner.guest_tick(), 102, "high-store restoring pass must prove and advance");
+    let slot = runner.idle_cycle_site_slot(trap_pc);
+    assert!(runner.idle_cycle_sites[slot].extended_store_cap);
+    assert!(!runner.idle_cycle_sites[slot].extended_store_trial);
+
+    // Tick 102: probe #1 hits fail_cpu after > WRITE_PROBE_MAX_STORES stores,
+    // probe #2 immediately proves and advances without overflowing.
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, 103, Some(105)));
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, 103, Some(105)));
+    for period_step in 1..=IDLE_CYCLE_MAX_PERIOD {
+        for i in 0..WRITE_PROBE_MAX_STORES + 200 {
+            runner.bus.write_long(scratch, i);
+        }
+        runner.bus.write_long(scratch, 0x1122_3344);
+        runner.m68k.cpu.write_reg(Register::D0, period_step as u32);
+        assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, 103, Some(105)));
+    }
+    assert!(
+        runner.idle_cycle_probe.is_some(),
+        "probe #2 must re-arm after fail_cpu with the extended cap intact"
+    );
+    for i in 0..WRITE_PROBE_MAX_STORES + 2_000 {
+        runner.bus.write_long(scratch, i);
+    }
+    runner.bus.write_long(scratch, 0x1122_3344);
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, 103, Some(105)));
+    assert_eq!(runner.guest_tick(), 103);
+}
+
+#[test]
+fn high_store_working_site_backs_off_to_base_store_cap_and_recovers_when_idle() {
+    use crate::memory::bus::{WRITE_PROBE_EXTENDED_MAX_WORDS, WRITE_PROBE_MAX_STORES};
+
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let trap_pc = 0x0002_0000u32;
+    let scratch = 0x0020_0000u32;
+    runner.m68k.cpu.write_reg(Register::PC, trap_pc + 2);
+    runner.m68k.cpu.core.ppc = trap_pc;
+    runner.m68k.cpu.core.ir = 0xA970;
+    runner.m68k.cpu.write_reg(Register::A7, 0x0010_0000);
+    runner.bus.write_long(scratch, 0);
+    runner.bus.write_long(0x016A, 99);
+    runner.set_guest_tick_for_test(99);
+
+    // Tick 99: broad-footprint overflow (> WRITE_PROBE_EXTENDED_MAX_WORDS
+    // distinct words) must NOT schedule an extended trial.
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, 100, Some(300)));
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, 100, Some(300)));
+    let broad_words = (WRITE_PROBE_EXTENDED_MAX_WORDS + 1) as u32;
+    for i in 0..=WRITE_PROBE_MAX_STORES {
+        runner.bus.write_long(scratch + (i % broad_words) * 4, i);
+    }
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, 100, Some(300)));
+    let slot = runner.idle_cycle_site_slot(trap_pc);
+    assert!(
+        !runner.idle_cycle_sites[slot].extended_store_trial,
+        "broad-footprint work must stay on the base store cap"
+    );
+
+    // Tick 100: low-footprint overflow schedules an extended trial.
+    runner.bus.write_long(0x016A, 100);
+    runner.set_guest_tick_for_test(100);
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, 101, Some(300)));
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, 101, Some(300)));
+    for i in 1..=WRITE_PROBE_MAX_STORES + 1 {
+        runner.bus.write_long(scratch, i);
+    }
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, 101, Some(300)));
+    let slot = runner.idle_cycle_site_slot(trap_pc);
+    assert!(runner.idle_cycle_sites[slot].extended_store_trial);
+
+    // Tick 101: extended trial does > WRITE_PROBE_MAX_STORES non-restoring stores -> fail_mem.
+    runner.bus.write_long(0x016A, 101);
+    runner.set_guest_tick_for_test(101);
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, 102, Some(300)));
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, 102, Some(300)));
+    for i in 1..=WRITE_PROBE_MAX_STORES + 500 {
+        runner.bus.write_long(scratch, i);
+    }
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, 102, Some(300)));
+    assert_eq!(runner.guest_tick(), 101);
+
+    let slot = runner.idle_cycle_site_slot(trap_pc);
+    assert!(!runner.idle_cycle_sites[slot].extended_store_cap);
+    assert!(!runner.idle_cycle_sites[slot].extended_store_trial);
+    assert_eq!(runner.idle_cycle_sites[slot].extended_store_fail_streak, 1);
+    let resume_tick = runner.idle_cycle_sites[slot].extended_store_resume_tick;
+    assert_eq!(resume_tick, 101 + IDLE_CYCLE_EXTENDED_STORE_BACKOFF_BASE_TICKS);
+
+    // The immediately re-armed probe #2 on tick 101 must already enforce WRITE_PROBE_MAX_STORES
+    // and must not re-schedule a trial while backed off.
+    for _ in 0..=WRITE_PROBE_MAX_STORES {
+        runner.bus.write_long(scratch, 0);
+    }
+    assert!(
+        runner.bus.fast_mem_window().is_some(),
+        "backed-off site must void at WRITE_PROBE_MAX_STORES and restore fastmem immediately"
+    );
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, 102, Some(300)));
+    let slot = runner.idle_cycle_site_slot(trap_pc);
+    assert!(!runner.idle_cycle_sites[slot].extended_store_trial);
+
+    // Tick 102: a small (<= WRITE_PROBE_MAX_STORES) proven idle pass must NOT clear backoff.
+    runner.bus.write_long(0x016A, 102);
+    runner.set_guest_tick_for_test(102);
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, 103, Some(300)));
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, 103, Some(300)));
+    runner.bus.write_long(scratch, 1);
+    runner.bus.write_long(scratch, 0);
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, 103, Some(300)));
+    assert_eq!(runner.guest_tick(), 103);
+    let slot = runner.idle_cycle_site_slot(trap_pc);
+    assert_eq!(runner.idle_cycle_sites[slot].extended_store_fail_streak, 1);
+
+    // At resume_tick: a low-footprint overflow re-schedules an extended trial,
+    // and the next tick proves a restoring high-store pass and promotes.
+    runner.bus.write_long(0x016A, resume_tick);
+    runner.set_guest_tick_for_test(resume_tick);
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, resume_tick + 1, Some(300)));
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, resume_tick + 1, Some(300)));
+    for i in 0..=WRITE_PROBE_MAX_STORES {
+        runner.bus.write_long(scratch, i);
+    }
+    runner.bus.write_long(scratch, 0);
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, resume_tick + 1, Some(300)));
+    let slot = runner.idle_cycle_site_slot(trap_pc);
+    assert!(runner.idle_cycle_sites[slot].extended_store_trial);
+
+    let trial_tick = resume_tick + 1;
+    runner.bus.write_long(0x016A, trial_tick);
+    runner.set_guest_tick_for_test(trial_tick);
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, trial_tick + 1, Some(300)));
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, trial_tick + 1, Some(300)));
+    for i in 0..WRITE_PROBE_MAX_STORES + 2_000 {
+        runner.bus.write_long(scratch, i);
+    }
+    runner.bus.write_long(scratch, 0);
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, trial_tick + 1, Some(300)));
+    assert_eq!(runner.guest_tick(), trial_tick + 1);
+    let slot = runner.idle_cycle_site_slot(trap_pc);
+    assert!(runner.idle_cycle_sites[slot].extended_store_cap);
+    assert_eq!(runner.idle_cycle_sites[slot].extended_store_fail_streak, 0);
+
+    // A non-admitted trap cancel after > WRITE_PROBE_MAX_STORES stores demotes back to base cap.
+    let next_tick = trial_tick + 1;
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, next_tick + 1, Some(300)));
+    assert!(!runner.try_exact_idle_cycle_fastfwd(trap_pc, next_tick + 1, Some(300)));
+    for i in 0..WRITE_PROBE_MAX_STORES + 100 {
+        runner.bus.write_long(scratch, i);
+    }
+    runner.note_idle_cycle_trap_cancel_site();
+    runner.cancel_idle_cycle_detector();
+    let slot = runner.idle_cycle_site_slot(trap_pc);
+    assert!(!runner.idle_cycle_sites[slot].extended_store_cap);
+    assert_eq!(runner.idle_cycle_sites[slot].extended_store_fail_streak, 1);
+}

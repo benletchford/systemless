@@ -186,6 +186,9 @@ pub(crate) struct IdleCycleProbe {
     /// Tick budget when the probe began, so a closing cycle knows the
     /// instruction units one pass costs.
     pub(crate) budget: i32,
+    /// Whether this probe was armed with the extended store cap
+    /// (`WRITE_PROBE_EXTENDED_MAX_STORES`) rather than the base cap.
+    pub(crate) extended_store_cap: bool,
 }
 
 /// A same-site pass that returned to its origin CPU state having changed

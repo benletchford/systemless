@@ -973,6 +973,15 @@ pub struct MacMemoryBus {
     /// no guest code runs, so unbounded growth is impossible and overflow
     /// must not void the check).
     write_probe_uncapped: bool,
+    /// True when the most recent overflow tripped the store cap while the
+    /// journal still touched at most [`WRITE_PROBE_EXTENDED_MAX_WORDS`]
+    /// distinct words (typical of a restoring stack-heavy wait loop rather
+    /// than broad scene/heap work).
+    write_probe_overflow_low_footprint: bool,
+    /// Store cap for the armed write probe: [`WRITE_PROBE_MAX_STORES`] by
+    /// default, or [`WRITE_PROBE_EXTENDED_MAX_STORES`] for sites trialling
+    /// or proving a high-store-count exact idle pass.
+    write_probe_store_limit: u32,
     /// Process-lifetime view of the native process's ordinary sparse mappings.
     /// The runner replaces it when launching a different process and
     /// serializes access between CPU adapters.
@@ -1066,6 +1075,19 @@ pub(crate) const WRITE_PROBE_MAX_ENTRIES: usize = 4096;
 /// costing a hash update per store, with fastmem off, on work that will
 /// not prove, so it is dropped exactly as for [`WRITE_PROBE_MAX_ENTRIES`].
 pub(crate) const WRITE_PROBE_MAX_STORES: u32 = 8192;
+
+/// Higher store cap granted to a wait site trialling or proving an exact
+/// idle pass that rewrites a small stack footprint many times per pass (for
+/// example, software floating-point hit-testing on every null event). Still
+/// bounded so an open-ended work pass drops its journal promptly.
+pub(crate) const WRITE_PROBE_EXTENDED_MAX_STORES: u32 = 65_536;
+
+/// Maximum distinct 32-bit words a base-capped probe may have journaled at
+/// store-cap overflow to qualify its site for an extended-cap trial. A wait
+/// pass that overflows [`WRITE_PROBE_MAX_STORES`] inside this footprint
+/// rewrote each word at least 32 times on average (e.g. stack temporaries),
+/// whereas real rendering/update work spreads across many more words.
+pub(crate) const WRITE_PROBE_EXTENDED_MAX_WORDS: usize = 256;
 
 /// Stable shared ownership of flat RAM or runtime-generated system code.
 ///
@@ -1284,6 +1306,7 @@ pub(crate) struct SuspendedWriteProbe {
     journal: WriteProbeJournal,
     generation: u64,
     stores: u32,
+    store_limit: u32,
 }
 
 /// RAM storage - either a stable owned allocation or borrowed slice.
@@ -1913,6 +1936,8 @@ impl MacMemoryBus {
             write_probe_invalid: false,
             write_probe_overflowed: false,
             write_probe_uncapped: false,
+            write_probe_overflow_low_footprint: false,
+            write_probe_store_limit: WRITE_PROBE_MAX_STORES,
             foreign_address_space: None,
             powerpc_region_anchors: [0; 2],
             powerpc_regions: None,
@@ -2011,6 +2036,8 @@ impl MacMemoryBus {
             write_probe_invalid: false,
             write_probe_overflowed: false,
             write_probe_uncapped: false,
+            write_probe_overflow_low_footprint: false,
+            write_probe_store_limit: WRITE_PROBE_MAX_STORES,
             foreign_address_space: None,
             powerpc_region_anchors: [0; 2],
             powerpc_regions: None,
@@ -2363,6 +2390,12 @@ impl MacMemoryBus {
     /// Begin journaling original RAM bytes for an exact-state execution
     /// probe. Calling this again discards the previous incomplete probe.
     pub(crate) fn begin_write_probe(&mut self) {
+        self.begin_write_probe_with_store_limit(WRITE_PROBE_MAX_STORES);
+    }
+
+    /// Begin a write probe with an explicit per-probe store cap (clamped to
+    /// at least [`WRITE_PROBE_MAX_STORES`]).
+    pub(crate) fn begin_write_probe_with_store_limit(&mut self, store_limit: u32) {
         super::note_store_filter_event();
         let mut journal = std::mem::take(&mut self.write_probe_spare);
         journal.clear();
@@ -2370,9 +2403,22 @@ impl MacMemoryBus {
         self.write_probe_generation = self.write_probe_generations_issued;
         self.write_probe_original = Some(journal);
         self.write_probe_stores = 0;
+        self.write_probe_store_limit = store_limit.max(WRITE_PROBE_MAX_STORES);
         self.write_probe_invalid = false;
         self.write_probe_overflowed = false;
         self.write_probe_uncapped = false;
+        self.write_probe_overflow_low_footprint = false;
+    }
+
+    /// Guest stores journaled by the current (or just-overflowed) write probe.
+    pub(crate) fn write_probe_stores(&self) -> u32 {
+        self.write_probe_stores
+    }
+
+    /// Whether the most recent store-cap overflow stayed within
+    /// [`WRITE_PROBE_EXTENDED_MAX_WORDS`] distinct words.
+    pub(crate) fn write_probe_overflow_low_footprint(&self) -> bool {
+        self.write_probe_overflow_low_footprint
     }
 
     /// The generation of the journal `begin_write_probe` last armed.
@@ -2398,6 +2444,7 @@ impl MacMemoryBus {
         self.write_probe_invalid = false;
         self.write_probe_overflowed = false;
         self.write_probe_uncapped = false;
+        self.write_probe_overflow_low_footprint = false;
     }
 
     /// Detach the armed journal so writes made meanwhile -- host-owned
@@ -2414,6 +2461,7 @@ impl MacMemoryBus {
                 journal,
                 generation,
                 stores: self.write_probe_stores,
+                store_limit: self.write_probe_store_limit,
             })
     }
 
@@ -2423,6 +2471,7 @@ impl MacMemoryBus {
         // The same journal again, whatever was armed in between.
         self.write_probe_generation = suspended.generation;
         self.write_probe_stores = suspended.stores;
+        self.write_probe_store_limit = suspended.store_limit;
     }
 
     /// Every word the armed write probe has journaled, with the value it
@@ -2479,6 +2528,7 @@ impl MacMemoryBus {
         self.write_probe_invalid = false;
         self.write_probe_overflowed = false;
         self.write_probe_uncapped = false;
+        self.write_probe_overflow_low_footprint = false;
         changes
     }
 
@@ -2495,6 +2545,7 @@ impl MacMemoryBus {
         self.write_probe_invalid = false;
         self.write_probe_overflowed = false;
         self.write_probe_uncapped = false;
+        self.write_probe_overflow_low_footprint = false;
         unchanged
     }
 
@@ -2582,22 +2633,33 @@ impl MacMemoryBus {
 
     /// Journal the aligned words covering `len` bytes at the translated
     /// `address`. Must run before the write.
-    #[inline]
+    #[inline(always)]
     fn record_write_probe_range(&mut self, address: u32, len: u32) {
         if self.write_probe_original.is_none() || len == 0 {
             return;
         }
+        self.record_write_probe_range_slow(address, len);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn record_write_probe_range_slow(&mut self, address: u32, len: u32) {
         // A watch is armed only while a probe's journal is. Keep its
         // bookkeeping out of line: every guest write calls this function.
         if self.access_watch.is_some() {
             note_watched_write(address, len);
         }
         self.write_probe_stores = self.write_probe_stores.saturating_add(1);
-        if !self.write_probe_uncapped && self.write_probe_stores > WRITE_PROBE_MAX_STORES {
+        if !self.write_probe_uncapped && self.write_probe_stores > self.write_probe_store_limit {
             // Many stores, even to a few words, is work rather than a wait:
             // void the probe as for too many distinct words.
+            let low_footprint = self
+                .write_probe_original
+                .as_ref()
+                .is_some_and(|j| j.len() <= WRITE_PROBE_EXTENDED_MAX_WORDS);
             self.park_write_probe_journal();
             self.write_probe_overflowed = true;
+            self.write_probe_overflow_low_footprint = low_footprint;
             return;
         }
         let end = u64::from(address) + u64::from(len);
@@ -2627,6 +2689,7 @@ impl MacMemoryBus {
                 // progress.
                 self.park_write_probe_journal();
                 self.write_probe_overflowed = true;
+                self.write_probe_overflow_low_footprint = false;
                 return;
             }
             if word == last {
@@ -5435,6 +5498,45 @@ mod tests {
         assert!(!bus.take_write_probe_overflow());
         bus.write_byte(0x1000, 0);
         assert!(bus.take_write_probe_overflow());
+    }
+
+    #[test]
+    fn write_probe_extended_store_limit_survives_suspend_and_bounds_stores() {
+        let mut bus = MacMemoryBus::new(64 * 1024);
+        bus.begin_write_probe_with_store_limit(WRITE_PROBE_EXTENDED_MAX_STORES);
+        for _ in 0..WRITE_PROBE_MAX_STORES + 500 {
+            bus.write_byte(0x1000, 0);
+        }
+        assert!(!bus.take_write_probe_overflow());
+        assert_eq!(bus.write_probe_stores(), WRITE_PROBE_MAX_STORES + 500);
+
+        let suspended = bus.suspend_write_probe().unwrap();
+        // An intervening default-capped probe must not clobber the suspended limit.
+        bus.begin_write_probe();
+        bus.write_byte(0x1004, 0);
+        assert!(bus.finish_write_probe_unchanged());
+
+        bus.resume_write_probe(suspended);
+        let remaining = WRITE_PROBE_EXTENDED_MAX_STORES - (WRITE_PROBE_MAX_STORES + 500);
+        for _ in 0..remaining {
+            bus.write_byte(0x1000, 0);
+        }
+        assert!(!bus.take_write_probe_overflow());
+        assert_eq!(bus.write_probe_stores(), WRITE_PROBE_EXTENDED_MAX_STORES);
+        bus.write_byte(0x1000, 0);
+        assert!(bus.take_write_probe_overflow());
+        assert!(bus.write_probe_overflow_low_footprint());
+        assert!(bus.fast_mem_window().is_some());
+
+        // Broad-footprint store overflow (> WRITE_PROBE_EXTENDED_MAX_WORDS
+        // distinct words) must not be flagged as low-footprint.
+        bus.begin_write_probe();
+        let broad_words = (WRITE_PROBE_EXTENDED_MAX_WORDS + 1) as u32;
+        for i in 0..=WRITE_PROBE_MAX_STORES {
+            bus.write_byte(0x1000 + (i % broad_words) * 4, 0);
+        }
+        assert!(bus.take_write_probe_overflow());
+        assert!(!bus.write_probe_overflow_low_footprint());
     }
 
     #[test]

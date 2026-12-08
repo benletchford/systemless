@@ -1571,6 +1571,13 @@ const IDLE_CYCLE_SITE_SLOTS: usize = 8;
 /// passes, while one that later starts counting is still found.
 const IDLE_COUNTER_BACKOFF_CAP_TICKS: u32 = 2048;
 
+/// Initial and maximum backoff (in 60 Hz ticks) before granting another
+/// extended-store-cap trial probe to a site whose previous probe ran past
+/// [`crate::memory::bus::WRITE_PROBE_MAX_STORES`] without proving an exact
+/// idle cycle (60 -> 120 -> 240 -> 480 -> 960 ticks, i.e. 1 s to 16 s).
+const IDLE_CYCLE_EXTENDED_STORE_BACKOFF_BASE_TICKS: u32 = 60;
+const IDLE_CYCLE_EXTENDED_STORE_BACKOFF_CAP_TICKS: u32 = 960;
+
 /// Probe accounting for one exact-idle-cycle anchor site.
 #[derive(Clone, Copy, Default, PartialEq)]
 struct IdleCycleSiteRecord {
@@ -1591,6 +1598,19 @@ struct IdleCycleSiteRecord {
     /// No counter verification at this site before this tick (see
     /// [`IDLE_COUNTER_BACKOFF_CAP_TICKS`]).
     counter_resume_tick: u32,
+    /// Site has proven an exact idle pass with more than
+    /// [`crate::memory::bus::WRITE_PROBE_MAX_STORES`] stores, so probes here
+    /// use [`crate::memory::bus::WRITE_PROBE_EXTENDED_MAX_STORES`].
+    extended_store_cap: bool,
+    /// Site recently overflowed `WRITE_PROBE_MAX_STORES` inside a small
+    /// distinct-word footprint and is scheduled for one extended-cap trial.
+    extended_store_trial: bool,
+    /// Consecutive probes here that ran past `WRITE_PROBE_MAX_STORES` without
+    /// proving an unchanged cycle.
+    extended_store_fail_streak: u8,
+    /// Earliest tick to grant another extended-store-cap trial probe after a
+    /// failure past `WRITE_PROBE_MAX_STORES`.
+    extended_store_resume_tick: u32,
 }
 
 // Layout for dialog callback scratch region.
@@ -6476,11 +6496,20 @@ impl FixtureRunner {
         {
             return i;
         }
+        let current_tick = self.guest_tick();
         let i = self
             .idle_cycle_sites
             .iter()
             .enumerate()
-            .min_by_key(|(_, rec)| rec.tick.max(rec.resume_tick).max(rec.counter_resume_tick))
+            .min_by_key(|(_, rec)| {
+                (
+                    rec.tick == current_tick,
+                    rec.tick
+                        .max(rec.resume_tick)
+                        .max(rec.counter_resume_tick)
+                        .max(rec.extended_store_resume_tick),
+                )
+            })
             .map_or(0, |(i, _)| i);
         self.idle_cycle_sites[i] = IdleCycleSiteRecord {
             site: trap_pc,
@@ -6531,11 +6560,65 @@ impl FixtureRunner {
     /// a probe that closes on its origin site -- whatever the verdict --
     /// resets the streak. Probing less often is always sound: the
     /// backoff schedules proofs, it never fabricates one.
+    fn idle_cycle_store_limit(rec: &IdleCycleSiteRecord) -> u32 {
+        if rec.extended_store_cap || rec.extended_store_trial {
+            crate::memory::bus::WRITE_PROBE_EXTENDED_MAX_STORES
+        } else {
+            crate::memory::bus::WRITE_PROBE_MAX_STORES
+        }
+    }
+
+    fn note_idle_cycle_low_footprint_store_overflow(&mut self, trap_pc: u32, tick: u32) {
+        let i = self.idle_cycle_site_slot(trap_pc);
+        let rec = &mut self.idle_cycle_sites[i];
+        if !rec.extended_store_cap
+            && (rec.extended_store_fail_streak == 0
+                || (rec.extended_store_resume_tick.wrapping_sub(tick) as i32) <= 0)
+        {
+            rec.extended_store_trial = true;
+        }
+    }
+
+    fn note_idle_cycle_extended_store_proven(&mut self, trap_pc: u32) {
+        let i = self.idle_cycle_site_slot(trap_pc);
+        let rec = &mut self.idle_cycle_sites[i];
+        rec.extended_store_cap = true;
+        rec.extended_store_trial = false;
+        rec.extended_store_fail_streak = 0;
+        rec.extended_store_resume_tick = 0;
+    }
+
+    fn clear_idle_cycle_extended_store_trial(&mut self, trap_pc: u32) {
+        if let Some(rec) = self
+            .idle_cycle_sites
+            .iter_mut()
+            .find(|rec| rec.site == trap_pc)
+        {
+            rec.extended_store_trial = false;
+        }
+    }
+
+    fn note_idle_cycle_extended_store_failed(&mut self, trap_pc: u32, tick: u32) {
+        let i = self.idle_cycle_site_slot(trap_pc);
+        let rec = &mut self.idle_cycle_sites[i];
+        rec.extended_store_cap = false;
+        rec.extended_store_trial = false;
+        rec.extended_store_fail_streak = rec.extended_store_fail_streak.saturating_add(1);
+        let shift = (rec.extended_store_fail_streak - 1).min(4);
+        let backoff = (IDLE_CYCLE_EXTENDED_STORE_BACKOFF_BASE_TICKS << shift)
+            .min(IDLE_CYCLE_EXTENDED_STORE_BACKOFF_CAP_TICKS);
+        rec.extended_store_resume_tick = tick.wrapping_add(backoff);
+    }
+
     fn note_idle_cycle_trap_cancel_site(&mut self) {
         let Some(probe) = self.idle_cycle_probe.as_ref() else {
             return;
         };
-        let (trap_pc, tick) = (probe.trap_pc, probe.tick);
+        let (trap_pc, tick, extended_store_cap) = (probe.trap_pc, probe.tick, probe.extended_store_cap);
+        let probe_stores = self.bus.write_probe_stores();
+        if extended_store_cap && probe_stores > crate::memory::bus::WRITE_PROBE_MAX_STORES {
+            self.note_idle_cycle_extended_store_failed(trap_pc, tick);
+        }
         let i = self.idle_cycle_site_slot(trap_pc);
         let rec = &mut self.idle_cycle_sites[i];
         rec.cancel_streak = rec.cancel_streak.saturating_add(1);
@@ -6578,6 +6661,7 @@ impl FixtureRunner {
             self.mark_idle_cycle_site_busy(trap_pc, tick);
             return;
         }
+        let store_limit = Self::idle_cycle_store_limit(&rec);
         {
             let rec = &mut self.idle_cycle_sites[slot];
             rec.tick = tick;
@@ -6586,7 +6670,7 @@ impl FixtureRunner {
         if wait_stats_enabled() {
             WS_PROBE_STARTS.fetch_add(1, AtomicOrdering::Relaxed);
         }
-        self.bus.begin_write_probe();
+        self.bus.begin_write_probe_with_store_limit(store_limit);
         self.idle_cycle_probe = Some(IdleCycleProbe {
             trap_pc,
             tick,
@@ -6599,6 +6683,7 @@ impl FixtureRunner {
             menus: Vec::new(),
             arrivals: 0,
             budget: self.tick_budget,
+            extended_store_cap: store_limit > crate::memory::bus::WRITE_PROBE_MAX_STORES,
         });
         self.idle_cycle_last_seen = Some((trap_pc, tick));
     }
@@ -7165,6 +7250,8 @@ impl FixtureRunner {
             self.bus.attribute_access_hits(AccessSource::Host);
             let counter_hits = self.bus.take_access_watch();
             let counter_candidate = self.idle_counter.take();
+            let probe_stores = self.bus.write_probe_stores();
+            let low_footprint_overflow = self.bus.write_probe_overflow_low_footprint();
             if self.bus.take_write_probe_overflow() {
                 // The journal blew past its cap since the probe began, so
                 // this cycle did real work. The bus already dropped the
@@ -7172,6 +7259,13 @@ impl FixtureRunner {
                 // too and back off from the site until the tick changes.
                 if wait_stats_enabled() {
                     WS_PROBE_OVERFLOWS.fetch_add(1, AtomicOrdering::Relaxed);
+                }
+                if probe.extended_store_cap
+                    && probe_stores > crate::memory::bus::WRITE_PROBE_MAX_STORES
+                {
+                    self.note_idle_cycle_extended_store_failed(probe.trap_pc, probe.tick);
+                } else if !probe.extended_store_cap && low_footprint_overflow {
+                    self.note_idle_cycle_low_footprint_store_overflow(probe.trap_pc, probe.tick);
                 }
                 self.mark_idle_cycle_site_busy(probe.trap_pc, probe.tick);
                 return false;
@@ -7181,6 +7275,11 @@ impl FixtureRunner {
                 || !self.idle_memory_guards_safe(&probe.memory_guards)
                 || !self.idle_menus_unchanged(&probe.menus)
             {
+                if probe.extended_store_cap
+                    && probe_stores > crate::memory::bus::WRITE_PROBE_MAX_STORES
+                {
+                    self.note_idle_cycle_extended_store_failed(probe.trap_pc, probe.tick);
+                }
                 self.bus.cancel_write_probe();
                 self.idle_cycle_last_seen = None;
                 return false;
@@ -7205,6 +7304,11 @@ impl FixtureRunner {
                     }
                 }
                 if memory_unchanged {
+                    if probe_stores > crate::memory::bus::WRITE_PROBE_MAX_STORES {
+                        self.note_idle_cycle_extended_store_proven(trap_pc);
+                    } else if probe.extended_store_cap {
+                        self.clear_idle_cycle_extended_store_trial(trap_pc);
+                    }
                     self.idle_cycle_last_seen = Some((trap_pc, tick));
                     if tick_cap.is_some_and(|cap| tick >= cap) {
                         self.park_proven_idle_cycle_with_dependencies(trap_pc, wake_tick, probe.resources, probe.trap_queries, probe.memory_guards, probe.menus);
@@ -7231,6 +7335,15 @@ impl FixtureRunner {
                 // counts itself. Re-prove from the current state, and when the
                 // pass changed just a counter-sized handful of words, watch
                 // them through the next pass to find out who reads them.
+                if probe.extended_store_cap
+                    && probe_stores > crate::memory::bus::WRITE_PROBE_MAX_STORES
+                {
+                    self.note_idle_cycle_extended_store_failed(trap_pc, tick);
+                    if changes.as_ref().is_none_or(|c| c.len() > 2) {
+                        self.mark_idle_cycle_site_busy(trap_pc, tick);
+                        return false;
+                    }
+                }
                 let units = probe.budget - self.tick_budget;
                 self.begin_idle_cycle_probe(trap_pc, tick, cpu);
                 let Some(changes) = changes else {
@@ -7364,6 +7477,17 @@ impl FixtureRunner {
                 }
             }
             self.bus.cancel_write_probe();
+            if probe.extended_store_cap
+                && probe_stores > crate::memory::bus::WRITE_PROBE_MAX_STORES
+            {
+                let slot = self.idle_cycle_site_slot(probe.trap_pc);
+                let rec = self.idle_cycle_sites[slot];
+                let exhausted_same_tick =
+                    same_site_tick && rec.tick == tick && rec.probes >= IDLE_CYCLE_MAX_PROBES_PER_TICK;
+                if exhausted_same_tick || (!same_site_tick && !rec.extended_store_cap) {
+                    self.note_idle_cycle_extended_store_failed(probe.trap_pc, probe.tick);
+                }
+            }
             if same_site_tick {
                 self.begin_idle_cycle_probe(trap_pc, tick, cpu);
             } else {
