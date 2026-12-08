@@ -13426,3 +13426,38 @@ fn closing_the_front_dialog_leaves_no_title_bar_chrome_above_it() {
         .collect();
     assert_eq!(after, before);
 }
+
+#[test]
+fn ppc_zoom_box_part_zooms_out_a_resized_window_and_saves_its_user_state() {
+    // TIM3's Playfield (zoomDocProc) zoom box restored the old size after a
+    // resize because FindWindow always answered inZoomIn. StandardWDEF.a
+    // HitDoc/IsItSmall answers inZoomOut and saves the current rect as the
+    // user state unless the window already sits at its standard state.
+    let pef = synthetic_pef_with_import(b"ZoomWindow");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let bounds_ptr = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(bounds_ptr, vec![0; 32]);
+    let window = create_test_cwindow(
+        &mut loaded,
+        bounds_ptr,
+        (100, 100, 240, 300),
+        8,
+        true,
+        u32::MAX,
+    );
+    let state_handle = loaded
+        .memory
+        .read_u32_be(window + PPC_CWINDOW_STATE_HANDLE_OFFSET)
+        .unwrap();
+    let state = loaded.memory.read_u32_be(state_handle).unwrap();
+    ppc_write_rect(&mut loaded.memory, state, 10, 10, 50, 50).unwrap();
+    ppc_write_rect(&mut loaded.memory, state + 8, 40, 2, 598, 798).unwrap();
+
+    let user = (100, 100, 240, 300);
+    assert_eq!(ppc_zoom_box_part(&mut loaded.memory, window, user), 8);
+    assert_eq!(ppc_read_rect(&mut loaded.memory, state), Some(user));
+
+    let standard = (43, 0, 600, 795);
+    assert_eq!(ppc_zoom_box_part(&mut loaded.memory, window, standard), 7);
+    assert_eq!(ppc_read_rect(&mut loaded.memory, state), Some(user));
+}

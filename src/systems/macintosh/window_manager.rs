@@ -248,6 +248,24 @@ pub(crate) struct StandardGrowIcon {
 /// It always draws the scroll-bar delimiters, erases the size box, and adds
 /// the diagonal grow image only while the window is active.
 /// Inside Macintosh: Macintosh Toolbox Essentials (1992), pp. 4-111--4-112.
+/// Whether a window whose global content rect is `content` is in the
+/// standard (zoomed-out) state described by `standard`.
+///
+/// StandardWDEF.a IsItSmall/ChkPoint: each corner of the current content
+/// rect is tested with PtInRect against the matching stdState corner inset
+/// by -7, so the window counts as standard when both corners lie within that
+/// half-open 14-pixel square.
+pub(crate) fn zoom_content_is_standard_state(content: WindowRect, standard: WindowRect) -> bool {
+    let near = |current: i16, target: i16| {
+        let delta = i32::from(current) - i32::from(target);
+        (-7..7).contains(&delta)
+    };
+    near(content.0, standard.0)
+        && near(content.1, standard.1)
+        && near(content.2, standard.2)
+        && near(content.3, standard.3)
+}
+
 pub(crate) fn standard_grow_icon(content: WindowRect, active: bool) -> StandardGrowIcon {
     let (_, left, bottom, right) = content;
     let separator_y = bottom.saturating_sub(15);
@@ -4523,6 +4541,15 @@ mod tests {
             ],
             "the zoom control should nest its smaller state box inside an 11-pixel frame"
         );
+    }
+
+    #[test]
+    fn zoom_state_matches_standard_rect_within_seven_pixels() {
+        let standard = (40, 2, 598, 798);
+        assert!(zoom_content_is_standard_state(standard, standard));
+        assert!(zoom_content_is_standard_state((46, -5, 591, 804), standard));
+        assert!(!zoom_content_is_standard_state((47, 2, 598, 798), standard));
+        assert!(!zoom_content_is_standard_state((40, 2, 394, 533), standard));
     }
 
     #[test]
