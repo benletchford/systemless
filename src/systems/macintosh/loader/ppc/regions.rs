@@ -925,7 +925,11 @@ pub(super) fn ppc_write_region_storage(
         u32::try_from(storage.len()).unwrap_or(u32::MAX),
     );
     if result != PPC_NO_ERR {
-        return result;
+        // System regions such as GrayRgn live in fixed storage outside the
+        // application heap, so they cannot be resized. Apps still rewrite
+        // them, e.g. UnionRgn(saved, menuBarRgn, GetGrayRgn()) to hide the
+        // menu bar; like CopyRgn, write in place when the result fits.
+        return ppc_write_region_storage_in_place(memory, rgn_handle, storage).unwrap_or(result);
     }
     let Some(ptr) = ppc_rgn_ptr(memory, rgn_handle) else {
         return PPC_PARAM_ERR;
@@ -936,6 +940,21 @@ pub(super) fn ppc_write_region_storage(
         }
     }
     PPC_NO_ERR
+}
+
+fn ppc_write_region_storage_in_place(
+    memory: &mut PpcSectionMem,
+    rgn_handle: u32,
+    storage: &[u8],
+) -> Option<i16> {
+    let ptr = ppc_rgn_ptr(memory, rgn_handle)?;
+    let capacity = u32::from(memory.read_u16_be(ptr)?);
+    let size = u32::try_from(storage.len()).ok()?;
+    if size > capacity || !ppc_memory_can_write_bytes(memory, ptr, size) {
+        return None;
+    }
+    memory.write_bytes(ptr, storage)?;
+    Some(PPC_NO_ERR)
 }
 
 /// Combine two rectangular (or empty) regions at their vertical change points.
