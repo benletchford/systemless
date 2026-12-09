@@ -31533,4 +31533,57 @@ fn copy_bits_converts_between_direct_color_depths() {
             .unwrap()
             .unwrap();
         assert_eq!(bus.read_bytes(dst_base, 4), vec![1, 9, 3, 9]);
+
+        // Distinct RGB tables under the explicit-palette exception and under
+        // the device-to-screen exception must preserve raw indices through the
+        // RowCopy/Indexed8Scaling fast path (even with horizontal scaling) and
+        // still fall back cleanly without conflating the exception with
+        // ctab_handles_decode_identically_8bpp.
+        assert_eq!(
+            d.ctab_handles_decode_identically_8bpp(&bus, h_dev_a, h_dev_diff, false),
+            None
+        );
+        // 1) Explicit-palette exception with distinct RGB tables and 2:1 horizontal shrink.
+        let src_scale_base = 0x325000;
+        let dst_scale_base = 0x325100;
+        write_pixmap_8(&mut bus, src_pixmap, src_scale_base, 4, 1, h_dev_a);
+        write_pixmap_8(&mut bus, dst_pixmap, dst_scale_base, 2, 1, h_dev_diff);
+        bus.write_bytes(src_scale_base, &[0, 1, 2, 3]);
+        bus.write_bytes(dst_scale_base, &[9, 9]);
+        write_rect(&mut bus, src_rect, 0, 0, 1, 4);
+        write_rect(&mut bus, dst_rect, 0, 0, 1, 2);
+        d.explicit_palette_ctabs.insert(h_dev_a);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, 0);
+        bus.write_word(TEST_SP + 4, 0); // srcCopy
+        bus.write_long(TEST_SP + 6, dst_rect);
+        bus.write_long(TEST_SP + 10, src_rect);
+        bus.write_long(TEST_SP + 14, dst_pixmap);
+        bus.write_long(TEST_SP + 18, src_pixmap);
+        d.dispatch_quickdraw(true, 0x0EC, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        let explicit_shrunk = bus.read_bytes(dst_scale_base, 2);
+        assert_eq!(explicit_shrunk, vec![1, 3]);
+        d.explicit_palette_ctabs.remove(&h_dev_a);
+
+        // 2) Device-to-screen fade exception with distinct RGB tables (h_dev_a vs screen's h_dev_diff).
+        bus.write_long(gd_pmap_ptr + 42, h_dev_diff);
+        write_pixmap_8(&mut bus, src_pixmap, src_scale_base, 4, 1, h_dev_a);
+        write_pixmap_8(&mut bus, dst_pixmap, dst_scale_base, 2, 1, 0);
+        bus.write_bytes(src_scale_base, &[0, 1, 2, 3]);
+        bus.write_bytes(dst_scale_base, &[9, 9]);
+        d.screen_palette_fade_active = true;
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, 0);
+        bus.write_word(TEST_SP + 4, 0); // srcCopy
+        bus.write_long(TEST_SP + 6, dst_rect);
+        bus.write_long(TEST_SP + 10, src_rect);
+        bus.write_long(TEST_SP + 14, dst_pixmap);
+        bus.write_long(TEST_SP + 18, src_pixmap);
+        d.dispatch_quickdraw(true, 0x0EC, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bus.read_bytes(dst_scale_base, 2), explicit_shrunk);
+        d.screen_palette_fade_active = false;
     }

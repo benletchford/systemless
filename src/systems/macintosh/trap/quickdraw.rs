@@ -3786,31 +3786,34 @@ impl super::TrapDispatcher {
                 // must still be matched into the destination CTable.
                 let skip_explicit_palette_translation = src_info.pixel_size == dst_info.pixel_size
                     && self.explicit_palette_ctabs.contains(&src_info.ctab_handle);
+                let skip_8bpp_translation_exception =
+                    skip_device_translation_to_screen || skip_explicit_palette_translation;
                 let fast_identical_8bpp = if src_info.pixel_size == 8
                     && dst_info.pixel_size == 8
                     && !trace_copybits_all_enabled()
+                    && !skip_8bpp_translation_exception
                 {
-                    if skip_device_translation_to_screen || skip_explicit_palette_translation {
-                        Some(true)
-                    } else {
-                        self.ctab_handles_decode_identically_8bpp(
-                            bus,
-                            src_info.ctab_handle,
-                            dst_ctab_handle,
-                            screen_copybits_rect.is_some(),
-                        )
-                    }
+                    self.ctab_handles_decode_identically_8bpp(
+                        bus,
+                        src_info.ctab_handle,
+                        dst_ctab_handle,
+                        screen_copybits_rect.is_some(),
+                    )
                 } else {
                     None
                 };
-                let mut src_clut_resolution = if fast_identical_8bpp.is_none()
+                let defer_8bpp_clut_decode = src_info.pixel_size == 8
+                    && dst_info.pixel_size == 8
+                    && !trace_copybits_all_enabled()
+                    && (skip_8bpp_translation_exception || fast_identical_8bpp.is_some());
+                let mut src_clut_resolution = if !defer_8bpp_clut_decode
                     && matches!(src_info.pixel_size, 2 | 4 | 8)
                 {
                     Some(self.read_port_clut_with_provenance(bus, src_info.ctab_handle))
                 } else {
                     None
                 };
-                let mut dst_clut_resolution = if fast_identical_8bpp.is_none() {
+                let mut dst_clut_resolution = if !defer_8bpp_clut_decode {
                     self.read_indexed_destination_clut_with_provenance(
                         bus,
                         dst_ctab_handle,
@@ -4056,7 +4059,7 @@ impl super::TrapDispatcher {
                         return Some(Ok(()));
                     }
                 }
-                if fast_identical_8bpp.is_some() {
+                if defer_8bpp_clut_decode {
                     src_clut_resolution = Some(
                         self.read_port_clut_with_provenance(bus, src_info.ctab_handle),
                     );
