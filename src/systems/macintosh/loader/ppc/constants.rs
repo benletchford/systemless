@@ -389,6 +389,19 @@ pub(crate) const PPC_OS_EVENT_IDLE_POLL_FAST_FORWARD_THRESHOLD: u32 =
 pub(crate) const PPC_TICK_COUNT_IDLE_POLL_FAST_FORWARD_THRESHOLD: u32 =
     PPC_GETKEYS_IDLE_POLL_FAST_FORWARD_THRESHOLD;
 pub(crate) const PPC_FIXED_MAC_TIME: u32 = 3_786_912_000;
+
+/// Current Toolbox date-time seconds. Inside Macintosh Volume II (1985),
+/// p. II-378: the clock is kept in the `Time` low-memory global ($020C),
+/// which the system increments once a second. The runner seeds it at
+/// launch and advances it with the VBL ticks, so read it back instead of a
+/// frozen value; fall back to the fixed epoch if the global was never set.
+pub(crate) fn ppc_current_mac_time(memory: &mut crate::memory::GuestAddressSpace) -> u32 {
+    use ppc::PpcMemory as _;
+    match memory.read_u32_be(crate::memory::globals::addr::TIME) {
+        Some(seconds) if seconds != 0 => seconds,
+        _ => PPC_FIXED_MAC_TIME,
+    }
+}
 pub const PPC_MICROSECONDS_PER_TICK: u64 = 16_625;
 pub const PPC_QT_GRAPHICS_IMPORTER: u32 = 0x4000_3000;
 pub(crate) const PPC_QT_MOVIE: u32 = 0x4000_3010;

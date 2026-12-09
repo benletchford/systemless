@@ -1876,3 +1876,32 @@ fn carbon_p2cstrcpy_and_c2pstrcpy_take_the_destination_first() {
         Some(b"\x03Oni".to_vec())
     );
 }
+
+#[test]
+fn date_time_imports_follow_the_time_low_memory_global() {
+    // Inside Macintosh Volume II (1985), p. II-378: GetDateTime and
+    // ReadDateTime copy the `Time` global, which advances once a second.
+    // Par Pyramid's high-score dates came from a frozen PPC constant.
+    let time = crate::memory::globals::addr::TIME;
+    for (symbol, target) in [
+        (&b"GetDateTime"[..], PpcImportDispatcherTarget::GetDateTime),
+        (&b"ReadDateTime"[..], PpcImportDispatcherTarget::ReadDateTime),
+    ] {
+        let pef = synthetic_pef_with_import(symbol);
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let secs_ptr = PPC_DATA_BASE + 0x1000;
+        loaded.memory.add_region(secs_ptr, vec![0; 4]);
+        for seconds in [0xE4F0_1234, 0xE4F0_1235] {
+            loaded.memory.write_u32_be(time, seconds).unwrap();
+            loaded.cpu.gpr[3] = secs_ptr;
+            run_test_import(&mut loaded, target);
+            assert_eq!(loaded.memory.read_u32_be(secs_ptr), Some(seconds));
+        }
+    }
+
+    let pef = synthetic_pef_with_import(b"LMGetTime");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    loaded.memory.write_u32_be(time, 0xE4F0_1234).unwrap();
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::LMGetTime);
+    assert_eq!(loaded.cpu.gpr[3], 0xE4F0_1234);
+}
