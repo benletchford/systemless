@@ -136,20 +136,20 @@ impl PpcLoadedApp {
     fn q3_draw_context_render_target(&mut self, draw_context: u32) -> Option<PpcQ3RenderTarget> {
         ppc_q3_live_draw_context_render_target(
             &mut self.memory,
-            &self.q3_objects,
-            &self.q3_draw_contexts,
+            &self.q3.objects,
+            &self.q3.draw_contexts,
             &self.gworlds,
             draw_context,
         )
     }
 
     pub fn q3_scene_commands(&mut self) -> Vec<PpcQ3SceneCommand> {
-        let submissions = self.q3_submissions.clone();
+        let submissions = self.q3.submissions.clone();
         self.q3_scene_commands_from_slices(
             &submissions,
-            &self.q3_submission_transforms.clone(),
-            &self.q3_submission_materials.clone(),
-            &self.q3_submission_lights.clone(),
+            &self.q3.submission_transforms.clone(),
+            &self.q3.submission_materials.clone(),
+            &self.q3.submission_lights.clone(),
             &[],
             None,
         )
@@ -233,8 +233,8 @@ impl PpcLoadedApp {
     }
 
     pub fn render_completed_q3_frames_to_front_buffer_fast(&mut self) -> PpcQ3SoftwareRenderStats {
-        let state_only_batches = std::mem::take(&mut self.q3_state_only_completed_frame_batches);
-        let frames = std::mem::take(&mut self.q3_completed_frames);
+        let state_only_batches = std::mem::take(&mut self.q3.state_only_completed_frame_batches);
+        let frames = std::mem::take(&mut self.q3.completed_frames);
         let mut stats = PpcQ3SoftwareRenderStats::default();
         stats.add_state_only_batches(&state_only_batches);
         let mut saw_missing_target = false;
@@ -275,8 +275,8 @@ impl PpcLoadedApp {
     where
         F: FnMut(&PpcQ3CompletedFrameRecord, &PpcQ3SceneReplay),
     {
-        let state_only_batches = std::mem::take(&mut self.q3_state_only_completed_frame_batches);
-        let frames = std::mem::take(&mut self.q3_completed_frames);
+        let state_only_batches = std::mem::take(&mut self.q3.state_only_completed_frame_batches);
+        let frames = std::mem::take(&mut self.q3.completed_frames);
         let mut stats = PpcQ3SoftwareRenderStats::default();
         stats.add_state_only_batches(&state_only_batches);
         let mut saw_missing_target = false;
@@ -299,7 +299,7 @@ impl PpcLoadedApp {
     /// `render_completed_q3_frames_to_front_buffer_fast` as an exact fallback.
     pub fn take_completed_q3_gpu_frame(&mut self) -> Option<PpcQ3GpuFrame> {
         let frame = self
-            .q3_completed_frames
+            .q3.completed_frames
             .iter()
             .rfind(|frame| {
                 frame
@@ -310,8 +310,8 @@ impl PpcLoadedApp {
             .clone();
         let commands = self.q3_completed_frame_scene_commands(&frame);
         let gpu_frame = self.prepare_q3_gpu_frame(commands, false)?.into_transport();
-        self.q3_completed_frames.clear();
-        self.q3_state_only_completed_frame_batches.clear();
+        self.q3.completed_frames.clear();
+        self.q3.state_only_completed_frame_batches.clear();
         self.prune_q3_immediate_trimeshes();
         Some(gpu_frame)
     }
@@ -323,7 +323,7 @@ impl PpcLoadedApp {
         renderer: &mut dyn PpcQ3GpuRenderer,
     ) -> Option<PpcQ3SoftwareRenderStats> {
         let (frame_index, frame) =
-            self.q3_completed_frames
+            self.q3.completed_frames
                 .iter()
                 .enumerate()
                 .rfind(|(_, frame)| {
@@ -417,10 +417,10 @@ impl PpcLoadedApp {
         let rendered_stats = stats;
         let mut stats = PpcQ3SoftwareRenderStats::default();
         stats.add_state_only_batches(&std::mem::take(
-            &mut self.q3_state_only_completed_frame_batches,
+            &mut self.q3.state_only_completed_frame_batches,
         ));
         let mut saw_missing_target = false;
-        for (index, frame) in std::mem::take(&mut self.q3_completed_frames)
+        for (index, frame) in std::mem::take(&mut self.q3.completed_frames)
             .into_iter()
             .enumerate()
         {
@@ -457,7 +457,7 @@ impl PpcLoadedApp {
             .viewport
             .unwrap_or_else(|| PpcQ3ViewportRect::full(front_buffer));
         let viewport_bounds = viewport.inclusive_bounds()?;
-        self.q3_gpu_texture_cache.begin_frame();
+        self.q3.gpu_texture_cache.begin_frame();
         let mut textures = Vec::new();
         // Within this packet a texture is decoded once. Across packets a
         // decoding is reused only while its source bytes compare equal, so
@@ -475,8 +475,8 @@ impl PpcLoadedApp {
                 return None;
             }
             let material = ppc_q3_software_material_sample(
-                &self.q3_objects,
-                &self.q3_memory_storages,
+                &self.q3.objects,
+                &self.q3.memory_storages,
                 &command.material,
             );
             let lit = material.illumination_type != PPC_Q3_ILLUMINATION_TYPE_NULL;
@@ -614,7 +614,7 @@ impl PpcLoadedApp {
                 }
                 Some(texture) => Some(q3_cached_gpu_texture(
                     &mut self.memory,
-                    &mut self.q3_gpu_texture_cache,
+                    &mut self.q3.gpu_texture_cache,
                     &mut textures,
                     &mut texture_cache,
                     texture,
@@ -1032,8 +1032,8 @@ impl PpcLoadedApp {
                 continue;
             }
             let material = ppc_q3_software_material_sample(
-                &self.q3_objects,
-                &self.q3_memory_storages,
+                &self.q3.objects,
+                &self.q3.memory_storages,
                 &command.material,
             );
             let uses_ambient_coefficients =
@@ -1572,9 +1572,9 @@ impl PpcLoadedApp {
         frame: &PpcQ3CompletedFrameRecord,
     ) -> Option<PpcQ3RenderTarget> {
         ppc_q3_completed_frame_render_target(
-            &self.q3_objects,
-            &self.q3_views,
-            &self.q3_draw_contexts,
+            &self.q3.objects,
+            &self.q3.views,
+            &self.q3.draw_contexts,
             &self.gworlds,
             *self.current_gworld,
             frame,
@@ -1593,7 +1593,7 @@ impl PpcLoadedApp {
     ) -> Option<PpcQ3SceneCommand> {
         let view_snapshot = view_snapshot.filter(|snapshot| snapshot.view_state.view == submission.view);
         let view_state = view_snapshot.map(|snapshot| snapshot.view_state).or_else(|| {
-            self.q3_views.iter().find(|record| record.view == submission.view).copied()
+            self.q3.views.iter().find(|record| record.view == submission.view).copied()
         })?;
         let transform = Self::q3_submission_transform_from_slice(transforms, index, submission)?;
         let material = Self::q3_submission_material_from_slice(materials, index, submission)?;
@@ -1610,7 +1610,7 @@ impl PpcLoadedApp {
                 } else if view_state.camera == 0 {
                     None
                 } else {
-                    self.q3_cameras
+                    self.q3.cameras
                         .iter()
                         .find(|record| record.camera == view_state.camera)
                         .copied()
@@ -1693,7 +1693,7 @@ impl PpcLoadedApp {
         secondary: u32,
         retained_trimeshes: &[PpcQ3TriMeshRecord],
     ) -> Option<PpcQ3SceneTriMeshGeometry> {
-        if let Some(record) = self.q3_immediate_trimeshes.get(secondary, primary) {
+        if let Some(record) = self.q3.immediate_trimeshes.get(secondary, primary) {
             return Some(PpcQ3SceneTriMeshGeometry {
                 source: PpcQ3SceneTriMeshSource::DataPtr(primary),
                 data: record.data.clone(),
@@ -1701,13 +1701,13 @@ impl PpcLoadedApp {
             });
         }
         if let Some(object) = self
-            .q3_objects
+            .q3.objects
             .iter()
             .find(|record| record.object == primary && record.object_type == PPC_Q3_TYPE_TRIMESH)
             .copied()
         {
             let data = self
-                .q3_trimeshes
+                .q3.trimeshes
                 .iter()
                 .find(|record| record.trimesh == primary)
                 .map(|record| record.data.clone())
@@ -1777,7 +1777,7 @@ impl PpcLoadedApp {
         material: &PpcQ3SubmissionMaterialRecord,
     ) {
         let Some(texture) =
-            ppc_q3_software_material_texture(&self.q3_objects, &self.q3_memory_storages, material)
+            ppc_q3_software_material_texture(&self.q3.objects, &self.q3.memory_storages, material)
         else {
             return;
         };
@@ -1880,23 +1880,23 @@ impl PpcLoadedApp {
     /// Drop submit-time trimesh copies once no queued, completed, or
     /// retained frame names them.
     fn prune_q3_immediate_trimeshes(&mut self) {
-        if self.q3_immediate_trimeshes.is_empty() {
+        if self.q3.immediate_trimeshes.is_empty() {
             return;
         }
         let submissions = self
-            .q3_submissions
+            .q3.submissions
             .iter()
             .chain(
-                self.q3_completed_frames
+                self.q3.completed_frames
                     .iter()
                     .flat_map(|frame| frame.submissions.iter()),
             )
             .chain(
-                self.q3_retained_frames
+                self.q3.retained_frames
                     .iter()
                     .flat_map(|record| record.frame.submissions.iter()),
             );
-        self.q3_immediate_trimeshes.retain_referenced(submissions);
+        self.q3.immediate_trimeshes.retain_referenced(submissions);
     }
 
     fn q3_software_trimesh_points(

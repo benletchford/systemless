@@ -329,42 +329,8 @@ impl PpcLoadedApp {
         let mut agl = &mut self.agl;
         let gworld_pixel_states = &self.gworld_pixel_states;
         let window_list = &self.window_list;
-        let mut q3_objects = &mut self.q3_objects;
-        let mut q3_object_refs = &mut self.q3_object_refs;
-        let mut next_q3_object = self.next_q3_object;
-        let mut q3_error_state = self.q3_error_state;
-        let mut q3_lifecycle = self.q3_lifecycle;
-        let mut q3_memory_storages = &mut self.q3_memory_storages;
-        let mut q3_files = &mut self.q3_files;
-        let mut q3_group_memberships = &mut self.q3_group_memberships;
-        let mut q3_file_groups = &mut self.q3_file_groups;
-        let mut q3_views = &mut self.q3_views;
-        let mut q3_submissions = &mut self.q3_submissions;
-        let mut q3_view_transforms = &mut self.q3_view_transforms;
-        let mut q3_submission_transforms = &mut self.q3_submission_transforms;
-        let mut q3_view_materials = &mut self.q3_view_materials;
-        let mut q3_submission_materials = &mut self.q3_submission_materials;
-        let mut q3_submission_lights = &mut self.q3_submission_lights;
-        let mut q3_view_state_stack = &mut self.q3_view_state_stack;
-        let mut q3_completed_frames = &mut self.q3_completed_frames;
-        let mut q3_retained_frames = &mut self.q3_retained_frames;
-        let mut q3_state_only_completed_frame_batches =
-            &mut self.q3_state_only_completed_frame_batches;
-        let mut q3_fog_styles = &mut self.q3_fog_styles;
-        let mut q3_immediate_trimeshes = &mut self.q3_immediate_trimeshes;
-        let mut q3_attributes = &mut self.q3_attributes;
-        let mut q3_shader_uv_transforms = &mut self.q3_shader_uv_transforms;
-        let mut q3_shader_boundaries = &mut self.q3_shader_boundaries;
-        let mut q3_mipmap_textures = &mut self.q3_mipmap_textures;
-        let mut q3_texture_shaders = &mut self.q3_texture_shaders;
-        let mut q3_renderer_preferences = &mut self.q3_renderer_preferences;
-        let mut q3_draw_contexts = &mut self.q3_draw_contexts;
-        let mut q3_trimeshes = &mut self.q3_trimeshes;
-        let mut q3_styles = &mut self.q3_styles;
-        let mut q3_cameras = &mut self.q3_cameras;
-        let mut q3_lights = &mut self.q3_lights;
-        let mut q3_present_pacing = &mut self.q3_present_pacing;
-        let q3_present_vsync = q3_present_pacing.enabled;
+        let q3 = &mut self.q3;
+        let q3_present_vsync = q3.present_pacing.enabled;
         let mut input_sprocket = self.input_sprocket;
         let mut input_sprocket_virtual_elements = &mut self.input_sprocket_virtual_elements;
         let mut toolbox_startup = &mut self.toolbox_startup;
@@ -759,13 +725,13 @@ impl PpcLoadedApp {
                         let action =
                             PpcImportAction::Return(u32::from(ppc_q3_view_start_rendering(
                                 cpu,
-                                q3_views,
-                                q3_objects,
-                                q3_submissions,
-                                q3_submission_transforms,
-                                q3_submission_materials,
-                                q3_submission_lights,
-                                &mut q3_error_state,
+                                &mut q3.views,
+                                &q3.objects,
+                                &mut q3.submissions,
+                                &mut q3.submission_transforms,
+                                &mut q3.submission_materials,
+                                &mut q3.submission_lights,
+                                &mut q3.error_state,
                             )));
                         handled_import_count = handled_import_count.saturating_add(1);
                         return ppc_import_action_with_extra_cycles(
@@ -784,24 +750,24 @@ impl PpcLoadedApp {
                         };
                         let action = dispatch_q3_view_end_rendering_import(
                             cpu,
-                            &mut q3_views,
-                            &q3_cameras,
-                            &q3_objects,
-                            &mut q3_submissions,
-                            &mut q3_submission_transforms,
-                            &mut q3_submission_materials,
-                            &mut q3_submission_lights,
-                            &mut q3_completed_frames,
-                            &mut q3_retained_frames,
-                            &mut q3_state_only_completed_frame_batches,
-                            &q3_draw_contexts,
-                            &q3_trimeshes,
+                            &mut q3.views,
+                            &q3.cameras,
+                            &q3.objects,
+                            &mut q3.submissions,
+                            &mut q3.submission_transforms,
+                            &mut q3.submission_materials,
+                            &mut q3.submission_lights,
+                            &mut q3.completed_frames,
+                            &mut q3.retained_frames,
+                            &mut q3.state_only_completed_frame_batches,
+                            &q3.draw_contexts,
+                            &q3.trimeshes,
                             &gworlds,
                             **current_gworld,
-                            &mut q3_error_state,
+                            &mut q3.error_state,
                             input.is_idle(),
                             q3_present_vsync.then_some(PpcQ3PresentPacing {
-                                state: &mut q3_present_pacing,
+                                state: &mut q3.present_pacing,
                                 park_enabled: true,
                                 tick: import_tick_count,
                                 cycles_until_next_tick: ppc_cycles_until_next_tick(
@@ -1467,13 +1433,13 @@ impl PpcLoadedApp {
                         let action =
                             PpcImportAction::Return(u32::from(ppc_q3_view_start_rendering(
                                 cpu,
-                                &mut q3_views,
-                                &q3_objects,
-                                &mut q3_submissions,
-                                &mut q3_submission_transforms,
-                                &mut q3_submission_materials,
-                                &mut q3_submission_lights,
-                                &mut q3_error_state,
+                                &mut q3.views,
+                                &q3.objects,
+                                &mut q3.submissions,
+                                &mut q3.submission_transforms,
+                                &mut q3.submission_materials,
+                                &mut q3.submission_lights,
+                                &mut q3.error_state,
                             )));
                         handled_import_count = handled_import_count.saturating_add(1);
                         return ppc_import_action_with_extra_cycles(
@@ -1508,24 +1474,24 @@ impl PpcLoadedApp {
                         };
                         let action = dispatch_q3_view_end_rendering_import(
                             cpu,
-                            &mut q3_views,
-                            &q3_cameras,
-                            &q3_objects,
-                            &mut q3_submissions,
-                            &mut q3_submission_transforms,
-                            &mut q3_submission_materials,
-                            &mut q3_submission_lights,
-                            &mut q3_completed_frames,
-                            &mut q3_retained_frames,
-                            &mut q3_state_only_completed_frame_batches,
-                            &q3_draw_contexts,
-                            &q3_trimeshes,
+                            &mut q3.views,
+                            &q3.cameras,
+                            &q3.objects,
+                            &mut q3.submissions,
+                            &mut q3.submission_transforms,
+                            &mut q3.submission_materials,
+                            &mut q3.submission_lights,
+                            &mut q3.completed_frames,
+                            &mut q3.retained_frames,
+                            &mut q3.state_only_completed_frame_batches,
+                            &q3.draw_contexts,
+                            &q3.trimeshes,
                             &gworlds,
                             **current_gworld,
-                            &mut q3_error_state,
+                            &mut q3.error_state,
                             input.is_idle(),
                             q3_present_vsync.then_some(PpcQ3PresentPacing {
-                                state: &mut q3_present_pacing,
+                                state: &mut q3.present_pacing,
                                 park_enabled: true,
                                 tick: import_tick_count,
                                 cycles_until_next_tick: ppc_cycles_until_next_tick(
@@ -1574,23 +1540,7 @@ impl PpcLoadedApp {
                     cpu.gpr[3], cpu.gpr[4], cpu.gpr[5], cpu.gpr[6], cpu.gpr[7], cpu.gpr[8],
                 ];
                 let qd3d_before = if trace_this_qd3d {
-                    Some(qd3d_trace_snapshot(
-                        &q3_objects,
-                        &q3_views,
-                        &q3_submissions,
-                        &q3_completed_frames,
-                        &q3_state_only_completed_frame_batches,
-                        &q3_memory_storages,
-                        &q3_files,
-                        &q3_group_memberships,
-                        &q3_trimeshes,
-                        &q3_draw_contexts,
-                        &q3_mipmap_textures,
-                        &q3_texture_shaders,
-                        &q3_styles,
-                        &q3_cameras,
-                        &q3_lights,
-                    ))
+                    Some(qd3d_trace_snapshot(q3))
                 } else {
                     None
                 };
@@ -2227,127 +2177,45 @@ impl PpcLoadedApp {
                 {
                     None
                 } else if let Some(action) = dispatch_qd3d::dispatch_q3_math_import_fast(
-                    dispatch_qd3d::PpcQ3MathDispatchContext {
-                        target: &binding.dispatcher_target,
-                        cpu,
-                        memory,
-                        q3_objects: &mut q3_objects,
-                        next_q3_object: &mut next_q3_object,
-                        q3_error_state: &mut q3_error_state,
-                    },
+                    &binding.dispatcher_target,
+                    cpu,
+                    memory,
+                    q3,
                 ) {
                     Some(action)
                 } else if let Some(action) = dispatch_qd3d::dispatch_q3_shader_style_import_fast(
-                    dispatch_qd3d::PpcQ3ShaderStyleDispatchContext {
-                        target: &binding.dispatcher_target,
-                        cpu,
-                        memory,
-                        q3_objects: &mut q3_objects,
-                        q3_object_refs: &mut q3_object_refs,
-                        q3_error_state: &mut q3_error_state,
-                        next_q3_object: &mut next_q3_object,
-                        q3_texture_shaders: &mut q3_texture_shaders,
-                        q3_mipmap_textures: &mut q3_mipmap_textures,
-                        q3_shader_uv_transforms: &mut q3_shader_uv_transforms,
-                        q3_shader_boundaries: &mut q3_shader_boundaries,
-                        q3_styles: &mut q3_styles,
-                    },
+                    &binding.dispatcher_target,
+                    cpu,
+                    memory,
+                    q3,
                 ) {
                     Some(action)
                 } else if let Some(action) = dispatch_qd3d::dispatch_q3_scene_import_fast(
-                    dispatch_qd3d::PpcQ3SceneDispatchContext {
-                        target: &binding.dispatcher_target,
-                        cpu,
-                        memory,
-                        q3_objects: &mut q3_objects,
-                        next_q3_object: &mut next_q3_object,
-                        q3_cameras: &mut q3_cameras,
-                        q3_lights: &mut q3_lights,
-                        q3_error_state: &mut q3_error_state,
-                    },
+                    &binding.dispatcher_target,
+                    cpu,
+                    memory,
+                    q3,
                 ) {
                     Some(action)
                 } else if let Some(action) = dispatch_qd3d::dispatch_q3_object_renderer_import_fast(
-                    dispatch_qd3d::PpcQ3ObjectRendererDispatchContext {
-                        target: &binding.dispatcher_target,
-                        cpu,
-                        memory,
-                        stores: PpcQ3ObjectStores {
-                            q3_objects: &mut q3_objects,
-                            q3_object_refs: &mut q3_object_refs,
-                            q3_renderer_preferences: &mut q3_renderer_preferences,
-                            q3_files: &mut q3_files,
-                            q3_group_memberships: &mut q3_group_memberships,
-                            q3_file_groups: &mut q3_file_groups,
-                            q3_views: &mut q3_views,
-                            q3_submissions: &mut q3_submissions,
-                            q3_view_transforms: &mut q3_view_transforms,
-                            q3_submission_transforms: &mut q3_submission_transforms,
-                            q3_view_materials: &mut q3_view_materials,
-                            q3_submission_materials: &mut q3_submission_materials,
-                            q3_submission_lights: &mut q3_submission_lights,
-                            q3_view_state_stack: &mut q3_view_state_stack,
-                            q3_completed_frames: &mut q3_completed_frames,
-                            q3_retained_frames: &mut q3_retained_frames,
-                            q3_fog_styles: &mut q3_fog_styles,
-                            q3_memory_storages: &mut q3_memory_storages,
-                            q3_attributes: &mut q3_attributes,
-                            q3_shader_uv_transforms: &mut q3_shader_uv_transforms,
-                            q3_shader_boundaries: &mut q3_shader_boundaries,
-                            q3_mipmap_textures: &mut q3_mipmap_textures,
-                            q3_texture_shaders: &mut q3_texture_shaders,
-                            q3_draw_contexts: &mut q3_draw_contexts,
-                            q3_trimeshes: &mut q3_trimeshes,
-                            q3_styles: &mut q3_styles,
-                            q3_cameras: &mut q3_cameras,
-                            q3_lights: &mut q3_lights,
-                        },
-                        q3_error_state: &mut q3_error_state,
-                        next_q3_object: &mut next_q3_object,
-                    },
+                    &binding.dispatcher_target,
+                    cpu,
+                    memory,
+                    q3,
                 ) {
                     Some(action)
                 } else if let Some(action) = dispatch_qd3d::dispatch_q3_object_group_import_fast(
-                    dispatch_qd3d::PpcQ3ObjectGroupDispatchContext {
-                        target: &binding.dispatcher_target,
-                        cpu,
-                        memory,
-                        q3_objects: &q3_objects,
-                        q3_object_refs: &mut q3_object_refs,
-                        q3_group_memberships: &q3_group_memberships,
-                        q3_file_groups: &mut q3_file_groups,
-                        q3_lights: &q3_lights,
-                        q3_error_state: &mut q3_error_state,
-                    },
+                    &binding.dispatcher_target,
+                    cpu,
+                    memory,
+                    q3,
                 ) {
                     Some(action)
                 } else if let Some(action) = dispatch_qd3d::dispatch_q3_submit_import_fast(
-                    dispatch_qd3d::PpcQ3SubmitDispatchContext {
-                        target: &binding.dispatcher_target,
-                        cpu,
-                        memory,
-                        q3_objects: &q3_objects,
-                        q3_group_memberships: &q3_group_memberships,
-                        q3_views: &mut q3_views,
-                        q3_view_transforms: &mut q3_view_transforms,
-                        q3_submissions: &mut q3_submissions,
-                        q3_submission_transforms: &mut q3_submission_transforms,
-                        q3_view_materials: &mut q3_view_materials,
-                        q3_submission_materials: &mut q3_submission_materials,
-                        q3_submission_lights: &mut q3_submission_lights,
-                        q3_view_state_stack: &mut q3_view_state_stack,
-                        q3_attributes: &q3_attributes,
-                        q3_styles: &q3_styles,
-                        q3_shader_boundaries: &q3_shader_boundaries,
-                        q3_shader_uv_transforms: &q3_shader_uv_transforms,
-                        q3_texture_shaders: &q3_texture_shaders,
-                        q3_mipmap_textures: &q3_mipmap_textures,
-                        q3_trimeshes: &q3_trimeshes,
-                        q3_fog_styles: &mut q3_fog_styles,
-                        q3_lights: &q3_lights,
-                        q3_immediate_trimeshes: &mut q3_immediate_trimeshes,
-                        q3_error_state: &mut q3_error_state,
-                    },
+                    &binding.dispatcher_target,
+                    cpu,
+                    memory,
+                    q3,
                 ) {
                     Some(action)
                 } else {
@@ -2467,39 +2335,7 @@ impl PpcLoadedApp {
                                             gworlds: &mut gworlds,
                                             gworld_pixel_states: &gworld_pixel_states,
                                             window_list: &window_list,
-                                            q3_objects: &mut q3_objects,
-                                            q3_object_refs: &mut q3_object_refs,
-                                            next_q3_object: &mut next_q3_object,
-                                            q3_error_state: &mut q3_error_state,
-                                            q3_lifecycle: &mut q3_lifecycle,
-                                            q3_memory_storages: &mut q3_memory_storages,
-                                            q3_files: &mut q3_files,
-                                            q3_group_memberships: &mut q3_group_memberships,
-                                            q3_file_groups: &mut q3_file_groups,
-                                            q3_views: &mut q3_views,
-                                            q3_submissions: &mut q3_submissions,
-                                            q3_view_transforms: &mut q3_view_transforms,
-                                            q3_submission_transforms: &mut q3_submission_transforms,
-                                            q3_view_materials: &mut q3_view_materials,
-                                            q3_submission_materials: &mut q3_submission_materials,
-                                            q3_submission_lights: &mut q3_submission_lights,
-                                            q3_view_state_stack: &mut q3_view_state_stack,
-                                            q3_completed_frames: &mut q3_completed_frames,
-                                            q3_retained_frames: &mut q3_retained_frames,
-                                            q3_state_only_completed_frame_batches:
-                                                &mut q3_state_only_completed_frame_batches,
-                                            q3_fog_styles: &mut q3_fog_styles,
-                                            q3_attributes: &mut q3_attributes,
-                                            q3_shader_uv_transforms: &mut q3_shader_uv_transforms,
-                                            q3_shader_boundaries: &mut q3_shader_boundaries,
-                                            q3_mipmap_textures: &mut q3_mipmap_textures,
-                                            q3_texture_shaders: &mut q3_texture_shaders,
-                                            q3_renderer_preferences: &mut q3_renderer_preferences,
-                                            q3_draw_contexts: &mut q3_draw_contexts,
-                                            q3_trimeshes: &mut q3_trimeshes,
-                                            q3_styles: &mut q3_styles,
-                                            q3_cameras: &mut q3_cameras,
-                                            q3_lights: &mut q3_lights,
+                                            q3,
                                             input_sprocket: &mut input_sprocket,
                                             input_sprocket_virtual_elements:
                                                 &mut input_sprocket_virtual_elements,
@@ -2554,8 +2390,7 @@ impl PpcLoadedApp {
                                             input,
                                             process_input: &process_input,
                                             event_queue,
-                                            q3_present_pacing: q3_present_vsync.then_some(PpcQ3PresentPacing {
-                                                state: &mut q3_present_pacing,
+                                            q3_present_clock: q3_present_vsync.then_some(PpcQ3PresentClock {
                                                 park_enabled: true,
                                                 tick: q3_present_tick,
                                                 cycles_until_next_tick: ppc_cycles_until_next_tick(
@@ -2819,23 +2654,7 @@ impl PpcLoadedApp {
                             if let (Some(entry), Some(before)) =
                                 (entry.as_ref(), qd3d_before.as_ref())
                             {
-                                let after = qd3d_trace_snapshot(
-                                    &q3_objects,
-                                    &q3_views,
-                                    &q3_submissions,
-                                    &q3_completed_frames,
-                                    &q3_state_only_completed_frame_batches,
-                                    &q3_memory_storages,
-                                    &q3_files,
-                                    &q3_group_memberships,
-                                    &q3_trimeshes,
-                                    &q3_draw_contexts,
-                                    &q3_mipmap_textures,
-                                    &q3_texture_shaders,
-                                    &q3_styles,
-                                    &q3_cameras,
-                                    &q3_lights,
-                                );
+                                let after = qd3d_trace_snapshot(q3);
                                 eprintln!(
                                     "{}",
                                     format_qd3d_trace(
@@ -2871,23 +2690,7 @@ impl PpcLoadedApp {
                             if let (Some(entry), Some(before)) =
                                 (entry.as_ref(), qd3d_before.as_ref())
                             {
-                                let after = qd3d_trace_snapshot(
-                                    &q3_objects,
-                                    &q3_views,
-                                    &q3_submissions,
-                                    &q3_completed_frames,
-                                    &q3_state_only_completed_frame_batches,
-                                    &q3_memory_storages,
-                                    &q3_files,
-                                    &q3_group_memberships,
-                                    &q3_trimeshes,
-                                    &q3_draw_contexts,
-                                    &q3_mipmap_textures,
-                                    &q3_texture_shaders,
-                                    &q3_styles,
-                                    &q3_cameras,
-                                    &q3_lights,
-                                );
+                                let after = qd3d_trace_snapshot(q3);
                                 eprintln!(
                                     "{}",
                                     format_qd3d_trace(
@@ -3139,9 +2942,6 @@ impl PpcLoadedApp {
         self.native_exception_handler = native_exception_handler.get();
         (self.imports, self.import_count) =
             import_run_state.into_parts_with_cache(&mut self.import_indices_cache);
-        self.next_q3_object = next_q3_object;
-        self.q3_error_state = q3_error_state;
-        self.q3_lifecycle = q3_lifecycle;
         self.input_sprocket = input_sprocket;
         self.glm_mode = glm_mode;
         self.glm_callbacks = glm_callbacks;

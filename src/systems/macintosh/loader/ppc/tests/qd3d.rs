@@ -56,12 +56,12 @@ fn quickdraw_3d_bounding_sphere_contains_submitted_trimesh_points() {
     ppc_write_q3_vector3d(&mut loaded.memory, points_ptr, (0.0, 0.0, 0.0)).unwrap();
     ppc_write_q3_vector3d(&mut loaded.memory, points_ptr + 12, (0.0, 0.0, 10.0)).unwrap();
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(view, PPC_Q3_TYPE_VIEW));
     let mut data = vec![0; PPC_Q3_TRIMESH_DATA_SIZE as usize];
     ppc_q3_trimesh_header_put_u32(&mut data, PPC_Q3_TRIMESH_NUM_POINTS_OFFSET, 2).unwrap();
     ppc_q3_trimesh_header_put_u32(&mut data, PPC_Q3_TRIMESH_POINTS_OFFSET, points_ptr).unwrap();
-    loaded.q3_trimeshes.push(PpcQ3TriMeshRecord {
+    loaded.q3.trimeshes.push(PpcQ3TriMeshRecord {
         trimesh,
         data,
         triangle_attribute_sets: Vec::new(),
@@ -71,7 +71,7 @@ fn quickdraw_3d_bounding_sphere_contains_submitted_trimesh_points() {
     let probe = loaded.run_with_hle_imports(64);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh,
@@ -80,7 +80,7 @@ fn quickdraw_3d_bounding_sphere_contains_submitted_trimesh_points() {
     let mut local_to_world = ppc_q3_matrix4x4_identity();
     local_to_world[3][0] = 10.0;
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -111,34 +111,34 @@ fn quickdraw_3d_bounding_sphere_contains_submitted_trimesh_points() {
 fn hle_import_runner_handles_quickdraw_3d_initialize_success() {
     let pef = synthetic_pef_with_library_import(b"QuickDraw\xaa 3D", b"Q3Initialize");
     let mut loaded = load_pef_application(&pef).unwrap();
-    assert_eq!(loaded.q3_lifecycle, PpcQ3LifecycleState::default());
+    assert_eq!(loaded.q3.lifecycle, PpcQ3LifecycleState::default());
 
     let probe = loaded.run_with_hle_imports(64);
 
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_lifecycle.initialize_count, 1);
-    assert_eq!(loaded.q3_lifecycle.exit_count, 0);
-    assert_eq!(loaded.q3_lifecycle.initialized_depth, 1);
-    assert!(loaded.q3_lifecycle.initialized());
+    assert_eq!(loaded.q3.lifecycle.initialize_count, 1);
+    assert_eq!(loaded.q3.lifecycle.exit_count, 0);
+    assert_eq!(loaded.q3.lifecycle.initialized_depth, 1);
+    assert!(loaded.q3.lifecycle.initialized());
 }
 
 #[test]
 fn hle_import_runner_handles_quickdraw_3d_exit_success() {
     let pef = synthetic_pef_with_library_import(b"QuickDraw\xaa 3D", b"Q3Exit");
     let mut loaded = load_pef_application(&pef).unwrap();
-    loaded.q3_lifecycle.initialized_depth = 1;
+    loaded.q3.lifecycle.initialized_depth = 1;
 
     let probe = loaded.run_with_hle_imports(64);
 
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_lifecycle.initialize_count, 0);
-    assert_eq!(loaded.q3_lifecycle.exit_count, 1);
-    assert_eq!(loaded.q3_lifecycle.initialized_depth, 0);
-    assert!(!loaded.q3_lifecycle.initialized());
+    assert_eq!(loaded.q3.lifecycle.initialize_count, 0);
+    assert_eq!(loaded.q3.lifecycle.exit_count, 1);
+    assert_eq!(loaded.q3.lifecycle.initialized_depth, 0);
+    assert!(!loaded.q3.lifecycle.initialized());
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -148,8 +148,8 @@ fn hle_import_runner_handles_quickdraw_3d_exit_success() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_lifecycle.exit_count, 2);
-    assert_eq!(loaded.q3_lifecycle.initialized_depth, 0);
+    assert_eq!(loaded.q3.lifecycle.exit_count, 2);
+    assert_eq!(loaded.q3.lifecycle.initialized_depth, 0);
 }
 
 #[test]
@@ -167,7 +167,7 @@ fn hle_import_runner_reports_quickdraw_3d_version_after_initialization() {
     assert_eq!(loaded.cpu.gpr[3], 0);
     assert_eq!(loaded.memory.read_u32_be(major_ptr), Some(0));
 
-    loaded.q3_lifecycle.initialized_depth = 1;
+    loaded.q3.lifecycle.initialized_depth = 1;
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.cpu.gpr[3] = major_ptr;
@@ -200,17 +200,17 @@ fn hle_import_runner_handles_q3_memory_storage_new() {
     let storage = loaded.cpu.gpr[3];
     assert_eq!(storage, PPC_Q3_OBJECT_BASE);
     assert_eq!(
-        loaded.next_q3_object,
+        loaded.q3.next_object,
         PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE
     );
-    assert_eq!(loaded.q3_objects.len(), 1);
-    assert_eq!(loaded.q3_objects[0].object, storage);
-    assert_eq!(loaded.q3_objects[0].kind, PpcQ3ObjectKind::MemoryStorage);
-    assert_eq!(loaded.q3_objects[0].object_type, PPC_Q3_STORAGE_TYPE_MEMORY);
-    assert_eq!(loaded.q3_objects[0].data_ptr, PPC_HEAP_BASE);
-    assert_eq!(loaded.q3_objects[0].data_size, 4);
+    assert_eq!(loaded.q3.objects.len(), 1);
+    assert_eq!(loaded.q3.objects[0].object, storage);
+    assert_eq!(loaded.q3.objects[0].kind, PpcQ3ObjectKind::MemoryStorage);
+    assert_eq!(loaded.q3.objects[0].object_type, PPC_Q3_STORAGE_TYPE_MEMORY);
+    assert_eq!(loaded.q3.objects[0].data_ptr, PPC_HEAP_BASE);
+    assert_eq!(loaded.q3.objects[0].data_size, 4);
     assert_eq!(
-        loaded.q3_memory_storages,
+        loaded.q3.memory_storages,
         vec![PpcQ3MemoryStorageRecord {
             storage,
             buffer_ptr: PPC_HEAP_BASE,
@@ -270,10 +270,10 @@ fn hle_import_runner_handles_q3_memory_storage_buffer_state() {
     assert_eq!(probe.unsupported_import_index, None);
     let storage = loaded.cpu.gpr[3];
     assert_eq!(storage, PPC_Q3_OBJECT_BASE);
-    assert_eq!(loaded.q3_objects[0].data_ptr, buffer_ptr);
-    assert_eq!(loaded.q3_objects[0].data_size, 6);
+    assert_eq!(loaded.q3.objects[0].data_ptr, buffer_ptr);
+    assert_eq!(loaded.q3.objects[0].data_size, 6);
     assert_eq!(
-        loaded.q3_memory_storages[0],
+        loaded.q3.memory_storages[0],
         PpcQ3MemoryStorageRecord {
             storage,
             buffer_ptr,
@@ -398,15 +398,15 @@ fn hle_import_runner_handles_q3_memory_storage_buffer_state() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(loaded.memory.read_u32_be(valid_size_out_ptr), Some(6));
-    assert_eq!(loaded.q3_memory_storages[0].valid_size, 12);
-    assert!(loaded.q3_memory_storages[0].buffer_size >= 12);
-    assert!(loaded.q3_memory_storages[0].owns_buffer);
-    assert_ne!(loaded.q3_memory_storages[0].buffer_ptr, buffer_ptr);
+    assert_eq!(loaded.q3.memory_storages[0].valid_size, 12);
+    assert!(loaded.q3.memory_storages[0].buffer_size >= 12);
+    assert!(loaded.q3.memory_storages[0].owns_buffer);
+    assert_ne!(loaded.q3.memory_storages[0].buffer_ptr, buffer_ptr);
     assert_eq!(
-        loaded.q3_objects[0].data_ptr,
-        loaded.q3_memory_storages[0].buffer_ptr
+        loaded.q3.objects[0].data_ptr,
+        loaded.q3.memory_storages[0].buffer_ptr
     );
-    assert_eq!(loaded.q3_objects[0].data_size, 12);
+    assert_eq!(loaded.q3.objects[0].data_size, 12);
 
     let wrong_class = storage + PPC_Q3_OBJECT_STRIDE;
     let wrong_record = PpcQ3MemoryStorageRecord {
@@ -416,7 +416,7 @@ fn hle_import_runner_handles_q3_memory_storage_buffer_state() {
         buffer_size: 6,
         owns_buffer: false,
     };
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: wrong_class,
         kind: PpcQ3ObjectKind::MemoryStorage,
         object_type: PPC_Q3_TEXTURE_TYPE_MIPMAP,
@@ -424,9 +424,9 @@ fn hle_import_runner_handles_q3_memory_storage_buffer_state() {
         data_ptr: source_ptr,
         data_size: 3,
     });
-    loaded.q3_memory_storages.push(wrong_record);
+    loaded.q3.memory_storages.push(wrong_record);
 
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::Q3StorageGetType;
@@ -438,11 +438,11 @@ fn hle_import_runner_handles_q3_memory_storage_buffer_state() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], PPC_Q3_TYPE_NONE);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::Q3MemoryStorageGetType;
@@ -454,7 +454,7 @@ fn hle_import_runner_handles_q3_memory_storage_buffer_state() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], PPC_Q3_TYPE_NONE);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 
@@ -470,7 +470,7 @@ fn hle_import_runner_handles_q3_memory_storage_buffer_state() {
         .memory
         .write_u32_be(buffer_size_out_ptr, 0xcccc_cccc)
         .unwrap();
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::Q3MemoryStorageGetBuffer;
@@ -494,11 +494,11 @@ fn hle_import_runner_handles_q3_memory_storage_buffer_state() {
         Some(0xcccc_cccc)
     );
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::Q3MemoryStorageSetBuffer;
@@ -514,14 +514,14 @@ fn hle_import_runner_handles_q3_memory_storage_buffer_state() {
     assert_eq!(loaded.cpu.gpr[3], 0);
     assert_eq!(
         loaded
-            .q3_memory_storages
+            .q3.memory_storages
             .iter()
             .find(|record| record.storage == wrong_class)
             .copied(),
         Some(wrong_record)
     );
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 }
@@ -563,19 +563,19 @@ fn hle_import_runner_handles_q3_fsspec_storage_from_vfs_data_fork() {
     assert_eq!(probe.unsupported_import_index, None);
     let storage = loaded.cpu.gpr[3];
     assert_eq!(storage, PPC_Q3_OBJECT_BASE);
-    assert_eq!(loaded.q3_objects.len(), 1);
-    assert_eq!(loaded.q3_objects[0].object, storage);
-    assert_eq!(loaded.q3_objects[0].kind, PpcQ3ObjectKind::Generic);
+    assert_eq!(loaded.q3.objects.len(), 1);
+    assert_eq!(loaded.q3.objects[0].object, storage);
+    assert_eq!(loaded.q3.objects[0].kind, PpcQ3ObjectKind::Generic);
     assert_eq!(
-        loaded.q3_objects[0].object_type,
+        loaded.q3.objects[0].object_type,
         PPC_Q3_STORAGE_TYPE_MACINTOSH
     );
-    assert_eq!(loaded.q3_objects[0].data_ptr, PPC_HEAP_BASE);
+    assert_eq!(loaded.q3.objects[0].data_ptr, PPC_HEAP_BASE);
     assert_eq!(
-        loaded.q3_objects[0].data_size,
+        loaded.q3.objects[0].data_size,
         u32::try_from(storage_bytes.len()).unwrap()
     );
-    assert!(loaded.q3_memory_storages.is_empty());
+    assert!(loaded.q3.memory_storages.is_empty());
     for (offset, byte) in storage_bytes.iter().copied().enumerate() {
         assert_eq!(
             loaded
@@ -613,7 +613,7 @@ fn hle_import_runner_handles_q3_fsspec_storage_from_vfs_data_fork() {
     );
 
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(file, PPC_Q3_TYPE_FILE));
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -651,12 +651,12 @@ fn hle_import_runner_handles_q3_fsspec_storage_from_vfs_data_fork() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(read_object, PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE);
-    assert_eq!(loaded.q3_objects[2].object, read_object);
-    assert_eq!(loaded.q3_objects[2].object_type, PPC_Q3_TYPE_CONTAINER);
-    assert_eq!(loaded.q3_objects[2].data_ptr, PPC_HEAP_BASE + 8);
-    assert_eq!(loaded.q3_objects[2].data_size, 8);
-    assert_eq!(loaded.q3_objects[2].source.file, file);
-    assert_eq!(loaded.q3_objects[2].source.offset, 8);
+    assert_eq!(loaded.q3.objects[2].object, read_object);
+    assert_eq!(loaded.q3.objects[2].object_type, PPC_Q3_TYPE_CONTAINER);
+    assert_eq!(loaded.q3.objects[2].data_ptr, PPC_HEAP_BASE + 8);
+    assert_eq!(loaded.q3.objects[2].data_size, 8);
+    assert_eq!(loaded.q3.objects[2].source.file, file);
+    assert_eq!(loaded.q3.objects[2].source.offset, 8);
 }
 
 #[test]
@@ -716,7 +716,7 @@ fn hle_import_runner_q3_fsspec_storage_reads_the_file_its_fsspec_names() {
         }
         assert_eq!(storage, PPC_Q3_OBJECT_BASE);
         assert_eq!(
-            loaded.q3_objects[0].data_size,
+            loaded.q3.objects[0].data_size,
             u32::try_from(storage_bytes.len()).unwrap()
         );
         for (offset, byte) in storage_bytes.iter().copied().enumerate() {
@@ -741,9 +741,9 @@ fn hle_import_runner_handles_q3_generic_new_object() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], PPC_Q3_OBJECT_BASE);
-    assert_eq!(loaded.q3_objects.len(), 1);
-    assert_eq!(loaded.q3_objects[0].kind, PpcQ3ObjectKind::Generic);
-    assert_eq!(loaded.q3_objects[0].data_ptr, PPC_DATA_BASE);
+    assert_eq!(loaded.q3.objects.len(), 1);
+    assert_eq!(loaded.q3.objects[0].kind, PpcQ3ObjectKind::Generic);
+    assert_eq!(loaded.q3.objects[0].data_ptr, PPC_DATA_BASE);
 }
 
 #[test]
@@ -757,13 +757,13 @@ fn hle_import_runner_handles_q3_view_new_object_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(view, PPC_Q3_OBJECT_BASE);
-    assert_eq!(loaded.q3_objects.len(), 1);
-    assert_eq!(loaded.q3_objects[0].object, view);
-    assert_eq!(loaded.q3_objects[0].kind, PpcQ3ObjectKind::Generic);
-    assert_eq!(loaded.q3_objects[0].object_type, PPC_Q3_TYPE_VIEW);
-    assert_eq!(loaded.q3_objects[0].data_ptr, 0);
-    assert_eq!(loaded.q3_objects[0].data_size, 0);
-    assert_eq!(loaded.q3_views, vec![PpcQ3ViewStateRecord::new(view)]);
+    assert_eq!(loaded.q3.objects.len(), 1);
+    assert_eq!(loaded.q3.objects[0].object, view);
+    assert_eq!(loaded.q3.objects[0].kind, PpcQ3ObjectKind::Generic);
+    assert_eq!(loaded.q3.objects[0].object_type, PPC_Q3_TYPE_VIEW);
+    assert_eq!(loaded.q3.objects[0].data_ptr, 0);
+    assert_eq!(loaded.q3.objects[0].data_size, 0);
+    assert_eq!(loaded.q3.views, vec![PpcQ3ViewStateRecord::new(view)]);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -777,7 +777,7 @@ fn hle_import_runner_handles_q3_view_new_object_state() {
     assert_eq!(loaded.cpu.gpr[3], PPC_Q3_TYPE_VIEW);
 
     let renderer = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE;
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: renderer,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_RENDERER_TYPE_GENERIC,
@@ -796,8 +796,8 @@ fn hle_import_runner_handles_q3_view_new_object_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_views.len(), 1);
-    assert_eq!(loaded.q3_views[0].renderer, renderer);
+    assert_eq!(loaded.q3.views.len(), 1);
+    assert_eq!(loaded.q3.views[0].renderer, renderer);
 
     let renderer_out_ptr = PPC_DATA_BASE + 0x1000;
     loaded.memory.add_region(renderer_out_ptr, vec![0xaa; 4]);
@@ -826,14 +826,14 @@ fn hle_import_runner_handles_q3_file_new_object_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(file, PPC_Q3_OBJECT_BASE);
-    assert_eq!(loaded.q3_objects.len(), 1);
-    assert_eq!(loaded.q3_objects[0].object, file);
-    assert_eq!(loaded.q3_objects[0].kind, PpcQ3ObjectKind::Generic);
-    assert_eq!(loaded.q3_objects[0].object_type, PPC_Q3_TYPE_FILE);
-    assert_eq!(loaded.q3_objects[0].data_ptr, 0);
-    assert_eq!(loaded.q3_objects[0].data_size, 0);
+    assert_eq!(loaded.q3.objects.len(), 1);
+    assert_eq!(loaded.q3.objects[0].object, file);
+    assert_eq!(loaded.q3.objects[0].kind, PpcQ3ObjectKind::Generic);
+    assert_eq!(loaded.q3.objects[0].object_type, PPC_Q3_TYPE_FILE);
+    assert_eq!(loaded.q3.objects[0].data_ptr, 0);
+    assert_eq!(loaded.q3.objects[0].data_size, 0);
     assert_eq!(
-        loaded.q3_files,
+        loaded.q3.files,
         vec![PpcQ3FileRecord {
             file,
             storage: 0,
@@ -880,7 +880,7 @@ fn hle_import_runner_handles_q3_file_new_object_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_files[0].storage, storage);
+    assert_eq!(loaded.q3.files[0].storage, storage);
 }
 
 #[test]
@@ -923,7 +923,7 @@ fn hle_import_runner_retains_q3_file_storage_until_file_dispose() {
         1
     );
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, storage_a),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, storage_a),
         Some(2)
     );
 
@@ -933,7 +933,7 @@ fn hle_import_runner_retains_q3_file_storage_until_file_dispose() {
         run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3FileSetStorage),
         0
     );
-    assert_eq!(loaded.q3_files[0].storage, storage_a);
+    assert_eq!(loaded.q3.files[0].storage, storage_a);
 
     loaded.cpu.gpr[3] = storage_a;
     assert_eq!(
@@ -941,10 +941,10 @@ fn hle_import_runner_retains_q3_file_storage_until_file_dispose() {
         1
     );
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, storage_a),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, storage_a),
         Some(1)
     );
-    assert!(ppc_q3_object_exists(&loaded.q3_objects, storage_a));
+    assert!(ppc_q3_object_exists(&loaded.q3.objects, storage_a));
 
     loaded.cpu.gpr[3] = file;
     loaded.cpu.gpr[4] = storage_b;
@@ -952,12 +952,12 @@ fn hle_import_runner_retains_q3_file_storage_until_file_dispose() {
         run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3FileSetStorage),
         1
     );
-    assert!(!ppc_q3_object_exists(&loaded.q3_objects, storage_a));
+    assert!(!ppc_q3_object_exists(&loaded.q3.objects, storage_a));
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, storage_b),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, storage_b),
         Some(2)
     );
-    assert_eq!(loaded.q3_files[0].storage, storage_b);
+    assert_eq!(loaded.q3.files[0].storage, storage_b);
 
     loaded.cpu.gpr[3] = storage_b;
     assert_eq!(
@@ -965,7 +965,7 @@ fn hle_import_runner_retains_q3_file_storage_until_file_dispose() {
         1
     );
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, storage_b),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, storage_b),
         Some(1)
     );
 
@@ -974,10 +974,10 @@ fn hle_import_runner_retains_q3_file_storage_until_file_dispose() {
         run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3ObjectDispose),
         1
     );
-    assert!(!ppc_q3_object_exists(&loaded.q3_objects, file));
-    assert!(!ppc_q3_object_exists(&loaded.q3_objects, storage_b));
-    assert!(loaded.q3_files.is_empty());
-    assert!(loaded.q3_object_refs.is_empty());
+    assert!(!ppc_q3_object_exists(&loaded.q3.objects, file));
+    assert!(!ppc_q3_object_exists(&loaded.q3.objects, storage_b));
+    assert!(loaded.q3.files.is_empty());
+    assert!(loaded.q3.object_refs.is_empty());
 }
 
 #[test]
@@ -1020,11 +1020,11 @@ fn hle_import_runner_handles_q3_display_and_illumination_objects() {
         assert_eq!(probe.handled_import_count, 1);
         assert_eq!(probe.unsupported_import_index, None);
         assert_eq!(loaded.cpu.gpr[3], object);
-        assert_eq!(loaded.q3_objects[index].object, object);
-        assert_eq!(loaded.q3_objects[index].kind, PpcQ3ObjectKind::Generic);
-        assert_eq!(loaded.q3_objects[index].object_type, object_type);
-        assert_eq!(loaded.q3_objects[index].data_ptr, 0);
-        assert_eq!(loaded.q3_objects[index].data_size, 0);
+        assert_eq!(loaded.q3.objects[index].object, object);
+        assert_eq!(loaded.q3.objects[index].kind, PpcQ3ObjectKind::Generic);
+        assert_eq!(loaded.q3.objects[index].object_type, object_type);
+        assert_eq!(loaded.q3.objects[index].data_ptr, 0);
+        assert_eq!(loaded.q3.objects[index].data_size, 0);
     }
 }
 
@@ -1044,13 +1044,13 @@ fn hle_import_runner_adds_object_to_ordered_display_group() {
     let mut loaded = load_pef_application(&pef).unwrap();
     let group = run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3OrderedDisplayGroupNew);
     assert_eq!(
-        ppc_q3_object_type_for_handle(&loaded.q3_objects, group),
+        ppc_q3_object_type_for_handle(&loaded.q3.objects, group),
         PPC_Q3_GROUP_TYPE_ORDERED_DISPLAY
     );
 
     let object = ppc_q3_alloc_object(
-        &mut loaded.q3_objects,
-        &mut loaded.next_q3_object,
+        &mut loaded.q3.objects,
+        &mut loaded.q3.next_object,
         PpcQ3ObjectKind::Generic,
         PPC_Q3_TRANSFORM_TYPE_MATRIX,
         0,
@@ -1063,7 +1063,7 @@ fn hle_import_runner_adds_object_to_ordered_display_group() {
         0
     );
     assert!(loaded
-        .q3_group_memberships
+        .q3.group_memberships
         .iter()
         .any(|member| member.group == group && member.object == object));
 }
@@ -1076,13 +1076,13 @@ fn hle_import_runner_gets_world_to_frustum_matrix_during_rendering() {
     );
     let mut loaded = load_pef_application(&pef).unwrap();
     let view = ppc_q3_view_new(
-        &mut loaded.q3_objects,
-        &mut loaded.next_q3_object,
-        &mut loaded.q3_views,
+        &mut loaded.q3.objects,
+        &mut loaded.q3.next_object,
+        &mut loaded.q3.views,
     );
     let camera = ppc_q3_alloc_object(
-        &mut loaded.q3_objects,
-        &mut loaded.next_q3_object,
+        &mut loaded.q3.objects,
+        &mut loaded.q3.next_object,
         PpcQ3ObjectKind::Generic,
         PPC_Q3_CAMERA_TYPE_VIEW_ANGLE_ASPECT,
         0,
@@ -1106,8 +1106,8 @@ fn hle_import_runner_gets_world_to_frustum_matrix_during_rendering() {
             aspect_ratio_x_to_y: 4.0 / 3.0,
         },
     };
-    loaded.q3_cameras.push(camera_record);
-    loaded.q3_views[0].camera = camera;
+    loaded.q3.cameras.push(camera_record);
+    loaded.q3.views[0].camera = camera;
     let output_ptr = PPC_DATA_BASE + 0x1400;
     loaded
         .memory
@@ -1129,7 +1129,7 @@ fn hle_import_runner_gets_world_to_frustum_matrix_during_rendering() {
     assert_eq!(run_call(&mut loaded), 0);
     assert_eq!(loaded.memory.read_u8(output_ptr), Some(0xa5));
 
-    loaded.q3_views[0].rendering_depth = 1;
+    loaded.q3.views[0].rendering_depth = 1;
     assert_eq!(run_call(&mut loaded), 1);
     let actual = ppc_read_q3_matrix4x4(&mut loaded.memory, output_ptr).unwrap();
     let world_to_view = ppc_q3_camera_world_to_view_matrix(camera_record.placement).unwrap();
@@ -1196,10 +1196,10 @@ fn q3_camera_frustum_matrices_preserve_native_homogeneous_scale() {
             PpcQ3CameraProjection::Orthographic { .. } => PPC_Q3_CAMERA_TYPE_ORTHOGRAPHIC,
         };
         let camera = ppc_q3_alloc_object(
-            &mut loaded.q3_objects, &mut loaded.next_q3_object,
+            &mut loaded.q3.objects, &mut loaded.q3.next_object,
             PpcQ3ObjectKind::Generic, camera_type, 0, 0,
         );
-        loaded.q3_cameras.push(PpcQ3CameraRecord {
+        loaded.q3.cameras.push(PpcQ3CameraRecord {
             camera, camera_type,
             placement: PpcQ3CameraPlacement {
                 camera_location: (3.0, 4.0, 5.0),
@@ -1263,10 +1263,10 @@ fn hle_import_runner_handles_q3_renderer_type_state() {
     assert_eq!(probe.unsupported_import_index, None);
     let renderer = loaded.cpu.gpr[3];
     assert_eq!(renderer, PPC_Q3_OBJECT_BASE);
-    assert_eq!(loaded.q3_objects.len(), 1);
-    assert_eq!(loaded.q3_objects[0].kind, PpcQ3ObjectKind::Generic);
-    assert_eq!(loaded.q3_objects[0].object_type, renderer_type);
-    assert_eq!(loaded.q3_objects[0].data_ptr, 0);
+    assert_eq!(loaded.q3.objects.len(), 1);
+    assert_eq!(loaded.q3.objects[0].kind, PpcQ3ObjectKind::Generic);
+    assert_eq!(loaded.q3.objects[0].object_type, renderer_type);
+    assert_eq!(loaded.q3.objects[0].data_ptr, 0);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -1322,11 +1322,11 @@ fn hle_import_runner_handles_q3_renderer_type_state() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
-    loaded.q3_error_state = PpcQ3ErrorState::default();
-    let next_renderer = loaded.next_q3_object;
+    loaded.q3.error_state = PpcQ3ErrorState::default();
+    let next_renderer = loaded.q3.next_object;
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -1338,13 +1338,13 @@ fn hle_import_runner_handles_q3_renderer_type_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
-    assert_eq!(loaded.q3_objects.len(), 1);
-    assert_eq!(loaded.next_q3_object, next_renderer);
+    assert_eq!(loaded.q3.objects.len(), 1);
+    assert_eq!(loaded.q3.next_object, next_renderer);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -1355,10 +1355,10 @@ fn hle_import_runner_handles_q3_renderer_type_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
-    assert_eq!(loaded.q3_objects.len(), 1);
-    assert_eq!(loaded.next_q3_object, next_renderer);
+    assert_eq!(loaded.q3.objects.len(), 1);
+    assert_eq!(loaded.q3.next_object, next_renderer);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 }
@@ -1372,7 +1372,7 @@ fn hle_import_runner_tracks_q3_interactive_renderer_preferences() {
     let mut loaded = load_pef_application(&pef).unwrap();
     let renderer = PPC_Q3_OBJECT_BASE;
     let renderer_type = u32::from_be_bytes(*b"irnd");
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: renderer,
         kind: PpcQ3ObjectKind::Generic,
         object_type: renderer_type,
@@ -1389,7 +1389,7 @@ fn hle_import_runner_tracks_q3_interactive_renderer_preferences() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_renderer_preferences,
+        loaded.q3.renderer_preferences,
         vec![PpcQ3RendererPreferenceRecord {
             renderer,
             double_buffer_bypass: Some(1),
@@ -1414,7 +1414,7 @@ fn hle_import_runner_tracks_q3_interactive_renderer_preferences() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_renderer_preferences[0],
+        loaded.q3.renderer_preferences[0],
         PpcQ3RendererPreferenceRecord {
             renderer,
             double_buffer_bypass: Some(1),
@@ -1438,7 +1438,7 @@ fn hle_import_runner_tracks_q3_interactive_renderer_preferences() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_renderer_preferences[0],
+        loaded.q3.renderer_preferences[0],
         PpcQ3RendererPreferenceRecord {
             renderer,
             double_buffer_bypass: Some(1),
@@ -1462,7 +1462,7 @@ fn hle_import_runner_tracks_q3_interactive_renderer_preferences() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_renderer_preferences[0],
+        loaded.q3.renderer_preferences[0],
         PpcQ3RendererPreferenceRecord {
             renderer,
             double_buffer_bypass: Some(1),
@@ -1579,7 +1579,7 @@ fn hle_import_runner_tracks_q3_interactive_renderer_preferences() {
         loaded.memory.read_u32_be(invalid_count_out_ptr),
         Some(0xcccc_cccc)
     );
-    assert_eq!(loaded.q3_error_state, PpcQ3ErrorState::default());
+    assert_eq!(loaded.q3.error_state, PpcQ3ErrorState::default());
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -1593,9 +1593,9 @@ fn hle_import_runner_tracks_q3_interactive_renderer_preferences() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
-    assert_eq!(loaded.q3_renderer_preferences.len(), 1);
+    assert_eq!(loaded.q3.renderer_preferences.len(), 1);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 }
@@ -1678,15 +1678,15 @@ fn hle_import_runner_handles_q3_pixmap_draw_context_state() {
     let draw_context = loaded.cpu.gpr[3];
     assert_eq!(draw_context, PPC_Q3_OBJECT_BASE);
     assert_eq!(
-        loaded.q3_objects[0].object_type,
+        loaded.q3.objects[0].object_type,
         PPC_Q3_DRAW_CONTEXT_TYPE_PIXMAP
     );
     assert_eq!(
-        loaded.q3_objects[0].data_size,
+        loaded.q3.objects[0].data_size,
         PPC_Q3_PIXMAP_DRAW_CONTEXT_DATA_SIZE
     );
     assert_eq!(
-        loaded.q3_draw_contexts,
+        loaded.q3.draw_contexts,
         vec![PpcQ3DrawContextRecord {
             draw_context,
             draw_context_type: PPC_Q3_DRAW_CONTEXT_TYPE_PIXMAP,
@@ -1718,8 +1718,8 @@ fn hle_import_runner_handles_q3_pixmap_draw_context_state() {
         Some((320.0, 240.0))
     );
 
-    loaded.q3_error_state = PpcQ3ErrorState::default();
-    loaded.q3_objects[0].object_type = PPC_Q3_TEXTURE_TYPE_MIPMAP;
+    loaded.q3.error_state = PpcQ3ErrorState::default();
+    loaded.q3.objects[0].object_type = PPC_Q3_TEXTURE_TYPE_MIPMAP;
     for offset in 0..PPC_Q3_DRAW_CONTEXT_PANE_SIZE {
         loaded.memory.write_u8(pane_out_ptr + offset, 0xdd).unwrap();
     }
@@ -1737,7 +1737,7 @@ fn hle_import_runner_handles_q3_pixmap_draw_context_state() {
         assert_eq!(loaded.memory.read_u8(pane_out_ptr + offset), Some(0xdd));
     }
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 }
@@ -1782,11 +1782,11 @@ fn hle_import_runner_handles_q3_mac_draw_context_explicit_pane() {
     let draw_context = loaded.cpu.gpr[3];
     assert_eq!(draw_context, PPC_Q3_OBJECT_BASE);
     assert_eq!(
-        loaded.q3_objects[0].object_type,
+        loaded.q3.objects[0].object_type,
         PPC_Q3_DRAW_CONTEXT_TYPE_MACINTOSH
     );
     assert_eq!(
-        loaded.q3_draw_contexts,
+        loaded.q3.draw_contexts,
         vec![PpcQ3DrawContextRecord {
             draw_context,
             draw_context_type: PPC_Q3_DRAW_CONTEXT_TYPE_MACINTOSH,
@@ -1841,7 +1841,7 @@ fn q3_mac_draw_context_front_buffer_uses_registered_port() {
         pixels_no_purge: false,
         private_gdevice: false,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: draw_context,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_DRAW_CONTEXT_TYPE_MACINTOSH,
@@ -1853,7 +1853,7 @@ fn q3_mac_draw_context_front_buffer_uses_registered_port() {
     data[PPC_Q3_MAC_DRAW_CONTEXT_PORT_OFFSET as usize
         ..PPC_Q3_MAC_DRAW_CONTEXT_PORT_OFFSET as usize + 4]
         .copy_from_slice(&window_port.to_be_bytes());
-    loaded.q3_draw_contexts.push(PpcQ3DrawContextRecord {
+    loaded.q3.draw_contexts.push(PpcQ3DrawContextRecord {
         draw_context,
         draw_context_type: PPC_Q3_DRAW_CONTEXT_TYPE_MACINTOSH,
         data,
@@ -1910,13 +1910,13 @@ fn hle_import_runner_handles_q3_mipmap_texture_new_with_copied_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], PPC_Q3_OBJECT_BASE);
-    assert_eq!(loaded.q3_objects.len(), 1);
-    assert_eq!(loaded.q3_objects[0].kind, PpcQ3ObjectKind::Generic);
-    assert_eq!(loaded.q3_objects[0].object_type, PPC_Q3_TEXTURE_TYPE_MIPMAP);
-    assert_eq!(loaded.q3_objects[0].data_ptr, 0);
-    assert_eq!(loaded.q3_objects[0].data_size, PPC_Q3_MIPMAP_COPY_SIZE);
+    assert_eq!(loaded.q3.objects.len(), 1);
+    assert_eq!(loaded.q3.objects[0].kind, PpcQ3ObjectKind::Generic);
+    assert_eq!(loaded.q3.objects[0].object_type, PPC_Q3_TEXTURE_TYPE_MIPMAP);
+    assert_eq!(loaded.q3.objects[0].data_ptr, 0);
+    assert_eq!(loaded.q3.objects[0].data_size, PPC_Q3_MIPMAP_COPY_SIZE);
     assert_eq!(
-        loaded.q3_mipmap_textures,
+        loaded.q3.mipmap_textures,
         vec![PpcQ3MipmapTextureRecord {
             texture: PPC_Q3_OBJECT_BASE,
             mipmap: mipmap.clone(),
@@ -1924,7 +1924,7 @@ fn hle_import_runner_handles_q3_mipmap_texture_new_with_copied_state() {
     );
 
     loaded.memory.write_u8(mipmap_ptr, 0xff).unwrap();
-    assert_eq!(loaded.q3_mipmap_textures[0].mipmap[0], mipmap[0]);
+    assert_eq!(loaded.q3.mipmap_textures[0].mipmap[0], mipmap[0]);
 }
 
 #[test]
@@ -1937,7 +1937,7 @@ fn hle_import_runner_retains_q3_mipmap_storage_until_texture_dispose() {
     let mut mipmap = vec![0; PPC_Q3_MIPMAP_COPY_SIZE as usize];
     mipmap[PPC_Q3_MIPMAP_IMAGE_OFFSET as usize..][..4].copy_from_slice(&storage.to_be_bytes());
     loaded.memory.add_region(mipmap_ptr, mipmap);
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: storage,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_STORAGE_TYPE_MEMORY,
@@ -1945,7 +1945,7 @@ fn hle_import_runner_retains_q3_mipmap_storage_until_texture_dispose() {
         data_ptr: 0,
         data_size: 0,
     });
-    loaded.next_q3_object = texture;
+    loaded.q3.next_object = texture;
     loaded.cpu.gpr[3] = mipmap_ptr;
 
     let probe = loaded.run_with_hle_imports(64);
@@ -1954,7 +1954,7 @@ fn hle_import_runner_retains_q3_mipmap_storage_until_texture_dispose() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], texture);
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, storage),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, storage),
         Some(2)
     );
 
@@ -1968,10 +1968,10 @@ fn hle_import_runner_retains_q3_mipmap_storage_until_texture_dispose() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert!(ppc_q3_object_exists(&loaded.q3_objects, storage));
-    assert!(ppc_q3_object_exists(&loaded.q3_objects, texture));
+    assert!(ppc_q3_object_exists(&loaded.q3.objects, storage));
+    assert!(ppc_q3_object_exists(&loaded.q3.objects, texture));
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, storage),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, storage),
         Some(1)
     );
 
@@ -1984,9 +1984,9 @@ fn hle_import_runner_retains_q3_mipmap_storage_until_texture_dispose() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert!(loaded.q3_objects.is_empty());
-    assert!(loaded.q3_object_refs.is_empty());
-    assert!(loaded.q3_mipmap_textures.is_empty());
+    assert!(loaded.q3.objects.is_empty());
+    assert!(loaded.q3.object_refs.is_empty());
+    assert!(loaded.q3.mipmap_textures.is_empty());
 }
 
 #[test]
@@ -2002,9 +2002,9 @@ fn hle_import_runner_validates_q3_mipmap_texture_image_storage() {
         .copy_from_slice(&wrong_storage.to_be_bytes());
     loaded.memory.add_region(mipmap_ptr, mipmap.clone());
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(wrong_storage, PPC_Q3_TYPE_TRIMESH));
-    loaded.next_q3_object = texture;
+    loaded.q3.next_object = texture;
     loaded.cpu.gpr[3] = mipmap_ptr;
 
     let probe = loaded.run_with_hle_imports(64);
@@ -2012,16 +2012,16 @@ fn hle_import_runner_validates_q3_mipmap_texture_image_storage() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
-    assert_eq!(loaded.q3_objects.len(), 1);
-    assert_eq!(loaded.next_q3_object, texture);
-    assert!(loaded.q3_mipmap_textures.is_empty());
-    assert!(loaded.q3_object_refs.is_empty());
+    assert_eq!(loaded.q3.objects.len(), 1);
+    assert_eq!(loaded.q3.next_object, texture);
+    assert!(loaded.q3.mipmap_textures.is_empty());
+    assert!(loaded.q3.object_refs.is_empty());
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
     loaded
         .memory
         .write_u32_be(mipmap_ptr + PPC_Q3_MIPMAP_IMAGE_OFFSET, raw_image_storage)
@@ -2035,15 +2035,15 @@ fn hle_import_runner_validates_q3_mipmap_texture_image_storage() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], texture);
-    assert_eq!(loaded.q3_objects.len(), 2);
-    assert_eq!(loaded.q3_objects[1].object_type, PPC_Q3_TEXTURE_TYPE_MIPMAP);
-    assert!(loaded.q3_object_refs.is_empty());
+    assert_eq!(loaded.q3.objects.len(), 2);
+    assert_eq!(loaded.q3.objects[1].object_type, PPC_Q3_TEXTURE_TYPE_MIPMAP);
+    assert!(loaded.q3.object_refs.is_empty());
     let stored_image_storage =
-        ppc_q3_mipmap_texture_image_storage(loaded.q3_mipmap_textures[0].mipmap.as_slice());
+        ppc_q3_mipmap_texture_image_storage(loaded.q3.mipmap_textures[0].mipmap.as_slice());
     assert_eq!(stored_image_storage, raw_image_storage);
-    assert_eq!(loaded.q3_error_state, PpcQ3ErrorState::default());
+    assert_eq!(loaded.q3.error_state, PpcQ3ErrorState::default());
 
-    loaded.q3_mipmap_textures[0].mipmap[PPC_Q3_MIPMAP_IMAGE_OFFSET as usize..][..4]
+    loaded.q3.mipmap_textures[0].mipmap[PPC_Q3_MIPMAP_IMAGE_OFFSET as usize..][..4]
         .copy_from_slice(&wrong_storage.to_be_bytes());
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -2055,10 +2055,10 @@ fn hle_import_runner_validates_q3_mipmap_texture_image_storage() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert!(ppc_q3_object_exists(&loaded.q3_objects, wrong_storage));
-    assert!(!ppc_q3_object_exists(&loaded.q3_objects, texture));
-    assert!(loaded.q3_object_refs.is_empty());
-    assert!(loaded.q3_mipmap_textures.is_empty());
+    assert!(ppc_q3_object_exists(&loaded.q3.objects, wrong_storage));
+    assert!(!ppc_q3_object_exists(&loaded.q3.objects, texture));
+    assert!(loaded.q3.object_refs.is_empty());
+    assert!(loaded.q3.mipmap_textures.is_empty());
 }
 
 #[test]
@@ -2067,7 +2067,7 @@ fn hle_import_runner_handles_q3_texture_shader_new_links_texture() {
     let mut loaded = load_pef_application(&pef).unwrap();
     let texture = PPC_Q3_OBJECT_BASE;
     let shader = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE;
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: texture,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TEXTURE_TYPE_MIPMAP,
@@ -2075,7 +2075,7 @@ fn hle_import_runner_handles_q3_texture_shader_new_links_texture() {
         data_ptr: 0,
         data_size: PPC_Q3_MIPMAP_COPY_SIZE,
     });
-    loaded.next_q3_object = shader;
+    loaded.q3.next_object = shader;
     loaded.cpu.gpr[3] = texture;
 
     let probe = loaded.run_with_hle_imports(64);
@@ -2083,24 +2083,24 @@ fn hle_import_runner_handles_q3_texture_shader_new_links_texture() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], shader);
-    assert_eq!(loaded.q3_objects.len(), 2);
+    assert_eq!(loaded.q3.objects.len(), 2);
     assert_eq!(
-        loaded.q3_objects[1].object_type,
+        loaded.q3.objects[1].object_type,
         PPC_Q3_SURFACE_SHADER_TYPE_TEXTURE
     );
-    assert_eq!(loaded.q3_objects[1].data_ptr, texture);
+    assert_eq!(loaded.q3.objects[1].data_ptr, texture);
     assert_eq!(
-        loaded.q3_texture_shaders,
+        loaded.q3.texture_shaders,
         vec![PpcQ3TextureShaderRecord { shader, texture }]
     );
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, texture),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, texture),
         Some(2)
     );
 
     let wrong_class = shader + PPC_Q3_OBJECT_STRIDE * 8;
-    let next_after_shader = loaded.next_q3_object;
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    let next_after_shader = loaded.q3.next_object;
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: wrong_class,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_STYLE_TYPE_FILL,
@@ -2108,7 +2108,7 @@ fn hle_import_runner_handles_q3_texture_shader_new_links_texture() {
         data_ptr: 0,
         data_size: 4,
     });
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.cpu.gpr[3] = wrong_class;
@@ -2118,18 +2118,18 @@ fn hle_import_runner_handles_q3_texture_shader_new_links_texture() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
-    assert_eq!(loaded.q3_objects.len(), 3);
-    assert_eq!(loaded.next_q3_object, next_after_shader);
+    assert_eq!(loaded.q3.objects.len(), 3);
+    assert_eq!(loaded.q3.next_object, next_after_shader);
     assert_eq!(
-        loaded.q3_texture_shaders,
+        loaded.q3.texture_shaders,
         vec![PpcQ3TextureShaderRecord { shader, texture }]
     );
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, wrong_class),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, wrong_class),
         Some(1)
     );
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 }
@@ -2140,7 +2140,7 @@ fn hle_import_runner_retains_q3_texture_until_texture_shader_dispose() {
     let mut loaded = load_pef_application(&pef).unwrap();
     let texture = PPC_Q3_OBJECT_BASE;
     let shader = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE;
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: texture,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TEXTURE_TYPE_MIPMAP,
@@ -2148,11 +2148,11 @@ fn hle_import_runner_retains_q3_texture_until_texture_shader_dispose() {
         data_ptr: 0,
         data_size: PPC_Q3_MIPMAP_COPY_SIZE,
     });
-    loaded.q3_mipmap_textures.push(PpcQ3MipmapTextureRecord {
+    loaded.q3.mipmap_textures.push(PpcQ3MipmapTextureRecord {
         texture,
         mipmap: vec![0; PPC_Q3_MIPMAP_COPY_SIZE as usize],
     });
-    loaded.next_q3_object = shader;
+    loaded.q3.next_object = shader;
     loaded.cpu.gpr[3] = texture;
 
     let probe = loaded.run_with_hle_imports(64);
@@ -2161,7 +2161,7 @@ fn hle_import_runner_retains_q3_texture_until_texture_shader_dispose() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], shader);
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, texture),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, texture),
         Some(2)
     );
 
@@ -2175,17 +2175,17 @@ fn hle_import_runner_retains_q3_texture_until_texture_shader_dispose() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert!(ppc_q3_object_exists(&loaded.q3_objects, texture));
-    assert!(ppc_q3_object_exists(&loaded.q3_objects, shader));
+    assert!(ppc_q3_object_exists(&loaded.q3.objects, texture));
+    assert!(ppc_q3_object_exists(&loaded.q3.objects, shader));
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, texture),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, texture),
         Some(1)
     );
     assert_eq!(
-        loaded.q3_texture_shaders,
+        loaded.q3.texture_shaders,
         vec![PpcQ3TextureShaderRecord { shader, texture }]
     );
-    assert_eq!(loaded.q3_mipmap_textures.len(), 1);
+    assert_eq!(loaded.q3.mipmap_textures.len(), 1);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -2196,10 +2196,10 @@ fn hle_import_runner_retains_q3_texture_until_texture_shader_dispose() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert!(loaded.q3_objects.is_empty());
-    assert!(loaded.q3_object_refs.is_empty());
-    assert!(loaded.q3_texture_shaders.is_empty());
-    assert!(loaded.q3_mipmap_textures.is_empty());
+    assert!(loaded.q3.objects.is_empty());
+    assert!(loaded.q3.object_refs.is_empty());
+    assert!(loaded.q3.texture_shaders.is_empty());
+    assert!(loaded.q3.mipmap_textures.is_empty());
 }
 
 #[test]
@@ -2214,14 +2214,14 @@ fn hle_import_runner_handles_q3_texture_shader_new_with_untracked_texture_pointe
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], PPC_Q3_OBJECT_BASE);
-    assert_eq!(loaded.q3_objects.len(), 1);
+    assert_eq!(loaded.q3.objects.len(), 1);
     assert_eq!(
-        loaded.q3_objects[0].object_type,
+        loaded.q3.objects[0].object_type,
         PPC_Q3_SURFACE_SHADER_TYPE_TEXTURE
     );
-    assert_eq!(loaded.q3_objects[0].data_ptr, texture);
+    assert_eq!(loaded.q3.objects[0].data_ptr, texture);
     assert_eq!(
-        loaded.q3_texture_shaders,
+        loaded.q3.texture_shaders,
         vec![PpcQ3TextureShaderRecord {
             shader: PPC_Q3_OBJECT_BASE,
             texture,
@@ -2233,7 +2233,7 @@ fn hle_import_runner_handles_q3_texture_shader_new_with_untracked_texture_pointe
 fn hle_import_runner_handles_q3_object_dispose() {
     let pef = synthetic_pef_with_library_import(b"QuickDraw\xaa 3D", b"Q3Object_Dispose");
     let mut loaded = load_pef_application(&pef).unwrap();
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: PPC_Q3_OBJECT_BASE,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TYPE_NONE,
@@ -2248,7 +2248,7 @@ fn hle_import_runner_handles_q3_object_dispose() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert!(loaded.q3_objects.is_empty());
+    assert!(loaded.q3.objects.is_empty());
 }
 
 #[test]
@@ -2266,7 +2266,7 @@ fn hle_import_runner_duplicates_q3_object_references() {
     let pef = synthetic_pef_with_library_import(b"QuickDraw\xaa 3D", b"Q3Object_Duplicate");
     let mut loaded = load_pef_application(&pef).unwrap();
     let object = PPC_Q3_OBJECT_BASE;
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TYPE_TRIMESH,
@@ -2281,7 +2281,7 @@ fn hle_import_runner_duplicates_q3_object_references() {
         object
     );
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, object),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, object),
         Some(2)
     );
 
@@ -2290,9 +2290,9 @@ fn hle_import_runner_duplicates_q3_object_references() {
         run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3ObjectDispose),
         1
     );
-    assert!(ppc_q3_object_exists(&loaded.q3_objects, object));
+    assert!(ppc_q3_object_exists(&loaded.q3.objects, object));
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, object),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, object),
         Some(1)
     );
 
@@ -2301,8 +2301,8 @@ fn hle_import_runner_duplicates_q3_object_references() {
         run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3ObjectDispose),
         1
     );
-    assert!(!ppc_q3_object_exists(&loaded.q3_objects, object));
-    assert!(loaded.q3_object_refs.is_empty());
+    assert!(!ppc_q3_object_exists(&loaded.q3.objects, object));
+    assert!(loaded.q3.object_refs.is_empty());
 
     loaded.cpu.gpr[3] = object;
     assert_eq!(
@@ -2310,11 +2310,11 @@ fn hle_import_runner_duplicates_q3_object_references() {
         0
     );
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
     assert_eq!(
-        loaded.q3_error_state.last_error,
+        loaded.q3.error_state.last_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 }
@@ -2335,7 +2335,7 @@ fn hle_import_runner_gets_q3_shared_object_references() {
     let mut loaded = load_pef_application(&pef).unwrap();
     let shared_object = PPC_Q3_OBJECT_BASE;
     let view_object = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE;
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: shared_object,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TYPE_TRIMESH,
@@ -2343,7 +2343,7 @@ fn hle_import_runner_gets_q3_shared_object_references() {
         data_ptr: 0,
         data_size: 0,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: view_object,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TYPE_VIEW,
@@ -2359,8 +2359,8 @@ fn hle_import_runner_gets_q3_shared_object_references() {
     );
     assert_eq!(
         ppc_q3_object_reference_count(
-            &loaded.q3_objects,
-            &loaded.q3_object_refs,
+            &loaded.q3.objects,
+            &loaded.q3.object_refs,
             shared_object
         ),
         Some(2)
@@ -2383,11 +2383,11 @@ fn hle_import_runner_gets_q3_shared_object_references() {
         run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3ObjectDispose),
         1
     );
-    assert!(ppc_q3_object_exists(&loaded.q3_objects, shared_object));
+    assert!(ppc_q3_object_exists(&loaded.q3.objects, shared_object));
     assert_eq!(
         ppc_q3_object_reference_count(
-            &loaded.q3_objects,
-            &loaded.q3_object_refs,
+            &loaded.q3.objects,
+            &loaded.q3.object_refs,
             shared_object
         ),
         Some(1)
@@ -2410,15 +2410,15 @@ fn hle_import_runner_gets_q3_shared_object_references() {
         PPC_Q3_TYPE_NONE
     );
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, view_object),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, view_object),
         Some(1)
     );
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
     assert_eq!(
-        loaded.q3_error_state.last_error,
+        loaded.q3.error_state.last_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 }
@@ -2441,7 +2441,7 @@ fn hle_import_runner_handles_q3_shape_type_queries() {
     let group = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE;
     let camera = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 2;
     let view = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 3;
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: geometry,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TYPE_TRIMESH,
@@ -2449,7 +2449,7 @@ fn hle_import_runner_handles_q3_shape_type_queries() {
         data_ptr: 0,
         data_size: 0,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: group,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_GROUP_TYPE_DISPLAY,
@@ -2457,7 +2457,7 @@ fn hle_import_runner_handles_q3_shape_type_queries() {
         data_ptr: 0,
         data_size: 0,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: camera,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_CAMERA_TYPE_VIEW_ANGLE_ASPECT,
@@ -2465,7 +2465,7 @@ fn hle_import_runner_handles_q3_shape_type_queries() {
         data_ptr: 0,
         data_size: 0,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: view,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TYPE_VIEW,
@@ -2504,11 +2504,11 @@ fn hle_import_runner_handles_q3_shape_type_queries() {
         PPC_Q3_TYPE_NONE
     );
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
     assert_eq!(
-        loaded.q3_error_state.last_error,
+        loaded.q3.error_state.last_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 }
@@ -2531,11 +2531,11 @@ fn hle_import_runner_reports_q3_error_state() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
     assert_eq!(
-        loaded.q3_error_state.last_error,
+        loaded.q3.error_state.last_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 
@@ -2554,14 +2554,14 @@ fn hle_import_runner_reports_q3_error_state() {
         Some(0xeeee)
     );
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
     assert_eq!(
-        loaded.q3_error_state.last_error,
+        loaded.q3.error_state.last_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
-    assert!(!loaded.q3_error_state.clear_on_next_q3_call);
+    assert!(!loaded.q3.error_state.clear_on_next_q3_call);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -2577,7 +2577,7 @@ fn hle_import_runner_reports_q3_error_state() {
         loaded.memory.read_u32_be(first_error_out_ptr),
         Some(PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER)
     );
-    assert!(loaded.q3_error_state.clear_on_next_q3_call);
+    assert!(loaded.q3.error_state.clear_on_next_q3_call);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -2589,7 +2589,7 @@ fn hle_import_runner_reports_q3_error_state() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 
@@ -2603,9 +2603,9 @@ fn hle_import_runner_reports_q3_error_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_error_state, PpcQ3ErrorState::default());
-    assert_eq!(loaded.q3_lifecycle.initialize_count, 1);
-    assert_eq!(loaded.q3_lifecycle.initialized_depth, 1);
+    assert_eq!(loaded.q3.error_state, PpcQ3ErrorState::default());
+    assert_eq!(loaded.q3.lifecycle.initialize_count, 1);
+    assert_eq!(loaded.q3.lifecycle.initialized_depth, 1);
 }
 
 #[test]
@@ -2614,7 +2614,7 @@ fn hle_import_runner_keeps_q3_texture_shader_link_when_texture_disposed() {
     let mut loaded = load_pef_application(&pef).unwrap();
     let texture = PPC_Q3_OBJECT_BASE;
     let shader = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE;
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: texture,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TEXTURE_TYPE_MIPMAP,
@@ -2622,7 +2622,7 @@ fn hle_import_runner_keeps_q3_texture_shader_link_when_texture_disposed() {
         data_ptr: 0,
         data_size: PPC_Q3_MIPMAP_COPY_SIZE,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: shader,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_SURFACE_SHADER_TYPE_TEXTURE,
@@ -2631,7 +2631,7 @@ fn hle_import_runner_keeps_q3_texture_shader_link_when_texture_disposed() {
         data_size: 0,
     });
     loaded
-        .q3_texture_shaders
+        .q3.texture_shaders
         .push(PpcQ3TextureShaderRecord { shader, texture });
     loaded.cpu.gpr[3] = texture;
 
@@ -2640,10 +2640,10 @@ fn hle_import_runner_keeps_q3_texture_shader_link_when_texture_disposed() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_objects.len(), 1);
-    assert_eq!(loaded.q3_objects[0].object, shader);
+    assert_eq!(loaded.q3.objects.len(), 1);
+    assert_eq!(loaded.q3.objects[0].object, shader);
     assert_eq!(
-        loaded.q3_texture_shaders,
+        loaded.q3.texture_shaders,
         vec![PpcQ3TextureShaderRecord { shader, texture }]
     );
 }
@@ -2789,7 +2789,7 @@ fn hle_import_runner_handles_q3_object_type_queries() {
     let display_group = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE;
     let memory_storage = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 2;
     let shader = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 3;
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TYPE_TRIMESH,
@@ -2797,7 +2797,7 @@ fn hle_import_runner_handles_q3_object_type_queries() {
         data_ptr: 0,
         data_size: 0,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: display_group,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_GROUP_TYPE_DISPLAY,
@@ -2805,7 +2805,7 @@ fn hle_import_runner_handles_q3_object_type_queries() {
         data_ptr: 0,
         data_size: 0,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: memory_storage,
         kind: PpcQ3ObjectKind::MemoryStorage,
         object_type: PPC_Q3_STORAGE_TYPE_MEMORY,
@@ -2813,7 +2813,7 @@ fn hle_import_runner_handles_q3_object_type_queries() {
         data_ptr: 0,
         data_size: 0,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: shader,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_SURFACE_SHADER_TYPE_TEXTURE,
@@ -2970,7 +2970,7 @@ fn hle_import_runner_handles_q3_object_type_queries() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], PPC_Q3_TYPE_NONE);
-    assert_eq!(loaded.q3_error_state.first_error, PPC_Q3_ERROR_NONE);
+    assert_eq!(loaded.q3.error_state.first_error, PPC_Q3_ERROR_NONE);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -2982,7 +2982,7 @@ fn hle_import_runner_handles_q3_object_type_queries() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
-    assert_eq!(loaded.q3_error_state.first_error, PPC_Q3_ERROR_NONE);
+    assert_eq!(loaded.q3.error_state.first_error, PPC_Q3_ERROR_NONE);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -2994,11 +2994,11 @@ fn hle_import_runner_handles_q3_object_type_queries() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::Q3ObjectIsType;
@@ -3011,11 +3011,11 @@ fn hle_import_runner_handles_q3_object_type_queries() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -3028,11 +3028,11 @@ fn hle_import_runner_handles_q3_object_type_queries() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], PPC_Q3_TYPE_NONE);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
     assert_eq!(
-        loaded.q3_error_state.last_error,
+        loaded.q3.error_state.last_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 }
@@ -3046,7 +3046,7 @@ fn hle_import_runner_handles_q3_texture_shader_get_texture() {
     let shader = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE;
     let texture_out_ptr = PPC_DATA_BASE + 0x1000;
     loaded.memory.add_region(texture_out_ptr, vec![0; 4]);
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: texture,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TEXTURE_TYPE_MIPMAP,
@@ -3054,7 +3054,7 @@ fn hle_import_runner_handles_q3_texture_shader_get_texture() {
         data_ptr: 0,
         data_size: PPC_Q3_MIPMAP_COPY_SIZE,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: shader,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_SURFACE_SHADER_TYPE_TEXTURE,
@@ -3063,7 +3063,7 @@ fn hle_import_runner_handles_q3_texture_shader_get_texture() {
         data_size: 0,
     });
     loaded
-        .q3_texture_shaders
+        .q3.texture_shaders
         .push(PpcQ3TextureShaderRecord { shader, texture });
     loaded.cpu.gpr[3] = shader;
     loaded.cpu.gpr[4] = texture_out_ptr;
@@ -3075,12 +3075,12 @@ fn hle_import_runner_handles_q3_texture_shader_get_texture() {
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(loaded.memory.read_u32_be(texture_out_ptr), Some(texture));
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, texture),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, texture),
         Some(2)
     );
 
     let wrong_class_texture = shader + PPC_Q3_OBJECT_STRIDE * 8;
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: wrong_class_texture,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_STYLE_TYPE_FILL,
@@ -3088,12 +3088,12 @@ fn hle_import_runner_handles_q3_texture_shader_get_texture() {
         data_ptr: 0,
         data_size: 4,
     });
-    loaded.q3_texture_shaders[0].texture = wrong_class_texture;
+    loaded.q3.texture_shaders[0].texture = wrong_class_texture;
     loaded
         .memory
         .write_u32_be(texture_out_ptr, 0xcccc_cccc)
         .unwrap();
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.cpu.gpr[3] = shader;
@@ -3110,21 +3110,21 @@ fn hle_import_runner_handles_q3_texture_shader_get_texture() {
     );
     assert_eq!(
         ppc_q3_object_reference_count(
-            &loaded.q3_objects,
-            &loaded.q3_object_refs,
+            &loaded.q3.objects,
+            &loaded.q3.object_refs,
             wrong_class_texture,
         ),
         Some(1)
     );
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
-    loaded.q3_texture_shaders[0].texture = texture;
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.texture_shaders[0].texture = texture;
+    loaded.q3.error_state = PpcQ3ErrorState::default();
 
     let wrong_class_shader = shader + PPC_Q3_OBJECT_STRIDE;
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: wrong_class_shader,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TEXTURE_TYPE_MIPMAP,
@@ -3136,7 +3136,7 @@ fn hle_import_runner_handles_q3_texture_shader_get_texture() {
         .memory
         .write_u32_be(texture_out_ptr, 0xdddd_dddd)
         .unwrap();
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.cpu.gpr[3] = wrong_class_shader;
@@ -3152,11 +3152,11 @@ fn hle_import_runner_handles_q3_texture_shader_get_texture() {
         Some(0xdddd_dddd)
     );
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, texture),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, texture),
         Some(2)
     );
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 }
@@ -3170,7 +3170,7 @@ fn hle_import_runner_handles_q3_texture_shader_get_texture_from_object_payload()
     let texture = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE;
     let texture_out_ptr = PPC_DATA_BASE + 0x1000;
     loaded.memory.add_region(texture_out_ptr, vec![0; 4]);
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: shader,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_SURFACE_SHADER_TYPE_TEXTURE,
@@ -3224,7 +3224,7 @@ fn hle_import_runner_prevalidates_q3_renderer_getter_outputs() {
     loaded
         .memory
         .add_region(matrix_ptr, vec![0; PPC_Q3_MATRIX4X4_SIZE as usize]);
-    loaded.q3_objects.extend([
+    loaded.q3.objects.extend([
         q3_test_object(
             texture,
             PPC_Q3_TEXTURE_TYPE_MIPMAP,
@@ -3249,26 +3249,26 @@ fn hle_import_runner_prevalidates_q3_renderer_getter_outputs() {
         q3_test_object(mipmap_storage, PPC_Q3_STORAGE_TYPE_MEMORY, 0, 0),
     ]);
     loaded
-        .q3_mipmap_textures
+        .q3.mipmap_textures
         .push(PpcQ3MipmapTextureRecord { texture, mipmap });
-    loaded.q3_draw_contexts.push(PpcQ3DrawContextRecord {
+    loaded.q3.draw_contexts.push(PpcQ3DrawContextRecord {
         draw_context,
         draw_context_type: PPC_Q3_DRAW_CONTEXT_TYPE_PIXMAP,
         data: vec![0x22; PPC_Q3_PIXMAP_DRAW_CONTEXT_DATA_SIZE as usize],
     });
-    loaded.q3_trimeshes.push(PpcQ3TriMeshRecord {
+    loaded.q3.trimeshes.push(PpcQ3TriMeshRecord {
         trimesh,
         data: vec![0x33; PPC_Q3_TRIMESH_DATA_SIZE as usize],
         triangle_attribute_sets: Vec::new(),
         get_data_copies: Vec::new(),
     });
     loaded
-        .q3_shader_uv_transforms
+        .q3.shader_uv_transforms
         .push(PpcQ3ShaderUvTransformRecord {
             shader,
             matrix: ppc_q3_matrix3x3_identity(),
         });
-    loaded.q3_attributes.push(PpcQ3AttributeRecord {
+    loaded.q3.attributes.push(PpcQ3AttributeRecord {
         attribute_set,
         attribute_type: PPC_Q3_ATTRIBUTE_TYPE_DIFFUSE_COLOR,
         data: vec![0x44; PPC_Q3_VECTOR3D_SIZE as usize],
@@ -3360,8 +3360,8 @@ fn hle_import_runner_prevalidates_q3_renderer_getter_outputs() {
     }
     assert_eq!(
         ppc_q3_object_reference_count(
-            &loaded.q3_objects,
-            &loaded.q3_object_refs,
+            &loaded.q3.objects,
+            &loaded.q3.object_refs,
             mipmap_storage
         ),
         Some(1)
@@ -3400,7 +3400,7 @@ fn hle_import_runner_prevalidates_q3_scalar_getter_outputs() {
     let draw_context = texture + PPC_Q3_OBJECT_STRIDE * 8;
     let camera = texture + PPC_Q3_OBJECT_STRIDE * 9;
     let light_group = texture + PPC_Q3_OBJECT_STRIDE * 10;
-    loaded.q3_objects.extend([
+    loaded.q3.objects.extend([
         q3_test_object(texture, PPC_Q3_TEXTURE_TYPE_MIPMAP, 0, 0),
         q3_test_object(shader, PPC_Q3_SURFACE_SHADER_TYPE_TEXTURE, 0, 0),
         q3_test_object(fill_style, PPC_Q3_STYLE_TYPE_FILL, 0, 0),
@@ -3414,19 +3414,19 @@ fn hle_import_runner_prevalidates_q3_scalar_getter_outputs() {
         q3_test_object(light_group, PPC_Q3_GROUP_TYPE_LIGHT, 0, 0),
     ]);
     loaded
-        .q3_texture_shaders
+        .q3.texture_shaders
         .push(PpcQ3TextureShaderRecord { shader, texture });
-    loaded.q3_shader_boundaries.push(PpcQ3ShaderBoundaryRecord {
+    loaded.q3.shader_boundaries.push(PpcQ3ShaderBoundaryRecord {
         shader,
         u_boundary: PPC_Q3_SHADER_UV_BOUNDARY_CLAMP,
         v_boundary: PPC_Q3_SHADER_UV_BOUNDARY_WRAP,
     });
-    loaded.q3_styles.push(PpcQ3StyleRecord {
+    loaded.q3.styles.push(PpcQ3StyleRecord {
         style: fill_style,
         kind: PpcQ3StyleKind::Fill,
         value: PPC_Q3_FILL_STYLE_POINTS,
     });
-    loaded.q3_group_memberships.extend([
+    loaded.q3.group_memberships.extend([
         PpcQ3GroupMembershipRecord {
             group,
             object: container,
@@ -3438,7 +3438,7 @@ fn hle_import_runner_prevalidates_q3_scalar_getter_outputs() {
             before: None,
         },
     ]);
-    loaded.q3_views.push(PpcQ3ViewStateRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord {
         view,
         renderer,
         light_group,
@@ -3575,8 +3575,8 @@ fn hle_import_runner_prevalidates_q3_scalar_getter_outputs() {
         if let Some(retained_object) = retained_object {
             assert_eq!(
                 ppc_q3_object_reference_count(
-                    &loaded.q3_objects,
-                    &loaded.q3_object_refs,
+                    &loaded.q3.objects,
+                    &loaded.q3.object_refs,
                     *retained_object
                 ),
                 Some(1)
@@ -3588,7 +3588,7 @@ fn hle_import_runner_prevalidates_q3_scalar_getter_outputs() {
     let storage = texture + PPC_Q3_OBJECT_STRIDE * 12;
     let file_output_ptr = PPC_DATA_BASE + 0x7c00;
     loaded.memory.add_region(file_output_ptr, vec![0xec; 3]);
-    loaded.q3_files.push(PpcQ3FileRecord {
+    loaded.q3.files.push(PpcQ3FileRecord {
         file,
         storage,
         is_open: false,
@@ -3611,7 +3611,7 @@ fn hle_import_runner_prevalidates_q3_scalar_getter_outputs() {
     assert_eq!(loaded.memory.read_u8(file_output_ptr + 1), Some(0xec));
     assert_eq!(loaded.memory.read_u8(file_output_ptr + 2), Some(0xec));
     assert_eq!(
-        loaded.q3_files[0],
+        loaded.q3.files[0],
         PpcQ3FileRecord {
             file,
             storage,
@@ -3636,7 +3636,7 @@ fn hle_import_runner_prevalidates_q3_storage_get_data_outputs() {
     loaded.memory.add_region(dest_ptr, vec![0xfa; 2]);
     loaded.memory.add_region(size_read_ptr, vec![0xfb; 4]);
     loaded.memory.add_region(size_out_ptr, vec![0xfc; 3]);
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: storage,
         kind: PpcQ3ObjectKind::MemoryStorage,
         object_type: PPC_Q3_TYPE_NONE,
@@ -3694,7 +3694,7 @@ fn hle_import_runner_handles_q3_mipmap_texture_get_mipmap() {
     loaded
         .memory
         .add_region(mipmap_out_ptr, vec![0xaa; PPC_Q3_MIPMAP_COPY_SIZE as usize]);
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: texture,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TEXTURE_TYPE_MIPMAP,
@@ -3702,7 +3702,7 @@ fn hle_import_runner_handles_q3_mipmap_texture_get_mipmap() {
         data_ptr: 0,
         data_size: PPC_Q3_MIPMAP_COPY_SIZE,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: storage,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_STORAGE_TYPE_MEMORY,
@@ -3711,7 +3711,7 @@ fn hle_import_runner_handles_q3_mipmap_texture_get_mipmap() {
         data_size: 0,
     });
     loaded
-        .q3_mipmap_textures
+        .q3.mipmap_textures
         .push(PpcQ3MipmapTextureRecord { texture, mipmap });
     loaded.cpu.gpr[3] = texture;
     loaded.cpu.gpr[4] = mipmap_out_ptr;
@@ -3729,15 +3729,15 @@ fn hle_import_runner_handles_q3_mipmap_texture_get_mipmap() {
         Some((PPC_Q3_MIPMAP_COPY_SIZE - 1) as u8)
     );
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, storage),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, storage),
         Some(2)
     );
 
     let wrong_storage = storage + PPC_Q3_OBJECT_STRIDE;
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(wrong_storage, PPC_Q3_TYPE_TRIMESH));
-    loaded.q3_mipmap_textures[0].mipmap[PPC_Q3_MIPMAP_IMAGE_OFFSET as usize..][..4]
+    loaded.q3.mipmap_textures[0].mipmap[PPC_Q3_MIPMAP_IMAGE_OFFSET as usize..][..4]
         .copy_from_slice(&wrong_storage.to_be_bytes());
     for offset in 0..PPC_Q3_MIPMAP_COPY_SIZE {
         loaded
@@ -3745,7 +3745,7 @@ fn hle_import_runner_handles_q3_mipmap_texture_get_mipmap() {
             .write_u8(mipmap_out_ptr + offset, 0xee)
             .unwrap();
     }
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.cpu.gpr[3] = texture;
@@ -3764,26 +3764,26 @@ fn hle_import_runner_handles_q3_mipmap_texture_get_mipmap() {
         Some(0xee)
     );
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, storage),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, storage),
         Some(2)
     );
     assert_eq!(
         ppc_q3_object_reference_count(
-            &loaded.q3_objects,
-            &loaded.q3_object_refs,
+            &loaded.q3.objects,
+            &loaded.q3.object_refs,
             wrong_storage
         ),
         Some(1)
     );
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
-    loaded.q3_mipmap_textures[0].mipmap[PPC_Q3_MIPMAP_IMAGE_OFFSET as usize..][..4]
+    loaded.q3.mipmap_textures[0].mipmap[PPC_Q3_MIPMAP_IMAGE_OFFSET as usize..][..4]
         .copy_from_slice(&storage.to_be_bytes());
 
     loaded.memory.write_u8(mipmap_out_ptr, 0xdd).unwrap();
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.cpu.gpr[3] = storage;
@@ -3796,11 +3796,11 @@ fn hle_import_runner_handles_q3_mipmap_texture_get_mipmap() {
     assert_eq!(loaded.cpu.gpr[3], 0);
     assert_eq!(loaded.memory.read_u8(mipmap_out_ptr), Some(0xdd));
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, storage),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, storage),
         Some(2)
     );
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 }
@@ -3823,7 +3823,7 @@ fn hle_import_runner_handles_q3_mipmap_texture_get_mipmap_from_object_payload() 
     loaded
         .memory
         .add_region(mipmap_out_ptr, vec![0xaa; PPC_Q3_MIPMAP_COPY_SIZE as usize]);
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: texture,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TEXTURE_TYPE_MIPMAP,
@@ -3831,7 +3831,7 @@ fn hle_import_runner_handles_q3_mipmap_texture_get_mipmap_from_object_payload() 
         data_ptr: mipmap_ptr,
         data_size: PPC_Q3_MIPMAP_COPY_SIZE,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: storage,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_STORAGE_TYPE_MEMORY,
@@ -3855,7 +3855,7 @@ fn hle_import_runner_handles_q3_mipmap_texture_get_mipmap_from_object_payload() 
         Some(0xffu8.wrapping_sub((PPC_Q3_MIPMAP_COPY_SIZE - 1) as u8))
     );
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, storage),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, storage),
         Some(2)
     );
 }
@@ -3867,7 +3867,7 @@ fn hle_import_runner_handles_q3_storage_get_size() {
     let storage = PPC_Q3_OBJECT_BASE;
     let size_out_ptr = PPC_DATA_BASE + 0x1000;
     loaded.memory.add_region(size_out_ptr, vec![0; 4]);
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: storage,
         kind: PpcQ3ObjectKind::MemoryStorage,
         object_type: PPC_Q3_STORAGE_TYPE_MEMORY,
@@ -3885,12 +3885,12 @@ fn hle_import_runner_handles_q3_storage_get_size() {
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(loaded.memory.read_u32_be(size_out_ptr), Some(4096));
 
-    loaded.q3_objects[0].object_type = PPC_Q3_TEXTURE_TYPE_MIPMAP;
+    loaded.q3.objects[0].object_type = PPC_Q3_TEXTURE_TYPE_MIPMAP;
     loaded
         .memory
         .write_u32_be(size_out_ptr, 0xdddd_dddd)
         .unwrap();
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.cpu.gpr[3] = storage;
@@ -3903,7 +3903,7 @@ fn hle_import_runner_handles_q3_storage_get_size() {
     assert_eq!(loaded.cpu.gpr[3], 0);
     assert_eq!(loaded.memory.read_u32_be(size_out_ptr), Some(0xdddd_dddd));
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 }
@@ -3919,7 +3919,7 @@ fn hle_import_runner_handles_q3_storage_get_data() {
     loaded.memory.add_region(source_ptr, b"abcdef".to_vec());
     loaded.memory.add_region(dest_ptr, vec![0; 3]);
     loaded.memory.add_region(size_read_ptr, vec![0; 4]);
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: storage,
         kind: PpcQ3ObjectKind::MemoryStorage,
         object_type: PPC_Q3_STORAGE_TYPE_MEMORY,
@@ -3943,7 +3943,7 @@ fn hle_import_runner_handles_q3_storage_get_data() {
     assert_eq!(loaded.memory.read_u8(dest_ptr + 1), Some(b'd'));
     assert_eq!(loaded.memory.read_u8(dest_ptr + 2), Some(b'e'));
 
-    loaded.q3_objects[0].object_type = PPC_Q3_TEXTURE_TYPE_MIPMAP;
+    loaded.q3.objects[0].object_type = PPC_Q3_TEXTURE_TYPE_MIPMAP;
     for offset in 0..3 {
         loaded.memory.write_u8(dest_ptr + offset, 0xdd).unwrap();
     }
@@ -3951,7 +3951,7 @@ fn hle_import_runner_handles_q3_storage_get_data() {
         .memory
         .write_u32_be(size_read_ptr, 0xeeee_eeee)
         .unwrap();
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.cpu.gpr[3] = storage;
@@ -3970,7 +3970,7 @@ fn hle_import_runner_handles_q3_storage_get_data() {
     }
     assert_eq!(loaded.memory.read_u32_be(size_read_ptr), Some(0xeeee_eeee));
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 }
@@ -3986,7 +3986,7 @@ fn hle_import_runner_handles_q3_storage_set_data() {
     loaded.memory.add_region(storage_ptr, vec![0; 6]);
     loaded.memory.add_region(source_ptr, b"XYZ".to_vec());
     loaded.memory.add_region(size_written_ptr, vec![0; 4]);
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: storage,
         kind: PpcQ3ObjectKind::MemoryStorage,
         object_type: PPC_Q3_STORAGE_TYPE_MEMORY,
@@ -4010,7 +4010,7 @@ fn hle_import_runner_handles_q3_storage_set_data() {
     assert_eq!(loaded.memory.read_u8(storage_ptr + 3), Some(b'Y'));
     assert_eq!(loaded.memory.read_u8(storage_ptr + 4), Some(b'Z'));
 
-    loaded.q3_objects[0].object_type = PPC_Q3_TEXTURE_TYPE_MIPMAP;
+    loaded.q3.objects[0].object_type = PPC_Q3_TEXTURE_TYPE_MIPMAP;
     loaded.memory.write_u8(storage_ptr + 2, 0xaa).unwrap();
     loaded.memory.write_u8(storage_ptr + 3, 0xbb).unwrap();
     loaded.memory.write_u8(storage_ptr + 4, 0xcc).unwrap();
@@ -4018,7 +4018,7 @@ fn hle_import_runner_handles_q3_storage_set_data() {
         .memory
         .write_u32_be(size_written_ptr, 0xeeee_eeee)
         .unwrap();
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.cpu.gpr[3] = storage;
@@ -4040,7 +4040,7 @@ fn hle_import_runner_handles_q3_storage_set_data() {
     assert_eq!(loaded.memory.read_u8(storage_ptr + 3), Some(0xbb));
     assert_eq!(loaded.memory.read_u8(storage_ptr + 4), Some(0xcc));
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 }
@@ -4488,7 +4488,7 @@ fn hle_import_runner_handles_q3_matrix_and_transform_math() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], transform);
     assert_eq!(
-        loaded.q3_objects,
+        loaded.q3.objects,
         vec![PpcQ3ObjectRecord {
             object: transform,
             kind: PpcQ3ObjectKind::Generic,
@@ -4510,10 +4510,10 @@ fn hle_import_runner_handles_q3_matrix_and_transform_math() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_objects[0].data_ptr, scale_matrix_ptr);
+    assert_eq!(loaded.q3.objects[0].data_ptr, scale_matrix_ptr);
 
     let non_transform = transform + PPC_Q3_OBJECT_STRIDE;
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: non_transform,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TYPE_TRIMESH,
@@ -4531,13 +4531,13 @@ fn hle_import_runner_handles_q3_matrix_and_transform_math() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
-    assert_eq!(loaded.q3_objects[1].data_ptr, translate_matrix_ptr);
+    assert_eq!(loaded.q3.objects[1].data_ptr, translate_matrix_ptr);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
     assert_eq!(
-        loaded.q3_error_state.last_error,
+        loaded.q3.error_state.last_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 
@@ -4557,7 +4557,7 @@ fn hle_import_runner_handles_q3_matrix_and_transform_math() {
     assert_eq!(copied[1][1], 3.0);
     assert_eq!(copied[2][2], 4.0);
 
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.cpu.gpr[3] = non_transform;
@@ -4573,11 +4573,11 @@ fn hle_import_runner_handles_q3_matrix_and_transform_math() {
     assert_eq!(preserved[1][1], 3.0);
     assert_eq!(preserved[2][2], 4.0);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
     assert_eq!(
-        loaded.q3_error_state.last_error,
+        loaded.q3.error_state.last_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 }
@@ -4699,7 +4699,7 @@ fn hle_import_runner_tracks_q3_file_storage_and_open_state() {
     let mut loaded = load_pef_application(&pef).unwrap();
     let file = PPC_Q3_OBJECT_BASE;
     let storage = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE;
-    loaded.q3_objects.extend([
+    loaded.q3.objects.extend([
         test_q3_object(file, PPC_Q3_TYPE_FILE),
         test_q3_object(storage, PPC_Q3_STORAGE_TYPE_MEMORY),
     ]);
@@ -4711,9 +4711,9 @@ fn hle_import_runner_tracks_q3_file_storage_and_open_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_files.len(), 1);
+    assert_eq!(loaded.q3.files.len(), 1);
     assert_eq!(
-        loaded.q3_files[0],
+        loaded.q3.files[0],
         PpcQ3FileRecord {
             file,
             storage,
@@ -4729,9 +4729,9 @@ fn hle_import_runner_tracks_q3_file_storage_and_open_state() {
     let object_type_out_ptr = PPC_DATA_BASE + 0x1000;
     loaded.memory.add_region(object_type_out_ptr, vec![0xaa; 4]);
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(file, PPC_Q3_TYPE_FILE));
-    loaded.q3_files.push(PpcQ3FileRecord {
+    loaded.q3.files.push(PpcQ3FileRecord {
         file,
         storage,
         is_open: false,
@@ -4747,17 +4747,17 @@ fn hle_import_runner_tracks_q3_file_storage_and_open_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert!(loaded.q3_files[0].is_open);
-    assert_eq!(loaded.q3_files[0].read_offset, 0);
-    assert_eq!(loaded.q3_files[0].read_object, 0);
+    assert!(loaded.q3.files[0].is_open);
+    assert_eq!(loaded.q3.files[0].read_offset, 0);
+    assert_eq!(loaded.q3.files[0].read_object, 0);
     assert_eq!(loaded.memory.read_u32_be(object_type_out_ptr), Some(0));
 
     let pef = synthetic_pef_with_library_import(b"QuickDraw\xaa 3D", b"Q3File_Close");
     let mut loaded = load_pef_application(&pef).unwrap();
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(file, PPC_Q3_TYPE_FILE));
-    loaded.q3_files.push(PpcQ3FileRecord {
+    loaded.q3.files.push(PpcQ3FileRecord {
         file,
         storage,
         is_open: true,
@@ -4772,9 +4772,9 @@ fn hle_import_runner_tracks_q3_file_storage_and_open_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert!(!loaded.q3_files[0].is_open);
-    assert_eq!(loaded.q3_files[0].read_offset, 0);
-    assert_eq!(loaded.q3_files[0].read_object, 0);
+    assert!(!loaded.q3.files[0].is_open);
+    assert_eq!(loaded.q3.files[0].read_offset, 0);
+    assert_eq!(loaded.q3.files[0].read_object, 0);
 }
 
 #[test]
@@ -4804,12 +4804,12 @@ fn hle_import_runner_validates_q3_file_accessors() {
         read_object: 9,
     };
     loaded.memory.add_region(output_ptr, vec![0xcc; 4]);
-    loaded.q3_objects.extend([
+    loaded.q3.objects.extend([
         test_q3_object(file, PPC_Q3_TEXTURE_TYPE_MIPMAP),
         test_q3_object(storage, PPC_Q3_STORAGE_TYPE_MEMORY),
         test_q3_object(retained_storage, PPC_Q3_STORAGE_TYPE_MEMORY),
     ]);
-    loaded.q3_files.push(original_record);
+    loaded.q3.files.push(original_record);
     loaded.cpu.gpr[3] = file;
     loaded.cpu.gpr[4] = storage;
 
@@ -4817,19 +4817,19 @@ fn hle_import_runner_validates_q3_file_accessors() {
         run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3FileSetStorage),
         0
     );
-    assert_eq!(loaded.q3_files[0], original_record);
+    assert_eq!(loaded.q3.files[0], original_record);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, storage),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, storage),
         Some(1)
     );
 
-    loaded.q3_error_state = PpcQ3ErrorState::default();
-    loaded.q3_objects[0].object_type = PPC_Q3_TYPE_FILE;
-    loaded.q3_objects[1].object_type = PPC_Q3_TEXTURE_TYPE_MIPMAP;
+    loaded.q3.error_state = PpcQ3ErrorState::default();
+    loaded.q3.objects[0].object_type = PPC_Q3_TYPE_FILE;
+    loaded.q3.objects[1].object_type = PPC_Q3_TEXTURE_TYPE_MIPMAP;
     loaded.cpu.gpr[3] = file;
     loaded.cpu.gpr[4] = storage;
 
@@ -4837,15 +4837,15 @@ fn hle_import_runner_validates_q3_file_accessors() {
         run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3FileSetStorage),
         0
     );
-    assert_eq!(loaded.q3_files[0], original_record);
+    assert_eq!(loaded.q3.files[0], original_record);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 
-    loaded.q3_error_state = PpcQ3ErrorState::default();
-    loaded.q3_objects[0].object_type = PPC_Q3_TEXTURE_TYPE_MIPMAP;
-    loaded.q3_objects[1].object_type = PPC_Q3_STORAGE_TYPE_MEMORY;
+    loaded.q3.error_state = PpcQ3ErrorState::default();
+    loaded.q3.objects[0].object_type = PPC_Q3_TEXTURE_TYPE_MIPMAP;
+    loaded.q3.objects[1].object_type = PPC_Q3_STORAGE_TYPE_MEMORY;
     loaded.memory.write_u32_be(output_ptr, 0xcccc_cccc).unwrap();
     loaded.cpu.gpr[3] = file;
     loaded.cpu.gpr[4] = output_ptr;
@@ -4855,56 +4855,56 @@ fn hle_import_runner_validates_q3_file_accessors() {
         0
     );
     assert_eq!(loaded.memory.read_u32_be(output_ptr), Some(0xcccc_cccc));
-    assert_eq!(loaded.q3_files[0], original_record);
+    assert_eq!(loaded.q3.files[0], original_record);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 
-    loaded.q3_error_state = PpcQ3ErrorState::default();
-    loaded.q3_objects[0].object_type = PPC_Q3_TYPE_FILE;
-    loaded.q3_objects[1].object_type = PPC_Q3_STORAGE_TYPE_MEMORY;
-    loaded.q3_objects[2].object_type = PPC_Q3_TEXTURE_TYPE_MIPMAP;
-    let object_count = loaded.q3_objects.len();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
+    loaded.q3.objects[0].object_type = PPC_Q3_TYPE_FILE;
+    loaded.q3.objects[1].object_type = PPC_Q3_STORAGE_TYPE_MEMORY;
+    loaded.q3.objects[2].object_type = PPC_Q3_TEXTURE_TYPE_MIPMAP;
+    let object_count = loaded.q3.objects.len();
     loaded.cpu.gpr[3] = file;
 
     assert_eq!(
         run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3FileReadObject),
         0
     );
-    assert_eq!(loaded.q3_objects.len(), object_count);
-    assert_eq!(loaded.q3_files[0], original_record);
+    assert_eq!(loaded.q3.objects.len(), object_count);
+    assert_eq!(loaded.q3.files[0], original_record);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
     loaded.cpu.gpr[3] = file;
 
     assert_eq!(
         run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3FileIsEndOfFile),
         1
     );
-    assert_eq!(loaded.q3_files[0], original_record);
+    assert_eq!(loaded.q3.files[0], original_record);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 
-    loaded.q3_error_state = PpcQ3ErrorState::default();
-    loaded.q3_objects[0].object_type = PPC_Q3_TEXTURE_TYPE_MIPMAP;
-    loaded.q3_objects[1].object_type = PPC_Q3_STORAGE_TYPE_MEMORY;
-    loaded.q3_objects[2].object_type = PPC_Q3_STORAGE_TYPE_MEMORY;
+    loaded.q3.error_state = PpcQ3ErrorState::default();
+    loaded.q3.objects[0].object_type = PPC_Q3_TEXTURE_TYPE_MIPMAP;
+    loaded.q3.objects[1].object_type = PPC_Q3_STORAGE_TYPE_MEMORY;
+    loaded.q3.objects[2].object_type = PPC_Q3_STORAGE_TYPE_MEMORY;
     loaded.cpu.gpr[3] = file;
 
     assert_eq!(
         run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3FileClose),
         0
     );
-    assert_eq!(loaded.q3_files[0], original_record);
+    assert_eq!(loaded.q3.files[0], original_record);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 }
@@ -4938,7 +4938,7 @@ fn hle_import_runner_reads_q3_file_objects_and_records_hierarchy() {
     storage_bytes.extend_from_slice(b"endg");
     storage_bytes.extend_from_slice(&0u32.to_be_bytes());
     loaded.memory.add_region(storage_ptr, storage_bytes.clone());
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: storage,
         kind: PpcQ3ObjectKind::MemoryStorage,
         object_type: PPC_Q3_STORAGE_TYPE_MEMORY,
@@ -4947,10 +4947,10 @@ fn hle_import_runner_reads_q3_file_objects_and_records_hierarchy() {
         data_size: storage_bytes.len() as u32,
     });
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(file, PPC_Q3_TYPE_FILE));
-    loaded.next_q3_object = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 2;
-    loaded.q3_files.push(PpcQ3FileRecord {
+    loaded.q3.next_object = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 2;
+    loaded.q3.files.push(PpcQ3FileRecord {
         file,
         storage,
         is_open: true,
@@ -4977,11 +4977,11 @@ fn hle_import_runner_reads_q3_file_objects_and_records_hierarchy() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], read_object);
-    assert_eq!(loaded.q3_files[0].read_offset, 48);
-    assert_eq!(loaded.q3_files[0].read_object, read_object);
+    assert_eq!(loaded.q3.files[0].read_offset, 48);
+    assert_eq!(loaded.q3.files[0].read_object, read_object);
     let display_group = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 3;
     assert_eq!(
-        loaded.q3_objects[2],
+        loaded.q3.objects[2],
         PpcQ3ObjectRecord {
             object: read_object,
             kind: PpcQ3ObjectKind::Generic,
@@ -4997,7 +4997,7 @@ fn hle_import_runner_reads_q3_file_objects_and_records_hierarchy() {
         }
     );
     assert_eq!(
-        loaded.q3_objects[3],
+        loaded.q3.objects[3],
         PpcQ3ObjectRecord {
             object: display_group,
             kind: PpcQ3ObjectKind::Generic,
@@ -5013,7 +5013,7 @@ fn hle_import_runner_reads_q3_file_objects_and_records_hierarchy() {
         }
     );
     assert_eq!(
-        loaded.q3_file_groups,
+        loaded.q3.file_groups,
         vec![PpcQ3FileGroupRecord {
             owns_members: false,
             retained_by: Vec::new(),
@@ -5026,7 +5026,7 @@ fn hle_import_runner_reads_q3_file_objects_and_records_hierarchy() {
         }]
     );
     assert_eq!(
-        loaded.q3_group_memberships,
+        loaded.q3.group_memberships,
         vec![PpcQ3GroupMembershipRecord {
             group: display_group,
             object: read_object,
@@ -5057,10 +5057,10 @@ fn hle_import_runner_reads_q3_file_objects_and_records_hierarchy() {
     let read_object = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 4;
     let object_group = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 5;
     assert_eq!(loaded.cpu.gpr[3], read_object);
-    assert_eq!(loaded.q3_files[0].read_offset, 76);
-    assert_eq!(loaded.q3_files[0].read_object, read_object);
+    assert_eq!(loaded.q3.files[0].read_offset, 76);
+    assert_eq!(loaded.q3.files[0].read_object, read_object);
     assert_eq!(
-        loaded.q3_objects[4],
+        loaded.q3.objects[4],
         PpcQ3ObjectRecord {
             object: read_object,
             kind: PpcQ3ObjectKind::Generic,
@@ -5076,7 +5076,7 @@ fn hle_import_runner_reads_q3_file_objects_and_records_hierarchy() {
         }
     );
     assert_eq!(
-        loaded.q3_objects[5],
+        loaded.q3.objects[5],
         PpcQ3ObjectRecord {
             object: object_group,
             kind: PpcQ3ObjectKind::Generic,
@@ -5092,7 +5092,7 @@ fn hle_import_runner_reads_q3_file_objects_and_records_hierarchy() {
         }
     );
     assert_eq!(
-        loaded.q3_file_groups,
+        loaded.q3.file_groups,
         vec![
             PpcQ3FileGroupRecord {
                 owns_members: false,
@@ -5117,7 +5117,7 @@ fn hle_import_runner_reads_q3_file_objects_and_records_hierarchy() {
         ]
     );
     assert_eq!(
-        loaded.q3_group_memberships,
+        loaded.q3.group_memberships,
         vec![
             PpcQ3GroupMembershipRecord {
                 group: display_group,
@@ -5158,7 +5158,7 @@ fn hle_import_runner_reads_q3_file_objects_and_records_hierarchy() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
-    assert_eq!(loaded.q3_files[0].read_offset, storage_bytes.len() as u32);
+    assert_eq!(loaded.q3.files[0].read_offset, storage_bytes.len() as u32);
 }
 
 #[test]
@@ -5183,7 +5183,7 @@ fn hle_import_runner_reads_q3_file_trimesh_body_data() {
     loaded
         .memory
         .add_region(output_ptr, vec![0; PPC_Q3_TRIMESH_DATA_SIZE as usize]);
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: storage,
         kind: PpcQ3ObjectKind::MemoryStorage,
         object_type: PPC_Q3_STORAGE_TYPE_MEMORY,
@@ -5192,10 +5192,10 @@ fn hle_import_runner_reads_q3_file_trimesh_body_data() {
         data_size: storage_bytes.len() as u32,
     });
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(file, PPC_Q3_TYPE_FILE));
-    loaded.next_q3_object = trimesh;
-    loaded.q3_files.push(PpcQ3FileRecord {
+    loaded.q3.next_object = trimesh;
+    loaded.q3.files.push(PpcQ3FileRecord {
         file,
         storage,
         is_open: true,
@@ -5210,9 +5210,9 @@ fn hle_import_runner_reads_q3_file_trimesh_body_data() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], trimesh);
-    assert_eq!(loaded.q3_files[0].read_offset, storage_bytes.len() as u32);
+    assert_eq!(loaded.q3.files[0].read_offset, storage_bytes.len() as u32);
     assert_eq!(
-        loaded.q3_objects[2],
+        loaded.q3.objects[2],
         PpcQ3ObjectRecord {
             object: trimesh,
             kind: PpcQ3ObjectKind::Generic,
@@ -5228,7 +5228,7 @@ fn hle_import_runner_reads_q3_file_trimesh_body_data() {
         }
     );
     assert_eq!(
-        loaded.q3_trimeshes,
+        loaded.q3.trimeshes,
         vec![PpcQ3TriMeshRecord {
             trimesh,
             data: trimesh_body.clone(),
@@ -5357,7 +5357,7 @@ fn hle_import_runner_decodes_q3_file_3dmf_trimesh_body_data() {
     loaded
         .memory
         .add_region(output_ptr, vec![0; PPC_Q3_TRIMESH_DATA_SIZE as usize]);
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: storage,
         kind: PpcQ3ObjectKind::MemoryStorage,
         object_type: PPC_Q3_STORAGE_TYPE_MEMORY,
@@ -5366,10 +5366,10 @@ fn hle_import_runner_decodes_q3_file_3dmf_trimesh_body_data() {
         data_size: storage_bytes.len() as u32,
     });
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(file, PPC_Q3_TYPE_FILE));
-    loaded.next_q3_object = trimesh;
-    loaded.q3_files.push(PpcQ3FileRecord {
+    loaded.q3.next_object = trimesh;
+    loaded.q3.files.push(PpcQ3FileRecord {
         file,
         storage,
         is_open: true,
@@ -5385,7 +5385,7 @@ fn hle_import_runner_decodes_q3_file_3dmf_trimesh_body_data() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], trimesh);
     let data = &loaded
-        .q3_trimeshes
+        .q3.trimeshes
         .iter()
         .find(|record| record.trimesh == trimesh)
         .unwrap()
@@ -5540,7 +5540,7 @@ fn hle_import_runner_exposes_q3_file_container_root_trimesh_data() {
     loaded
         .memory
         .add_region(output_ptr, vec![0; PPC_Q3_TRIMESH_DATA_SIZE as usize]);
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: storage,
         kind: PpcQ3ObjectKind::MemoryStorage,
         object_type: PPC_Q3_STORAGE_TYPE_MEMORY,
@@ -5549,10 +5549,10 @@ fn hle_import_runner_exposes_q3_file_container_root_trimesh_data() {
         data_size: storage_bytes.len() as u32,
     });
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(file, PPC_Q3_TYPE_FILE));
-    loaded.next_q3_object = container;
-    loaded.q3_files.push(PpcQ3FileRecord {
+    loaded.q3.next_object = container;
+    loaded.q3.files.push(PpcQ3FileRecord {
         file,
         storage,
         is_open: true,
@@ -5568,7 +5568,7 @@ fn hle_import_runner_exposes_q3_file_container_root_trimesh_data() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], container);
     assert_eq!(
-        loaded.q3_objects[2],
+        loaded.q3.objects[2],
         PpcQ3ObjectRecord {
             object: container,
             kind: PpcQ3ObjectKind::Generic,
@@ -5584,7 +5584,7 @@ fn hle_import_runner_exposes_q3_file_container_root_trimesh_data() {
         }
     );
     assert_eq!(
-        loaded.q3_group_memberships,
+        loaded.q3.group_memberships,
         vec![PpcQ3GroupMembershipRecord {
             group: container,
             object: child_trimesh,
@@ -5593,7 +5593,7 @@ fn hle_import_runner_exposes_q3_file_container_root_trimesh_data() {
     );
     assert_eq!(
         loaded
-            .q3_trimeshes
+            .q3.trimeshes
             .iter()
             .find(|record| record.trimesh == container)
             .map(|record| record.data.as_slice()),
@@ -5665,7 +5665,7 @@ fn hle_import_runner_keeps_grouped_q3_file_container_trimesh_wrapped() {
     loaded
         .memory
         .add_region(output_ptr, vec![0; PPC_Q3_TRIMESH_DATA_SIZE as usize]);
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: storage,
         kind: PpcQ3ObjectKind::MemoryStorage,
         object_type: PPC_Q3_STORAGE_TYPE_MEMORY,
@@ -5674,10 +5674,10 @@ fn hle_import_runner_keeps_grouped_q3_file_container_trimesh_wrapped() {
         data_size: storage_bytes.len() as u32,
     });
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(file, PPC_Q3_TYPE_FILE));
-    loaded.next_q3_object = container;
-    loaded.q3_files.push(PpcQ3FileRecord {
+    loaded.q3.next_object = container;
+    loaded.q3.files.push(PpcQ3FileRecord {
         file,
         storage,
         is_open: true,
@@ -5693,7 +5693,7 @@ fn hle_import_runner_keeps_grouped_q3_file_container_trimesh_wrapped() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], container);
     assert_eq!(
-        loaded.q3_objects[2],
+        loaded.q3.objects[2],
         PpcQ3ObjectRecord {
             object: container,
             kind: PpcQ3ObjectKind::Generic,
@@ -5709,7 +5709,7 @@ fn hle_import_runner_keeps_grouped_q3_file_container_trimesh_wrapped() {
         }
     );
     assert_eq!(
-        loaded.q3_file_groups,
+        loaded.q3.file_groups,
         vec![PpcQ3FileGroupRecord {
             owns_members: false,
             retained_by: Vec::new(),
@@ -5722,7 +5722,7 @@ fn hle_import_runner_keeps_grouped_q3_file_container_trimesh_wrapped() {
         }]
     );
     assert_eq!(
-        loaded.q3_group_memberships,
+        loaded.q3.group_memberships,
         vec![
             PpcQ3GroupMembershipRecord {
                 group: display_group,
@@ -5743,14 +5743,14 @@ fn hle_import_runner_keeps_grouped_q3_file_container_trimesh_wrapped() {
     );
     assert_eq!(
         loaded
-            .q3_trimeshes
+            .q3.trimeshes
             .iter()
             .find(|record| record.trimesh == child_trimesh)
             .map(|record| record.data.as_slice()),
         Some(trimesh_body.as_slice())
     );
     assert!(loaded
-        .q3_trimeshes
+        .q3.trimeshes
         .iter()
         .all(|record| record.trimesh != container));
 
@@ -5806,7 +5806,7 @@ fn hle_import_runner_reads_q3_file_matrix_transform_body_data() {
     storage_bytes.extend_from_slice(&matrix_body);
     loaded.memory.add_region(storage_ptr, storage_bytes.clone());
     loaded.memory.add_region(output_ptr, vec![0; 64]);
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: storage,
         kind: PpcQ3ObjectKind::MemoryStorage,
         object_type: PPC_Q3_STORAGE_TYPE_MEMORY,
@@ -5815,10 +5815,10 @@ fn hle_import_runner_reads_q3_file_matrix_transform_body_data() {
         data_size: storage_bytes.len() as u32,
     });
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(file, PPC_Q3_TYPE_FILE));
-    loaded.next_q3_object = transform;
-    loaded.q3_files.push(PpcQ3FileRecord {
+    loaded.q3.next_object = transform;
+    loaded.q3.files.push(PpcQ3FileRecord {
         file,
         storage,
         is_open: true,
@@ -5834,7 +5834,7 @@ fn hle_import_runner_reads_q3_file_matrix_transform_body_data() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], transform);
     assert_eq!(
-        loaded.q3_objects[2],
+        loaded.q3.objects[2],
         PpcQ3ObjectRecord {
             object: transform,
             kind: PpcQ3ObjectKind::Generic,
@@ -5895,7 +5895,7 @@ fn hle_import_runner_reads_q3_file_style_chunks() {
     storage_bytes.extend_from_slice(&4u32.to_be_bytes());
     storage_bytes.extend_from_slice(&PPC_Q3_BACKFACING_STYLE_FLIP.to_be_bytes());
     loaded.memory.add_region(storage_ptr, storage_bytes.clone());
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: storage,
         kind: PpcQ3ObjectKind::MemoryStorage,
         object_type: PPC_Q3_STORAGE_TYPE_MEMORY,
@@ -5904,10 +5904,10 @@ fn hle_import_runner_reads_q3_file_style_chunks() {
         data_size: storage_bytes.len() as u32,
     });
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(file, PPC_Q3_TYPE_FILE));
-    loaded.next_q3_object = container;
-    loaded.q3_files.push(PpcQ3FileRecord {
+    loaded.q3.next_object = container;
+    loaded.q3.files.push(PpcQ3FileRecord {
         file,
         storage,
         is_open: true,
@@ -5923,7 +5923,7 @@ fn hle_import_runner_reads_q3_file_style_chunks() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], container);
     assert_eq!(
-        loaded.q3_group_memberships,
+        loaded.q3.group_memberships,
         vec![
             PpcQ3GroupMembershipRecord {
                 group: container,
@@ -5943,7 +5943,7 @@ fn hle_import_runner_reads_q3_file_style_chunks() {
         ]
     );
     assert_eq!(
-        loaded.q3_styles,
+        loaded.q3.styles,
         vec![
             PpcQ3StyleRecord {
                 style: fill_style,
@@ -6001,7 +6001,7 @@ fn hle_import_runner_reads_q3_file_texture_shader_container_state() {
     loaded
         .memory
         .add_region(mipmap_out_ptr, vec![0; mipmap.len()]);
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: storage,
         kind: PpcQ3ObjectKind::MemoryStorage,
         object_type: PPC_Q3_STORAGE_TYPE_MEMORY,
@@ -6010,10 +6010,10 @@ fn hle_import_runner_reads_q3_file_texture_shader_container_state() {
         data_size: storage_bytes.len() as u32,
     });
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(file, PPC_Q3_TYPE_FILE));
-    loaded.next_q3_object = container;
-    loaded.q3_files.push(PpcQ3FileRecord {
+    loaded.q3.next_object = container;
+    loaded.q3.files.push(PpcQ3FileRecord {
         file,
         storage,
         is_open: true,
@@ -6028,9 +6028,9 @@ fn hle_import_runner_reads_q3_file_texture_shader_container_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], container);
-    assert_eq!(loaded.q3_files[0].read_offset, storage_bytes.len() as u32);
+    assert_eq!(loaded.q3.files[0].read_offset, storage_bytes.len() as u32);
     assert_eq!(
-        loaded.q3_objects[2],
+        loaded.q3.objects[2],
         PpcQ3ObjectRecord {
             object: container,
             kind: PpcQ3ObjectKind::Generic,
@@ -6046,7 +6046,7 @@ fn hle_import_runner_reads_q3_file_texture_shader_container_state() {
         }
     );
     assert_eq!(
-        loaded.q3_objects[3],
+        loaded.q3.objects[3],
         PpcQ3ObjectRecord {
             object: shader,
             kind: PpcQ3ObjectKind::Generic,
@@ -6062,7 +6062,7 @@ fn hle_import_runner_reads_q3_file_texture_shader_container_state() {
         }
     );
     assert_eq!(
-        loaded.q3_objects[4],
+        loaded.q3.objects[4],
         PpcQ3ObjectRecord {
             object: texture,
             kind: PpcQ3ObjectKind::Generic,
@@ -6078,7 +6078,7 @@ fn hle_import_runner_reads_q3_file_texture_shader_container_state() {
         }
     );
     assert_eq!(
-        loaded.q3_group_memberships,
+        loaded.q3.group_memberships,
         vec![
             PpcQ3GroupMembershipRecord {
                 group: container,
@@ -6093,7 +6093,7 @@ fn hle_import_runner_reads_q3_file_texture_shader_container_state() {
         ]
     );
     assert_eq!(
-        loaded.q3_texture_shaders,
+        loaded.q3.texture_shaders,
         vec![
             PpcQ3TextureShaderRecord { shader, texture },
             PpcQ3TextureShaderRecord {
@@ -6103,14 +6103,14 @@ fn hle_import_runner_reads_q3_file_texture_shader_container_state() {
         ]
     );
     assert_eq!(
-        loaded.q3_mipmap_textures,
+        loaded.q3.mipmap_textures,
         vec![PpcQ3MipmapTextureRecord {
             texture,
             mipmap: mipmap.clone(),
         }]
     );
     loaded.memory.write_u8(storage_ptr + 32, 0xff).unwrap();
-    assert_eq!(loaded.q3_mipmap_textures[0].mipmap[0], mipmap[0]);
+    assert_eq!(loaded.q3.mipmap_textures[0].mipmap[0], mipmap[0]);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -6148,7 +6148,7 @@ fn hle_import_runner_reads_q3_file_texture_shader_container_state() {
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::Q3ShaderSubmit;
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(view, PPC_Q3_TYPE_VIEW));
     loaded.cpu.gpr[3] = shader;
     loaded.cpu.gpr[4] = view;
@@ -6159,7 +6159,7 @@ fn hle_import_runner_reads_q3_file_texture_shader_container_state() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_submission_materials,
+        loaded.q3.submission_materials,
         vec![PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::Shader,
@@ -6179,9 +6179,9 @@ fn hle_import_runner_reads_q3_file_texture_shader_container_state() {
             }),
         }]
     );
-    loaded.q3_mipmap_textures[0].mipmap[0] = 0xaa;
+    loaded.q3.mipmap_textures[0].mipmap[0] = 0xaa;
     assert_eq!(
-        loaded.q3_submission_materials[0]
+        loaded.q3.submission_materials[0]
             .mipmap_texture
             .as_ref()
             .map(|record| record.mipmap.as_slice()),
@@ -6219,7 +6219,7 @@ fn hle_import_runner_reads_nested_q3_file_texture_shader_container_state() {
     storage_bytes.extend_from_slice(&(mipmap.len() as u32).to_be_bytes());
     storage_bytes.extend_from_slice(&mipmap);
     loaded.memory.add_region(storage_ptr, storage_bytes.clone());
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: storage,
         kind: PpcQ3ObjectKind::MemoryStorage,
         object_type: PPC_Q3_STORAGE_TYPE_MEMORY,
@@ -6228,10 +6228,10 @@ fn hle_import_runner_reads_nested_q3_file_texture_shader_container_state() {
         data_size: storage_bytes.len() as u32,
     });
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(file, PPC_Q3_TYPE_FILE));
-    loaded.next_q3_object = outer_container;
-    loaded.q3_files.push(PpcQ3FileRecord {
+    loaded.q3.next_object = outer_container;
+    loaded.q3.files.push(PpcQ3FileRecord {
         file,
         storage,
         is_open: true,
@@ -6247,7 +6247,7 @@ fn hle_import_runner_reads_nested_q3_file_texture_shader_container_state() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], outer_container);
     assert_eq!(
-        loaded.q3_objects[3],
+        loaded.q3.objects[3],
         PpcQ3ObjectRecord {
             object: attribute,
             kind: PpcQ3ObjectKind::Generic,
@@ -6263,7 +6263,7 @@ fn hle_import_runner_reads_nested_q3_file_texture_shader_container_state() {
         }
     );
     assert_eq!(
-        loaded.q3_group_memberships,
+        loaded.q3.group_memberships,
         vec![
             PpcQ3GroupMembershipRecord {
                 group: outer_container,
@@ -6288,11 +6288,11 @@ fn hle_import_runner_reads_nested_q3_file_texture_shader_container_state() {
         ]
     );
     assert_eq!(
-        loaded.q3_texture_shaders,
+        loaded.q3.texture_shaders,
         vec![PpcQ3TextureShaderRecord { shader, texture }]
     );
     assert_eq!(
-        loaded.q3_attributes,
+        loaded.q3.attributes,
         vec![
             PpcQ3AttributeRecord {
                 attribute_set: attribute,
@@ -6307,7 +6307,7 @@ fn hle_import_runner_reads_nested_q3_file_texture_shader_container_state() {
         ]
     );
     assert_eq!(
-        loaded.q3_mipmap_textures,
+        loaded.q3.mipmap_textures,
         vec![PpcQ3MipmapTextureRecord { texture, mipmap }]
     );
 }
@@ -6373,7 +6373,7 @@ fn hle_import_runner_reads_q3_file_attribute_material_state() {
     storage_bytes.extend_from_slice(&transparency);
     loaded.memory.add_region(storage_ptr, storage_bytes.clone());
     loaded.memory.add_region(output_ptr, vec![0; 16]);
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: storage,
         kind: PpcQ3ObjectKind::MemoryStorage,
         object_type: PPC_Q3_STORAGE_TYPE_MEMORY,
@@ -6382,10 +6382,10 @@ fn hle_import_runner_reads_q3_file_attribute_material_state() {
         data_size: storage_bytes.len() as u32,
     });
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(file, PPC_Q3_TYPE_FILE));
-    loaded.next_q3_object = container;
-    loaded.q3_files.push(PpcQ3FileRecord {
+    loaded.q3.next_object = container;
+    loaded.q3.files.push(PpcQ3FileRecord {
         file,
         storage,
         is_open: true,
@@ -6400,9 +6400,9 @@ fn hle_import_runner_reads_q3_file_attribute_material_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], container);
-    assert_eq!(loaded.q3_files[0].read_offset, storage_bytes.len() as u32);
+    assert_eq!(loaded.q3.files[0].read_offset, storage_bytes.len() as u32);
     assert_eq!(
-        loaded.q3_objects[3],
+        loaded.q3.objects[3],
         PpcQ3ObjectRecord {
             object: attribute,
             kind: PpcQ3ObjectKind::Generic,
@@ -6418,7 +6418,7 @@ fn hle_import_runner_reads_q3_file_attribute_material_state() {
         }
     );
     assert_eq!(
-        loaded.q3_objects[4],
+        loaded.q3.objects[4],
         PpcQ3ObjectRecord {
             object: diffuse_chunk,
             kind: PpcQ3ObjectKind::Generic,
@@ -6434,7 +6434,7 @@ fn hle_import_runner_reads_q3_file_attribute_material_state() {
         }
     );
     assert_eq!(
-        loaded.q3_objects[5],
+        loaded.q3.objects[5],
         PpcQ3ObjectRecord {
             object: ambient_chunk,
             kind: PpcQ3ObjectKind::Generic,
@@ -6450,7 +6450,7 @@ fn hle_import_runner_reads_q3_file_attribute_material_state() {
         }
     );
     assert_eq!(
-        loaded.q3_objects[6],
+        loaded.q3.objects[6],
         PpcQ3ObjectRecord {
             object: specular_color_chunk,
             kind: PpcQ3ObjectKind::Generic,
@@ -6466,7 +6466,7 @@ fn hle_import_runner_reads_q3_file_attribute_material_state() {
         }
     );
     assert_eq!(
-        loaded.q3_objects[7],
+        loaded.q3.objects[7],
         PpcQ3ObjectRecord {
             object: specular_control_chunk,
             kind: PpcQ3ObjectKind::Generic,
@@ -6482,7 +6482,7 @@ fn hle_import_runner_reads_q3_file_attribute_material_state() {
         }
     );
     assert_eq!(
-        loaded.q3_objects[8],
+        loaded.q3.objects[8],
         PpcQ3ObjectRecord {
             object: transparency_chunk,
             kind: PpcQ3ObjectKind::Generic,
@@ -6498,7 +6498,7 @@ fn hle_import_runner_reads_q3_file_attribute_material_state() {
         }
     );
     assert_eq!(
-        loaded.q3_attributes,
+        loaded.q3.attributes,
         vec![
             PpcQ3AttributeRecord {
                 attribute_set: attribute,
@@ -6553,7 +6553,7 @@ fn hle_import_runner_reads_q3_file_attribute_material_state() {
         ]
     );
     loaded.memory.write_u8(storage_ptr + 32, 0xff).unwrap();
-    assert_eq!(loaded.q3_attributes[0].data, diffuse);
+    assert_eq!(loaded.q3.attributes[0].data, diffuse);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -6709,7 +6709,7 @@ fn hle_import_runner_resolves_q3_file_shared_attribute_references() {
     storage_bytes.extend_from_slice(&PPC_Q3_TYPE_ATTRIBUTE_SET.to_be_bytes());
 
     loaded.memory.add_region(storage_ptr, storage_bytes.clone());
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: storage,
         kind: PpcQ3ObjectKind::MemoryStorage,
         object_type: PPC_Q3_STORAGE_TYPE_MEMORY,
@@ -6718,10 +6718,10 @@ fn hle_import_runner_resolves_q3_file_shared_attribute_references() {
         data_size: storage_bytes.len() as u32,
     });
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(file, PPC_Q3_TYPE_FILE));
-    loaded.next_q3_object = shared_container;
-    loaded.q3_files.push(PpcQ3FileRecord {
+    loaded.q3.next_object = shared_container;
+    loaded.q3.files.push(PpcQ3FileRecord {
         file,
         storage,
         is_open: true,
@@ -6737,7 +6737,7 @@ fn hle_import_runner_resolves_q3_file_shared_attribute_references() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], shared_container);
     assert_eq!(
-        ppc_q3_object_type_for_handle(&loaded.q3_objects, nested_container),
+        ppc_q3_object_type_for_handle(&loaded.q3.objects, nested_container),
         PPC_Q3_TYPE_CONTAINER
     );
 
@@ -6752,7 +6752,7 @@ fn hle_import_runner_resolves_q3_file_shared_attribute_references() {
     assert_eq!(loaded.cpu.gpr[3], geometry_container);
     assert_eq!(
         loaded
-            .q3_trimeshes
+            .q3.trimeshes
             .iter()
             .find(|record| record.trimesh == child_trimesh)
             .and_then(|record| ppc_q3_trimesh_header_u32(
@@ -6761,7 +6761,7 @@ fn hle_import_runner_resolves_q3_file_shared_attribute_references() {
             )),
         Some(shared_attribute)
     );
-    assert!(loaded.q3_attributes.iter().any(|record| {
+    assert!(loaded.q3.attributes.iter().any(|record| {
         record.attribute_set == shared_attribute
             && record.attribute_type == PPC_Q3_ATTRIBUTE_TYPE_DIFFUSE_COLOR
             && record.data == diffuse
@@ -6787,7 +6787,7 @@ fn hle_import_runner_tracks_q3_group_membership() {
     let second_object = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 2;
     let before_object = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 3;
     let rejected_object = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 4;
-    loaded.q3_objects.extend([
+    loaded.q3.objects.extend([
         PpcQ3ObjectRecord {
             object: group,
             kind: PpcQ3ObjectKind::Generic,
@@ -6857,7 +6857,7 @@ fn hle_import_runner_tracks_q3_group_membership() {
         2
     );
     assert_eq!(
-        loaded.q3_group_memberships,
+        loaded.q3.group_memberships,
         vec![
             PpcQ3GroupMembershipRecord {
                 group,
@@ -6878,7 +6878,7 @@ fn hle_import_runner_tracks_q3_group_membership() {
     );
     for object in [first_object, second_object, before_object] {
         assert_eq!(
-            ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, object),
+            ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, object),
             Some(2)
         );
     }
@@ -6894,17 +6894,17 @@ fn hle_import_runner_tracks_q3_group_membership() {
         ),
         0
     );
-    assert_eq!(loaded.q3_group_memberships.len(), 3);
+    assert_eq!(loaded.q3.group_memberships.len(), 3);
     assert_eq!(
         ppc_q3_object_reference_count(
-            &loaded.q3_objects,
-            &loaded.q3_object_refs,
+            &loaded.q3.objects,
+            &loaded.q3.object_refs,
             rejected_object
         ),
         Some(1)
     );
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 }
@@ -6927,8 +6927,8 @@ fn hle_import_runner_handles_q3_light_group_object_state() {
     let light_group = run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3LightGroupNew);
 
     assert_eq!(light_group, PPC_Q3_OBJECT_BASE);
-    assert_eq!(loaded.q3_objects[0].object_type, PPC_Q3_GROUP_TYPE_LIGHT);
-    assert_eq!(loaded.q3_objects[0].data_size, 0);
+    assert_eq!(loaded.q3.objects[0].object_type, PPC_Q3_GROUP_TYPE_LIGHT);
+    assert_eq!(loaded.q3.objects[0].data_size, 0);
 
     loaded.cpu.gpr[3] = light_group;
     assert_eq!(
@@ -6940,7 +6940,7 @@ fn hle_import_runner_handles_q3_light_group_object_state() {
     let non_light = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 2;
     let object_out_ptr = PPC_DATA_BASE + 0x1000;
     loaded.memory.add_region(object_out_ptr, vec![0xaa; 4]);
-    loaded.q3_lights.push(PpcQ3LightRecord {
+    loaded.q3.lights.push(PpcQ3LightRecord {
         light: ambient_light,
         light_type: PPC_Q3_LIGHT_TYPE_AMBIENT,
         data: PpcQ3LightData {
@@ -6950,7 +6950,7 @@ fn hle_import_runner_handles_q3_light_group_object_state() {
         },
         kind: PpcQ3LightKind::Ambient,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: ambient_light,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_LIGHT_TYPE_AMBIENT,
@@ -6958,7 +6958,7 @@ fn hle_import_runner_handles_q3_light_group_object_state() {
         data_ptr: 0,
         data_size: PPC_Q3_LIGHT_DATA_SIZE,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: non_light,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TYPE_TRIMESH,
@@ -6967,7 +6967,7 @@ fn hle_import_runner_handles_q3_light_group_object_state() {
         data_size: 0,
     });
     let view = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 3;
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: view,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TYPE_VIEW,
@@ -6983,7 +6983,7 @@ fn hle_import_runner_handles_q3_light_group_object_state() {
         1
     );
     assert_eq!(
-        loaded.q3_group_memberships,
+        loaded.q3.group_memberships,
         vec![PpcQ3GroupMembershipRecord {
             group: light_group,
             object: ambient_light,
@@ -6997,14 +6997,14 @@ fn hle_import_runner_handles_q3_light_group_object_state() {
         run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3GroupAddObject),
         0
     );
-    assert_eq!(loaded.q3_group_memberships.len(), 1);
+    assert_eq!(loaded.q3.group_memberships.len(), 1);
 
     loaded
         .memory
         .write_u32_be(object_out_ptr, 0xeeee_eeee)
         .unwrap();
-    loaded.q3_error_state = PpcQ3ErrorState::default();
-    loaded.q3_group_memberships[0].object = non_light;
+    loaded.q3.error_state = PpcQ3ErrorState::default();
+    loaded.q3.group_memberships[0].object = non_light;
     loaded.cpu.gpr[3] = light_group;
     loaded.cpu.gpr[4] = 1;
     loaded.cpu.gpr[5] = object_out_ptr;
@@ -7017,15 +7017,15 @@ fn hle_import_runner_handles_q3_light_group_object_state() {
     );
     assert_eq!(loaded.memory.read_u32_be(object_out_ptr), Some(0xeeee_eeee));
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, non_light),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, non_light),
         Some(1)
     );
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
-    loaded.q3_group_memberships[0].object = ambient_light;
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.group_memberships[0].object = ambient_light;
+    loaded.q3.error_state = PpcQ3ErrorState::default();
 
     loaded.cpu.gpr[3] = view;
     loaded.cpu.gpr[4] = light_group;
@@ -7033,7 +7033,7 @@ fn hle_import_runner_handles_q3_light_group_object_state() {
         run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3ViewSetLightGroup),
         1
     );
-    assert_eq!(loaded.q3_views[0].light_group, light_group);
+    assert_eq!(loaded.q3.views[0].light_group, light_group);
 
     loaded.cpu.gpr[3] = view;
     loaded.cpu.gpr[4] = non_light;
@@ -7041,7 +7041,7 @@ fn hle_import_runner_handles_q3_light_group_object_state() {
         run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3ViewSetLightGroup),
         0
     );
-    assert_eq!(loaded.q3_views[0].light_group, light_group);
+    assert_eq!(loaded.q3.views[0].light_group, light_group);
 }
 
 #[test]
@@ -7060,7 +7060,7 @@ fn hle_import_runner_retains_q3_view_light_group_until_view_dispose() {
     let mut loaded = load_pef_application(&pef).unwrap();
     let view = PPC_Q3_OBJECT_BASE;
     let light_group = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE;
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: view,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TYPE_VIEW,
@@ -7068,7 +7068,7 @@ fn hle_import_runner_retains_q3_view_light_group_until_view_dispose() {
         data_ptr: 0,
         data_size: 0,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: light_group,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_GROUP_TYPE_LIGHT,
@@ -7084,7 +7084,7 @@ fn hle_import_runner_retains_q3_view_light_group_until_view_dispose() {
         1
     );
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, light_group),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, light_group),
         Some(2)
     );
 
@@ -7093,21 +7093,21 @@ fn hle_import_runner_retains_q3_view_light_group_until_view_dispose() {
         run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3ObjectDispose),
         1
     );
-    assert!(ppc_q3_object_exists(&loaded.q3_objects, light_group));
+    assert!(ppc_q3_object_exists(&loaded.q3.objects, light_group));
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, light_group),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, light_group),
         Some(1)
     );
-    assert_eq!(loaded.q3_views[0].light_group, light_group);
+    assert_eq!(loaded.q3.views[0].light_group, light_group);
 
     loaded.cpu.gpr[3] = view;
     assert_eq!(
         run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3ObjectDispose),
         1
     );
-    assert!(loaded.q3_objects.is_empty());
-    assert!(loaded.q3_object_refs.is_empty());
-    assert!(loaded.q3_views.is_empty());
+    assert!(loaded.q3.objects.is_empty());
+    assert!(loaded.q3.object_refs.is_empty());
+    assert!(loaded.q3.views.is_empty());
 }
 
 #[test]
@@ -7130,7 +7130,7 @@ fn hle_import_runner_retains_q3_view_owned_slots_until_view_dispose() {
     let camera = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 3;
     let replacement_renderer = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 4;
     let light_group = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 5;
-    loaded.q3_objects.extend([
+    loaded.q3.objects.extend([
         PpcQ3ObjectRecord {
             object: view,
             kind: PpcQ3ObjectKind::Generic,
@@ -7206,13 +7206,13 @@ fn hle_import_runner_retains_q3_view_owned_slots_until_view_dispose() {
         1
     );
 
-    assert_eq!(loaded.q3_views[0].renderer, renderer);
-    assert_eq!(loaded.q3_views[0].draw_context, draw_context);
-    assert_eq!(loaded.q3_views[0].camera, camera);
-    assert_eq!(loaded.q3_views[0].light_group, light_group);
+    assert_eq!(loaded.q3.views[0].renderer, renderer);
+    assert_eq!(loaded.q3.views[0].draw_context, draw_context);
+    assert_eq!(loaded.q3.views[0].camera, camera);
+    assert_eq!(loaded.q3.views[0].light_group, light_group);
     for object in [renderer, draw_context, camera, light_group] {
         assert_eq!(
-            ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, object),
+            ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, object),
             Some(2)
         );
     }
@@ -7230,7 +7230,7 @@ fn hle_import_runner_retains_q3_view_owned_slots_until_view_dispose() {
     );
     assert_eq!(loaded.memory.read_u32_be(renderer_out_ptr), Some(renderer));
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, renderer),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, renderer),
         Some(3)
     );
     loaded.cpu.gpr[3] = view;
@@ -7244,7 +7244,7 @@ fn hle_import_runner_retains_q3_view_owned_slots_until_view_dispose() {
         Some(draw_context)
     );
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, draw_context),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, draw_context),
         Some(3)
     );
     loaded.cpu.gpr[3] = view;
@@ -7255,7 +7255,7 @@ fn hle_import_runner_retains_q3_view_owned_slots_until_view_dispose() {
     );
     assert_eq!(loaded.memory.read_u32_be(camera_out_ptr), Some(camera));
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, camera),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, camera),
         Some(3)
     );
     loaded.cpu.gpr[3] = view;
@@ -7269,7 +7269,7 @@ fn hle_import_runner_retains_q3_view_owned_slots_until_view_dispose() {
         Some(light_group)
     );
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, light_group),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, light_group),
         Some(3)
     );
     loaded.cpu.gpr[3] = renderer;
@@ -7278,7 +7278,7 @@ fn hle_import_runner_retains_q3_view_owned_slots_until_view_dispose() {
         1
     );
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, renderer),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, renderer),
         Some(2)
     );
     for object in [draw_context, camera, light_group] {
@@ -7288,7 +7288,7 @@ fn hle_import_runner_retains_q3_view_owned_slots_until_view_dispose() {
             1
         );
         assert_eq!(
-            ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, object),
+            ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, object),
             Some(2)
         );
     }
@@ -7317,17 +7317,17 @@ fn hle_import_runner_retains_q3_view_owned_slots_until_view_dispose() {
         run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3ViewSetLightGroup),
         0
     );
-    assert_eq!(loaded.q3_views[0].renderer, renderer);
-    assert_eq!(loaded.q3_views[0].draw_context, draw_context);
-    assert_eq!(loaded.q3_views[0].camera, camera);
-    assert_eq!(loaded.q3_views[0].light_group, light_group);
+    assert_eq!(loaded.q3.views[0].renderer, renderer);
+    assert_eq!(loaded.q3.views[0].draw_context, draw_context);
+    assert_eq!(loaded.q3.views[0].camera, camera);
+    assert_eq!(loaded.q3.views[0].light_group, light_group);
 
     loaded
         .memory
         .write_u32_be(renderer_out_ptr, 0xeeee_eeee)
         .unwrap();
-    loaded.q3_error_state = PpcQ3ErrorState::default();
-    loaded.q3_views[0].renderer = camera;
+    loaded.q3.error_state = PpcQ3ErrorState::default();
+    loaded.q3.views[0].renderer = camera;
     loaded.cpu.gpr[3] = view;
     loaded.cpu.gpr[4] = renderer_out_ptr;
     assert_eq!(
@@ -7339,15 +7339,15 @@ fn hle_import_runner_retains_q3_view_owned_slots_until_view_dispose() {
         Some(0xeeee_eeee)
     );
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, camera),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, camera),
         Some(2)
     );
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
-    loaded.q3_views[0].renderer = renderer;
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.views[0].renderer = renderer;
+    loaded.q3.error_state = PpcQ3ErrorState::default();
 
     loaded.cpu.gpr[3] = view;
     loaded.cpu.gpr[4] = replacement_renderer;
@@ -7355,15 +7355,15 @@ fn hle_import_runner_retains_q3_view_owned_slots_until_view_dispose() {
         run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3ViewSetRenderer),
         1
     );
-    assert_eq!(loaded.q3_views[0].renderer, replacement_renderer);
+    assert_eq!(loaded.q3.views[0].renderer, replacement_renderer);
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, renderer),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, renderer),
         Some(1)
     );
     assert_eq!(
         ppc_q3_object_reference_count(
-            &loaded.q3_objects,
-            &loaded.q3_object_refs,
+            &loaded.q3.objects,
+            &loaded.q3.object_refs,
             replacement_renderer
         ),
         Some(2)
@@ -7374,15 +7374,15 @@ fn hle_import_runner_retains_q3_view_owned_slots_until_view_dispose() {
         run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3ViewSetRenderer),
         1
     );
-    assert_eq!(loaded.q3_views[0].renderer, renderer);
+    assert_eq!(loaded.q3.views[0].renderer, renderer);
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, renderer),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, renderer),
         Some(2)
     );
     assert_eq!(
         ppc_q3_object_reference_count(
-            &loaded.q3_objects,
-            &loaded.q3_object_refs,
+            &loaded.q3.objects,
+            &loaded.q3.object_refs,
             replacement_renderer
         ),
         Some(1)
@@ -7393,25 +7393,25 @@ fn hle_import_runner_retains_q3_view_owned_slots_until_view_dispose() {
         run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3ObjectDispose),
         1
     );
-    assert!(ppc_q3_object_exists(&loaded.q3_objects, renderer));
+    assert!(ppc_q3_object_exists(&loaded.q3.objects, renderer));
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, renderer),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, renderer),
         Some(1)
     );
-    assert_eq!(loaded.q3_views[0].renderer, renderer);
+    assert_eq!(loaded.q3.views[0].renderer, renderer);
 
     loaded.cpu.gpr[3] = view;
     assert_eq!(
         run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3ObjectDispose),
         1
     );
-    assert!(!ppc_q3_object_exists(&loaded.q3_objects, view));
-    assert!(!ppc_q3_object_exists(&loaded.q3_objects, renderer));
-    assert!(ppc_q3_object_exists(&loaded.q3_objects, draw_context));
-    assert!(ppc_q3_object_exists(&loaded.q3_objects, camera));
-    assert!(ppc_q3_object_exists(&loaded.q3_objects, light_group));
-    assert!(loaded.q3_views.is_empty());
-    assert!(loaded.q3_object_refs.is_empty());
+    assert!(!ppc_q3_object_exists(&loaded.q3.objects, view));
+    assert!(!ppc_q3_object_exists(&loaded.q3.objects, renderer));
+    assert!(ppc_q3_object_exists(&loaded.q3.objects, draw_context));
+    assert!(ppc_q3_object_exists(&loaded.q3.objects, camera));
+    assert!(ppc_q3_object_exists(&loaded.q3.objects, light_group));
+    assert!(loaded.q3.views.is_empty());
+    assert!(loaded.q3.object_refs.is_empty());
 }
 
 #[test]
@@ -7430,7 +7430,7 @@ fn hle_import_runner_retains_q3_light_group_members_until_group_dispose() {
     let mut loaded = load_pef_application(&pef).unwrap();
     let light_group = PPC_Q3_OBJECT_BASE;
     let ambient_light = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE;
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: light_group,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_GROUP_TYPE_LIGHT,
@@ -7438,7 +7438,7 @@ fn hle_import_runner_retains_q3_light_group_members_until_group_dispose() {
         data_ptr: 0,
         data_size: 0,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: ambient_light,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_LIGHT_TYPE_AMBIENT,
@@ -7446,7 +7446,7 @@ fn hle_import_runner_retains_q3_light_group_members_until_group_dispose() {
         data_ptr: 0,
         data_size: PPC_Q3_LIGHT_DATA_SIZE,
     });
-    loaded.q3_lights.push(PpcQ3LightRecord {
+    loaded.q3.lights.push(PpcQ3LightRecord {
         light: ambient_light,
         light_type: PPC_Q3_LIGHT_TYPE_AMBIENT,
         data: PpcQ3LightData {
@@ -7465,8 +7465,8 @@ fn hle_import_runner_retains_q3_light_group_members_until_group_dispose() {
     );
     assert_eq!(
         ppc_q3_object_reference_count(
-            &loaded.q3_objects,
-            &loaded.q3_object_refs,
+            &loaded.q3.objects,
+            &loaded.q3.object_refs,
             ambient_light
         ),
         Some(2)
@@ -7477,26 +7477,26 @@ fn hle_import_runner_retains_q3_light_group_members_until_group_dispose() {
         run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3ObjectDispose),
         1
     );
-    assert!(ppc_q3_object_exists(&loaded.q3_objects, ambient_light));
+    assert!(ppc_q3_object_exists(&loaded.q3.objects, ambient_light));
     assert_eq!(
         ppc_q3_object_reference_count(
-            &loaded.q3_objects,
-            &loaded.q3_object_refs,
+            &loaded.q3.objects,
+            &loaded.q3.object_refs,
             ambient_light
         ),
         Some(1)
     );
-    assert_eq!(loaded.q3_group_memberships.len(), 1);
+    assert_eq!(loaded.q3.group_memberships.len(), 1);
 
     loaded.cpu.gpr[3] = light_group;
     assert_eq!(
         run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3ObjectDispose),
         1
     );
-    assert!(loaded.q3_objects.is_empty());
-    assert!(loaded.q3_object_refs.is_empty());
-    assert!(loaded.q3_group_memberships.is_empty());
-    assert!(loaded.q3_lights.is_empty());
+    assert!(loaded.q3.objects.is_empty());
+    assert!(loaded.q3.object_refs.is_empty());
+    assert!(loaded.q3.group_memberships.is_empty());
+    assert!(loaded.q3.lights.is_empty());
 }
 
 #[test]
@@ -7515,7 +7515,7 @@ fn hle_import_runner_releases_q3_group_member_on_position_remove() {
     let mut loaded = load_pef_application(&pef).unwrap();
     let light_group = PPC_Q3_OBJECT_BASE;
     let ambient_light = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE;
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: light_group,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_GROUP_TYPE_LIGHT,
@@ -7523,7 +7523,7 @@ fn hle_import_runner_releases_q3_group_member_on_position_remove() {
         data_ptr: 0,
         data_size: 0,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: ambient_light,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_LIGHT_TYPE_AMBIENT,
@@ -7531,7 +7531,7 @@ fn hle_import_runner_releases_q3_group_member_on_position_remove() {
         data_ptr: 0,
         data_size: PPC_Q3_LIGHT_DATA_SIZE,
     });
-    loaded.q3_lights.push(PpcQ3LightRecord {
+    loaded.q3.lights.push(PpcQ3LightRecord {
         light: ambient_light,
         light_type: PPC_Q3_LIGHT_TYPE_AMBIENT,
         data: PpcQ3LightData {
@@ -7563,11 +7563,11 @@ fn hle_import_runner_releases_q3_group_member_on_position_remove() {
         ),
         1
     );
-    assert_eq!(loaded.q3_objects.len(), 1);
-    assert_eq!(loaded.q3_objects[0].object, light_group);
-    assert!(loaded.q3_object_refs.is_empty());
-    assert!(loaded.q3_group_memberships.is_empty());
-    assert!(loaded.q3_lights.is_empty());
+    assert_eq!(loaded.q3.objects.len(), 1);
+    assert_eq!(loaded.q3.objects[0].object, light_group);
+    assert!(loaded.q3.object_refs.is_empty());
+    assert!(loaded.q3.group_memberships.is_empty());
+    assert!(loaded.q3.lights.is_empty());
 }
 
 #[test]
@@ -7582,7 +7582,7 @@ fn hle_import_runner_handles_q3_group_position_queries() {
     let position_out_ptr = scratch_ptr + 4;
     let object_out_ptr = scratch_ptr + 8;
     loaded.memory.add_region(scratch_ptr, vec![0xaa; 12]);
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: group,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_GROUP_TYPE_DISPLAY,
@@ -7590,7 +7590,7 @@ fn hle_import_runner_handles_q3_group_position_queries() {
         data_ptr: 0,
         data_size: 0,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: container,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TYPE_CONTAINER,
@@ -7598,7 +7598,7 @@ fn hle_import_runner_handles_q3_group_position_queries() {
         data_ptr: 0,
         data_size: 0,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: trimesh,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TYPE_TRIMESH,
@@ -7607,14 +7607,14 @@ fn hle_import_runner_handles_q3_group_position_queries() {
         data_size: 0,
     });
     loaded
-        .q3_group_memberships
+        .q3.group_memberships
         .push(PpcQ3GroupMembershipRecord {
             group,
             object: container,
             before: None,
         });
     loaded
-        .q3_group_memberships
+        .q3.group_memberships
         .push(PpcQ3GroupMembershipRecord {
             group,
             object: trimesh,
@@ -7657,7 +7657,7 @@ fn hle_import_runner_handles_q3_group_position_queries() {
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(loaded.memory.read_u32_be(object_out_ptr), Some(container));
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, container),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, container),
         Some(2)
     );
 
@@ -7718,7 +7718,7 @@ fn hle_import_runner_handles_q3_group_position_queries() {
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(loaded.memory.read_u32_be(object_out_ptr), Some(trimesh));
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, trimesh),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, trimesh),
         Some(2)
     );
 
@@ -7734,7 +7734,7 @@ fn hle_import_runner_handles_q3_group_position_queries() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_group_memberships,
+        loaded.q3.group_memberships,
         vec![PpcQ3GroupMembershipRecord {
             group,
             object: container,
@@ -7773,7 +7773,7 @@ fn hle_import_runner_handles_q3_group_position_queries() {
     assert_eq!(loaded.cpu.gpr[3], 0);
     assert_eq!(loaded.memory.read_u32_be(object_out_ptr), Some(0xeeee_eeee));
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 }
@@ -7791,7 +7791,7 @@ fn hle_import_runner_uses_group_local_q3_positions() {
     let position_out_ptr = PPC_DATA_BASE + 0x1000;
     let object_out_ptr = PPC_DATA_BASE + 0x1004;
     loaded.memory.add_region(position_out_ptr, vec![0xaa; 8]);
-    loaded.q3_objects.extend([
+    loaded.q3.objects.extend([
         PpcQ3ObjectRecord {
             object: parent_group,
             kind: PpcQ3ObjectKind::Generic,
@@ -7833,7 +7833,7 @@ fn hle_import_runner_uses_group_local_q3_positions() {
             data_size: 0,
         },
     ]);
-    loaded.q3_group_memberships.extend([
+    loaded.q3.group_memberships.extend([
         PpcQ3GroupMembershipRecord {
             group: other_group,
             object: other_object,
@@ -8491,7 +8491,7 @@ fn hle_import_runner_tracks_q3_view_slots_and_render_state() {
     let mut loaded = load_pef_application(&pef).unwrap();
     let renderer_out_ptr = PPC_DATA_BASE + 0x1000;
     loaded.memory.add_region(renderer_out_ptr, vec![0; 4]);
-    loaded.q3_objects.extend([
+    loaded.q3.objects.extend([
         test_q3_object(view, PPC_Q3_TYPE_VIEW),
         test_q3_object(renderer, PPC_Q3_RENDERER_TYPE_GENERIC),
     ]);
@@ -8503,8 +8503,8 @@ fn hle_import_runner_tracks_q3_view_slots_and_render_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_views.len(), 1);
-    assert_eq!(loaded.q3_views[0].renderer, renderer);
+    assert_eq!(loaded.q3.views.len(), 1);
+    assert_eq!(loaded.q3.views[0].renderer, renderer);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -8531,16 +8531,16 @@ fn hle_import_runner_tracks_q3_view_slots_and_render_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
-    assert_eq!(loaded.q3_views[0].renderer, renderer);
+    assert_eq!(loaded.q3.views[0].renderer, renderer);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 
     let pef = synthetic_pef_with_library_import(b"QuickDraw\xaa 3D", b"Q3View_StartRendering");
     let mut loaded = load_pef_application(&pef).unwrap();
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(view, PPC_Q3_TYPE_VIEW));
     loaded.cpu.gpr[3] = view;
 
@@ -8549,8 +8549,8 @@ fn hle_import_runner_tracks_q3_view_slots_and_render_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_views[0].rendering_depth, 1);
-    assert!(!loaded.q3_views[0].cancelled);
+    assert_eq!(loaded.q3.views[0].rendering_depth, 1);
+    assert!(!loaded.q3.views[0].cancelled);
 
     let unknown_view = view + PPC_Q3_OBJECT_STRIDE;
     loaded.cpu.pc = loaded.entry_pc;
@@ -8562,19 +8562,19 @@ fn hle_import_runner_tracks_q3_view_slots_and_render_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
-    assert_eq!(loaded.q3_views.len(), 1);
-    assert_eq!(loaded.q3_views[0].rendering_depth, 1);
+    assert_eq!(loaded.q3.views.len(), 1);
+    assert_eq!(loaded.q3.views[0].rendering_depth, 1);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 
     let pef = synthetic_pef_with_library_import(b"QuickDraw\xaa 3D", b"Q3View_Cancel");
     let mut loaded = load_pef_application(&pef).unwrap();
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(view, PPC_Q3_TYPE_VIEW));
-    loaded.q3_views.push(PpcQ3ViewStateRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord {
         view,
         renderer,
         light_group: 0,
@@ -8591,9 +8591,9 @@ fn hle_import_runner_tracks_q3_view_slots_and_render_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert!(loaded.q3_views[0].cancelled);
-    assert_eq!(loaded.q3_views[0].rendering_depth, 0);
-    assert_eq!(loaded.q3_views[0].bounding_box_depth, 0);
+    assert!(loaded.q3.views[0].cancelled);
+    assert_eq!(loaded.q3.views[0].rendering_depth, 0);
+    assert_eq!(loaded.q3.views[0].bounding_box_depth, 0);
 }
 
 #[test]
@@ -8627,7 +8627,7 @@ fn hle_import_runner_tracks_q3_view_bounding_box_depth() {
         vec![0xaa; PPC_Q3_BOUNDING_BOX_SIZE as usize],
     );
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(view, PPC_Q3_TYPE_VIEW));
 
     assert_eq!(
@@ -8639,7 +8639,7 @@ fn hle_import_runner_tracks_q3_view_bounding_box_depth() {
         ),
         1
     );
-    assert_eq!(loaded.q3_views[0].bounding_box_depth, 1);
+    assert_eq!(loaded.q3.views[0].bounding_box_depth, 1);
 
     assert_eq!(
         run_view_call(
@@ -8650,8 +8650,8 @@ fn hle_import_runner_tracks_q3_view_bounding_box_depth() {
         ),
         1
     );
-    assert_eq!(loaded.q3_views[0].bounding_box_depth, 2);
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    assert_eq!(loaded.q3.views[0].bounding_box_depth, 2);
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::Object,
         primary: PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE,
@@ -8667,8 +8667,8 @@ fn hle_import_runner_tracks_q3_view_bounding_box_depth() {
         ),
         PPC_Q3_VIEW_STATUS_DONE
     );
-    assert_eq!(loaded.q3_views[0].bounding_box_depth, 1);
-    assert_eq!(loaded.q3_submissions.len(), 1);
+    assert_eq!(loaded.q3.views[0].bounding_box_depth, 1);
+    assert_eq!(loaded.q3.submissions.len(), 1);
 
     assert_eq!(
         run_view_call(
@@ -8679,8 +8679,8 @@ fn hle_import_runner_tracks_q3_view_bounding_box_depth() {
         ),
         PPC_Q3_VIEW_STATUS_DONE
     );
-    assert_eq!(loaded.q3_views[0].bounding_box_depth, 0);
-    assert!(loaded.q3_submissions.is_empty());
+    assert_eq!(loaded.q3.views[0].bounding_box_depth, 0);
+    assert!(loaded.q3.submissions.is_empty());
     assert_eq!(
         ppc_read_f32_be(&mut loaded.memory, bounding_box_out_ptr),
         Some(-1.0)
@@ -8708,7 +8708,7 @@ fn hle_import_runner_tracks_q3_view_bounding_box_depth() {
         ),
         PPC_Q3_VIEW_STATUS_DONE
     );
-    assert_eq!(loaded.q3_views[0].bounding_box_depth, 0);
+    assert_eq!(loaded.q3.views[0].bounding_box_depth, 0);
 
     assert_eq!(
         run_view_call(
@@ -8719,8 +8719,8 @@ fn hle_import_runner_tracks_q3_view_bounding_box_depth() {
         ),
         0
     );
-    assert_eq!(loaded.q3_views.len(), 1);
-    assert_eq!(loaded.q3_views[0].bounding_box_depth, 0);
+    assert_eq!(loaded.q3.views.len(), 1);
+    assert_eq!(loaded.q3.views[0].bounding_box_depth, 0);
 
     let unknown_view = view + PPC_Q3_OBJECT_STRIDE * 2;
     assert_eq!(
@@ -8732,9 +8732,9 @@ fn hle_import_runner_tracks_q3_view_bounding_box_depth() {
         ),
         0
     );
-    assert_eq!(loaded.q3_views.len(), 1);
+    assert_eq!(loaded.q3.views.len(), 1);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 }
@@ -8755,17 +8755,17 @@ fn hle_import_runner_queues_completed_q3_frames_at_render_boundaries() {
     loaded.memory.add_region(PPC_DATA_BASE + 0x1800, vec![0; 4]);
     loaded.cpu.gpr[7] = PPC_DATA_BASE + 0x1800;
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(view, PPC_Q3_TYPE_VIEW));
 
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: stale_trimesh,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -8774,7 +8774,7 @@ fn hle_import_runner_queues_completed_q3_frames_at_render_boundaries() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -8791,7 +8791,7 @@ fn hle_import_runner_queues_completed_q3_frames_at_render_boundaries() {
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -8807,12 +8807,12 @@ fn hle_import_runner_queues_completed_q3_frames_at_render_boundaries() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_views[0].rendering_depth, 1);
-    assert!(loaded.q3_submissions.is_empty());
-    assert!(loaded.q3_submission_transforms.is_empty());
-    assert!(loaded.q3_submission_materials.is_empty());
-    assert!(loaded.q3_submission_lights.is_empty());
-    assert!(loaded.q3_completed_frames.is_empty());
+    assert_eq!(loaded.q3.views[0].rendering_depth, 1);
+    assert!(loaded.q3.submissions.is_empty());
+    assert!(loaded.q3.submission_transforms.is_empty());
+    assert!(loaded.q3.submission_materials.is_empty());
+    assert!(loaded.q3.submission_lights.is_empty());
+    assert!(loaded.q3.completed_frames.is_empty());
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -8826,7 +8826,7 @@ fn hle_import_runner_queues_completed_q3_frames_at_render_boundaries() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_submissions,
+        loaded.q3.submissions,
         vec![PpcQ3SubmissionRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -8857,14 +8857,14 @@ fn hle_import_runner_queues_completed_q3_frames_at_render_boundaries() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], PPC_Q3_VIEW_STATUS_DONE);
-    assert_eq!(loaded.q3_views[0].rendering_depth, 0);
-    assert!(loaded.q3_submissions.is_empty());
-    assert!(loaded.q3_submission_transforms.is_empty());
-    assert!(loaded.q3_submission_materials.is_empty());
-    assert!(loaded.q3_submission_lights.is_empty());
-    assert_eq!(loaded.q3_completed_frames.len(), 1);
+    assert_eq!(loaded.q3.views[0].rendering_depth, 0);
+    assert!(loaded.q3.submissions.is_empty());
+    assert!(loaded.q3.submission_transforms.is_empty());
+    assert!(loaded.q3.submission_materials.is_empty());
+    assert!(loaded.q3.submission_lights.is_empty());
+    assert_eq!(loaded.q3.completed_frames.len(), 1);
     assert_eq!(
-        loaded.q3_completed_frames[0].submissions,
+        loaded.q3.completed_frames[0].submissions,
         vec![PpcQ3SubmissionRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -8872,9 +8872,9 @@ fn hle_import_runner_queues_completed_q3_frames_at_render_boundaries() {
             secondary: 1,
         }]
     );
-    assert_eq!(loaded.q3_completed_frames[0].submission_transforms.len(), 1);
-    assert_eq!(loaded.q3_completed_frames[0].submission_materials.len(), 1);
-    assert_eq!(loaded.q3_completed_frames[0].submission_lights.len(), 1);
+    assert_eq!(loaded.q3.completed_frames[0].submission_transforms.len(), 1);
+    assert_eq!(loaded.q3.completed_frames[0].submission_materials.len(), 1);
+    assert_eq!(loaded.q3.completed_frames[0].submission_lights.len(), 1);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -8886,7 +8886,7 @@ fn hle_import_runner_queues_completed_q3_frames_at_render_boundaries() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_views[0].rendering_depth, 1);
+    assert_eq!(loaded.q3.views[0].rendering_depth, 1);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -8899,7 +8899,7 @@ fn hle_import_runner_queues_completed_q3_frames_at_render_boundaries() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_submissions.len(), 1);
+    assert_eq!(loaded.q3.submissions.len(), 1);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -8911,13 +8911,13 @@ fn hle_import_runner_queues_completed_q3_frames_at_render_boundaries() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert!(loaded.q3_views[0].cancelled);
-    assert_eq!(loaded.q3_views[0].rendering_depth, 0);
-    assert!(loaded.q3_submissions.is_empty());
-    assert!(loaded.q3_submission_transforms.is_empty());
-    assert!(loaded.q3_submission_materials.is_empty());
-    assert!(loaded.q3_submission_lights.is_empty());
-    assert_eq!(loaded.q3_completed_frames.len(), 1);
+    assert!(loaded.q3.views[0].cancelled);
+    assert_eq!(loaded.q3.views[0].rendering_depth, 0);
+    assert!(loaded.q3.submissions.is_empty());
+    assert!(loaded.q3.submission_transforms.is_empty());
+    assert!(loaded.q3.submission_materials.is_empty());
+    assert!(loaded.q3.submission_lights.is_empty());
+    assert_eq!(loaded.q3.completed_frames.len(), 1);
 }
 
 #[test]
@@ -8926,7 +8926,7 @@ fn q3_completed_frame_fast_render_counts_state_only_frames_without_replay() {
     let style = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE;
     let pef = synthetic_pef_with_library_import(b"QuickDraw\xaa 3D", b"Q3View_StartRendering");
     let mut loaded = load_pef_application(&pef).unwrap();
-    loaded.q3_completed_frames = (0..3)
+    loaded.q3.completed_frames = (0..3)
         .map(|_| PpcQ3CompletedFrameRecord {
             view_snapshot: None,
             view,
@@ -8945,7 +8945,7 @@ fn q3_completed_frame_fast_render_counts_state_only_frames_without_replay() {
 
     let stats = loaded.render_completed_q3_frames_to_front_buffer_fast();
 
-    assert!(loaded.q3_completed_frames.is_empty());
+    assert!(loaded.q3.completed_frames.is_empty());
     assert_eq!(stats.frames, 3);
     assert_eq!(stats.commands, 0);
     assert_eq!(stats.vertices, 0);
@@ -9010,9 +9010,9 @@ fn q3_completed_frame_fast_render_records_state_only_target_metadata() {
         .current_gworld
         .with_mut(|current_gworld| *current_gworld = PPC_MAIN_GWORLD);
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(view, PPC_Q3_TYPE_VIEW));
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: draw_context,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_DRAW_CONTEXT_TYPE_MACINTOSH,
@@ -9024,12 +9024,12 @@ fn q3_completed_frame_fast_render_records_state_only_target_metadata() {
     draw_context_data[PPC_Q3_MAC_DRAW_CONTEXT_PORT_OFFSET as usize
         ..PPC_Q3_MAC_DRAW_CONTEXT_PORT_OFFSET as usize + 4]
         .copy_from_slice(&PPC_DSP_BACK_GWORLD.to_be_bytes());
-    loaded.q3_draw_contexts.push(PpcQ3DrawContextRecord {
+    loaded.q3.draw_contexts.push(PpcQ3DrawContextRecord {
         draw_context,
         draw_context_type: PPC_Q3_DRAW_CONTEXT_TYPE_MACINTOSH,
         data: draw_context_data,
     });
-    loaded.q3_views.push(PpcQ3ViewStateRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord {
         view,
         renderer: 0,
         light_group: 0,
@@ -9039,7 +9039,7 @@ fn q3_completed_frame_fast_render_records_state_only_target_metadata() {
         bounding_box_depth: 0,
         cancelled: false,
     });
-    loaded.q3_completed_frames.push(PpcQ3CompletedFrameRecord {
+    loaded.q3.completed_frames.push(PpcQ3CompletedFrameRecord {
         view_snapshot: None,
         view,
         submissions: vec![PpcQ3SubmissionRecord {
@@ -9056,7 +9056,7 @@ fn q3_completed_frame_fast_render_records_state_only_target_metadata() {
 
     let stats = loaded.render_completed_q3_frames_to_front_buffer_fast();
 
-    assert!(loaded.q3_completed_frames.is_empty());
+    assert!(loaded.q3.completed_frames.is_empty());
     assert_eq!(stats.frames, 1);
     assert_eq!(stats.commands, 0);
     assert_eq!(stats.vertices, 0);
@@ -9080,9 +9080,9 @@ fn q3_end_rendering_aggregates_state_only_completed_frames() {
     let pef = synthetic_pef_with_library_import(b"QuickDraw\xaa 3D", b"Q3View_StartRendering");
     let mut loaded = load_pef_application(&pef).unwrap();
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(view, PPC_Q3_TYPE_VIEW));
-    loaded.q3_views.push(PpcQ3ViewStateRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord {
         view,
         renderer: 0,
         light_group: 0,
@@ -9092,14 +9092,14 @@ fn q3_end_rendering_aggregates_state_only_completed_frames() {
         bounding_box_depth: 0,
         cancelled: false,
     });
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::Style,
         primary: style,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::Style,
@@ -9108,7 +9108,7 @@ fn q3_end_rendering_aggregates_state_only_completed_frames() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::Style,
@@ -9125,7 +9125,7 @@ fn q3_end_rendering_aggregates_state_only_completed_frames() {
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::Style,
@@ -9138,34 +9138,34 @@ fn q3_end_rendering_aggregates_state_only_completed_frames() {
 
     let result = ppc_q3_view_end_rendering(
         &loaded.cpu,
-        &mut loaded.q3_views,
-        &loaded.q3_cameras,
-        &loaded.q3_objects,
-        &mut loaded.q3_submissions,
-        &mut loaded.q3_submission_transforms,
-        &mut loaded.q3_submission_materials,
-        &mut loaded.q3_submission_lights,
-        &mut loaded.q3_completed_frames,
-        &mut loaded.q3_retained_frames,
-        &mut loaded.q3_state_only_completed_frame_batches,
-        &loaded.q3_draw_contexts,
+        &mut loaded.q3.views,
+        &loaded.q3.cameras,
+        &loaded.q3.objects,
+        &mut loaded.q3.submissions,
+        &mut loaded.q3.submission_transforms,
+        &mut loaded.q3.submission_materials,
+        &mut loaded.q3.submission_lights,
+        &mut loaded.q3.completed_frames,
+        &mut loaded.q3.retained_frames,
+        &mut loaded.q3.state_only_completed_frame_batches,
+        &loaded.q3.draw_contexts,
         &loaded.gworlds,
         *loaded.current_gworld,
-        &mut loaded.q3_error_state,
+        &mut loaded.q3.error_state,
     );
 
     assert_eq!(result, PPC_Q3_VIEW_STATUS_DONE);
-    assert_eq!(loaded.q3_views[0].rendering_depth, 0);
-    assert!(loaded.q3_submissions.is_empty());
-    assert!(loaded.q3_submission_transforms.is_empty());
-    assert!(loaded.q3_submission_materials.is_empty());
-    assert!(loaded.q3_submission_lights.is_empty());
-    assert!(loaded.q3_completed_frames.is_empty());
-    assert_eq!(loaded.q3_state_only_completed_frame_batches.len(), 1);
-    assert_eq!(loaded.q3_state_only_completed_frame_batches[0].frames, 1);
+    assert_eq!(loaded.q3.views[0].rendering_depth, 0);
+    assert!(loaded.q3.submissions.is_empty());
+    assert!(loaded.q3.submission_transforms.is_empty());
+    assert!(loaded.q3.submission_materials.is_empty());
+    assert!(loaded.q3.submission_lights.is_empty());
+    assert!(loaded.q3.completed_frames.is_empty());
+    assert_eq!(loaded.q3.state_only_completed_frame_batches.len(), 1);
+    assert_eq!(loaded.q3.state_only_completed_frame_batches[0].frames, 1);
     let front_buffer = loaded.current_front_buffer().unwrap();
     assert_eq!(
-        loaded.q3_state_only_completed_frame_batches[0]
+        loaded.q3.state_only_completed_frame_batches[0]
             .target
             .map(|target| target.front_buffer),
         Some(front_buffer)
@@ -9178,7 +9178,7 @@ fn q3_end_rendering_aggregates_state_only_completed_frames() {
     assert_eq!(stats.target_base, Some(front_buffer.base_addr));
     assert_eq!(stats.target_source, Some("current_gworld"));
     assert!(stats.target_consistent);
-    assert!(loaded.q3_state_only_completed_frame_batches.is_empty());
+    assert!(loaded.q3.state_only_completed_frame_batches.is_empty());
 }
 
 #[test]
@@ -9189,9 +9189,9 @@ fn q3_end_rendering_reuses_retained_bounding_geometry_for_state_only_frames() {
     let pef = synthetic_pef_with_library_import(b"QuickDraw\xaa 3D", b"Q3View_StartRendering");
     let mut loaded = load_pef_application(&pef).unwrap();
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(view, PPC_Q3_TYPE_VIEW));
-    loaded.q3_views.push(PpcQ3ViewStateRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord {
         view,
         renderer: 0,
         light_group: 0,
@@ -9201,7 +9201,7 @@ fn q3_end_rendering_reuses_retained_bounding_geometry_for_state_only_frames() {
         bounding_box_depth: 1,
         cancelled: false,
     });
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh,
@@ -9217,22 +9217,22 @@ fn q3_end_rendering_reuses_retained_bounding_geometry_for_state_only_frames() {
     let result = ppc_q3_view_end_bounding_box(
         &loaded.cpu,
         &mut loaded.memory,
-        &mut loaded.q3_views,
-        &loaded.q3_objects,
-        &mut loaded.q3_submissions,
-        &mut loaded.q3_submission_transforms,
-        &mut loaded.q3_submission_materials,
-        &mut loaded.q3_submission_lights,
-        &mut loaded.q3_retained_frames,
-        &loaded.q3_trimeshes,
-        &mut loaded.q3_error_state,
+        &mut loaded.q3.views,
+        &loaded.q3.objects,
+        &mut loaded.q3.submissions,
+        &mut loaded.q3.submission_transforms,
+        &mut loaded.q3.submission_materials,
+        &mut loaded.q3.submission_lights,
+        &mut loaded.q3.retained_frames,
+        &loaded.q3.trimeshes,
+        &mut loaded.q3.error_state,
     );
 
     assert_eq!(result, PPC_Q3_VIEW_STATUS_DONE);
-    assert!(loaded.q3_submissions.is_empty());
-    assert_eq!(loaded.q3_retained_frames.len(), 1);
+    assert!(loaded.q3.submissions.is_empty());
+    assert_eq!(loaded.q3.retained_frames.len(), 1);
     assert_eq!(
-        loaded.q3_retained_frames[0].frame.submissions,
+        loaded.q3.retained_frames[0].frame.submissions,
         vec![PpcQ3SubmissionRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -9241,8 +9241,8 @@ fn q3_end_rendering_reuses_retained_bounding_geometry_for_state_only_frames() {
         }]
     );
 
-    loaded.q3_views[0].rendering_depth = 1;
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views[0].rendering_depth = 1;
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::Style,
         primary: style,
@@ -9252,30 +9252,30 @@ fn q3_end_rendering_reuses_retained_bounding_geometry_for_state_only_frames() {
 
     let result = ppc_q3_view_end_rendering(
         &loaded.cpu,
-        &mut loaded.q3_views,
-        &loaded.q3_cameras,
-        &loaded.q3_objects,
-        &mut loaded.q3_submissions,
-        &mut loaded.q3_submission_transforms,
-        &mut loaded.q3_submission_materials,
-        &mut loaded.q3_submission_lights,
-        &mut loaded.q3_completed_frames,
-        &mut loaded.q3_retained_frames,
-        &mut loaded.q3_state_only_completed_frame_batches,
-        &loaded.q3_draw_contexts,
+        &mut loaded.q3.views,
+        &loaded.q3.cameras,
+        &loaded.q3.objects,
+        &mut loaded.q3.submissions,
+        &mut loaded.q3.submission_transforms,
+        &mut loaded.q3.submission_materials,
+        &mut loaded.q3.submission_lights,
+        &mut loaded.q3.completed_frames,
+        &mut loaded.q3.retained_frames,
+        &mut loaded.q3.state_only_completed_frame_batches,
+        &loaded.q3.draw_contexts,
         &loaded.gworlds,
         *loaded.current_gworld,
-        &mut loaded.q3_error_state,
+        &mut loaded.q3.error_state,
     );
 
     assert_eq!(result, PPC_Q3_VIEW_STATUS_DONE);
-    assert!(loaded.q3_submissions.is_empty());
-    assert_eq!(loaded.q3_completed_frames.len(), 1);
+    assert!(loaded.q3.submissions.is_empty());
+    assert_eq!(loaded.q3.completed_frames.len(), 1);
     assert_eq!(
-        loaded.q3_completed_frames[0].submissions[0].kind,
+        loaded.q3.completed_frames[0].submissions[0].kind,
         PpcQ3SubmissionKind::TriMesh
     );
-    assert!(loaded.q3_state_only_completed_frame_batches.is_empty());
+    assert!(loaded.q3.state_only_completed_frame_batches.is_empty());
 }
 
 #[test]
@@ -9285,9 +9285,9 @@ fn hle_import_runner_fast_paths_idle_q3_state_only_render_boundaries() {
     let pef = synthetic_pef_with_library_import(b"QuickDraw\xaa 3D", b"Q3View_StartRendering");
     let mut loaded = load_pef_application(&pef).unwrap();
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(view, PPC_Q3_TYPE_VIEW));
-    loaded.q3_views.push(PpcQ3ViewStateRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord {
         view,
         renderer: 0,
         light_group: 0,
@@ -9304,9 +9304,9 @@ fn hle_import_runner_fast_paths_idle_q3_state_only_render_boundaries() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_views[0].rendering_depth, 1);
+    assert_eq!(loaded.q3.views[0].rendering_depth, 1);
 
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::Style,
         primary: style,
@@ -9322,20 +9322,20 @@ fn hle_import_runner_fast_paths_idle_q3_state_only_render_boundaries() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], PPC_Q3_VIEW_STATUS_DONE);
-    assert_eq!(loaded.q3_views[0].rendering_depth, 0);
-    assert!(loaded.q3_submissions.is_empty());
-    assert!(loaded.q3_completed_frames.is_empty());
-    assert_eq!(loaded.q3_state_only_completed_frame_batches.len(), 1);
-    assert_eq!(loaded.q3_state_only_completed_frame_batches[0].frames, 1);
+    assert_eq!(loaded.q3.views[0].rendering_depth, 0);
+    assert!(loaded.q3.submissions.is_empty());
+    assert!(loaded.q3.completed_frames.is_empty());
+    assert_eq!(loaded.q3.state_only_completed_frame_batches.len(), 1);
+    assert_eq!(loaded.q3.state_only_completed_frame_batches[0].frames, 1);
 
-    loaded.q3_views[0].rendering_depth = 1;
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views[0].rendering_depth = 1;
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::Style,
         primary: style,
         secondary: 0,
     });
-    loaded.q3_retained_frames.push(PpcQ3RetainedFrameRecord {
+    loaded.q3.retained_frames.push(PpcQ3RetainedFrameRecord {
         view,
         frame: PpcQ3CompletedFrameRecord {
             view_snapshot: None,
@@ -9365,12 +9365,12 @@ fn hle_import_runner_fast_paths_idle_q3_state_only_render_boundaries() {
     assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
     assert_eq!(loaded.cpu.pc, loaded.entry_pc + 16);
     assert_eq!(loaded.cpu.gpr[3], PPC_Q3_VIEW_STATUS_DONE);
-    assert!(loaded.q3_submissions.is_empty());
-    assert_eq!(loaded.q3_completed_frames.len(), 1);
-    assert!(loaded.q3_retained_frames.is_empty());
+    assert!(loaded.q3.submissions.is_empty());
+    assert_eq!(loaded.q3.completed_frames.len(), 1);
+    assert!(loaded.q3.retained_frames.is_empty());
 
-    loaded.q3_views[0].rendering_depth = 1;
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views[0].rendering_depth = 1;
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::Style,
         primary: style,
@@ -9407,8 +9407,8 @@ fn hle_import_runner_fast_paths_idle_q3_state_only_render_boundaries() {
         probe.result
     );
     assert_eq!(loaded.cpu.gpr[3], PPC_Q3_VIEW_STATUS_DONE);
-    assert_eq!(loaded.q3_state_only_completed_frame_batches.len(), 1);
-    assert_eq!(loaded.q3_state_only_completed_frame_batches[0].frames, 2);
+    assert_eq!(loaded.q3.state_only_completed_frame_batches.len(), 1);
+    assert_eq!(loaded.q3.state_only_completed_frame_batches[0].frames, 2);
 }
 
 #[test]
@@ -9497,7 +9497,7 @@ fn hle_import_runner_q3_trimesh_get_data_always_returns_independent_arrays() {
     assert_eq!(probe.unsupported_import_index, None);
     let trimesh = loaded.cpu.gpr[3];
     let stored_points_ptr =
-        ppc_q3_trimesh_header_u32(&loaded.q3_trimeshes[0].data, PPC_Q3_TRIMESH_POINTS_OFFSET)
+        ppc_q3_trimesh_header_u32(&loaded.q3.trimeshes[0].data, PPC_Q3_TRIMESH_POINTS_OFFSET)
             .unwrap();
     assert_ne!(stored_points_ptr, source_points_ptr);
 
@@ -9598,12 +9598,12 @@ fn hle_import_runner_handles_q3_trimesh_data_state() {
     assert_eq!(probe.unsupported_import_index, None);
     let trimesh = loaded.cpu.gpr[3];
     assert_eq!(trimesh, PPC_Q3_OBJECT_BASE);
-    assert_eq!(loaded.q3_objects.len(), 1);
-    assert_eq!(loaded.q3_objects[0].object_type, PPC_Q3_TYPE_TRIMESH);
-    assert_eq!(loaded.q3_objects[0].data_ptr, 0);
-    assert_eq!(loaded.q3_objects[0].data_size, PPC_Q3_TRIMESH_DATA_SIZE);
+    assert_eq!(loaded.q3.objects.len(), 1);
+    assert_eq!(loaded.q3.objects[0].object_type, PPC_Q3_TYPE_TRIMESH);
+    assert_eq!(loaded.q3.objects[0].data_ptr, 0);
+    assert_eq!(loaded.q3.objects[0].data_size, PPC_Q3_TRIMESH_DATA_SIZE);
     assert_eq!(
-        loaded.q3_trimeshes,
+        loaded.q3.trimeshes,
         vec![PpcQ3TriMeshRecord {
             trimesh,
             data: data1.clone(),
@@ -9612,7 +9612,7 @@ fn hle_import_runner_handles_q3_trimesh_data_state() {
         }]
     );
     loaded.memory.write_u8(data1_ptr, 0).unwrap();
-    assert_eq!(loaded.q3_trimeshes[0].data, data1);
+    assert_eq!(loaded.q3.trimeshes[0].data, data1);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -9636,10 +9636,10 @@ fn hle_import_runner_handles_q3_trimesh_data_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_objects[0].data_ptr, 0);
-    assert_eq!(loaded.q3_objects[0].data_size, PPC_Q3_TRIMESH_DATA_SIZE);
+    assert_eq!(loaded.q3.objects[0].data_ptr, 0);
+    assert_eq!(loaded.q3.objects[0].data_size, PPC_Q3_TRIMESH_DATA_SIZE);
     assert_eq!(
-        loaded.q3_trimeshes,
+        loaded.q3.trimeshes,
         vec![PpcQ3TriMeshRecord {
             trimesh,
             data: data2.clone(),
@@ -9668,7 +9668,7 @@ fn hle_import_runner_handles_q3_trimesh_data_state() {
     }
 
     let wrong_class = trimesh + PPC_Q3_OBJECT_STRIDE;
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: wrong_class,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TEXTURE_TYPE_MIPMAP,
@@ -9676,8 +9676,8 @@ fn hle_import_runner_handles_q3_trimesh_data_state() {
         data_ptr: 0,
         data_size: PPC_Q3_MIPMAP_COPY_SIZE,
     });
-    let before_trimeshes = loaded.q3_trimeshes.clone();
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    let before_trimeshes = loaded.q3.trimeshes.clone();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::Q3TriMeshSetData;
@@ -9691,22 +9691,22 @@ fn hle_import_runner_handles_q3_trimesh_data_state() {
     assert_eq!(loaded.cpu.gpr[3], 0);
     assert_eq!(
         loaded
-            .q3_objects
+            .q3.objects
             .iter()
             .find(|record| record.object == wrong_class)
             .map(|record| record.object_type),
         Some(PPC_Q3_TEXTURE_TYPE_MIPMAP)
     );
-    assert_eq!(loaded.q3_trimeshes, before_trimeshes);
+    assert_eq!(loaded.q3.trimeshes, before_trimeshes);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 
     for offset in 0..PPC_Q3_TRIMESH_DATA_SIZE {
         loaded.memory.write_u8(output_ptr + offset, 0xdd).unwrap();
     }
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::Q3TriMeshGetData;
@@ -9721,9 +9721,9 @@ fn hle_import_runner_handles_q3_trimesh_data_state() {
     for offset in 0..PPC_Q3_TRIMESH_DATA_SIZE {
         assert_eq!(loaded.memory.read_u8(output_ptr + offset), Some(0xdd));
     }
-    assert_eq!(loaded.q3_trimeshes, before_trimeshes);
+    assert_eq!(loaded.q3.trimeshes, before_trimeshes);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 }
@@ -9813,13 +9813,13 @@ fn hle_import_runner_retains_q3_trimesh_triangle_attribute_sets() {
     loaded.cpu.gpr[3] = trimesh_data_ptr;
     let trimesh = run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3TriMeshNew);
 
-    assert_eq!(loaded.q3_trimeshes.len(), 1);
-    assert_eq!(loaded.q3_trimeshes[0].trimesh, trimesh);
+    assert_eq!(loaded.q3.trimeshes.len(), 1);
+    assert_eq!(loaded.q3.trimeshes[0].trimesh, trimesh);
     assert_eq!(
-        loaded.q3_trimeshes[0].triangle_attribute_sets,
+        loaded.q3.trimeshes[0].triangle_attribute_sets,
         vec![attribute_set]
     );
-    let retained_data = &loaded.q3_trimeshes[0].data;
+    let retained_data = &loaded.q3.trimeshes[0].data;
     assert_eq!(
         ppc_q3_trimesh_header_u32(retained_data, PPC_Q3_TRIMESH_NUM_TRIANGLES_OFFSET),
         Some(1)
@@ -9837,8 +9837,8 @@ fn hle_import_runner_retains_q3_trimesh_triangle_attribute_sets() {
     );
     assert_eq!(
         ppc_q3_object_reference_count(
-            &loaded.q3_objects,
-            &loaded.q3_object_refs,
+            &loaded.q3.objects,
+            &loaded.q3.object_refs,
             attribute_set,
         ),
         Some(2)
@@ -9851,8 +9851,8 @@ fn hle_import_runner_retains_q3_trimesh_triangle_attribute_sets() {
     );
     assert_eq!(
         ppc_q3_object_reference_count(
-            &loaded.q3_objects,
-            &loaded.q3_object_refs,
+            &loaded.q3.objects,
+            &loaded.q3.object_refs,
             attribute_set,
         ),
         Some(1)
@@ -9872,7 +9872,7 @@ fn hle_import_runner_retains_q3_trimesh_triangle_attribute_sets() {
         run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3ObjectDispose),
         1
     );
-    assert!(!ppc_q3_object_exists(&loaded.q3_objects, attribute_set));
+    assert!(!ppc_q3_object_exists(&loaded.q3.objects, attribute_set));
 }
 
 #[test]
@@ -9958,11 +9958,11 @@ fn hle_import_runner_handles_q3_attribute_set_state() {
     assert_eq!(probe.unsupported_import_index, None);
     let attribute_set = loaded.cpu.gpr[3];
     assert_eq!(attribute_set, PPC_Q3_OBJECT_BASE);
-    assert_eq!(loaded.q3_objects.len(), 1);
-    assert_eq!(loaded.q3_objects[0].object_type, PPC_Q3_TYPE_ATTRIBUTE_SET);
-    assert_eq!(loaded.q3_objects[0].data_ptr, 0);
-    assert_eq!(loaded.q3_objects[0].data_size, 0);
-    assert!(loaded.q3_attributes.is_empty());
+    assert_eq!(loaded.q3.objects.len(), 1);
+    assert_eq!(loaded.q3.objects[0].object_type, PPC_Q3_TYPE_ATTRIBUTE_SET);
+    assert_eq!(loaded.q3.objects[0].data_ptr, 0);
+    assert_eq!(loaded.q3.objects[0].data_size, 0);
+    assert!(loaded.q3.attributes.is_empty());
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -9976,13 +9976,13 @@ fn hle_import_runner_handles_q3_attribute_set_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_attributes.len(), 1);
-    assert_eq!(loaded.q3_attributes[0].attribute_set, attribute_set);
+    assert_eq!(loaded.q3.attributes.len(), 1);
+    assert_eq!(loaded.q3.attributes[0].attribute_set, attribute_set);
     assert_eq!(
-        loaded.q3_attributes[0].attribute_type,
+        loaded.q3.attributes[0].attribute_type,
         PPC_Q3_ATTRIBUTE_TYPE_SURFACE_UV
     );
-    assert_eq!(loaded.q3_attributes[0].data.len(), 8);
+    assert_eq!(loaded.q3.attributes[0].data.len(), 8);
 
     ppc_write_f32_be(&mut loaded.memory, uv_ptr, 0.75).unwrap();
     ppc_write_f32_be(&mut loaded.memory, uv_ptr + 4, 1.0).unwrap();
@@ -10016,7 +10016,7 @@ fn hle_import_runner_handles_q3_attribute_set_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_attributes.len(), 2);
+    assert_eq!(loaded.q3.attributes.len(), 2);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -10092,9 +10092,9 @@ fn hle_import_runner_handles_q3_attribute_set_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_attributes.len(), 1);
+    assert_eq!(loaded.q3.attributes.len(), 1);
     assert_eq!(
-        loaded.q3_attributes[0].attribute_type,
+        loaded.q3.attributes[0].attribute_type,
         PPC_Q3_ATTRIBUTE_TYPE_DIFFUSE_COLOR
     );
 
@@ -10108,11 +10108,11 @@ fn hle_import_runner_handles_q3_attribute_set_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert!(loaded.q3_objects.is_empty());
-    assert!(loaded.q3_attributes.is_empty());
+    assert!(loaded.q3.objects.is_empty());
+    assert!(loaded.q3.attributes.is_empty());
 
     let wrong_class = attribute_set + PPC_Q3_OBJECT_STRIDE;
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: wrong_class,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TEXTURE_TYPE_MIPMAP,
@@ -10120,7 +10120,7 @@ fn hle_import_runner_handles_q3_attribute_set_state() {
         data_ptr: 0,
         data_size: PPC_Q3_MIPMAP_COPY_SIZE,
     });
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::Q3AttributeSetAdd;
@@ -10133,13 +10133,13 @@ fn hle_import_runner_handles_q3_attribute_set_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
-    assert!(loaded.q3_attributes.is_empty());
+    assert!(loaded.q3.attributes.is_empty());
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 
-    loaded.q3_attributes.push(PpcQ3AttributeRecord {
+    loaded.q3.attributes.push(PpcQ3AttributeRecord {
         attribute_set: wrong_class,
         attribute_type: PPC_Q3_ATTRIBUTE_TYPE_SURFACE_UV,
         data: vec![0x77; 8],
@@ -10147,7 +10147,7 @@ fn hle_import_runner_handles_q3_attribute_set_state() {
     for offset in 0..8 {
         loaded.memory.write_u8(output_ptr + offset, 0xdd).unwrap();
     }
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::Q3AttributeSetGet;
@@ -10164,11 +10164,11 @@ fn hle_import_runner_handles_q3_attribute_set_state() {
         assert_eq!(loaded.memory.read_u8(output_ptr + offset), Some(0xdd));
     }
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::Q3AttributeSetContains;
@@ -10181,7 +10181,7 @@ fn hle_import_runner_handles_q3_attribute_set_state() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 
@@ -10189,7 +10189,7 @@ fn hle_import_runner_handles_q3_attribute_set_state() {
         .memory
         .write_u32_be(type_ptr, PPC_Q3_ATTRIBUTE_TYPE_NONE)
         .unwrap();
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.imports[0].dispatcher_target =
@@ -10207,11 +10207,11 @@ fn hle_import_runner_handles_q3_attribute_set_state() {
         Some(PPC_Q3_ATTRIBUTE_TYPE_NONE)
     );
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::Q3AttributeSetClear;
@@ -10223,9 +10223,9 @@ fn hle_import_runner_handles_q3_attribute_set_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
-    assert_eq!(loaded.q3_attributes.len(), 1);
+    assert_eq!(loaded.q3.attributes.len(), 1);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 }
@@ -10266,7 +10266,7 @@ fn hle_import_runner_retains_q3_attribute_surface_shader_until_clear_or_dispose(
         1
     );
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, shader_a),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, shader_a),
         Some(2)
     );
 
@@ -10279,7 +10279,7 @@ fn hle_import_runner_retains_q3_attribute_surface_shader_until_clear_or_dispose(
         1
     );
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, shader_a),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, shader_a),
         Some(2)
     );
 
@@ -10289,7 +10289,7 @@ fn hle_import_runner_retains_q3_attribute_surface_shader_until_clear_or_dispose(
         1
     );
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, shader_a),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, shader_a),
         Some(1)
     );
 
@@ -10302,7 +10302,7 @@ fn hle_import_runner_retains_q3_attribute_surface_shader_until_clear_or_dispose(
     );
     assert_eq!(loaded.memory.read_u32_be(output_ptr), Some(shader_a));
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, shader_a),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, shader_a),
         Some(2)
     );
 
@@ -10312,12 +10312,12 @@ fn hle_import_runner_retains_q3_attribute_surface_shader_until_clear_or_dispose(
         1
     );
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, shader_a),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, shader_a),
         Some(1)
     );
 
     let wrong_surface_shader = shader_b + PPC_Q3_OBJECT_STRIDE * 8;
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: wrong_surface_shader,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_STYLE_TYPE_FILL,
@@ -10326,7 +10326,7 @@ fn hle_import_runner_retains_q3_attribute_surface_shader_until_clear_or_dispose(
         data_size: 4,
     });
     loaded
-        .q3_attributes
+        .q3.attributes
         .iter_mut()
         .find(|record| {
             record.attribute_set == attribute_set
@@ -10335,7 +10335,7 @@ fn hle_import_runner_retains_q3_attribute_surface_shader_until_clear_or_dispose(
         .unwrap()
         .data = wrong_surface_shader.to_be_bytes().to_vec();
     loaded.memory.write_u32_be(output_ptr, 0xeeee_eeee).unwrap();
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
     loaded.cpu.gpr[3] = attribute_set;
     loaded.cpu.gpr[4] = PPC_Q3_ATTRIBUTE_TYPE_SURFACE_SHADER;
     loaded.cpu.gpr[5] = output_ptr;
@@ -10346,18 +10346,18 @@ fn hle_import_runner_retains_q3_attribute_surface_shader_until_clear_or_dispose(
     assert_eq!(loaded.memory.read_u32_be(output_ptr), Some(0xeeee_eeee));
     assert_eq!(
         ppc_q3_object_reference_count(
-            &loaded.q3_objects,
-            &loaded.q3_object_refs,
+            &loaded.q3.objects,
+            &loaded.q3.object_refs,
             wrong_surface_shader,
         ),
         Some(1)
     );
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
     loaded
-        .q3_attributes
+        .q3.attributes
         .iter_mut()
         .find(|record| {
             record.attribute_set == attribute_set
@@ -10365,7 +10365,7 @@ fn hle_import_runner_retains_q3_attribute_surface_shader_until_clear_or_dispose(
         })
         .unwrap()
         .data = shader_a.to_be_bytes().to_vec();
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
 
     loaded
         .memory
@@ -10379,12 +10379,12 @@ fn hle_import_runner_retains_q3_attribute_surface_shader_until_clear_or_dispose(
         0
     );
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
     assert_eq!(
-        ppc_q3_attributes_surface_shader(&loaded.q3_attributes),
+        ppc_q3_attributes_surface_shader(&loaded.q3.attributes),
         Some(shader_a)
     );
 
@@ -10396,13 +10396,13 @@ fn hle_import_runner_retains_q3_attribute_surface_shader_until_clear_or_dispose(
         run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3AttributeSetAdd),
         1
     );
-    assert!(!ppc_q3_object_exists(&loaded.q3_objects, shader_a));
+    assert!(!ppc_q3_object_exists(&loaded.q3.objects, shader_a));
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, shader_b),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, shader_b),
         Some(2)
     );
     assert_eq!(
-        ppc_q3_attributes_surface_shader(&loaded.q3_attributes),
+        ppc_q3_attributes_surface_shader(&loaded.q3.attributes),
         Some(shader_b)
     );
 
@@ -10412,9 +10412,9 @@ fn hle_import_runner_retains_q3_attribute_surface_shader_until_clear_or_dispose(
         run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3AttributeSetClear),
         1
     );
-    assert!(loaded.q3_attributes.is_empty());
+    assert!(loaded.q3.attributes.is_empty());
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, shader_b),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, shader_b),
         Some(1)
     );
 
@@ -10432,7 +10432,7 @@ fn hle_import_runner_retains_q3_attribute_surface_shader_until_clear_or_dispose(
         1
     );
     assert_eq!(
-        ppc_q3_object_reference_count(&loaded.q3_objects, &loaded.q3_object_refs, shader_b),
+        ppc_q3_object_reference_count(&loaded.q3.objects, &loaded.q3.object_refs, shader_b),
         Some(1)
     );
 
@@ -10441,10 +10441,10 @@ fn hle_import_runner_retains_q3_attribute_surface_shader_until_clear_or_dispose(
         run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3ObjectDispose),
         1
     );
-    assert!(!ppc_q3_object_exists(&loaded.q3_objects, attribute_set));
-    assert!(!ppc_q3_object_exists(&loaded.q3_objects, shader_b));
-    assert!(loaded.q3_attributes.is_empty());
-    assert!(loaded.q3_object_refs.is_empty());
+    assert!(!ppc_q3_object_exists(&loaded.q3.objects, attribute_set));
+    assert!(!ppc_q3_object_exists(&loaded.q3.objects, shader_b));
+    assert!(loaded.q3.attributes.is_empty());
+    assert!(loaded.q3.object_refs.is_empty());
 }
 
 #[test]
@@ -10458,7 +10458,7 @@ fn hle_import_runner_handles_q3_shader_uv_transform_state() {
     let output_ptr = scratch_ptr + 0x40;
     loaded.memory.add_region(scratch_ptr, vec![0; 0x100]);
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(shader, PPC_Q3_SURFACE_SHADER_TYPE_TEXTURE));
 
     loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::Q3ShaderGetUVTransform;
@@ -10489,7 +10489,7 @@ fn hle_import_runner_handles_q3_shader_uv_transform_state() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_shader_uv_transforms,
+        loaded.q3.shader_uv_transforms,
         vec![PpcQ3ShaderUvTransformRecord {
             shader,
             matrix: first_matrix,
@@ -10527,12 +10527,12 @@ fn hle_import_runner_handles_q3_shader_uv_transform_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_shader_uv_transforms.len(), 1);
-    assert_eq!(loaded.q3_shader_uv_transforms[0].matrix, second_matrix);
+    assert_eq!(loaded.q3.shader_uv_transforms.len(), 1);
+    assert_eq!(loaded.q3.shader_uv_transforms[0].matrix, second_matrix);
 
     let rejected_matrix = [[3.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 1.0]];
     ppc_write_q3_matrix3x3(&mut loaded.memory, matrix_ptr, &rejected_matrix).unwrap();
-    loaded.q3_objects[0].object_type = PPC_Q3_STYLE_TYPE_FILL;
+    loaded.q3.objects[0].object_type = PPC_Q3_STYLE_TYPE_FILL;
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::Q3ShaderSetUVTransform;
@@ -10545,13 +10545,13 @@ fn hle_import_runner_handles_q3_shader_uv_transform_state() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
-    assert_eq!(loaded.q3_shader_uv_transforms.len(), 1);
-    assert_eq!(loaded.q3_shader_uv_transforms[0].matrix, second_matrix);
-    loaded.q3_objects[0].object_type = PPC_Q3_SURFACE_SHADER_TYPE_TEXTURE;
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    assert_eq!(loaded.q3.shader_uv_transforms.len(), 1);
+    assert_eq!(loaded.q3.shader_uv_transforms[0].matrix, second_matrix);
+    loaded.q3.objects[0].object_type = PPC_Q3_SURFACE_SHADER_TYPE_TEXTURE;
+    loaded.q3.error_state = PpcQ3ErrorState::default();
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -10563,8 +10563,8 @@ fn hle_import_runner_handles_q3_shader_uv_transform_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert!(loaded.q3_objects.is_empty());
-    assert!(loaded.q3_shader_uv_transforms.is_empty());
+    assert!(loaded.q3.objects.is_empty());
+    assert!(loaded.q3.shader_uv_transforms.is_empty());
 }
 
 #[test]
@@ -10574,7 +10574,7 @@ fn hle_import_runner_handles_q3_shader_boundary_state() {
     let shader = PPC_Q3_OBJECT_BASE;
     let output_ptr = PPC_DATA_BASE + 0x1000;
     loaded.memory.add_region(output_ptr, vec![0; 8]);
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: shader,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_SURFACE_SHADER_TYPE_TEXTURE,
@@ -10609,7 +10609,7 @@ fn hle_import_runner_handles_q3_shader_boundary_state() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_shader_boundaries,
+        loaded.q3.shader_boundaries,
         vec![PpcQ3ShaderBoundaryRecord {
             shader,
             u_boundary: PPC_Q3_SHADER_UV_BOUNDARY_CLAMP,
@@ -10628,9 +10628,9 @@ fn hle_import_runner_handles_q3_shader_boundary_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_shader_boundaries.len(), 1);
+    assert_eq!(loaded.q3.shader_boundaries.len(), 1);
     assert_eq!(
-        loaded.q3_shader_boundaries[0],
+        loaded.q3.shader_boundaries[0],
         PpcQ3ShaderBoundaryRecord {
             shader,
             u_boundary: PPC_Q3_SHADER_UV_BOUNDARY_CLAMP,
@@ -10666,11 +10666,11 @@ fn hle_import_runner_handles_q3_shader_boundary_state() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
     assert_eq!(
-        loaded.q3_shader_boundaries[0].u_boundary,
+        loaded.q3.shader_boundaries[0].u_boundary,
         PPC_Q3_SHADER_UV_BOUNDARY_CLAMP
     );
 
-    loaded.q3_objects[0].object_type = PPC_Q3_STYLE_TYPE_FILL;
+    loaded.q3.objects[0].object_type = PPC_Q3_STYLE_TYPE_FILL;
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::Q3ShaderSetUBoundary;
@@ -10683,15 +10683,15 @@ fn hle_import_runner_handles_q3_shader_boundary_state() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
     assert_eq!(
-        loaded.q3_shader_boundaries[0].u_boundary,
+        loaded.q3.shader_boundaries[0].u_boundary,
         PPC_Q3_SHADER_UV_BOUNDARY_CLAMP
     );
-    loaded.q3_objects[0].object_type = PPC_Q3_SURFACE_SHADER_TYPE_TEXTURE;
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.objects[0].object_type = PPC_Q3_SURFACE_SHADER_TYPE_TEXTURE;
+    loaded.q3.error_state = PpcQ3ErrorState::default();
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -10703,8 +10703,8 @@ fn hle_import_runner_handles_q3_shader_boundary_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert!(loaded.q3_objects.is_empty());
-    assert!(loaded.q3_shader_boundaries.is_empty());
+    assert!(loaded.q3.objects.is_empty());
+    assert!(loaded.q3.shader_boundaries.is_empty());
 }
 
 #[test]
@@ -10722,9 +10722,9 @@ fn hle_import_runner_handles_q3_style_object_state() {
     assert_eq!(probe.unsupported_import_index, None);
     let fill_style = loaded.cpu.gpr[3];
     assert_eq!(fill_style, PPC_Q3_OBJECT_BASE);
-    assert_eq!(loaded.q3_objects[0].object_type, PPC_Q3_STYLE_TYPE_FILL);
+    assert_eq!(loaded.q3.objects[0].object_type, PPC_Q3_STYLE_TYPE_FILL);
     assert_eq!(
-        loaded.q3_styles,
+        loaded.q3.styles,
         vec![PpcQ3StyleRecord {
             style: fill_style,
             kind: PpcQ3StyleKind::Fill,
@@ -10756,7 +10756,7 @@ fn hle_import_runner_handles_q3_style_object_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_styles[0].value, 1);
+    assert_eq!(loaded.q3.styles[0].value, 1);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -10768,7 +10768,7 @@ fn hle_import_runner_handles_q3_style_object_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
-    assert_eq!(loaded.q3_styles[0].value, 1);
+    assert_eq!(loaded.q3.styles[0].value, 1);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -10785,11 +10785,11 @@ fn hle_import_runner_handles_q3_style_object_state() {
         PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE
     );
     assert_eq!(
-        loaded.q3_objects[1].object_type,
+        loaded.q3.objects[1].object_type,
         PPC_Q3_STYLE_TYPE_INTERPOLATION
     );
     assert_eq!(
-        loaded.q3_styles[1],
+        loaded.q3.styles[1],
         PpcQ3StyleRecord {
             style: interpolation_style,
             kind: PpcQ3StyleKind::Interpolation,
@@ -10812,11 +10812,11 @@ fn hle_import_runner_handles_q3_style_object_state() {
         PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 2
     );
     assert_eq!(
-        loaded.q3_objects[2].object_type,
+        loaded.q3.objects[2].object_type,
         PPC_Q3_STYLE_TYPE_BACKFACING
     );
     assert_eq!(
-        loaded.q3_styles[2],
+        loaded.q3.styles[2],
         PpcQ3StyleRecord {
             style: backfacing_style,
             kind: PpcQ3StyleKind::Backfacing,
@@ -10833,7 +10833,7 @@ fn hle_import_runner_handles_q3_style_object_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
-    assert_eq!(loaded.q3_styles.len(), 3);
+    assert_eq!(loaded.q3.styles.len(), 3);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -10850,11 +10850,11 @@ fn hle_import_runner_handles_q3_style_object_state() {
         PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 3
     );
     assert_eq!(
-        loaded.q3_objects[3].object_type,
+        loaded.q3.objects[3].object_type,
         PPC_Q3_STYLE_TYPE_ORIENTATION
     );
     assert_eq!(
-        loaded.q3_styles[3],
+        loaded.q3.styles[3],
         PpcQ3StyleRecord {
             style: orientation_style,
             kind: PpcQ3StyleKind::Orientation,
@@ -10890,7 +10890,7 @@ fn hle_import_runner_handles_q3_style_object_state() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_styles[3].value,
+        loaded.q3.styles[3].value,
         PPC_Q3_ORIENTATION_STYLE_COUNTER_CLOCKWISE
     );
 
@@ -10906,14 +10906,14 @@ fn hle_import_runner_handles_q3_style_object_state() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
     assert_eq!(
-        loaded.q3_styles[3].value,
+        loaded.q3.styles[3].value,
         PPC_Q3_ORIENTATION_STYLE_COUNTER_CLOCKWISE
     );
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -10927,10 +10927,10 @@ fn hle_import_runner_handles_q3_style_object_state() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.error_state = PpcQ3ErrorState::default();
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -10944,7 +10944,7 @@ fn hle_import_runner_handles_q3_style_object_state() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
     assert_eq!(
-        loaded.q3_styles[3].value,
+        loaded.q3.styles[3].value,
         PPC_Q3_ORIENTATION_STYLE_COUNTER_CLOCKWISE
     );
 
@@ -10958,9 +10958,9 @@ fn hle_import_runner_handles_q3_style_object_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_styles.len(), 3);
+    assert_eq!(loaded.q3.styles.len(), 3);
     assert!(loaded
-        .q3_styles
+        .q3.styles
         .iter()
         .all(|record| record.style != fill_style));
 }
@@ -11003,18 +11003,18 @@ fn hle_import_runner_handles_q3_view_angle_aspect_camera_state() {
     let camera = loaded.cpu.gpr[3];
     assert_eq!(camera, PPC_Q3_OBJECT_BASE);
     assert_eq!(
-        loaded.q3_objects[0].object_type,
+        loaded.q3.objects[0].object_type,
         PPC_Q3_CAMERA_TYPE_VIEW_ANGLE_ASPECT
     );
     assert_eq!(
-        loaded.q3_objects[0].data_size,
+        loaded.q3.objects[0].data_size,
         PPC_Q3_VIEW_ANGLE_ASPECT_CAMERA_DATA_SIZE
     );
-    assert_eq!(loaded.q3_cameras.len(), 1);
-    assert_eq!(loaded.q3_cameras[0].camera, camera);
-    assert_eq!(loaded.q3_cameras[0].placement, initial_placement);
+    assert_eq!(loaded.q3.cameras.len(), 1);
+    assert_eq!(loaded.q3.cameras[0].camera, camera);
+    assert_eq!(loaded.q3.cameras[0].placement, initial_placement);
     assert_eq!(
-        loaded.q3_cameras[0].projection,
+        loaded.q3.cameras[0].projection,
         PpcQ3CameraProjection::ViewAngleAspect {
             fov: std::f32::consts::FRAC_PI_2,
             aspect_ratio_x_to_y: 4.0 / 3.0,
@@ -11066,7 +11066,7 @@ fn hle_import_runner_handles_q3_view_angle_aspect_camera_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_cameras[0].placement, updated_placement);
+    assert_eq!(loaded.q3.cameras[0].placement, updated_placement);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -11096,8 +11096,8 @@ fn hle_import_runner_handles_q3_view_angle_aspect_camera_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_cameras[0].range_hither, 0.25);
-    assert_eq!(loaded.q3_cameras[0].range_yon, 250.0);
+    assert_eq!(loaded.q3.cameras[0].range_hither, 0.25);
+    assert_eq!(loaded.q3.cameras[0].range_yon, 250.0);
 
     ppc_write_q3_camera_range(&mut loaded.memory, placement_ptr, 10.0, 5.0).unwrap();
     loaded.cpu.pc = loaded.entry_pc;
@@ -11110,8 +11110,8 @@ fn hle_import_runner_handles_q3_view_angle_aspect_camera_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
-    assert_eq!(loaded.q3_cameras[0].range_hither, 0.25);
-    assert_eq!(loaded.q3_cameras[0].range_yon, 250.0);
+    assert_eq!(loaded.q3.cameras[0].range_hither, 0.25);
+    assert_eq!(loaded.q3.cameras[0].range_yon, 250.0);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -11142,9 +11142,9 @@ fn hle_import_runner_handles_q3_view_angle_aspect_camera_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_cameras[0].viewport_origin, (0.25, -0.5));
-    assert_eq!(loaded.q3_cameras[0].viewport_width, 1.5);
-    assert_eq!(loaded.q3_cameras[0].viewport_height, 1.25);
+    assert_eq!(loaded.q3.cameras[0].viewport_origin, (0.25, -0.5));
+    assert_eq!(loaded.q3.cameras[0].viewport_width, 1.5);
+    assert_eq!(loaded.q3.cameras[0].viewport_height, 1.25);
 
     ppc_write_q3_camera_viewport(&mut loaded.memory, placement_ptr, (0.0, 0.0), 0.0, 1.0)
         .unwrap();
@@ -11158,9 +11158,9 @@ fn hle_import_runner_handles_q3_view_angle_aspect_camera_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
-    assert_eq!(loaded.q3_cameras[0].viewport_origin, (0.25, -0.5));
-    assert_eq!(loaded.q3_cameras[0].viewport_width, 1.5);
-    assert_eq!(loaded.q3_cameras[0].viewport_height, 1.25);
+    assert_eq!(loaded.q3.cameras[0].viewport_origin, (0.25, -0.5));
+    assert_eq!(loaded.q3.cameras[0].viewport_width, 1.5);
+    assert_eq!(loaded.q3.cameras[0].viewport_height, 1.25);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -11205,7 +11205,7 @@ fn hle_import_runner_handles_q3_view_angle_aspect_camera_state() {
     for offset in 0..PPC_Q3_CAMERA_PLACEMENT_SIZE {
         loaded.memory.write_u8(output_ptr + offset, 0xa6).unwrap();
     }
-    loaded.q3_objects[0].object_type = PPC_Q3_STYLE_TYPE_FILL;
+    loaded.q3.objects[0].object_type = PPC_Q3_STYLE_TYPE_FILL;
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::Q3CameraGetPlacement;
@@ -11218,14 +11218,14 @@ fn hle_import_runner_handles_q3_view_angle_aspect_camera_state() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
     for offset in 0..PPC_Q3_CAMERA_PLACEMENT_SIZE {
         assert_eq!(loaded.memory.read_u8(output_ptr + offset), Some(0xa6));
     }
-    assert_eq!(loaded.q3_cameras[0].placement, updated_placement);
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    assert_eq!(loaded.q3.cameras[0].placement, updated_placement);
+    loaded.q3.error_state = PpcQ3ErrorState::default();
 
     ppc_write_q3_camera_range(&mut loaded.memory, placement_ptr, 0.5, 500.0).unwrap();
     loaded.cpu.pc = loaded.entry_pc;
@@ -11240,13 +11240,13 @@ fn hle_import_runner_handles_q3_view_angle_aspect_camera_state() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
-    assert_eq!(loaded.q3_cameras[0].range_hither, 0.25);
-    assert_eq!(loaded.q3_cameras[0].range_yon, 250.0);
-    loaded.q3_objects[0].object_type = PPC_Q3_CAMERA_TYPE_VIEW_ANGLE_ASPECT;
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    assert_eq!(loaded.q3.cameras[0].range_hither, 0.25);
+    assert_eq!(loaded.q3.cameras[0].range_yon, 250.0);
+    loaded.q3.objects[0].object_type = PPC_Q3_CAMERA_TYPE_VIEW_ANGLE_ASPECT;
+    loaded.q3.error_state = PpcQ3ErrorState::default();
 
     let invalid_getters = [
         (
@@ -11369,15 +11369,15 @@ fn hle_import_runner_handles_q3_orthographic_and_view_plane_camera_state() {
     let orthographic_camera = loaded.cpu.gpr[3];
     assert_eq!(orthographic_camera, PPC_Q3_OBJECT_BASE);
     assert_eq!(
-        loaded.q3_objects[0].object_type,
+        loaded.q3.objects[0].object_type,
         PPC_Q3_CAMERA_TYPE_ORTHOGRAPHIC
     );
     assert_eq!(
-        loaded.q3_objects[0].data_size,
+        loaded.q3.objects[0].data_size,
         PPC_Q3_ORTHOGRAPHIC_CAMERA_DATA_SIZE
     );
     assert_eq!(
-        loaded.q3_cameras[0].projection,
+        loaded.q3.cameras[0].projection,
         PpcQ3CameraProjection::Orthographic {
             left: -2.0,
             top: 1.0,
@@ -11460,15 +11460,15 @@ fn hle_import_runner_handles_q3_orthographic_and_view_plane_camera_state() {
     let view_plane_camera = loaded.cpu.gpr[3];
     assert_eq!(view_plane_camera, PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE);
     assert_eq!(
-        loaded.q3_objects[1].object_type,
+        loaded.q3.objects[1].object_type,
         PPC_Q3_CAMERA_TYPE_VIEW_PLANE
     );
     assert_eq!(
-        loaded.q3_objects[1].data_size,
+        loaded.q3.objects[1].data_size,
         PPC_Q3_VIEW_PLANE_CAMERA_DATA_SIZE
     );
     assert_eq!(
-        loaded.q3_cameras[1].projection,
+        loaded.q3.cameras[1].projection,
         PpcQ3CameraProjection::ViewPlane {
             view_plane: 2.0,
             half_width_at_view_plane: 2.0,
@@ -11569,11 +11569,11 @@ fn hle_import_runner_handles_q3_ambient_and_directional_light_state() {
     assert_eq!(probe.unsupported_import_index, None);
     let ambient_light = loaded.cpu.gpr[3];
     assert_eq!(ambient_light, PPC_Q3_OBJECT_BASE);
-    assert_eq!(loaded.q3_objects[0].object_type, PPC_Q3_LIGHT_TYPE_AMBIENT);
-    assert_eq!(loaded.q3_objects[0].data_size, PPC_Q3_LIGHT_DATA_SIZE);
-    assert_eq!(loaded.q3_lights.len(), 1);
-    assert_eq!(loaded.q3_lights[0].data, ambient_data);
-    assert_eq!(loaded.q3_lights[0].kind, PpcQ3LightKind::Ambient);
+    assert_eq!(loaded.q3.objects[0].object_type, PPC_Q3_LIGHT_TYPE_AMBIENT);
+    assert_eq!(loaded.q3.objects[0].data_size, PPC_Q3_LIGHT_DATA_SIZE);
+    assert_eq!(loaded.q3.lights.len(), 1);
+    assert_eq!(loaded.q3.lights[0].data, ambient_data);
+    assert_eq!(loaded.q3.lights[0].kind, PpcQ3LightKind::Ambient);
 
     let mutated_ambient_data = PpcQ3LightData {
         is_on: 0,
@@ -11617,9 +11617,9 @@ fn hle_import_runner_handles_q3_ambient_and_directional_light_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_lights[0].data.is_on, 0);
+    assert_eq!(loaded.q3.lights[0].data.is_on, 0);
 
-    loaded.q3_objects[0].object_type = PPC_Q3_STYLE_TYPE_FILL;
+    loaded.q3.objects[0].object_type = PPC_Q3_STYLE_TYPE_FILL;
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::Q3LightSetState;
@@ -11632,12 +11632,12 @@ fn hle_import_runner_handles_q3_ambient_and_directional_light_state() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
-    assert_eq!(loaded.q3_lights[0].data.is_on, 0);
-    loaded.q3_objects[0].object_type = PPC_Q3_LIGHT_TYPE_AMBIENT;
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    assert_eq!(loaded.q3.lights[0].data.is_on, 0);
+    loaded.q3.objects[0].object_type = PPC_Q3_LIGHT_TYPE_AMBIENT;
+    loaded.q3.error_state = PpcQ3ErrorState::default();
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -11650,7 +11650,7 @@ fn hle_import_runner_handles_q3_ambient_and_directional_light_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_lights[0].data.brightness, 0.75);
+    assert_eq!(loaded.q3.lights[0].data.brightness, 0.75);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -11677,7 +11677,7 @@ fn hle_import_runner_handles_q3_ambient_and_directional_light_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_lights[0].data.color, (0.4, 0.5, 0.6));
+    assert_eq!(loaded.q3.lights[0].data.color, (0.4, 0.5, 0.6));
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -11706,7 +11706,7 @@ fn hle_import_runner_handles_q3_ambient_and_directional_light_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_lights[0].data, mutated_ambient_data);
+    assert_eq!(loaded.q3.lights[0].data, mutated_ambient_data);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -11741,7 +11741,7 @@ fn hle_import_runner_handles_q3_ambient_and_directional_light_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_lights[0].data, typed_ambient_data);
+    assert_eq!(loaded.q3.lights[0].data, typed_ambient_data);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -11788,15 +11788,15 @@ fn hle_import_runner_handles_q3_ambient_and_directional_light_state() {
     let directional_light = loaded.cpu.gpr[3];
     assert_eq!(directional_light, PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE);
     assert_eq!(
-        loaded.q3_objects[1].object_type,
+        loaded.q3.objects[1].object_type,
         PPC_Q3_LIGHT_TYPE_DIRECTIONAL
     );
     assert_eq!(
-        loaded.q3_objects[1].data_size,
+        loaded.q3.objects[1].data_size,
         PPC_Q3_DIRECTIONAL_LIGHT_DATA_SIZE
     );
     assert_eq!(
-        loaded.q3_lights[1],
+        loaded.q3.lights[1],
         PpcQ3LightRecord {
             light: directional_light,
             light_type: PPC_Q3_LIGHT_TYPE_DIRECTIONAL,
@@ -11821,11 +11821,11 @@ fn hle_import_runner_handles_q3_ambient_and_directional_light_state() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
-    assert_eq!(loaded.q3_lights[0].kind, PpcQ3LightKind::Ambient);
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    assert_eq!(loaded.q3.lights[0].kind, PpcQ3LightKind::Ambient);
+    loaded.q3.error_state = PpcQ3ErrorState::default();
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -11854,7 +11854,7 @@ fn hle_import_runner_handles_q3_ambient_and_directional_light_state() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert!(matches!(
-        loaded.q3_lights[1].kind,
+        loaded.q3.lights[1].kind,
         PpcQ3LightKind::Directional {
             casts_shadows: 1,
             ..
@@ -11875,7 +11875,7 @@ fn hle_import_runner_handles_q3_ambient_and_directional_light_state() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert!(matches!(
-        loaded.q3_lights[1].kind,
+        loaded.q3.lights[1].kind,
         PpcQ3LightKind::Directional {
             direction: (0.0, -1.0, 0.0),
             ..
@@ -11948,7 +11948,7 @@ fn hle_import_runner_handles_q3_ambient_and_directional_light_state() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_lights[1],
+        loaded.q3.lights[1],
         PpcQ3LightRecord {
             light: directional_light,
             light_type: PPC_Q3_LIGHT_TYPE_DIRECTIONAL,
@@ -11982,9 +11982,9 @@ fn hle_import_runner_handles_q3_ambient_and_directional_light_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_lights[1].data, generic_directional_data);
+    assert_eq!(loaded.q3.lights[1].data, generic_directional_data);
     assert!(matches!(
-        loaded.q3_lights[1].kind,
+        loaded.q3.lights[1].kind,
         PpcQ3LightKind::Directional {
             casts_shadows: 0,
             direction: (0.0, 1.0, 0.0),
@@ -12175,10 +12175,10 @@ fn hle_import_runner_handles_q3_point_and_spot_light_state() {
     let point_light = run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3PointLightNew);
 
     assert_eq!(point_light, PPC_Q3_OBJECT_BASE);
-    assert_eq!(loaded.q3_objects[0].object_type, PPC_Q3_LIGHT_TYPE_POINT);
-    assert_eq!(loaded.q3_objects[0].data_size, PPC_Q3_POINT_LIGHT_DATA_SIZE);
+    assert_eq!(loaded.q3.objects[0].object_type, PPC_Q3_LIGHT_TYPE_POINT);
+    assert_eq!(loaded.q3.objects[0].data_size, PPC_Q3_POINT_LIGHT_DATA_SIZE);
     assert_eq!(
-        loaded.q3_lights[0],
+        loaded.q3.lights[0],
         PpcQ3LightRecord {
             light: point_light,
             light_type: PPC_Q3_LIGHT_TYPE_POINT,
@@ -12201,7 +12201,7 @@ fn hle_import_runner_handles_q3_point_and_spot_light_state() {
         1
     );
     assert!(matches!(
-        loaded.q3_lights[0].kind,
+        loaded.q3.lights[0].kind,
         PpcQ3LightKind::Point {
             casts_shadows: 0,
             ..
@@ -12297,7 +12297,7 @@ fn hle_import_runner_handles_q3_point_and_spot_light_state() {
         0
     );
     assert_eq!(
-        loaded.q3_lights[0],
+        loaded.q3.lights[0],
         PpcQ3LightRecord {
             light: point_light,
             light_type: PPC_Q3_LIGHT_TYPE_POINT,
@@ -12310,7 +12310,7 @@ fn hle_import_runner_handles_q3_point_and_spot_light_state() {
         }
     );
 
-    loaded.q3_objects[0].object_type = PPC_Q3_LIGHT_TYPE_SPOT;
+    loaded.q3.objects[0].object_type = PPC_Q3_LIGHT_TYPE_SPOT;
     loaded.cpu.gpr[3] = point_light;
     loaded.cpu.gpr[4] = 2;
     assert_eq!(
@@ -12321,15 +12321,15 @@ fn hle_import_runner_handles_q3_point_and_spot_light_state() {
         0
     );
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
     assert!(matches!(
-        loaded.q3_lights[0].kind,
+        loaded.q3.lights[0].kind,
         PpcQ3LightKind::Point { attenuation: 0, .. }
     ));
-    loaded.q3_objects[0].object_type = PPC_Q3_LIGHT_TYPE_POINT;
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.objects[0].object_type = PPC_Q3_LIGHT_TYPE_POINT;
+    loaded.q3.error_state = PpcQ3ErrorState::default();
 
     let spot_data = PpcQ3LightData {
         is_on: 1,
@@ -12353,10 +12353,10 @@ fn hle_import_runner_handles_q3_point_and_spot_light_state() {
     let spot_light = run_q3_call(&mut loaded, PpcImportDispatcherTarget::Q3SpotLightNew);
 
     assert_eq!(spot_light, PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE);
-    assert_eq!(loaded.q3_objects[1].object_type, PPC_Q3_LIGHT_TYPE_SPOT);
-    assert_eq!(loaded.q3_objects[1].data_size, PPC_Q3_SPOT_LIGHT_DATA_SIZE);
+    assert_eq!(loaded.q3.objects[1].object_type, PPC_Q3_LIGHT_TYPE_SPOT);
+    assert_eq!(loaded.q3.objects[1].data_size, PPC_Q3_SPOT_LIGHT_DATA_SIZE);
     assert_eq!(
-        loaded.q3_lights[1],
+        loaded.q3.lights[1],
         PpcQ3LightRecord {
             light: spot_light,
             light_type: PPC_Q3_LIGHT_TYPE_SPOT,
@@ -12560,7 +12560,7 @@ fn hle_import_runner_handles_q3_point_and_spot_light_state() {
         ))
     );
 
-    loaded.q3_objects[1].object_type = PPC_Q3_LIGHT_TYPE_POINT;
+    loaded.q3.objects[1].object_type = PPC_Q3_LIGHT_TYPE_POINT;
     loaded.cpu.gpr[3] = spot_light;
     loaded.cpu.gpr[4] = 3;
     assert_eq!(
@@ -12571,15 +12571,15 @@ fn hle_import_runner_handles_q3_point_and_spot_light_state() {
         0
     );
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
     assert!(matches!(
-        loaded.q3_lights[1].kind,
+        loaded.q3.lights[1].kind,
         PpcQ3LightKind::Spot { fall_off: 1, .. }
     ));
-    loaded.q3_objects[1].object_type = PPC_Q3_LIGHT_TYPE_SPOT;
-    loaded.q3_error_state = PpcQ3ErrorState::default();
+    loaded.q3.objects[1].object_type = PPC_Q3_LIGHT_TYPE_SPOT;
+    loaded.q3.error_state = PpcQ3ErrorState::default();
 
     let invalid_getters = [
         (
@@ -12676,7 +12676,7 @@ fn hle_import_runner_handles_q3_point_and_spot_light_state() {
         0
     );
     assert!(matches!(
-        loaded.q3_lights[1].kind,
+        loaded.q3.lights[1].kind,
         PpcQ3LightKind::Spot {
             outer_angle: 0.5,
             ..
@@ -12692,13 +12692,13 @@ fn hle_import_runner_records_q3_submit_command_order() {
     let pef = synthetic_pef_with_library_import(b"QuickDraw\xaa 3D", b"Q3Shader_Submit");
     let mut loaded = load_pef_application(&pef).unwrap();
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(view, PPC_Q3_TYPE_VIEW));
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(shader, PPC_Q3_SURFACE_SHADER_TYPE_TEXTURE));
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(object, PPC_Q3_TYPE_CONTAINER));
     loaded.cpu.gpr[3] = shader;
     loaded.cpu.gpr[4] = view;
@@ -12708,9 +12708,9 @@ fn hle_import_runner_records_q3_submit_command_order() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_views[0].view, view);
+    assert_eq!(loaded.q3.views[0].view, view);
     assert_eq!(
-        loaded.q3_submissions,
+        loaded.q3.submissions,
         vec![PpcQ3SubmissionRecord {
             view,
             kind: PpcQ3SubmissionKind::Shader,
@@ -12731,7 +12731,7 @@ fn hle_import_runner_records_q3_submit_command_order() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_submissions,
+        loaded.q3.submissions,
         vec![
             PpcQ3SubmissionRecord {
                 view,
@@ -12748,7 +12748,7 @@ fn hle_import_runner_records_q3_submit_command_order() {
         ]
     );
 
-    let submission_count = loaded.q3_submissions.len();
+    let submission_count = loaded.q3.submissions.len();
     for (target, primary) in [
         (
             PpcImportDispatcherTarget::Q3ShaderSubmit,
@@ -12760,7 +12760,7 @@ fn hle_import_runner_records_q3_submit_command_order() {
         ),
         (PpcImportDispatcherTarget::Q3ObjectSubmit, view),
     ] {
-        loaded.q3_error_state = PpcQ3ErrorState::default();
+        loaded.q3.error_state = PpcQ3ErrorState::default();
         loaded.cpu.pc = loaded.entry_pc;
         loaded.cpu.lr = PPC_HALT_PC;
         loaded.imports[0].dispatcher_target = target;
@@ -12772,9 +12772,9 @@ fn hle_import_runner_records_q3_submit_command_order() {
         assert_eq!(probe.handled_import_count, 1);
         assert_eq!(probe.unsupported_import_index, None);
         assert_eq!(loaded.cpu.gpr[3], 0);
-        assert_eq!(loaded.q3_submissions.len(), submission_count);
+        assert_eq!(loaded.q3.submissions.len(), submission_count);
         assert_eq!(
-            loaded.q3_error_state.first_error,
+            loaded.q3.error_state.first_error,
             PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
         );
     }
@@ -12787,10 +12787,10 @@ fn hle_import_runner_expands_direct_q3_object_trimesh_submission() {
     let pef = synthetic_pef_with_library_import(b"QuickDraw\xaa 3D", b"Q3Object_Submit");
     let mut loaded = load_pef_application(&pef).unwrap();
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(view, PPC_Q3_TYPE_VIEW));
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(trimesh, PPC_Q3_TYPE_TRIMESH));
     loaded.cpu.gpr[3] = trimesh;
     loaded.cpu.gpr[4] = view;
@@ -12801,7 +12801,7 @@ fn hle_import_runner_expands_direct_q3_object_trimesh_submission() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_submissions,
+        loaded.q3.submissions,
         vec![
             PpcQ3SubmissionRecord {
                 view,
@@ -12817,9 +12817,9 @@ fn hle_import_runner_expands_direct_q3_object_trimesh_submission() {
             },
         ]
     );
-    assert_eq!(loaded.q3_submission_transforms.len(), 2);
-    assert_eq!(loaded.q3_submission_materials.len(), 2);
-    assert_eq!(loaded.q3_submission_lights.len(), 2);
+    assert_eq!(loaded.q3.submission_transforms.len(), 2);
+    assert_eq!(loaded.q3.submission_materials.len(), 2);
+    assert_eq!(loaded.q3.submission_lights.len(), 2);
 }
 
 #[test]
@@ -12831,9 +12831,9 @@ fn hle_import_runner_submits_illumination_shader_without_replacing_texture_shade
     let pef = synthetic_pef_with_library_import(b"QuickDraw\xaa 3D", b"Q3Shader_Submit");
     let mut loaded = load_pef_application(&pef).unwrap();
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(view, PPC_Q3_TYPE_VIEW));
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: texture_shader,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_SURFACE_SHADER_TYPE_TEXTURE,
@@ -12841,7 +12841,7 @@ fn hle_import_runner_submits_illumination_shader_without_replacing_texture_shade
         data_ptr: 0,
         data_size: 0,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: null_shader,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_ILLUMINATION_TYPE_NULL,
@@ -12857,9 +12857,9 @@ fn hle_import_runner_submits_illumination_shader_without_replacing_texture_shade
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_view_materials[0].shader, texture_shader);
+    assert_eq!(loaded.q3.view_materials[0].shader, texture_shader);
     assert_eq!(
-        loaded.q3_view_materials[0].illumination_type,
+        loaded.q3.view_materials[0].illumination_type,
         PPC_Q3_ILLUMINATION_TYPE_PHONG
     );
 
@@ -12873,9 +12873,9 @@ fn hle_import_runner_submits_illumination_shader_without_replacing_texture_shade
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_view_materials[0].shader, texture_shader);
+    assert_eq!(loaded.q3.view_materials[0].shader, texture_shader);
     assert_eq!(
-        loaded.q3_view_materials[0].illumination_type,
+        loaded.q3.view_materials[0].illumination_type,
         PPC_Q3_ILLUMINATION_TYPE_NULL
     );
 
@@ -12890,9 +12890,9 @@ fn hle_import_runner_submits_illumination_shader_without_replacing_texture_shade
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_submission_materials[2].shader, texture_shader);
+    assert_eq!(loaded.q3.submission_materials[2].shader, texture_shader);
     assert_eq!(
-        loaded.q3_submission_materials[2].illumination_type,
+        loaded.q3.submission_materials[2].illumination_type,
         PPC_Q3_ILLUMINATION_TYPE_NULL
     );
 }
@@ -12930,9 +12930,9 @@ fn hle_import_runner_snapshots_q3_light_group_for_submissions() {
             direction: (0.0, -1.0, 0.0),
         },
     };
-    loaded.q3_lights.push(ambient);
-    loaded.q3_lights.push(directional);
-    loaded.q3_objects.extend([
+    loaded.q3.lights.push(ambient);
+    loaded.q3.lights.push(directional);
+    loaded.q3.objects.extend([
         PpcQ3ObjectRecord {
             object: view,
             kind: PpcQ3ObjectKind::Generic,
@@ -12983,21 +12983,21 @@ fn hle_import_runner_snapshots_q3_light_group_for_submissions() {
         },
     ]);
     loaded
-        .q3_group_memberships
+        .q3.group_memberships
         .push(PpcQ3GroupMembershipRecord {
             group: light_group,
             object: non_light,
             before: None,
         });
     loaded
-        .q3_group_memberships
+        .q3.group_memberships
         .push(PpcQ3GroupMembershipRecord {
             group: light_group,
             object: ambient_light,
             before: None,
         });
     loaded
-        .q3_group_memberships
+        .q3.group_memberships
         .push(PpcQ3GroupMembershipRecord {
             group: light_group,
             object: directional_light,
@@ -13011,7 +13011,7 @@ fn hle_import_runner_snapshots_q3_light_group_for_submissions() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_views[0].light_group, light_group);
+    assert_eq!(loaded.q3.views[0].light_group, light_group);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -13025,7 +13025,7 @@ fn hle_import_runner_snapshots_q3_light_group_for_submissions() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_submission_lights,
+        loaded.q3.submission_lights,
         vec![PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -13035,9 +13035,9 @@ fn hle_import_runner_snapshots_q3_light_group_for_submissions() {
             lights: vec![ambient, directional],
         }]
     );
-    loaded.q3_lights[0].data.brightness = 1.0;
+    loaded.q3.lights[0].data.brightness = 1.0;
     assert_eq!(
-        loaded.q3_submission_lights[0].lights[0].data.brightness,
+        loaded.q3.submission_lights[0].lights[0].data.brightness,
         0.4
     );
 }
@@ -13082,19 +13082,19 @@ fn hle_import_runner_snapshots_q3_material_state_for_submissions() {
         shader,
         matrix: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.25, 0.5, 1.0]],
     };
-    loaded.q3_shader_boundaries.push(shader_boundary);
-    loaded.q3_shader_uv_transforms.push(shader_uv_transform);
-    loaded.q3_texture_shaders.push(texture_shader);
-    loaded.q3_mipmap_textures.push(mipmap_texture.clone());
-    loaded.q3_styles.push(fill_style);
+    loaded.q3.shader_boundaries.push(shader_boundary);
+    loaded.q3.shader_uv_transforms.push(shader_uv_transform);
+    loaded.q3.texture_shaders.push(texture_shader);
+    loaded.q3.mipmap_textures.push(mipmap_texture.clone());
+    loaded.q3.styles.push(fill_style);
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(view, PPC_Q3_TYPE_VIEW));
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(shader, PPC_Q3_SURFACE_SHADER_TYPE_TEXTURE));
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(style, PPC_Q3_STYLE_TYPE_FILL));
     loaded
         .memory
@@ -13123,7 +13123,7 @@ fn hle_import_runner_snapshots_q3_material_state_for_submissions() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_view_materials,
+        loaded.q3.view_materials,
         vec![PpcQ3ViewMaterialRecord {
             view,
             shader,
@@ -13134,7 +13134,7 @@ fn hle_import_runner_snapshots_q3_material_state_for_submissions() {
         }]
     );
     assert_eq!(
-        loaded.q3_submission_materials,
+        loaded.q3.submission_materials,
         vec![PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::Shader,
@@ -13151,23 +13151,23 @@ fn hle_import_runner_snapshots_q3_material_state_for_submissions() {
             mipmap_texture: Some(mipmap_texture.clone()),
         }]
     );
-    loaded.q3_mipmap_textures[0].mipmap[0] = 0xff;
+    loaded.q3.mipmap_textures[0].mipmap[0] = 0xff;
     assert_eq!(
-        loaded.q3_submission_materials[0]
+        loaded.q3.submission_materials[0]
             .mipmap_texture
             .as_ref()
             .map(|record| record.mipmap.as_slice()),
         Some(mipmap.as_slice())
     );
-    loaded.q3_shader_uv_transforms[0].matrix[2][0] = 9.0;
+    loaded.q3.shader_uv_transforms[0].matrix[2][0] = 9.0;
     assert_eq!(
-        loaded.q3_submission_materials[0]
+        loaded.q3.submission_materials[0]
             .shader_uv_transform
             .map(|record| record.matrix),
         Some(shader_uv_transform.matrix)
     );
-    loaded.q3_shader_uv_transforms[0] = shader_uv_transform;
-    loaded.q3_mipmap_textures[0] = mipmap_texture.clone();
+    loaded.q3.shader_uv_transforms[0] = shader_uv_transform;
+    loaded.q3.mipmap_textures[0] = mipmap_texture.clone();
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -13181,7 +13181,7 @@ fn hle_import_runner_snapshots_q3_material_state_for_submissions() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_view_materials[0],
+        loaded.q3.view_materials[0],
         PpcQ3ViewMaterialRecord {
             view,
             shader,
@@ -13203,7 +13203,7 @@ fn hle_import_runner_snapshots_q3_material_state_for_submissions() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_view_materials[0].fog_style, Some(fog_style));
+    assert_eq!(loaded.q3.view_materials[0].fog_style, Some(fog_style));
     ppc_write_f32_be(&mut loaded.memory, fog_data_ptr + 8, 999.0).unwrap();
 
     loaded.cpu.pc = loaded.entry_pc;
@@ -13218,7 +13218,7 @@ fn hle_import_runner_snapshots_q3_material_state_for_submissions() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_submission_materials[3],
+        loaded.q3.submission_materials[3],
         PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -13263,9 +13263,9 @@ fn hle_import_runner_snapshots_q3_object_group_attributes_for_child_trimeshes() 
         v_boundary: PPC_Q3_SHADER_UV_BOUNDARY_CLAMP,
     };
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(view, PPC_Q3_TYPE_VIEW));
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: group,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TYPE_CONTAINER,
@@ -13273,7 +13273,7 @@ fn hle_import_runner_snapshots_q3_object_group_attributes_for_child_trimeshes() 
         data_ptr: 0,
         data_size: 0,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: attribute_set,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TYPE_ATTRIBUTE_SET,
@@ -13281,7 +13281,7 @@ fn hle_import_runner_snapshots_q3_object_group_attributes_for_child_trimeshes() 
         data_ptr: 0,
         data_size: 0,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: trimesh,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TYPE_TRIMESH,
@@ -13290,32 +13290,32 @@ fn hle_import_runner_snapshots_q3_object_group_attributes_for_child_trimeshes() 
         data_size: PPC_Q3_TRIMESH_DATA_SIZE,
     });
     loaded
-        .q3_group_memberships
+        .q3.group_memberships
         .push(PpcQ3GroupMembershipRecord {
             group,
             object: attribute_set,
             before: None,
         });
     loaded
-        .q3_group_memberships
+        .q3.group_memberships
         .push(PpcQ3GroupMembershipRecord {
             group,
             object: trimesh,
             before: None,
         });
-    loaded.q3_attributes.push(PpcQ3AttributeRecord {
+    loaded.q3.attributes.push(PpcQ3AttributeRecord {
         attribute_set,
         attribute_type: PPC_Q3_ATTRIBUTE_TYPE_DIFFUSE_COLOR,
         data: diffuse.clone(),
     });
-    loaded.q3_attributes.push(PpcQ3AttributeRecord {
+    loaded.q3.attributes.push(PpcQ3AttributeRecord {
         attribute_set,
         attribute_type: PPC_Q3_ATTRIBUTE_TYPE_SURFACE_SHADER,
         data: surface_shader.clone(),
     });
-    loaded.q3_shader_boundaries.push(shader_boundary);
-    loaded.q3_texture_shaders.push(texture_shader);
-    loaded.q3_mipmap_textures.push(mipmap_texture.clone());
+    loaded.q3.shader_boundaries.push(shader_boundary);
+    loaded.q3.texture_shaders.push(texture_shader);
+    loaded.q3.mipmap_textures.push(mipmap_texture.clone());
     loaded.cpu.gpr[3] = group;
     loaded.cpu.gpr[4] = view;
 
@@ -13325,7 +13325,7 @@ fn hle_import_runner_snapshots_q3_object_group_attributes_for_child_trimeshes() 
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_submissions,
+        loaded.q3.submissions,
         vec![
             PpcQ3SubmissionRecord {
                 view,
@@ -13342,7 +13342,7 @@ fn hle_import_runner_snapshots_q3_object_group_attributes_for_child_trimeshes() 
         ]
     );
     assert_eq!(
-        loaded.q3_submission_materials[1],
+        loaded.q3.submission_materials[1],
         PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -13370,21 +13370,21 @@ fn hle_import_runner_snapshots_q3_object_group_attributes_for_child_trimeshes() 
             mipmap_texture: Some(mipmap_texture),
         }
     );
-    loaded.q3_attributes[0].data[0] = 0xff;
-    loaded.q3_shader_boundaries[0].v_boundary = PPC_Q3_SHADER_UV_BOUNDARY_WRAP;
-    loaded.q3_mipmap_textures[0].mipmap[0] = 0xff;
+    loaded.q3.attributes[0].data[0] = 0xff;
+    loaded.q3.shader_boundaries[0].v_boundary = PPC_Q3_SHADER_UV_BOUNDARY_WRAP;
+    loaded.q3.mipmap_textures[0].mipmap[0] = 0xff;
     assert_eq!(
-        loaded.q3_submission_materials[1].attributes[0].data,
+        loaded.q3.submission_materials[1].attributes[0].data,
         diffuse
     );
     assert_eq!(
-        loaded.q3_submission_materials[1]
+        loaded.q3.submission_materials[1]
             .shader_boundary
             .map(|record| record.v_boundary),
         Some(PPC_Q3_SHADER_UV_BOUNDARY_CLAMP)
     );
     assert_eq!(
-        loaded.q3_submission_materials[1]
+        loaded.q3.submission_materials[1]
             .mipmap_texture
             .as_ref()
             .map(|record| record.mipmap.as_slice()),
@@ -13415,9 +13415,9 @@ fn hle_import_runner_merges_q3_trimesh_attributes_with_group_material() {
     };
 
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(view, PPC_Q3_TYPE_VIEW));
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: group,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TYPE_CONTAINER,
@@ -13425,7 +13425,7 @@ fn hle_import_runner_merges_q3_trimesh_attributes_with_group_material() {
         data_ptr: 0,
         data_size: 0,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: group_attribute_set,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TYPE_ATTRIBUTE_SET,
@@ -13433,7 +13433,7 @@ fn hle_import_runner_merges_q3_trimesh_attributes_with_group_material() {
         data_ptr: 0,
         data_size: 0,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: mesh_attribute_set,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TYPE_ATTRIBUTE_SET,
@@ -13441,7 +13441,7 @@ fn hle_import_runner_merges_q3_trimesh_attributes_with_group_material() {
         data_ptr: 0,
         data_size: 0,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: trimesh,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TYPE_TRIMESH,
@@ -13450,37 +13450,37 @@ fn hle_import_runner_merges_q3_trimesh_attributes_with_group_material() {
         data_size: PPC_Q3_TRIMESH_DATA_SIZE,
     });
     loaded
-        .q3_group_memberships
+        .q3.group_memberships
         .push(PpcQ3GroupMembershipRecord {
             group,
             object: group_attribute_set,
             before: None,
         });
     loaded
-        .q3_group_memberships
+        .q3.group_memberships
         .push(PpcQ3GroupMembershipRecord {
             group,
             object: trimesh,
             before: None,
         });
-    loaded.q3_attributes.push(PpcQ3AttributeRecord {
+    loaded.q3.attributes.push(PpcQ3AttributeRecord {
         attribute_set: group_attribute_set,
         attribute_type: PPC_Q3_ATTRIBUTE_TYPE_TRANSPARENCY_COLOR,
         data: transparency.clone(),
     });
-    loaded.q3_attributes.push(PpcQ3AttributeRecord {
+    loaded.q3.attributes.push(PpcQ3AttributeRecord {
         attribute_set: mesh_attribute_set,
         attribute_type: PPC_Q3_ATTRIBUTE_TYPE_SURFACE_SHADER,
         data: surface_shader.clone(),
     });
-    loaded.q3_trimeshes.push(PpcQ3TriMeshRecord {
+    loaded.q3.trimeshes.push(PpcQ3TriMeshRecord {
         trimesh,
         data: vec![0; PPC_Q3_TRIMESH_DATA_SIZE as usize],
         triangle_attribute_sets: vec![mesh_attribute_set],
         get_data_copies: Vec::new(),
     });
-    loaded.q3_texture_shaders.push(texture_shader);
-    loaded.q3_mipmap_textures.push(mipmap_texture.clone());
+    loaded.q3.texture_shaders.push(texture_shader);
+    loaded.q3.mipmap_textures.push(mipmap_texture.clone());
     loaded.cpu.gpr[3] = group;
     loaded.cpu.gpr[4] = view;
 
@@ -13490,7 +13490,7 @@ fn hle_import_runner_merges_q3_trimesh_attributes_with_group_material() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_submission_materials[1],
+        loaded.q3.submission_materials[1],
         PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -13604,13 +13604,13 @@ fn hle_import_runner_submits_q3_trimesh_before_stale_retained_memberships() {
     let stale_nested_trimesh = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 3;
     let pef = synthetic_pef_with_library_import(b"QuickDraw\xaa 3D", b"Q3Object_Submit");
     let mut loaded = load_pef_application(&pef).unwrap();
-    loaded.q3_objects.extend([
+    loaded.q3.objects.extend([
         test_q3_object(view, PPC_Q3_TYPE_VIEW),
         test_q3_object(group, PPC_Q3_TYPE_CONTAINER),
         test_q3_object(trimesh, PPC_Q3_TYPE_TRIMESH),
         test_q3_object(stale_nested_trimesh, PPC_Q3_TYPE_TRIMESH),
     ]);
-    loaded.q3_group_memberships.extend([
+    loaded.q3.group_memberships.extend([
         PpcQ3GroupMembershipRecord {
             group,
             object: trimesh,
@@ -13631,7 +13631,7 @@ fn hle_import_runner_submits_q3_trimesh_before_stale_retained_memberships() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_submissions,
+        loaded.q3.submissions,
         vec![
             PpcQ3SubmissionRecord {
                 view,
@@ -13663,9 +13663,9 @@ fn hle_import_runner_snapshots_q3_object_group_styles_for_child_trimeshes() {
         value: PPC_Q3_FILL_STYLE_EDGES,
     };
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(view, PPC_Q3_TYPE_VIEW));
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: group,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TYPE_CONTAINER,
@@ -13673,7 +13673,7 @@ fn hle_import_runner_snapshots_q3_object_group_styles_for_child_trimeshes() {
         data_ptr: 0,
         data_size: 0,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: style,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_STYLE_TYPE_FILL,
@@ -13681,7 +13681,7 @@ fn hle_import_runner_snapshots_q3_object_group_styles_for_child_trimeshes() {
         data_ptr: 0,
         data_size: 4,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: trimesh,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TYPE_TRIMESH,
@@ -13690,20 +13690,20 @@ fn hle_import_runner_snapshots_q3_object_group_styles_for_child_trimeshes() {
         data_size: PPC_Q3_TRIMESH_DATA_SIZE,
     });
     loaded
-        .q3_group_memberships
+        .q3.group_memberships
         .push(PpcQ3GroupMembershipRecord {
             group,
             object: style,
             before: None,
         });
     loaded
-        .q3_group_memberships
+        .q3.group_memberships
         .push(PpcQ3GroupMembershipRecord {
             group,
             object: trimesh,
             before: None,
         });
-    loaded.q3_styles.push(fill_style);
+    loaded.q3.styles.push(fill_style);
     loaded.cpu.gpr[3] = group;
     loaded.cpu.gpr[4] = view;
 
@@ -13713,7 +13713,7 @@ fn hle_import_runner_snapshots_q3_object_group_styles_for_child_trimeshes() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_submissions,
+        loaded.q3.submissions,
         vec![
             PpcQ3SubmissionRecord {
                 view,
@@ -13730,7 +13730,7 @@ fn hle_import_runner_snapshots_q3_object_group_styles_for_child_trimeshes() {
         ]
     );
     assert_eq!(
-        loaded.q3_submission_materials[1],
+        loaded.q3.submission_materials[1],
         PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -13747,8 +13747,8 @@ fn hle_import_runner_snapshots_q3_object_group_styles_for_child_trimeshes() {
             mipmap_texture: None,
         }
     );
-    loaded.q3_styles[0].value = PPC_Q3_FILL_STYLE_POINTS;
-    assert_eq!(loaded.q3_submission_materials[1].styles, vec![fill_style]);
+    loaded.q3.styles[0].value = PPC_Q3_FILL_STYLE_POINTS;
+    assert_eq!(loaded.q3.submission_materials[1].styles, vec![fill_style]);
 }
 
 #[test]
@@ -13767,9 +13767,9 @@ fn hle_import_runner_snapshots_q3_object_group_transforms_for_child_trimeshes() 
     loaded.memory.add_region(matrix_ptr, vec![0; 64]);
     ppc_write_q3_matrix4x4(&mut loaded.memory, matrix_ptr, &matrix).unwrap();
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(view, PPC_Q3_TYPE_VIEW));
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: group,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TYPE_CONTAINER,
@@ -13777,7 +13777,7 @@ fn hle_import_runner_snapshots_q3_object_group_transforms_for_child_trimeshes() 
         data_ptr: 0,
         data_size: 0,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: transform,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TRANSFORM_TYPE_MATRIX,
@@ -13785,7 +13785,7 @@ fn hle_import_runner_snapshots_q3_object_group_transforms_for_child_trimeshes() 
         data_ptr: matrix_ptr,
         data_size: 64,
     });
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: trimesh,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TYPE_TRIMESH,
@@ -13794,14 +13794,14 @@ fn hle_import_runner_snapshots_q3_object_group_transforms_for_child_trimeshes() 
         data_size: PPC_Q3_TRIMESH_DATA_SIZE,
     });
     loaded
-        .q3_group_memberships
+        .q3.group_memberships
         .push(PpcQ3GroupMembershipRecord {
             group,
             object: transform,
             before: None,
         });
     loaded
-        .q3_group_memberships
+        .q3.group_memberships
         .push(PpcQ3GroupMembershipRecord {
             group,
             object: trimesh,
@@ -13816,7 +13816,7 @@ fn hle_import_runner_snapshots_q3_object_group_transforms_for_child_trimeshes() 
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_submission_transforms,
+        loaded.q3.submission_transforms,
         vec![
             PpcQ3SubmissionTransformRecord {
                 view,
@@ -13859,7 +13859,7 @@ fn hle_import_runner_propagates_nested_q3_object_group_state_to_parent_siblings(
     };
     loaded.memory.add_region(matrix_ptr, vec![0; 64]);
     ppc_write_q3_matrix4x4(&mut loaded.memory, matrix_ptr, &matrix).unwrap();
-    loaded.q3_objects.extend([
+    loaded.q3.objects.extend([
         test_q3_object(view, PPC_Q3_TYPE_VIEW),
         PpcQ3ObjectRecord {
             object: group,
@@ -13910,7 +13910,7 @@ fn hle_import_runner_propagates_nested_q3_object_group_state_to_parent_siblings(
             data_size: PPC_Q3_TRIMESH_DATA_SIZE,
         },
     ]);
-    loaded.q3_group_memberships.extend([
+    loaded.q3.group_memberships.extend([
         PpcQ3GroupMembershipRecord {
             group,
             object: child_group,
@@ -13937,7 +13937,7 @@ fn hle_import_runner_propagates_nested_q3_object_group_state_to_parent_siblings(
             before: None,
         },
     ]);
-    loaded.q3_styles.push(fill_style);
+    loaded.q3.styles.push(fill_style);
     loaded.cpu.gpr[3] = group;
     loaded.cpu.gpr[4] = view;
 
@@ -13947,7 +13947,7 @@ fn hle_import_runner_propagates_nested_q3_object_group_state_to_parent_siblings(
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_submissions,
+        loaded.q3.submissions,
         vec![
             PpcQ3SubmissionRecord {
                 view,
@@ -13970,7 +13970,7 @@ fn hle_import_runner_propagates_nested_q3_object_group_state_to_parent_siblings(
         ]
     );
     assert_eq!(
-        loaded.q3_submission_transforms,
+        loaded.q3.submission_transforms,
         vec![
             PpcQ3SubmissionTransformRecord {
                 view,
@@ -13995,8 +13995,8 @@ fn hle_import_runner_propagates_nested_q3_object_group_state_to_parent_siblings(
             },
         ]
     );
-    assert_eq!(loaded.q3_submission_materials[1].styles, vec![fill_style]);
-    assert_eq!(loaded.q3_submission_materials[2].styles, vec![fill_style]);
+    assert_eq!(loaded.q3.submission_materials[1].styles, vec![fill_style]);
+    assert_eq!(loaded.q3.submission_materials[2].styles, vec![fill_style]);
 }
 
 #[test]
@@ -14027,7 +14027,7 @@ fn hle_import_runner_sorts_q3_ordered_display_group_children_for_submission() {
     ];
     loaded.memory.add_region(matrix_ptr, vec![0; 64]);
     ppc_write_q3_matrix4x4(&mut loaded.memory, matrix_ptr, &matrix).unwrap();
-    loaded.q3_objects.extend([
+    loaded.q3.objects.extend([
         test_q3_object(view, PPC_Q3_TYPE_VIEW),
         PpcQ3ObjectRecord {
             object: group,
@@ -14094,7 +14094,7 @@ fn hle_import_runner_sorts_q3_ordered_display_group_children_for_submission() {
             data_size: PPC_Q3_TRIMESH_DATA_SIZE,
         },
     ]);
-    loaded.q3_group_memberships.extend([
+    loaded.q3.group_memberships.extend([
         PpcQ3GroupMembershipRecord {
             group,
             object: child_group,
@@ -14131,8 +14131,8 @@ fn hle_import_runner_sorts_q3_ordered_display_group_children_for_submission() {
             before: None,
         },
     ]);
-    loaded.q3_styles.push(fill_style);
-    loaded.q3_attributes.push(PpcQ3AttributeRecord {
+    loaded.q3.styles.push(fill_style);
+    loaded.q3.attributes.push(PpcQ3AttributeRecord {
         attribute_set,
         attribute_type: PPC_Q3_ATTRIBUTE_TYPE_DIFFUSE_COLOR,
         data: diffuse.clone(),
@@ -14146,7 +14146,7 @@ fn hle_import_runner_sorts_q3_ordered_display_group_children_for_submission() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_submissions,
+        loaded.q3.submissions,
         vec![
             PpcQ3SubmissionRecord {
                 view,
@@ -14168,9 +14168,9 @@ fn hle_import_runner_sorts_q3_ordered_display_group_children_for_submission() {
             },
         ]
     );
-    assert_eq!(loaded.q3_submission_transforms[1].local_to_world, matrix);
-    assert_eq!(loaded.q3_submission_transforms[2].local_to_world, matrix);
-    for material in &loaded.q3_submission_materials[1..=2] {
+    assert_eq!(loaded.q3.submission_transforms[1].local_to_world, matrix);
+    assert_eq!(loaded.q3.submission_transforms[2].local_to_world, matrix);
+    for material in &loaded.q3.submission_materials[1..=2] {
         assert_eq!(material.shader, shader);
         assert_eq!(material.styles, vec![fill_style]);
         assert_eq!(
@@ -14194,7 +14194,7 @@ fn hle_import_runner_uses_first_q3_io_proxy_display_group_representation() {
     let unsupported_object = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 5;
     let pef = synthetic_pef_with_library_import(b"QuickDraw\xaa 3D", b"Q3Object_Submit");
     let mut loaded = load_pef_application(&pef).unwrap();
-    loaded.q3_objects.extend([
+    loaded.q3.objects.extend([
         test_q3_object(view, PPC_Q3_TYPE_VIEW),
         PpcQ3ObjectRecord {
             object: proxy_group,
@@ -14237,7 +14237,7 @@ fn hle_import_runner_uses_first_q3_io_proxy_display_group_representation() {
             data_size: 0,
         },
     ]);
-    loaded.q3_group_memberships.extend([
+    loaded.q3.group_memberships.extend([
         PpcQ3GroupMembershipRecord {
             group: proxy_group,
             object: unsupported_object,
@@ -14268,7 +14268,7 @@ fn hle_import_runner_uses_first_q3_io_proxy_display_group_representation() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_submissions,
+        loaded.q3.submissions,
         vec![
             PpcQ3SubmissionRecord {
                 view,
@@ -14285,7 +14285,7 @@ fn hle_import_runner_uses_first_q3_io_proxy_display_group_representation() {
         ]
     );
     assert!(loaded
-        .q3_submissions
+        .q3.submissions
         .iter()
         .all(|submission| submission.primary != fallback_trimesh));
 }
@@ -14296,7 +14296,7 @@ fn hle_import_runner_records_q3_direct_style_submissions() {
     let pef = synthetic_pef_with_library_import(b"QuickDraw\xaa 3D", b"Q3FillStyle_Submit");
     let mut loaded = load_pef_application(&pef).unwrap();
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(view, PPC_Q3_TYPE_VIEW));
     loaded.cpu.gpr[3] = PPC_Q3_FILL_STYLE_EDGES;
     loaded.cpu.gpr[4] = view;
@@ -14312,7 +14312,7 @@ fn hle_import_runner_records_q3_direct_style_submissions() {
         value: PPC_Q3_FILL_STYLE_EDGES,
     };
     assert_eq!(
-        loaded.q3_view_materials,
+        loaded.q3.view_materials,
         vec![PpcQ3ViewMaterialRecord {
             view,
             shader: 0,
@@ -14323,7 +14323,7 @@ fn hle_import_runner_records_q3_direct_style_submissions() {
         }]
     );
     assert_eq!(
-        loaded.q3_submissions,
+        loaded.q3.submissions,
         vec![PpcQ3SubmissionRecord {
             view,
             kind: PpcQ3SubmissionKind::Style,
@@ -14332,7 +14332,7 @@ fn hle_import_runner_records_q3_direct_style_submissions() {
         }]
     );
     assert_eq!(
-        loaded.q3_submission_transforms,
+        loaded.q3.submission_transforms,
         vec![PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::Style,
@@ -14342,7 +14342,7 @@ fn hle_import_runner_records_q3_direct_style_submissions() {
         }]
     );
     assert_eq!(
-        loaded.q3_submission_materials,
+        loaded.q3.submission_materials,
         vec![PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::Style,
@@ -14360,7 +14360,7 @@ fn hle_import_runner_records_q3_direct_style_submissions() {
         }]
     );
     assert_eq!(
-        loaded.q3_submission_lights,
+        loaded.q3.submission_lights,
         vec![PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::Style,
@@ -14382,8 +14382,8 @@ fn hle_import_runner_records_q3_direct_style_submissions() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
-    assert_eq!(loaded.q3_submissions.len(), 1);
-    assert_eq!(loaded.q3_view_materials[0].styles, vec![fill_style]);
+    assert_eq!(loaded.q3.submissions.len(), 1);
+    assert_eq!(loaded.q3.view_materials[0].styles, vec![fill_style]);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -14401,11 +14401,11 @@ fn hle_import_runner_records_q3_direct_style_submissions() {
         value: PPC_Q3_ORIENTATION_STYLE_CLOCKWISE,
     };
     assert_eq!(
-        loaded.q3_view_materials[0].styles,
+        loaded.q3.view_materials[0].styles,
         vec![fill_style, orientation_style]
     );
     assert_eq!(
-        loaded.q3_submissions[1],
+        loaded.q3.submissions[1],
         PpcQ3SubmissionRecord {
             view,
             kind: PpcQ3SubmissionKind::Style,
@@ -14414,11 +14414,11 @@ fn hle_import_runner_records_q3_direct_style_submissions() {
         }
     );
     assert_eq!(
-        loaded.q3_submission_materials[1].styles,
+        loaded.q3.submission_materials[1].styles,
         vec![fill_style, orientation_style]
     );
 
-    let submission_count = loaded.q3_submissions.len();
+    let submission_count = loaded.q3.submissions.len();
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::Q3FillStyleSubmit;
@@ -14430,9 +14430,9 @@ fn hle_import_runner_records_q3_direct_style_submissions() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
-    assert_eq!(loaded.q3_submissions.len(), submission_count);
+    assert_eq!(loaded.q3.submissions.len(), submission_count);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 }
@@ -14443,7 +14443,7 @@ fn hle_import_runner_records_q3_view_only_submissions() {
     let pef = synthetic_pef_with_library_import(b"QuickDraw\xaa 3D", b"Q3Push_Submit");
     let mut loaded = load_pef_application(&pef).unwrap();
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(view, PPC_Q3_TYPE_VIEW));
     loaded.cpu.gpr[3] = view;
 
@@ -14453,7 +14453,7 @@ fn hle_import_runner_records_q3_view_only_submissions() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_submissions,
+        loaded.q3.submissions,
         vec![PpcQ3SubmissionRecord {
             view,
             kind: PpcQ3SubmissionKind::Push,
@@ -14473,7 +14473,7 @@ fn hle_import_runner_records_q3_view_only_submissions() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_submissions[1],
+        loaded.q3.submissions[1],
         PpcQ3SubmissionRecord {
             view,
             kind: PpcQ3SubmissionKind::ResetTransform,
@@ -14482,7 +14482,7 @@ fn hle_import_runner_records_q3_view_only_submissions() {
         }
     );
 
-    let submission_count = loaded.q3_submissions.len();
+    let submission_count = loaded.q3.submissions.len();
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.cpu.gpr[3] = view + PPC_Q3_OBJECT_STRIDE;
@@ -14493,9 +14493,9 @@ fn hle_import_runner_records_q3_view_only_submissions() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
-    assert_eq!(loaded.q3_submissions.len(), submission_count);
+    assert_eq!(loaded.q3.submissions.len(), submission_count);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 }
@@ -14511,7 +14511,7 @@ fn hle_import_runner_tracks_q3_transform_stack_for_submissions() {
     let mut loaded = load_pef_application(&pef).unwrap();
     loaded.memory.add_region(matrix_ptr, vec![0; 0x100]);
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(view, PPC_Q3_TYPE_VIEW));
 
     let mut translate_x = ppc_q3_matrix4x4_identity();
@@ -14529,7 +14529,7 @@ fn hle_import_runner_tracks_q3_transform_stack_for_submissions() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_submissions,
+        loaded.q3.submissions,
         vec![PpcQ3SubmissionRecord {
             view,
             kind: PpcQ3SubmissionKind::MatrixTransform,
@@ -14538,7 +14538,7 @@ fn hle_import_runner_tracks_q3_transform_stack_for_submissions() {
         }]
     );
     assert_eq!(
-        loaded.q3_view_transforms,
+        loaded.q3.view_transforms,
         vec![PpcQ3ViewTransformRecord {
             view,
             stack: vec![translate_x],
@@ -14546,7 +14546,7 @@ fn hle_import_runner_tracks_q3_transform_stack_for_submissions() {
         }]
     );
     assert_eq!(
-        loaded.q3_submission_transforms,
+        loaded.q3.submission_transforms,
         vec![PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::MatrixTransform,
@@ -14558,7 +14558,7 @@ fn hle_import_runner_tracks_q3_transform_stack_for_submissions() {
 
     ppc_write_q3_matrix4x4(&mut loaded.memory, matrix_ptr, &ppc_q3_matrix4x4_identity())
         .unwrap();
-    assert_eq!(loaded.q3_view_transforms[0].stack[0], translate_x);
+    assert_eq!(loaded.q3.view_transforms[0].stack[0], translate_x);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -14572,7 +14572,7 @@ fn hle_import_runner_tracks_q3_transform_stack_for_submissions() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_submission_transforms[1],
+        loaded.q3.submission_transforms[1],
         PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -14595,12 +14595,12 @@ fn hle_import_runner_tracks_q3_transform_stack_for_submissions() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_view_transforms[0].stack,
+        loaded.q3.view_transforms[0].stack,
         vec![translate_x, translate_y]
     );
-    assert_eq!(loaded.q3_view_transforms[0].local_to_world, combined);
+    assert_eq!(loaded.q3.view_transforms[0].local_to_world, combined);
     assert_eq!(
-        loaded.q3_submission_transforms[2],
+        loaded.q3.submission_transforms[2],
         PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::MatrixTransform,
@@ -14620,13 +14620,13 @@ fn hle_import_runner_tracks_q3_transform_stack_for_submissions() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert!(loaded.q3_view_transforms[0].stack.is_empty());
+    assert!(loaded.q3.view_transforms[0].stack.is_empty());
     assert_eq!(
-        loaded.q3_view_transforms[0].local_to_world,
+        loaded.q3.view_transforms[0].local_to_world,
         ppc_q3_matrix4x4_identity()
     );
     assert_eq!(
-        loaded.q3_submission_transforms[3],
+        loaded.q3.submission_transforms[3],
         PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::ResetTransform,
@@ -14647,9 +14647,9 @@ fn hle_import_runner_restores_q3_view_state_for_push_pop() {
     let mut loaded = load_pef_application(&pef).unwrap();
     loaded.memory.add_region(matrix_ptr, vec![0; 0x40]);
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(view, PPC_Q3_TYPE_VIEW));
-    loaded.q3_objects.push(test_q3_object(
+    loaded.q3.objects.push(test_q3_object(
         inner_shader,
         PPC_Q3_SURFACE_SHADER_TYPE_TEXTURE,
     ));
@@ -14658,12 +14658,12 @@ fn hle_import_runner_restores_q3_view_state_for_push_pop() {
     let mut inner_transform = ppc_q3_matrix4x4_identity();
     inner_transform[3][1] = 5.0;
     ppc_write_q3_matrix4x4(&mut loaded.memory, matrix_ptr, &inner_transform).unwrap();
-    loaded.q3_view_transforms.push(PpcQ3ViewTransformRecord {
+    loaded.q3.view_transforms.push(PpcQ3ViewTransformRecord {
         view,
         stack: vec![initial_transform],
         local_to_world: initial_transform,
     });
-    loaded.q3_view_materials.push(PpcQ3ViewMaterialRecord {
+    loaded.q3.view_materials.push(PpcQ3ViewMaterialRecord {
         view,
         shader: initial_shader,
         illumination_type: PPC_Q3_ILLUMINATION_TYPE_PHONG,
@@ -14679,7 +14679,7 @@ fn hle_import_runner_restores_q3_view_state_for_push_pop() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_view_state_stack,
+        loaded.q3.view_state_stack,
         vec![PpcQ3ViewStateSnapshotRecord {
             view,
             transform: Some(PpcQ3ViewTransformRecord {
@@ -14710,7 +14710,7 @@ fn hle_import_runner_restores_q3_view_state_for_push_pop() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     let combined = ppc_q3_matrix4x4_multiply_values(initial_transform, inner_transform);
-    assert_eq!(loaded.q3_view_transforms[0].local_to_world, combined);
+    assert_eq!(loaded.q3.view_transforms[0].local_to_world, combined);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -14723,7 +14723,7 @@ fn hle_import_runner_restores_q3_view_state_for_push_pop() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert_eq!(loaded.q3_view_materials[0].shader, inner_shader);
+    assert_eq!(loaded.q3.view_materials[0].shader, inner_shader);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
@@ -14735,19 +14735,19 @@ fn hle_import_runner_restores_q3_view_state_for_push_pop() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert!(loaded.q3_view_state_stack.is_empty());
+    assert!(loaded.q3.view_state_stack.is_empty());
     assert_eq!(
-        loaded.q3_view_transforms,
+        loaded.q3.view_transforms,
         vec![PpcQ3ViewTransformRecord {
             view,
             stack: vec![initial_transform],
             local_to_world: initial_transform,
         }]
     );
-    assert_eq!(loaded.q3_view_materials[0].shader, initial_shader);
+    assert_eq!(loaded.q3.view_materials[0].shader, initial_shader);
     assert_eq!(
         loaded
-            .q3_submissions
+            .q3.submissions
             .iter()
             .map(|record| record.kind)
             .collect::<Vec<_>>(),
@@ -14759,22 +14759,22 @@ fn hle_import_runner_restores_q3_view_state_for_push_pop() {
         ]
     );
     assert_eq!(
-        loaded.q3_submission_transforms[3].local_to_world,
+        loaded.q3.submission_transforms[3].local_to_world,
         initial_transform
     );
-    assert_eq!(loaded.q3_submission_materials[3].shader, initial_shader);
+    assert_eq!(loaded.q3.submission_materials[3].shader, initial_shader);
 
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.cpu.gpr[3] = view;
-    let submission_count = loaded.q3_submissions.len();
+    let submission_count = loaded.q3.submissions.len();
 
     let probe = loaded.run_with_hle_imports(64);
 
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
-    assert_eq!(loaded.q3_submissions.len(), submission_count);
+    assert_eq!(loaded.q3.submissions.len(), submission_count);
 }
 
 #[test]
@@ -14784,7 +14784,7 @@ fn hle_import_runner_records_q3_data_submissions() {
     let pef = synthetic_pef_with_library_import(b"QuickDraw\xaa 3D", b"Q3TriMesh_Submit");
     let mut loaded = load_pef_application(&pef).unwrap();
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(view, PPC_Q3_TYPE_VIEW));
     loaded.cpu.gpr[3] = trimesh_data;
     loaded.cpu.gpr[4] = view;
@@ -14795,7 +14795,7 @@ fn hle_import_runner_records_q3_data_submissions() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_submissions,
+        loaded.q3.submissions,
         vec![PpcQ3SubmissionRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -14822,10 +14822,10 @@ fn hle_import_runner_resolves_q3_trimesh_scene_commands() {
         .collect();
     loaded.memory.add_region(trimesh_data, trimesh.clone());
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(view, PPC_Q3_TYPE_VIEW));
 
-    loaded.q3_views.push(PpcQ3ViewStateRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord {
         view,
         renderer: 0x1111_2222,
         light_group,
@@ -14853,9 +14853,9 @@ fn hle_import_runner_resolves_q3_trimesh_scene_commands() {
             aspect_ratio_x_to_y: 4.0 / 3.0,
         },
     };
-    loaded.q3_cameras.push(camera_record);
+    loaded.q3.cameras.push(camera_record);
     loaded
-        .q3_group_memberships
+        .q3.group_memberships
         .push(PpcQ3GroupMembershipRecord {
             group: light_group,
             object: light,
@@ -14871,11 +14871,11 @@ fn hle_import_runner_resolves_q3_trimesh_scene_commands() {
         },
         kind: PpcQ3LightKind::Ambient,
     };
-    loaded.q3_lights.push(light_record);
+    loaded.q3.lights.push(light_record);
     let mut local_to_world = ppc_q3_matrix4x4_identity();
     local_to_world[3][0] = 7.0;
     local_to_world[3][1] = 8.0;
-    loaded.q3_view_transforms.push(PpcQ3ViewTransformRecord {
+    loaded.q3.view_transforms.push(PpcQ3ViewTransformRecord {
         view,
         stack: vec![local_to_world],
         local_to_world,
@@ -14898,7 +14898,7 @@ fn hle_import_runner_resolves_q3_trimesh_scene_commands() {
         attribute_type: PPC_Q3_ATTRIBUTE_TYPE_DIFFUSE_COLOR,
         data: vec![1, 2, 3, 4],
     };
-    loaded.q3_view_materials.push(PpcQ3ViewMaterialRecord {
+    loaded.q3.view_materials.push(PpcQ3ViewMaterialRecord {
         view,
         shader,
         illumination_type: PPC_Q3_ILLUMINATION_TYPE_PHONG,
@@ -14911,14 +14911,14 @@ fn hle_import_runner_resolves_q3_trimesh_scene_commands() {
         u_boundary: PPC_Q3_SHADER_UV_BOUNDARY_CLAMP,
         v_boundary: PPC_Q3_SHADER_UV_BOUNDARY_WRAP,
     };
-    loaded.q3_shader_boundaries.push(shader_boundary);
+    loaded.q3.shader_boundaries.push(shader_boundary);
     let texture_shader = PpcQ3TextureShaderRecord { shader, texture };
-    loaded.q3_texture_shaders.push(texture_shader);
+    loaded.q3.texture_shaders.push(texture_shader);
     let mipmap_texture = PpcQ3MipmapTextureRecord {
         texture,
         mipmap: vec![0x5a; PPC_Q3_MIPMAP_COPY_SIZE as usize],
     };
-    loaded.q3_mipmap_textures.push(mipmap_texture.clone());
+    loaded.q3.mipmap_textures.push(mipmap_texture.clone());
 
     loaded.cpu.gpr[3] = trimesh_data;
     loaded.cpu.gpr[4] = view;
@@ -14932,7 +14932,7 @@ fn hle_import_runner_resolves_q3_trimesh_scene_commands() {
         loaded.q3_scene_commands(),
         vec![PpcQ3SceneCommand::TriMesh(PpcQ3SceneTriMeshCommand {
             submission_index: 0,
-            view_state: loaded.q3_views[0],
+            view_state: loaded.q3.views[0],
             camera: Some(camera_record),
             geometry: PpcQ3SceneTriMeshGeometry {
                 source: PpcQ3SceneTriMeshSource::DataPtr(trimesh_data),
@@ -14970,7 +14970,7 @@ fn hle_import_runner_resolves_q3_trimesh_scene_commands() {
     let object_trimesh_data: Vec<u8> = (0..PPC_Q3_TRIMESH_DATA_SIZE)
         .map(|offset| 0xa0u8.wrapping_add(offset as u8))
         .collect();
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: object_trimesh,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TYPE_TRIMESH,
@@ -14978,20 +14978,20 @@ fn hle_import_runner_resolves_q3_trimesh_scene_commands() {
         data_ptr: 0,
         data_size: PPC_Q3_TRIMESH_DATA_SIZE,
     });
-    loaded.q3_trimeshes.push(PpcQ3TriMeshRecord {
+    loaded.q3.trimeshes.push(PpcQ3TriMeshRecord {
         trimesh: object_trimesh,
         data: object_trimesh_data.clone(),
         triangle_attribute_sets: Vec::new(),
         get_data_copies: Vec::new(),
     });
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: object_trimesh,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -14999,14 +14999,14 @@ fn hle_import_runner_resolves_q3_trimesh_scene_commands() {
             secondary: 0,
             local_to_world,
         });
-    let mut object_material = loaded.q3_submission_materials[0].clone();
+    let mut object_material = loaded.q3.submission_materials[0].clone();
     object_material.primary = object_trimesh;
     object_material.secondary = 0;
-    loaded.q3_submission_materials.push(object_material);
-    let mut object_lights = loaded.q3_submission_lights[0].clone();
+    loaded.q3.submission_materials.push(object_material);
+    let mut object_lights = loaded.q3.submission_lights[0].clone();
     object_lights.primary = object_trimesh;
     object_lights.secondary = 0;
-    loaded.q3_submission_lights.push(object_lights);
+    loaded.q3.submission_lights.push(object_lights);
 
     let commands = loaded.q3_scene_commands();
     assert_eq!(commands.len(), 2);
@@ -15028,9 +15028,9 @@ fn hle_import_runner_resolves_q3_trimesh_scene_commands() {
         primary: style,
         secondary: 0,
     };
-    loaded.q3_submissions.push(style_submission);
+    loaded.q3.submissions.push(style_submission);
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::Style,
@@ -15038,16 +15038,16 @@ fn hle_import_runner_resolves_q3_trimesh_scene_commands() {
             secondary: 0,
             local_to_world,
         });
-    let mut style_material = loaded.q3_submission_materials[0].clone();
+    let mut style_material = loaded.q3.submission_materials[0].clone();
     style_material.kind = PpcQ3SubmissionKind::Style;
     style_material.primary = style;
     style_material.secondary = 0;
-    loaded.q3_submission_materials.push(style_material);
-    let mut style_lights = loaded.q3_submission_lights[0].clone();
+    loaded.q3.submission_materials.push(style_material);
+    let mut style_lights = loaded.q3.submission_lights[0].clone();
     style_lights.kind = PpcQ3SubmissionKind::Style;
     style_lights.primary = style;
     style_lights.secondary = 0;
-    loaded.q3_submission_lights.push(style_lights);
+    loaded.q3.submission_lights.push(style_lights);
 
     let commands = loaded.q3_scene_commands();
     assert_eq!(commands.len(), 3);
@@ -15123,15 +15123,15 @@ fn q3_software_renderer_replays_trimesh_scene_commands_to_front_buffer() {
     for value in [0.0f32, 1.0, 0.0] {
         diffuse.extend_from_slice(&value.to_bits().to_be_bytes());
     }
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -15140,7 +15140,7 @@ fn q3_software_renderer_replays_trimesh_scene_commands_to_front_buffer() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -15161,7 +15161,7 @@ fn q3_software_renderer_replays_trimesh_scene_commands_to_front_buffer() {
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -15187,13 +15187,13 @@ fn q3_software_renderer_replays_trimesh_scene_commands_to_front_buffer() {
     assert!(replay_json.contains("\"memory_regions\""));
     let replay = PpcQ3SceneReplay::from_json_str(&replay_json).unwrap();
 
-    loaded.q3_completed_frames.push(PpcQ3CompletedFrameRecord {
+    loaded.q3.completed_frames.push(PpcQ3CompletedFrameRecord {
         view_snapshot: None,
         view,
-        submissions: loaded.q3_submissions.clone(),
-        submission_transforms: loaded.q3_submission_transforms.clone(),
-        submission_materials: loaded.q3_submission_materials.clone(),
-        submission_lights: loaded.q3_submission_lights.clone(),
+        submissions: loaded.q3.submissions.clone(),
+        submission_transforms: loaded.q3.submission_transforms.clone(),
+        submission_materials: loaded.q3.submission_materials.clone(),
+        submission_lights: loaded.q3.submission_lights.clone(),
         retained_trimeshes: Vec::new(),
     });
     // A rejected or malformed host result must leave the frame and guest pixels
@@ -15261,16 +15261,16 @@ fn q3_software_renderer_replays_trimesh_scene_commands_to_front_buffer() {
             Ok(background.to_vec())
         }
     }
-    let completed = loaded.q3_completed_frames.clone();
+    let completed = loaded.q3.completed_frames.clone();
     assert!(loaded
         .render_completed_q3_frames_with_gpu(&mut LegacyRenderer)
         .is_some());
-    loaded.q3_completed_frames = completed.clone();
+    loaded.q3.completed_frames = completed.clone();
     for mode in [0, 1, 5] {
         assert!(loaded
             .render_completed_q3_frames_with_gpu(&mut HostRenderer { mode })
             .is_none());
-        assert_eq!(loaded.q3_completed_frames, completed);
+        assert_eq!(loaded.q3.completed_frames, completed);
         assert_eq!(
             loaded.memory.read_u16_be(front_base + 3 * 16 + 4 * 2),
             Some(0)
@@ -15285,7 +15285,7 @@ fn q3_software_renderer_replays_trimesh_scene_commands_to_front_buffer() {
         loaded.memory.read_u16_be(front_base + 3 * 16 + 4 * 2),
         Some(0x03e0)
     );
-    assert!(loaded.q3_completed_frames.is_empty());
+    assert!(loaded.q3.completed_frames.is_empty());
     loaded
         .memory
         .write_u16_be(front_base + 3 * 16 + 4 * 2, 0)
@@ -15324,11 +15324,11 @@ fn q3_software_renderer_replays_trimesh_scene_commands_to_front_buffer() {
             .write_bytes(front_base + y * 12, &[200; 8])
             .unwrap();
     }
-    loaded.q3_completed_frames = completed.clone();
+    loaded.q3.completed_frames = completed.clone();
     // The older external packet transport remains unchanged. Indexed targets
     // only use the synchronous renderer explicitly installed by --gpu.
     assert!(loaded.take_completed_q3_gpu_frame().is_none());
-    assert_eq!(loaded.q3_completed_frames, completed);
+    assert_eq!(loaded.q3.completed_frames, completed);
     assert!(loaded
         .render_completed_q3_frames_with_gpu(&mut HostRenderer { mode: 3 })
         .is_some());
@@ -15351,7 +15351,7 @@ fn q3_software_renderer_replays_trimesh_scene_commands_to_front_buffer() {
     loaded.gworlds[0] = old_gworld;
     loaded.color_manager_clut.with_mut(|clut| *clut = old_clut);
     loaded.memory.write_bytes(front_base, &[0; 128]).unwrap();
-    loaded.q3_completed_frames = completed;
+    loaded.q3.completed_frames = completed;
 
     let gpu_frame = loaded
         .take_completed_q3_gpu_frame()
@@ -15362,7 +15362,7 @@ fn q3_software_renderer_replays_trimesh_scene_commands_to_front_buffer() {
     assert_eq!(gpu_frame.draws.len(), 1);
     assert_eq!(gpu_frame.draws[0].vertices.len(), 3);
     assert_eq!(gpu_frame.draws[0].vertices[0].color, [0.0, 1.0, 0.0, 1.0]);
-    assert!(loaded.q3_completed_frames.is_empty());
+    assert!(loaded.q3.completed_frames.is_empty());
     assert_eq!(
         loaded.memory.read_u16_be(front_base + 3 * 16 + 4 * 2),
         Some(0)
@@ -15382,7 +15382,7 @@ fn q3_software_renderer_replays_trimesh_scene_commands_to_front_buffer() {
         .iter()
         .all(|draw| draw.primitive == PpcQ3RasterPrimitive::Points));
     assert!(LegacyRenderer.render_native(&packet, &[0; 64]).is_err());
-    let mut fog_materials = loaded.q3_submission_materials.clone();
+    let mut fog_materials = loaded.q3.submission_materials.clone();
     fog_materials[0].fog_style = Some(PpcQ3FogStyleData {
         state: 1,
         mode: PPC_Q3_FOG_MODE_LINEAR,
@@ -15391,27 +15391,27 @@ fn q3_software_renderer_replays_trimesh_scene_commands_to_front_buffer() {
         density: 0.2,
         color: (1., 0.5, 0.5, 0.5),
     });
-    loaded.q3_completed_frames.push(PpcQ3CompletedFrameRecord {
+    loaded.q3.completed_frames.push(PpcQ3CompletedFrameRecord {
         view_snapshot: None,
         view,
-        submissions: loaded.q3_submissions.clone(),
-        submission_transforms: loaded.q3_submission_transforms.clone(),
+        submissions: loaded.q3.submissions.clone(),
+        submission_transforms: loaded.q3.submission_transforms.clone(),
         submission_materials: fog_materials,
-        submission_lights: loaded.q3_submission_lights.clone(),
+        submission_lights: loaded.q3.submission_lights.clone(),
         retained_trimeshes: Vec::new(),
     });
     assert!(loaded.take_completed_q3_gpu_frame().is_none());
-    assert_eq!(loaded.q3_completed_frames.len(), 1);
+    assert_eq!(loaded.q3.completed_frames.len(), 1);
     assert!(loaded
         .render_completed_q3_frames_with_gpu(&mut LegacyRenderer)
         .is_none());
-    assert_eq!(loaded.q3_completed_frames.len(), 1);
+    assert_eq!(loaded.q3.completed_frames.len(), 1);
     assert!(loaded
         .render_completed_q3_frames_with_gpu(&mut HostRenderer { mode: 4 })
         .is_some());
-    assert!(loaded.q3_completed_frames.is_empty());
+    assert!(loaded.q3.completed_frames.is_empty());
 
-    loaded.q3_submission_lights[0]
+    loaded.q3.submission_lights[0]
         .lights
         .push(PpcQ3LightRecord {
             light: PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 2,
@@ -15423,18 +15423,18 @@ fn q3_software_renderer_replays_trimesh_scene_commands_to_front_buffer() {
             },
             kind: PpcQ3LightKind::Ambient,
         });
-    loaded.q3_completed_frames.push(PpcQ3CompletedFrameRecord {
+    loaded.q3.completed_frames.push(PpcQ3CompletedFrameRecord {
         view_snapshot: None,
         view,
-        submissions: loaded.q3_submissions.clone(),
-        submission_transforms: loaded.q3_submission_transforms.clone(),
-        submission_materials: loaded.q3_submission_materials.clone(),
-        submission_lights: loaded.q3_submission_lights.clone(),
+        submissions: loaded.q3.submissions.clone(),
+        submission_transforms: loaded.q3.submission_transforms.clone(),
+        submission_materials: loaded.q3.submission_materials.clone(),
+        submission_lights: loaded.q3.submission_lights.clone(),
         retained_trimeshes: Vec::new(),
     });
     assert!(loaded.take_completed_q3_gpu_frame().is_none());
-    assert_eq!(loaded.q3_completed_frames.len(), 1);
-    let completed = loaded.q3_completed_frames[0].clone();
+    assert_eq!(loaded.q3.completed_frames.len(), 1);
+    let completed = loaded.q3.completed_frames[0].clone();
     let commands = loaded.q3_scene_commands();
     let native = loaded.prepare_q3_gpu_frame(commands.clone(), true).unwrap();
     assert_eq!(native.draws[0].ambient_light, Some([1.; 3]));
@@ -15442,7 +15442,7 @@ fn q3_software_renderer_replays_trimesh_scene_commands_to_front_buffer() {
     assert!(loaded
         .render_completed_q3_frames_with_gpu(&mut LegacyRenderer)
         .is_none());
-    assert_eq!(loaded.q3_completed_frames, vec![completed]);
+    assert_eq!(loaded.q3.completed_frames, vec![completed]);
     let mut commands = commands;
     let PpcQ3SceneCommand::TriMesh(command) = &mut commands[0] else {
         panic!("expected mesh")
@@ -15510,7 +15510,7 @@ fn q3_software_renderer_replays_trimesh_scene_commands_to_front_buffer() {
     let fallback_stats = loaded.render_completed_q3_frames_to_front_buffer_fast();
     assert_eq!(fallback_stats.frames, 1);
     assert!(fallback_stats.pixels > 0);
-    assert!(loaded.q3_completed_frames.is_empty());
+    assert!(loaded.q3.completed_frames.is_empty());
 
     let mut replay_loaded = load_pef_application(&pef).unwrap();
     replay_loaded
@@ -15534,10 +15534,10 @@ fn q3_software_renderer_replays_trimesh_scene_commands_to_front_buffer() {
     replay_loaded
         .current_gworld
         .with_mut(|current_gworld| *current_gworld = PPC_MAIN_GWORLD);
-    assert!(replay_loaded.q3_submissions.is_empty());
-    assert!(replay_loaded.q3_submission_transforms.is_empty());
-    assert!(replay_loaded.q3_submission_materials.is_empty());
-    assert!(replay_loaded.q3_submission_lights.is_empty());
+    assert!(replay_loaded.q3.submissions.is_empty());
+    assert!(replay_loaded.q3.submission_transforms.is_empty());
+    assert!(replay_loaded.q3.submission_materials.is_empty());
+    assert!(replay_loaded.q3.submission_lights.is_empty());
 
     let stats = replay_loaded.replay_q3_scene_replay_to_front_buffer(&replay);
 
@@ -15600,7 +15600,7 @@ fn q3_scene_replay_capture_includes_texture_image_memory() {
     mipmap[PPC_Q3_MIPMAP_BASE_IMAGE_OFFSET_OFFSET as usize..][..4]
         .copy_from_slice(&2u32.to_be_bytes());
 
-    loaded.q3_memory_storages.push(PpcQ3MemoryStorageRecord {
+    loaded.q3.memory_storages.push(PpcQ3MemoryStorageRecord {
         storage,
         buffer_ptr: image_ptr,
         valid_size: 8,
@@ -15691,7 +15691,7 @@ fn q3_software_renderer_uses_pixmap_draw_context_destination() {
     loaded
         .current_gworld
         .with_mut(|current_gworld| *current_gworld = PPC_MAIN_GWORLD);
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: draw_context,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_DRAW_CONTEXT_TYPE_PIXMAP,
@@ -15730,7 +15730,7 @@ fn q3_software_renderer_uses_pixmap_draw_context_destination() {
         PPC_Q3_DRAW_CONTEXT_DATA_SIZE + 20,
         PPC_Q3_PIXEL_TYPE_RGB16,
     );
-    loaded.q3_draw_contexts.push(PpcQ3DrawContextRecord {
+    loaded.q3.draw_contexts.push(PpcQ3DrawContextRecord {
         draw_context,
         draw_context_type: PPC_Q3_DRAW_CONTEXT_TYPE_PIXMAP,
         data: draw_context_data,
@@ -15768,15 +15768,15 @@ fn q3_software_renderer_uses_pixmap_draw_context_destination() {
     }
     let mut view_state = PpcQ3ViewStateRecord::new(view);
     view_state.draw_context = draw_context;
-    loaded.q3_views.push(view_state);
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views.push(view_state);
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -15785,7 +15785,7 @@ fn q3_software_renderer_uses_pixmap_draw_context_destination() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -15806,7 +15806,7 @@ fn q3_software_renderer_uses_pixmap_draw_context_destination() {
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -15883,7 +15883,7 @@ fn q3_software_renderer_uses_mac_draw_context_registered_port_destination() {
     loaded
         .current_gworld
         .with_mut(|current_gworld| *current_gworld = PPC_MAIN_GWORLD);
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: draw_context,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_DRAW_CONTEXT_TYPE_MACINTOSH,
@@ -15895,7 +15895,7 @@ fn q3_software_renderer_uses_mac_draw_context_registered_port_destination() {
     draw_context_data[PPC_Q3_MAC_DRAW_CONTEXT_PORT_OFFSET as usize
         ..PPC_Q3_MAC_DRAW_CONTEXT_PORT_OFFSET as usize + 4]
         .copy_from_slice(&window_port.to_be_bytes());
-    loaded.q3_draw_contexts.push(PpcQ3DrawContextRecord {
+    loaded.q3.draw_contexts.push(PpcQ3DrawContextRecord {
         draw_context,
         draw_context_type: PPC_Q3_DRAW_CONTEXT_TYPE_MACINTOSH,
         data: draw_context_data,
@@ -15933,15 +15933,15 @@ fn q3_software_renderer_uses_mac_draw_context_registered_port_destination() {
     }
     let mut view_state = PpcQ3ViewStateRecord::new(view);
     view_state.draw_context = draw_context;
-    loaded.q3_views.push(view_state);
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views.push(view_state);
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -15950,7 +15950,7 @@ fn q3_software_renderer_uses_mac_draw_context_registered_port_destination() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -15971,7 +15971,7 @@ fn q3_software_renderer_uses_mac_draw_context_registered_port_destination() {
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -16076,7 +16076,7 @@ fn q3_completed_frame_renders_to_dsp_back_buffer_mac_draw_context_until_swap() {
     loaded.memory.write_u32_be(triangles_ptr + 4, 1).unwrap();
     loaded.memory.write_u32_be(triangles_ptr + 8, 2).unwrap();
 
-    loaded.q3_objects.push(test_q3_object(
+    loaded.q3.objects.push(test_q3_object(
         draw_context,
         PPC_Q3_DRAW_CONTEXT_TYPE_MACINTOSH,
     ));
@@ -16084,7 +16084,7 @@ fn q3_completed_frame_renders_to_dsp_back_buffer_mac_draw_context_until_swap() {
     draw_context_data[PPC_Q3_MAC_DRAW_CONTEXT_PORT_OFFSET as usize
         ..PPC_Q3_MAC_DRAW_CONTEXT_PORT_OFFSET as usize + 4]
         .copy_from_slice(&PPC_DSP_BACK_GWORLD.to_be_bytes());
-    loaded.q3_draw_contexts.push(PpcQ3DrawContextRecord {
+    loaded.q3.draw_contexts.push(PpcQ3DrawContextRecord {
         draw_context,
         draw_context_type: PPC_Q3_DRAW_CONTEXT_TYPE_MACINTOSH,
         data: draw_context_data,
@@ -16096,7 +16096,7 @@ fn q3_completed_frame_renders_to_dsp_back_buffer_mac_draw_context_until_swap() {
     }
     let mut view_state = PpcQ3ViewStateRecord::new(view);
     view_state.draw_context = draw_context;
-    loaded.q3_views.push(view_state);
+    loaded.q3.views.push(view_state);
     let submission = PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
@@ -16137,7 +16137,7 @@ fn q3_completed_frame_renders_to_dsp_back_buffer_mac_draw_context_until_swap() {
         light_group: 0,
         lights: Vec::new(),
     };
-    loaded.q3_completed_frames.push(PpcQ3CompletedFrameRecord {
+    loaded.q3.completed_frames.push(PpcQ3CompletedFrameRecord {
         view_snapshot: None,
         view,
         submissions: vec![submission],
@@ -16153,7 +16153,7 @@ fn q3_completed_frame_renders_to_dsp_back_buffer_mac_draw_context_until_swap() {
     assert_eq!(stats.commands, 1);
     assert_eq!(stats.triangles, 1);
     assert!(stats.pixels > 0);
-    assert!(loaded.q3_completed_frames.is_empty());
+    assert!(loaded.q3.completed_frames.is_empty());
     assert_eq!(
         loaded
             .presented_front_buffer()
@@ -16265,15 +16265,15 @@ fn q3_software_renderer_respects_fill_style_edges_and_points() {
         loaded.memory.write_u32_be(triangles_ptr + 4, 1).unwrap();
         loaded.memory.write_u32_be(triangles_ptr + 8, 2).unwrap();
 
-        loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-        loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+        loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+        loaded.q3.submissions.push(PpcQ3SubmissionRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
             primary: trimesh_data,
             secondary: 0,
         });
         loaded
-            .q3_submission_transforms
+            .q3.submission_transforms
             .push(PpcQ3SubmissionTransformRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -16282,7 +16282,7 @@ fn q3_software_renderer_respects_fill_style_edges_and_points() {
                 local_to_world: ppc_q3_matrix4x4_identity(),
             });
         loaded
-            .q3_submission_materials
+            .q3.submission_materials
             .push(PpcQ3SubmissionMaterialRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -16303,7 +16303,7 @@ fn q3_software_renderer_respects_fill_style_edges_and_points() {
                 mipmap_texture: None,
             });
         loaded
-            .q3_submission_lights
+            .q3.submission_lights
             .push(PpcQ3SubmissionLightRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -16522,15 +16522,15 @@ fn q3_software_renderer_uses_trimesh_edge_attributes_for_edge_fill() {
         .unwrap();
     }
 
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -16539,7 +16539,7 @@ fn q3_software_renderer_uses_trimesh_edge_attributes_for_edge_fill() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -16560,7 +16560,7 @@ fn q3_software_renderer_uses_trimesh_edge_attributes_for_edge_fill() {
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -16783,15 +16783,15 @@ fn q3_software_renderer_uses_edge_specular_attributes_for_edge_fill() {
     }
 
     let specular_control = 1.0f32.to_bits().to_be_bytes().to_vec();
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -16800,7 +16800,7 @@ fn q3_software_renderer_uses_edge_specular_attributes_for_edge_fill() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -16837,7 +16837,7 @@ fn q3_software_renderer_uses_edge_specular_attributes_for_edge_fill() {
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -17003,15 +17003,15 @@ fn q3_software_renderer_uses_edge_normals_for_edge_fill_directional_lights() {
         .unwrap();
     }
 
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -17020,7 +17020,7 @@ fn q3_software_renderer_uses_edge_normals_for_edge_fill_directional_lights() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -17041,7 +17041,7 @@ fn q3_software_renderer_uses_edge_normals_for_edge_fill_directional_lights() {
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -17209,15 +17209,15 @@ fn q3_software_renderer_uses_edge_ambient_coefficients_for_edge_fill() {
     }
 
     let ambient_zero = 0.0f32.to_bits().to_be_bytes().to_vec();
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -17226,7 +17226,7 @@ fn q3_software_renderer_uses_edge_ambient_coefficients_for_edge_fill() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -17254,7 +17254,7 @@ fn q3_software_renderer_uses_edge_ambient_coefficients_for_edge_fill() {
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -17381,15 +17381,15 @@ fn q3_software_renderer_respects_backfacing_remove_style() {
                 .unwrap();
         }
 
-        loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-        loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+        loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+        loaded.q3.submissions.push(PpcQ3SubmissionRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
             primary: trimesh_data,
             secondary: 0,
         });
         loaded
-            .q3_submission_transforms
+            .q3.submission_transforms
             .push(PpcQ3SubmissionTransformRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -17410,7 +17410,7 @@ fn q3_software_renderer_respects_backfacing_remove_style() {
             });
         }
         loaded
-            .q3_submission_materials
+            .q3.submission_materials
             .push(PpcQ3SubmissionMaterialRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -17427,7 +17427,7 @@ fn q3_software_renderer_respects_backfacing_remove_style() {
                 mipmap_texture: None,
             });
         loaded
-            .q3_submission_lights
+            .q3.submission_lights
             .push(PpcQ3SubmissionLightRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -17614,7 +17614,7 @@ fn q3_gpu_missing_uvs_preserve_software_first_texel_fallback() {
             128, 255, 0, 0, 255, 0, 255, 0,
             255, 0, 0, 255, 255, 255, 255, 255,
         ]);
-        fixture.loaded.q3_memory_storages.push(PpcQ3MemoryStorageRecord {
+        fixture.loaded.q3.memory_storages.push(PpcQ3MemoryStorageRecord {
             storage, buffer_ptr: image_ptr, valid_size: 16, buffer_size: 16,
             owns_buffer: false,
         });
@@ -17664,7 +17664,7 @@ fn q3_gpu_missing_uvs_preserve_software_first_texel_fallback() {
                         shader,
                         matrix: [[1., 0., 0.], [0., 1., 0.], [transform_value, 0., 1.]],
                     });
-                    fixture.loaded.q3_memory_storages.last_mut().unwrap().buffer_ptr =
+                    fixture.loaded.q3.memory_storages.last_mut().unwrap().buffer_ptr =
                         if unreadable_pixel { 0xffff_ffe0 } else { image_ptr };
                     let packet = fixture.loaded.prepare_q3_gpu_frame(commands.clone(), true)
                         .expect("native GPU must accept the software first-pixel fallback");
@@ -17765,16 +17765,16 @@ impl ImmediateTriMeshFixture {
             .current_gworld
             .with_mut(|current_gworld| *current_gworld = PPC_MAIN_GWORLD);
         loaded
-            .q3_objects
+            .q3.objects
             .push(test_q3_object(view, PPC_Q3_TYPE_VIEW));
         let mut view_state = PpcQ3ViewStateRecord::new(view);
         view_state.camera = camera;
         view_state.rendering_depth = 1;
-        loaded.q3_views.push(view_state);
+        loaded.q3.views.push(view_state);
         let mut view_material = PpcQ3ViewMaterialRecord::new(view);
         view_material.illumination_type = PPC_Q3_ILLUMINATION_TYPE_NULL;
-        loaded.q3_view_materials.push(view_material);
-        loaded.q3_cameras.push(PpcQ3CameraRecord {
+        loaded.q3.view_materials.push(view_material);
+        loaded.q3.cameras.push(PpcQ3CameraRecord {
             camera,
             camera_type: PPC_Q3_CAMERA_TYPE_VIEW_ANGLE_ASPECT,
             placement: PpcQ3CameraPlacement {
@@ -17876,12 +17876,12 @@ impl ImmediateTriMeshFixture {
         let loaded = &mut self.loaded;
         let frame = ppc_q3_take_completed_frame(
             self.view,
-            &mut loaded.q3_submissions,
-            &mut loaded.q3_submission_transforms,
-            &mut loaded.q3_submission_materials,
-            &mut loaded.q3_submission_lights,
+            &mut loaded.q3.submissions,
+            &mut loaded.q3.submission_transforms,
+            &mut loaded.q3.submission_materials,
+            &mut loaded.q3.submission_lights,
         );
-        loaded.q3_completed_frames.push(frame);
+        loaded.q3.completed_frames.push(frame);
         let stats = loaded.render_completed_q3_frames_to_front_buffer();
         let (mut green, mut red) = (0, 0);
         for offset in (0..16 * 16 * 2).step_by(2) {
@@ -17905,28 +17905,28 @@ fn q3_completed_frame_preserves_camera_before_the_next_guest_update() {
         loaded.cpu.gpr[3] = fixture.view;
         assert_eq!(ppc_q3_view_end_rendering(
             &loaded.cpu,
-            &mut loaded.q3_views,
-            &loaded.q3_cameras,
-            &loaded.q3_objects,
-            &mut loaded.q3_submissions,
-            &mut loaded.q3_submission_transforms,
-            &mut loaded.q3_submission_materials,
-            &mut loaded.q3_submission_lights,
-            &mut loaded.q3_completed_frames,
-            &mut loaded.q3_retained_frames,
-            &mut loaded.q3_state_only_completed_frame_batches,
-            &loaded.q3_draw_contexts,
+            &mut loaded.q3.views,
+            &loaded.q3.cameras,
+            &loaded.q3.objects,
+            &mut loaded.q3.submissions,
+            &mut loaded.q3.submission_transforms,
+            &mut loaded.q3.submission_materials,
+            &mut loaded.q3.submission_lights,
+            &mut loaded.q3.completed_frames,
+            &mut loaded.q3.retained_frames,
+            &mut loaded.q3.state_only_completed_frame_batches,
+            &loaded.q3.draw_contexts,
             &loaded.gworlds,
             *loaded.current_gworld,
-            &mut loaded.q3_error_state,
+            &mut loaded.q3.error_state,
         ), PPC_Q3_VIEW_STATUS_DONE);
         if change_camera {
             // The next game update moves the camera before the host drains
             // the completed frame. Its geometry still belongs to the old view.
-            loaded.q3_cameras[0].placement.camera_location.0 += 100.0;
-            loaded.q3_cameras[0].placement.point_of_interest.0 += 100.0;
-            loaded.q3_cameras[0].range_yon = 200.0;
-            loaded.q3_cameras[0].viewport_width = 1.0;
+            loaded.q3.cameras[0].placement.camera_location.0 += 100.0;
+            loaded.q3.cameras[0].placement.point_of_interest.0 += 100.0;
+            loaded.q3.cameras[0].range_yon = 200.0;
+            loaded.q3.cameras[0].viewport_width = 1.0;
         }
         loaded.render_completed_q3_frames_to_front_buffer();
         (0..16 * 16 * 2).step_by(2)
@@ -17959,7 +17959,7 @@ fn q3_software_renderer_culls_using_supplied_face_normals() {
             points.swap(1, 2);
         }
         fixture.write_triangle(points, (0.0, 1.0, 0.0));
-        fixture.loaded.q3_view_materials[0].styles.push(PpcQ3StyleRecord {
+        fixture.loaded.q3.view_materials[0].styles.push(PpcQ3StyleRecord {
             style: 0,
             kind: PpcQ3StyleKind::Backfacing,
             value: PPC_Q3_BACKFACING_STYLE_REMOVE,
@@ -18001,12 +18001,12 @@ fn q3_software_renderer_culls_using_supplied_face_normals() {
         let loaded = &mut fixture.loaded;
         let frame = ppc_q3_take_completed_frame(
             fixture.view,
-            &mut loaded.q3_submissions,
-            &mut loaded.q3_submission_transforms,
-            &mut loaded.q3_submission_materials,
-            &mut loaded.q3_submission_lights,
+            &mut loaded.q3.submissions,
+            &mut loaded.q3.submission_transforms,
+            &mut loaded.q3.submission_materials,
+            &mut loaded.q3.submission_lights,
         );
-        loaded.q3_completed_frames.push(frame);
+        loaded.q3.completed_frames.push(frame);
         assert_eq!(loaded.take_completed_q3_gpu_frame().is_some(), visible);
     }
 }
@@ -18025,7 +18025,7 @@ fn q3_immediate_trimesh_renders_as_submitted_after_the_app_releases_it() {
     assert_eq!(stats.triangles, 1);
     assert!(green > 0);
     assert_eq!(red, 0);
-    assert!(fixture.loaded.q3_immediate_trimeshes.is_empty());
+    assert!(fixture.loaded.q3.immediate_trimeshes.is_empty());
 }
 
 #[test]
@@ -18140,8 +18140,8 @@ fn q3_software_renderer_culls_faces_turned_away_from_the_camera() {
 
         let mut view_state = PpcQ3ViewStateRecord::new(view);
         view_state.camera = camera;
-        loaded.q3_views.push(view_state);
-        loaded.q3_cameras.push(PpcQ3CameraRecord {
+        loaded.q3.views.push(view_state);
+        loaded.q3.cameras.push(PpcQ3CameraRecord {
             camera,
             camera_type: PPC_Q3_CAMERA_TYPE_VIEW_ANGLE_ASPECT,
             placement: PpcQ3CameraPlacement {
@@ -18159,14 +18159,14 @@ fn q3_software_renderer_culls_faces_turned_away_from_the_camera() {
                 aspect_ratio_x_to_y: 1.0,
             },
         });
-        loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+        loaded.q3.submissions.push(PpcQ3SubmissionRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
             primary: trimesh_data,
             secondary: 0,
         });
         loaded
-            .q3_submission_transforms
+            .q3.submission_transforms
             .push(PpcQ3SubmissionTransformRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -18175,7 +18175,7 @@ fn q3_software_renderer_culls_faces_turned_away_from_the_camera() {
                 local_to_world: ppc_q3_matrix4x4_identity(),
             });
         loaded
-            .q3_submission_materials
+            .q3.submission_materials
             .push(PpcQ3SubmissionMaterialRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -18203,7 +18203,7 @@ fn q3_software_renderer_culls_faces_turned_away_from_the_camera() {
                 mipmap_texture: None,
             });
         loaded
-            .q3_submission_lights
+            .q3.submission_lights
             .push(PpcQ3SubmissionLightRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -18354,15 +18354,15 @@ fn q3_software_renderer_flips_backfacing_normals_for_flip_style() {
                 .unwrap();
         }
 
-        loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-        loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+        loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+        loaded.q3.submissions.push(PpcQ3SubmissionRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
             primary: trimesh_data,
             secondary: 0,
         });
         loaded
-            .q3_submission_transforms
+            .q3.submission_transforms
             .push(PpcQ3SubmissionTransformRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -18371,7 +18371,7 @@ fn q3_software_renderer_flips_backfacing_normals_for_flip_style() {
                 local_to_world: ppc_q3_matrix4x4_identity(),
             });
         loaded
-            .q3_submission_materials
+            .q3.submission_materials
             .push(PpcQ3SubmissionMaterialRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -18392,7 +18392,7 @@ fn q3_software_renderer_flips_backfacing_normals_for_flip_style() {
                 mipmap_texture: None,
             });
         loaded
-            .q3_submission_lights
+            .q3.submission_lights
             .push(PpcQ3SubmissionLightRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -18530,19 +18530,19 @@ fn q3_software_renderer_fills_trimeshes_with_depth_testing() {
         far_triangles_ptr,
         0.5,
     );
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
     for (trimesh_data, attribute_set, rgb) in [
         (near_trimesh_data, near_attribute_set, [0.0, 0.0, 1.0]),
         (far_trimesh_data, far_attribute_set, [1.0, 0.0, 0.0]),
     ] {
-        loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+        loaded.q3.submissions.push(PpcQ3SubmissionRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
             primary: trimesh_data,
             secondary: 0,
         });
         loaded
-            .q3_submission_transforms
+            .q3.submission_transforms
             .push(PpcQ3SubmissionTransformRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -18551,7 +18551,7 @@ fn q3_software_renderer_fills_trimeshes_with_depth_testing() {
                 local_to_world: ppc_q3_matrix4x4_identity(),
             });
         loaded
-            .q3_submission_materials
+            .q3.submission_materials
             .push(PpcQ3SubmissionMaterialRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -18568,7 +18568,7 @@ fn q3_software_renderer_fills_trimeshes_with_depth_testing() {
                 mipmap_texture: None,
             });
         loaded
-            .q3_submission_lights
+            .q3.submission_lights
             .push(PpcQ3SubmissionLightRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -18690,19 +18690,19 @@ fn q3_software_renderer_sorts_transparent_filled_triangles_back_to_front() {
         far_triangles_ptr,
         0.5,
     );
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
     for (trimesh_data, attribute_set, rgb) in [
         (near_trimesh_data, near_attribute_set, [1.0, 0.0, 0.0]),
         (far_trimesh_data, far_attribute_set, [0.0, 0.0, 1.0]),
     ] {
-        loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+        loaded.q3.submissions.push(PpcQ3SubmissionRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
             primary: trimesh_data,
             secondary: 0,
         });
         loaded
-            .q3_submission_transforms
+            .q3.submission_transforms
             .push(PpcQ3SubmissionTransformRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -18711,7 +18711,7 @@ fn q3_software_renderer_sorts_transparent_filled_triangles_back_to_front() {
                 local_to_world: ppc_q3_matrix4x4_identity(),
             });
         loaded
-            .q3_submission_materials
+            .q3.submission_materials
             .push(PpcQ3SubmissionMaterialRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -18735,7 +18735,7 @@ fn q3_software_renderer_sorts_transparent_filled_triangles_back_to_front() {
                 mipmap_texture: None,
             });
         loaded
-            .q3_submission_lights
+            .q3.submission_lights
             .push(PpcQ3SubmissionLightRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -18896,19 +18896,19 @@ fn q3_software_renderer_sorts_transparent_points_and_edges_back_to_front() {
             0.5,
             use_triangles,
         );
-        loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
+        loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
         for (trimesh_data, attribute_set, rgb) in [
             (near_trimesh_data, near_attribute_set, [1.0, 0.0, 0.0]),
             (far_trimesh_data, far_attribute_set, [0.0, 0.0, 1.0]),
         ] {
-            loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+            loaded.q3.submissions.push(PpcQ3SubmissionRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
                 primary: trimesh_data,
                 secondary: 0,
             });
             loaded
-                .q3_submission_transforms
+                .q3.submission_transforms
                 .push(PpcQ3SubmissionTransformRecord {
                     view,
                     kind: PpcQ3SubmissionKind::TriMesh,
@@ -18917,7 +18917,7 @@ fn q3_software_renderer_sorts_transparent_points_and_edges_back_to_front() {
                     local_to_world: ppc_q3_matrix4x4_identity(),
                 });
             loaded
-                .q3_submission_materials
+                .q3.submission_materials
                 .push(PpcQ3SubmissionMaterialRecord {
                     view,
                     kind: PpcQ3SubmissionKind::TriMesh,
@@ -18949,7 +18949,7 @@ fn q3_software_renderer_sorts_transparent_points_and_edges_back_to_front() {
                     mipmap_texture: None,
                 });
             loaded
-                .q3_submission_lights
+                .q3.submission_lights
                 .push(PpcQ3SubmissionLightRecord {
                     view,
                     kind: PpcQ3SubmissionKind::TriMesh,
@@ -19070,15 +19070,15 @@ fn q3_software_renderer_blends_transparency_color_with_front_buffer() {
     loaded.memory.write_u32_be(triangles_ptr + 4, 1).unwrap();
     loaded.memory.write_u32_be(triangles_ptr + 8, 2).unwrap();
 
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -19087,7 +19087,7 @@ fn q3_software_renderer_blends_transparency_color_with_front_buffer() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -19115,7 +19115,7 @@ fn q3_software_renderer_blends_transparency_color_with_front_buffer() {
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -19291,15 +19291,15 @@ fn q3_software_renderer_blends_vertex_transparency_color_with_front_buffer() {
     loaded.memory.write_u32_be(triangles_ptr + 4, 1).unwrap();
     loaded.memory.write_u32_be(triangles_ptr + 8, 2).unwrap();
 
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -19308,7 +19308,7 @@ fn q3_software_renderer_blends_vertex_transparency_color_with_front_buffer() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -19329,7 +19329,7 @@ fn q3_software_renderer_blends_vertex_transparency_color_with_front_buffer() {
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -19493,15 +19493,15 @@ fn q3_software_renderer_uses_triangle_diffuse_and_transparency_colors() {
     loaded.memory.write_u32_be(triangles_ptr + 4, 1).unwrap();
     loaded.memory.write_u32_be(triangles_ptr + 8, 2).unwrap();
 
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -19510,7 +19510,7 @@ fn q3_software_renderer_uses_triangle_diffuse_and_transparency_colors() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -19531,7 +19531,7 @@ fn q3_software_renderer_uses_triangle_diffuse_and_transparency_colors() {
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -19666,15 +19666,15 @@ fn q3_software_renderer_uses_vertex_diffuse_colors() {
     loaded.memory.write_u32_be(triangles_ptr + 4, 1).unwrap();
     loaded.memory.write_u32_be(triangles_ptr + 8, 2).unwrap();
 
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -19683,7 +19683,7 @@ fn q3_software_renderer_uses_vertex_diffuse_colors() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -19704,7 +19704,7 @@ fn q3_software_renderer_uses_vertex_diffuse_colors() {
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -19793,15 +19793,15 @@ fn q3_software_renderer_applies_captured_light_colors_to_materials() {
     for value in [1.0f32, 1.0, 1.0] {
         diffuse.extend_from_slice(&value.to_bits().to_be_bytes());
     }
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -19810,7 +19810,7 @@ fn q3_software_renderer_applies_captured_light_colors_to_materials() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -19831,7 +19831,7 @@ fn q3_software_renderer_applies_captured_light_colors_to_materials() {
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -19887,7 +19887,7 @@ fn q3_software_renderer_applies_captured_light_colors_to_materials() {
     );
     // Omitting diffuse attributes uses the view's half-grey material,
     // so both enabled light channels contribute half the previous color.
-    loaded.q3_submission_materials[0].attributes.clear();
+    loaded.q3.submission_materials[0].attributes.clear();
     loaded.render_q3_scene_commands_to_front_buffer();
     assert_eq!(
         loaded.memory.read_u16_be(front_base + 3 * 16 + 4 * 2),
@@ -20080,15 +20080,15 @@ fn q3_software_renderer_uses_vertex_ambient_coefficients_for_ambient_lights() {
         diffuse.extend_from_slice(&value.to_bits().to_be_bytes());
     }
     let ambient_zero = 0.0f32.to_bits().to_be_bytes().to_vec();
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -20097,7 +20097,7 @@ fn q3_software_renderer_uses_vertex_ambient_coefficients_for_ambient_lights() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -20125,7 +20125,7 @@ fn q3_software_renderer_uses_vertex_ambient_coefficients_for_ambient_lights() {
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -20250,15 +20250,15 @@ fn q3_software_renderer_uses_triangle_ambient_coefficients_for_ambient_lights() 
         diffuse.extend_from_slice(&value.to_bits().to_be_bytes());
     }
     let ambient_zero = 0.0f32.to_bits().to_be_bytes().to_vec();
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -20267,7 +20267,7 @@ fn q3_software_renderer_uses_triangle_ambient_coefficients_for_ambient_lights() 
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -20295,7 +20295,7 @@ fn q3_software_renderer_uses_triangle_ambient_coefficients_for_ambient_lights() 
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -20605,15 +20605,15 @@ fn q3_software_test_push_phong_specular_submission(
     styles: Vec<PpcQ3StyleRecord>,
     directional_light: u32,
 ) {
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -20622,7 +20622,7 @@ fn q3_software_test_push_phong_specular_submission(
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -20655,7 +20655,7 @@ fn q3_software_test_push_phong_specular_submission(
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -21592,15 +21592,15 @@ fn q3_software_renderer_applies_specular_attributes_to_directional_lights() {
     loaded.memory.write_u32_be(triangles_ptr + 8, 2).unwrap();
 
     let specular_control = 1.0f32.to_bits().to_be_bytes().to_vec();
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -21609,7 +21609,7 @@ fn q3_software_renderer_applies_specular_attributes_to_directional_lights() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -21642,7 +21642,7 @@ fn q3_software_renderer_applies_specular_attributes_to_directional_lights() {
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -21802,15 +21802,15 @@ fn q3_software_renderer_uses_vertex_specular_attributes_for_phong() {
     loaded.memory.write_u32_be(triangles_ptr + 8, 2).unwrap();
 
     let specular_control = 1.0f32.to_bits().to_be_bytes().to_vec();
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -21819,7 +21819,7 @@ fn q3_software_renderer_uses_vertex_specular_attributes_for_phong() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -21852,7 +21852,7 @@ fn q3_software_renderer_uses_vertex_specular_attributes_for_phong() {
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -22027,15 +22027,15 @@ fn q3_software_renderer_uses_triangle_specular_attributes_for_phong() {
     loaded.memory.write_u32_be(triangles_ptr + 8, 2).unwrap();
 
     let specular_control = 1.0f32.to_bits().to_be_bytes().to_vec();
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -22044,7 +22044,7 @@ fn q3_software_renderer_uses_triangle_specular_attributes_for_phong() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -22077,7 +22077,7 @@ fn q3_software_renderer_uses_triangle_specular_attributes_for_phong() {
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -22236,7 +22236,7 @@ fn q3_software_renderer_uses_vertex_normals_for_directional_lights() {
         [(0.1, -0.8, 0.0), (0.9, -0.8, 0.0), (0.1, 0.8, 0.0)],
         (0.0, 0.0, -1.0),
     );
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
     let lights = vec![
         PpcQ3LightRecord {
             light: ambient_light,
@@ -22275,14 +22275,14 @@ fn q3_software_renderer_uses_vertex_normals_for_directional_lights() {
     .into_iter()
     .enumerate()
     {
-        loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+        loaded.q3.submissions.push(PpcQ3SubmissionRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
             primary: trimesh_data,
             secondary: 0,
         });
         loaded
-            .q3_submission_transforms
+            .q3.submission_transforms
             .push(PpcQ3SubmissionTransformRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -22291,7 +22291,7 @@ fn q3_software_renderer_uses_vertex_normals_for_directional_lights() {
                 local_to_world: ppc_q3_matrix4x4_identity(),
             });
         loaded
-            .q3_submission_materials
+            .q3.submission_materials
             .push(PpcQ3SubmissionMaterialRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -22309,7 +22309,7 @@ fn q3_software_renderer_uses_vertex_normals_for_directional_lights() {
                 mipmap_texture: None,
             });
         loaded
-            .q3_submission_lights
+            .q3.submission_lights
             .push(PpcQ3SubmissionLightRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -22354,7 +22354,7 @@ fn q3_software_renderer_uses_vertex_normals_for_directional_lights() {
 
     // Clockwise front faces reverse generated normals; ambient lighting
     // remains, but a light from +Z no longer illuminates either surface.
-    for material in &mut loaded.q3_submission_materials {
+    for material in &mut loaded.q3.submission_materials {
         material.styles.push(PpcQ3StyleRecord {
             style: 0,
             kind: PpcQ3StyleKind::Orientation,
@@ -22495,7 +22495,7 @@ fn q3_software_renderer_uses_triangle_normals_for_directional_lights() {
         [(0.1, -0.8, 0.0), (0.9, -0.8, 0.0), (0.1, 0.8, 0.0)],
         (1.0, 0.0, 0.0),
     );
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
     let lights = vec![PpcQ3LightRecord {
         light: directional_light,
         light_type: PPC_Q3_LIGHT_TYPE_DIRECTIONAL,
@@ -22522,14 +22522,14 @@ fn q3_software_renderer_uses_triangle_normals_for_directional_lights() {
     .into_iter()
     .enumerate()
     {
-        loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+        loaded.q3.submissions.push(PpcQ3SubmissionRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
             primary: trimesh_data,
             secondary: 0,
         });
         loaded
-            .q3_submission_transforms
+            .q3.submission_transforms
             .push(PpcQ3SubmissionTransformRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -22538,7 +22538,7 @@ fn q3_software_renderer_uses_triangle_normals_for_directional_lights() {
                 local_to_world: ppc_q3_matrix4x4_identity(),
             });
         loaded
-            .q3_submission_materials
+            .q3.submission_materials
             .push(PpcQ3SubmissionMaterialRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -22555,7 +22555,7 @@ fn q3_software_renderer_uses_triangle_normals_for_directional_lights() {
                 mipmap_texture: None,
             });
         loaded
-            .q3_submission_lights
+            .q3.submission_lights
             .push(PpcQ3SubmissionLightRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -22702,15 +22702,15 @@ fn q3_software_renderer_applies_point_and_spot_lights_from_world_positions() {
             vertex_attrs_ptr,
             normals_ptr,
         );
-        loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-        loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+        loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+        loaded.q3.submissions.push(PpcQ3SubmissionRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
             primary: trimesh_data,
             secondary: 0,
         });
         loaded
-            .q3_submission_transforms
+            .q3.submission_transforms
             .push(PpcQ3SubmissionTransformRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -22719,7 +22719,7 @@ fn q3_software_renderer_applies_point_and_spot_lights_from_world_positions() {
                 local_to_world: ppc_q3_matrix4x4_identity(),
             });
         loaded
-            .q3_submission_materials
+            .q3.submission_materials
             .push(PpcQ3SubmissionMaterialRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -22736,7 +22736,7 @@ fn q3_software_renderer_applies_point_and_spot_lights_from_world_positions() {
                 mipmap_texture: None,
             });
         loaded
-            .q3_submission_lights
+            .q3.submission_lights
             .push(PpcQ3SubmissionLightRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -22981,15 +22981,15 @@ fn q3_software_renderer_respects_interpolation_style_shading_modes() {
         loaded.memory.write_u32_be(triangles_ptr + 4, 1).unwrap();
         loaded.memory.write_u32_be(triangles_ptr + 8, 2).unwrap();
 
-        loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-        loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+        loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+        loaded.q3.submissions.push(PpcQ3SubmissionRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
             primary: trimesh_data,
             secondary: 0,
         });
         loaded
-            .q3_submission_transforms
+            .q3.submission_transforms
             .push(PpcQ3SubmissionTransformRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -22998,7 +22998,7 @@ fn q3_software_renderer_respects_interpolation_style_shading_modes() {
                 local_to_world: ppc_q3_matrix4x4_identity(),
             });
         loaded
-            .q3_submission_materials
+            .q3.submission_materials
             .push(PpcQ3SubmissionMaterialRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -23019,7 +23019,7 @@ fn q3_software_renderer_respects_interpolation_style_shading_modes() {
                 mipmap_texture: None,
             });
         loaded
-            .q3_submission_lights
+            .q3.submission_lights
             .push(PpcQ3SubmissionLightRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -23145,15 +23145,15 @@ fn q3_software_renderer_applies_linear_fog_style_to_materials() {
     for value in [1.0f32, 0.0, 0.0] {
         diffuse.extend_from_slice(&value.to_bits().to_be_bytes());
     }
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -23162,7 +23162,7 @@ fn q3_software_renderer_applies_linear_fog_style_to_materials() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -23190,7 +23190,7 @@ fn q3_software_renderer_applies_linear_fog_style_to_materials() {
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -23383,15 +23383,15 @@ fn q3_software_renderer_applies_alpha_fog_from_vertex_transparency() {
     loaded.memory.write_u32_be(triangles_ptr + 4, 1).unwrap();
     loaded.memory.write_u32_be(triangles_ptr + 8, 2).unwrap();
 
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -23400,7 +23400,7 @@ fn q3_software_renderer_applies_alpha_fog_from_vertex_transparency() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -23428,7 +23428,7 @@ fn q3_software_renderer_applies_alpha_fog_from_vertex_transparency() {
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -23540,22 +23540,22 @@ fn q3_software_renderer_applies_captured_mipmap_texture_color() {
     mipmap[PPC_Q3_MIPMAP_BASE_IMAGE_OFFSET_OFFSET as usize..][..4]
         .copy_from_slice(&0u32.to_be_bytes());
 
-    loaded.q3_memory_storages.push(PpcQ3MemoryStorageRecord {
+    loaded.q3.memory_storages.push(PpcQ3MemoryStorageRecord {
         storage,
         buffer_ptr: image_ptr,
         valid_size: 3,
         buffer_size: 3,
         owns_buffer: false,
     });
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -23564,7 +23564,7 @@ fn q3_software_renderer_applies_captured_mipmap_texture_color() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -23585,7 +23585,7 @@ fn q3_software_renderer_applies_captured_mipmap_texture_color() {
             mipmap_texture: Some(PpcQ3MipmapTextureRecord { texture, mipmap }),
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -23694,22 +23694,22 @@ fn q3_software_renderer_blends_argb_texture_alpha() {
     mipmap[PPC_Q3_MIPMAP_BASE_IMAGE_OFFSET_OFFSET as usize..][..4]
         .copy_from_slice(&0u32.to_be_bytes());
 
-    loaded.q3_memory_storages.push(PpcQ3MemoryStorageRecord {
+    loaded.q3.memory_storages.push(PpcQ3MemoryStorageRecord {
         storage,
         buffer_ptr: image_ptr,
         valid_size: 4,
         buffer_size: 4,
         owns_buffer: false,
     });
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -23718,7 +23718,7 @@ fn q3_software_renderer_blends_argb_texture_alpha() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -23739,7 +23739,7 @@ fn q3_software_renderer_blends_argb_texture_alpha() {
             mipmap_texture: Some(PpcQ3MipmapTextureRecord { texture, mipmap }),
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -23901,22 +23901,22 @@ fn q3_software_renderer_composes_texture_material_and_vertex_opacity() {
     mipmap[PPC_Q3_MIPMAP_BASE_IMAGE_OFFSET_OFFSET as usize..][..4]
         .copy_from_slice(&0u32.to_be_bytes());
 
-    loaded.q3_memory_storages.push(PpcQ3MemoryStorageRecord {
+    loaded.q3.memory_storages.push(PpcQ3MemoryStorageRecord {
         storage,
         buffer_ptr: image_ptr,
         valid_size: 4,
         buffer_size: 4,
         owns_buffer: false,
     });
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -23925,7 +23925,7 @@ fn q3_software_renderer_composes_texture_material_and_vertex_opacity() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -23949,7 +23949,7 @@ fn q3_software_renderer_composes_texture_material_and_vertex_opacity() {
             mipmap_texture: Some(PpcQ3MipmapTextureRecord { texture, mipmap }),
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -24164,22 +24164,22 @@ fn q3_software_renderer_samples_captured_mipmap_with_vertex_uvs() {
     mipmap[PPC_Q3_MIPMAP_BASE_IMAGE_OFFSET_OFFSET as usize..][..4]
         .copy_from_slice(&0u32.to_be_bytes());
 
-    loaded.q3_memory_storages.push(PpcQ3MemoryStorageRecord {
+    loaded.q3.memory_storages.push(PpcQ3MemoryStorageRecord {
         storage,
         buffer_ptr: image_ptr,
         valid_size: 6,
         buffer_size: 6,
         owns_buffer: false,
     });
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -24188,7 +24188,7 @@ fn q3_software_renderer_samples_captured_mipmap_with_vertex_uvs() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -24213,7 +24213,7 @@ fn q3_software_renderer_samples_captured_mipmap_with_vertex_uvs() {
             mipmap_texture: Some(PpcQ3MipmapTextureRecord { texture, mipmap }),
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -24248,7 +24248,7 @@ fn q3_software_renderer_samples_captured_mipmap_with_vertex_uvs() {
         Some(0x001f)
     );
 
-    loaded.q3_submission_materials[0].styles = vec![PpcQ3StyleRecord {
+    loaded.q3.submission_materials[0].styles = vec![PpcQ3StyleRecord {
         style: PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 5,
         kind: PpcQ3StyleKind::Interpolation,
         value: PPC_Q3_INTERPOLATION_STYLE_VERTEX,
@@ -24382,22 +24382,22 @@ fn q3_software_renderer_honors_shader_uv_boundary_modes() {
         mipmap[PPC_Q3_MIPMAP_BASE_IMAGE_OFFSET_OFFSET as usize..][..4]
             .copy_from_slice(&0u32.to_be_bytes());
 
-        loaded.q3_memory_storages.push(PpcQ3MemoryStorageRecord {
+        loaded.q3.memory_storages.push(PpcQ3MemoryStorageRecord {
             storage,
             buffer_ptr: image_ptr,
             valid_size: 6,
             buffer_size: 6,
             owns_buffer: false,
         });
-        loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-        loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+        loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+        loaded.q3.submissions.push(PpcQ3SubmissionRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
             primary: trimesh_data,
             secondary: 0,
         });
         loaded
-            .q3_submission_transforms
+            .q3.submission_transforms
             .push(PpcQ3SubmissionTransformRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -24406,7 +24406,7 @@ fn q3_software_renderer_honors_shader_uv_boundary_modes() {
                 local_to_world: ppc_q3_matrix4x4_identity(),
             });
         loaded
-            .q3_submission_materials
+            .q3.submission_materials
             .push(PpcQ3SubmissionMaterialRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -24431,7 +24431,7 @@ fn q3_software_renderer_honors_shader_uv_boundary_modes() {
                 mipmap_texture: Some(PpcQ3MipmapTextureRecord { texture, mipmap }),
             });
         loaded
-            .q3_submission_lights
+            .q3.submission_lights
             .push(PpcQ3SubmissionLightRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -24574,22 +24574,22 @@ fn q3_software_renderer_applies_shader_uv_transform_before_texture_sampling() {
     mipmap[PPC_Q3_MIPMAP_BASE_IMAGE_OFFSET_OFFSET as usize..][..4]
         .copy_from_slice(&0u32.to_be_bytes());
 
-    loaded.q3_memory_storages.push(PpcQ3MemoryStorageRecord {
+    loaded.q3.memory_storages.push(PpcQ3MemoryStorageRecord {
         storage,
         buffer_ptr: image_ptr,
         valid_size: 6,
         buffer_size: 6,
         owns_buffer: false,
     });
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -24598,7 +24598,7 @@ fn q3_software_renderer_applies_shader_uv_transform_before_texture_sampling() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -24626,7 +24626,7 @@ fn q3_software_renderer_applies_shader_uv_transform_before_texture_sampling() {
             mipmap_texture: Some(PpcQ3MipmapTextureRecord { texture, mipmap }),
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -24708,15 +24708,15 @@ fn q3_software_renderer_clips_partially_offscreen_trimeshes() {
     for value in [0.0f32, 1.0, 0.0] {
         diffuse.extend_from_slice(&value.to_bits().to_be_bytes());
     }
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -24725,7 +24725,7 @@ fn q3_software_renderer_clips_partially_offscreen_trimeshes() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -24746,7 +24746,7 @@ fn q3_software_renderer_clips_partially_offscreen_trimeshes() {
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -24870,8 +24870,8 @@ fn q3_software_renderer_clips_camera_near_and_far_depth() {
 
     let mut view_state = PpcQ3ViewStateRecord::new(view);
     view_state.camera = camera;
-    loaded.q3_views.push(view_state);
-    loaded.q3_cameras.push(PpcQ3CameraRecord {
+    loaded.q3.views.push(view_state);
+    loaded.q3.cameras.push(PpcQ3CameraRecord {
         camera,
         camera_type: PPC_Q3_CAMERA_TYPE_VIEW_ANGLE_ASPECT,
         placement: PpcQ3CameraPlacement {
@@ -24893,14 +24893,14 @@ fn q3_software_renderer_clips_camera_near_and_far_depth() {
         (far_trimesh_data, far_attribute_set, [1.0, 0.0, 0.0]),
         (near_trimesh_data, near_attribute_set, [0.0, 1.0, 0.0]),
     ] {
-        loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+        loaded.q3.submissions.push(PpcQ3SubmissionRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
             primary: trimesh_data,
             secondary: 0,
         });
         loaded
-            .q3_submission_transforms
+            .q3.submission_transforms
             .push(PpcQ3SubmissionTransformRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -24909,7 +24909,7 @@ fn q3_software_renderer_clips_camera_near_and_far_depth() {
                 local_to_world: ppc_q3_matrix4x4_identity(),
             });
         loaded
-            .q3_submission_materials
+            .q3.submission_materials
             .push(PpcQ3SubmissionMaterialRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -24926,7 +24926,7 @@ fn q3_software_renderer_clips_camera_near_and_far_depth() {
                 mipmap_texture: None,
             });
         loaded
-            .q3_submission_lights
+            .q3.submission_lights
             .push(PpcQ3SubmissionLightRecord {
                 view,
                 kind: PpcQ3SubmissionKind::TriMesh,
@@ -25249,8 +25249,8 @@ fn q3_software_renderer_maps_camera_viewport_to_front_buffer_region() {
 
     let mut view_state = PpcQ3ViewStateRecord::new(view);
     view_state.camera = camera;
-    loaded.q3_views.push(view_state);
-    loaded.q3_cameras.push(PpcQ3CameraRecord {
+    loaded.q3.views.push(view_state);
+    loaded.q3.cameras.push(PpcQ3CameraRecord {
         camera,
         camera_type: PPC_Q3_CAMERA_TYPE_VIEW_ANGLE_ASPECT,
         placement: PpcQ3CameraPlacement {
@@ -25268,14 +25268,14 @@ fn q3_software_renderer_maps_camera_viewport_to_front_buffer_region() {
             aspect_ratio_x_to_y: 1.0,
         },
     });
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -25284,7 +25284,7 @@ fn q3_software_renderer_maps_camera_viewport_to_front_buffer_region() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -25301,7 +25301,7 @@ fn q3_software_renderer_maps_camera_viewport_to_front_buffer_region() {
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -25366,7 +25366,7 @@ fn q3_software_renderer_maps_explicit_draw_context_pane_to_front_buffer_region()
     loaded
         .current_gworld
         .with_mut(|current_gworld| *current_gworld = PPC_MAIN_GWORLD);
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: draw_context,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_DRAW_CONTEXT_TYPE_MACINTOSH,
@@ -25401,7 +25401,7 @@ fn q3_software_renderer_maps_explicit_draw_context_pane_to_front_buffer_region()
             ..PPC_Q3_DRAW_CONTEXT_PANE_OFFSET as usize + offset + 4]
             .copy_from_slice(&value.to_bits().to_be_bytes());
     }
-    loaded.q3_draw_contexts.push(PpcQ3DrawContextRecord {
+    loaded.q3.draw_contexts.push(PpcQ3DrawContextRecord {
         draw_context,
         draw_context_type: PPC_Q3_DRAW_CONTEXT_TYPE_MACINTOSH,
         data: draw_context_data,
@@ -25435,8 +25435,8 @@ fn q3_software_renderer_maps_explicit_draw_context_pane_to_front_buffer_region()
     let mut view_state = PpcQ3ViewStateRecord::new(view);
     view_state.camera = camera;
     view_state.draw_context = draw_context;
-    loaded.q3_views.push(view_state);
-    loaded.q3_cameras.push(PpcQ3CameraRecord {
+    loaded.q3.views.push(view_state);
+    loaded.q3.cameras.push(PpcQ3CameraRecord {
         camera,
         camera_type: PPC_Q3_CAMERA_TYPE_VIEW_ANGLE_ASPECT,
         placement: PpcQ3CameraPlacement {
@@ -25454,14 +25454,14 @@ fn q3_software_renderer_maps_explicit_draw_context_pane_to_front_buffer_region()
             aspect_ratio_x_to_y: 1.0,
         },
     });
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -25474,7 +25474,7 @@ fn q3_software_renderer_maps_explicit_draw_context_pane_to_front_buffer_region()
         diffuse.extend_from_slice(&value.to_bits().to_be_bytes());
     }
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -25495,7 +25495,7 @@ fn q3_software_renderer_maps_explicit_draw_context_pane_to_front_buffer_region()
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -26015,15 +26015,15 @@ fn q3_point_projector_matches_per_point_projection_and_gates_view_direction() {
             .write_u32_be(triangles_ptr + idx as u32 * 4, idx as u32)
             .unwrap();
     }
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: trimesh_data,
         secondary: 0,
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -26032,7 +26032,7 @@ fn q3_point_projector_matches_per_point_projection_and_gates_view_direction() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -26052,7 +26052,7 @@ fn q3_point_projector_matches_per_point_projection_and_gates_view_direction() {
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -26115,7 +26115,7 @@ fn hle_import_runner_records_q3_fog_style_submit_state() {
     let pef = synthetic_pef_with_library_import(b"QuickDraw\xaa 3D", b"Q3FogStyle_Submit");
     let mut loaded = load_pef_application(&pef).unwrap();
     loaded
-        .q3_objects
+        .q3.objects
         .push(test_q3_object(view, PPC_Q3_TYPE_VIEW));
     loaded
         .memory
@@ -26141,7 +26141,7 @@ fn hle_import_runner_records_q3_fog_style_submit_state() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
     assert_eq!(
-        loaded.q3_submissions,
+        loaded.q3.submissions,
         vec![PpcQ3SubmissionRecord {
             view,
             kind: PpcQ3SubmissionKind::FogStyle,
@@ -26151,7 +26151,7 @@ fn hle_import_runner_records_q3_fog_style_submit_state() {
     );
     ppc_write_f32_be(&mut loaded.memory, fog_data_ptr + 8, 999.0).unwrap();
     assert_eq!(
-        loaded.q3_fog_styles,
+        loaded.q3.fog_styles,
         vec![PpcQ3FogStyleRecord {
             view,
             data_ptr: fog_data_ptr,
@@ -26166,8 +26166,8 @@ fn hle_import_runner_records_q3_fog_style_submit_state() {
         }]
     );
 
-    let submission_count = loaded.q3_submissions.len();
-    let fog_style_count = loaded.q3_fog_styles.len();
+    let submission_count = loaded.q3.submissions.len();
+    let fog_style_count = loaded.q3.fog_styles.len();
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.cpu.gpr[3] = fog_data_ptr;
@@ -26178,10 +26178,10 @@ fn hle_import_runner_records_q3_fog_style_submit_state() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 0);
-    assert_eq!(loaded.q3_submissions.len(), submission_count);
-    assert_eq!(loaded.q3_fog_styles.len(), fog_style_count);
+    assert_eq!(loaded.q3.submissions.len(), submission_count);
+    assert_eq!(loaded.q3.fog_styles.len(), fog_style_count);
     assert_eq!(
-        loaded.q3_error_state.first_error,
+        loaded.q3.error_state.first_error,
         PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER
     );
 }
@@ -26201,7 +26201,7 @@ fn hle_import_runner_removes_q3_side_state_on_object_dispose() {
     let secondary_only_light = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 20;
     let file_owned_group = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 21;
     let file_owned_parent_group = PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 22;
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object,
         kind: PpcQ3ObjectKind::Generic,
         object_type: PPC_Q3_TYPE_NONE,
@@ -26210,7 +26210,7 @@ fn hle_import_runner_removes_q3_side_state_on_object_dispose() {
         data_size: 0,
     });
     loaded
-        .q3_renderer_preferences
+        .q3.renderer_preferences
         .push(PpcQ3RendererPreferenceRecord {
             renderer: object,
             double_buffer_bypass: Some(1),
@@ -26219,7 +26219,7 @@ fn hle_import_runner_removes_q3_side_state_on_object_dispose() {
             rave_context_hints: Some(0x1234_5678),
             rave_texture_filter: Some(2),
         });
-    loaded.q3_files.push(PpcQ3FileRecord {
+    loaded.q3.files.push(PpcQ3FileRecord {
         file: object,
         storage: PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE,
         is_open: true,
@@ -26228,13 +26228,13 @@ fn hle_import_runner_removes_q3_side_state_on_object_dispose() {
         read_object: PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 2,
     });
     loaded
-        .q3_group_memberships
+        .q3.group_memberships
         .push(PpcQ3GroupMembershipRecord {
             group: object,
             object: PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE,
             before: None,
         });
-    loaded.q3_file_groups.push(PpcQ3FileGroupRecord {
+    loaded.q3.file_groups.push(PpcQ3FileGroupRecord {
         owns_members: false,
         retained_by: Vec::new(),
         file: PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 3,
@@ -26244,7 +26244,7 @@ fn hle_import_runner_removes_q3_side_state_on_object_dispose() {
         parent_group: 0,
         group_depth: 1,
     });
-    loaded.q3_file_groups.push(PpcQ3FileGroupRecord {
+    loaded.q3.file_groups.push(PpcQ3FileGroupRecord {
         owns_members: false,
         retained_by: Vec::new(),
         file: object,
@@ -26254,26 +26254,26 @@ fn hle_import_runner_removes_q3_side_state_on_object_dispose() {
         parent_group: file_owned_parent_group,
         group_depth: 2,
     });
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(object));
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(object));
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view: object,
         kind: PpcQ3SubmissionKind::Object,
         primary: object,
         secondary: 0,
     });
-    loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+    loaded.q3.submissions.push(PpcQ3SubmissionRecord {
         view: secondary_only_view,
         kind: PpcQ3SubmissionKind::TriMesh,
         primary: secondary_only_primary,
         secondary: object,
     });
-    loaded.q3_view_transforms.push(PpcQ3ViewTransformRecord {
+    loaded.q3.view_transforms.push(PpcQ3ViewTransformRecord {
         view: object,
         stack: vec![ppc_q3_matrix4x4_identity()],
         local_to_world: ppc_q3_matrix4x4_identity(),
     });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view: object,
             kind: PpcQ3SubmissionKind::Object,
@@ -26282,7 +26282,7 @@ fn hle_import_runner_removes_q3_side_state_on_object_dispose() {
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
     loaded
-        .q3_submission_transforms
+        .q3.submission_transforms
         .push(PpcQ3SubmissionTransformRecord {
             view: secondary_only_view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -26290,7 +26290,7 @@ fn hle_import_runner_removes_q3_side_state_on_object_dispose() {
             secondary: object,
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
-    loaded.q3_view_materials.push(PpcQ3ViewMaterialRecord {
+    loaded.q3.view_materials.push(PpcQ3ViewMaterialRecord {
         view: object,
         shader: object,
         illumination_type: PPC_Q3_ILLUMINATION_TYPE_PHONG,
@@ -26309,7 +26309,7 @@ fn hle_import_runner_removes_q3_side_state_on_object_dispose() {
         }),
         attributes: Vec::new(),
     });
-    loaded.q3_view_materials.push(PpcQ3ViewMaterialRecord {
+    loaded.q3.view_materials.push(PpcQ3ViewMaterialRecord {
         view: surviving_view,
         shader: surviving_shader,
         illumination_type: PPC_Q3_ILLUMINATION_TYPE_PHONG,
@@ -26329,7 +26329,7 @@ fn hle_import_runner_removes_q3_side_state_on_object_dispose() {
         ],
     });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view: object,
             kind: PpcQ3SubmissionKind::Object,
@@ -26370,7 +26370,7 @@ fn hle_import_runner_removes_q3_side_state_on_object_dispose() {
             }),
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view: PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -26390,7 +26390,7 @@ fn hle_import_runner_removes_q3_side_state_on_object_dispose() {
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view: PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 7,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -26415,7 +26415,7 @@ fn hle_import_runner_removes_q3_side_state_on_object_dispose() {
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_materials
+        .q3.submission_materials
         .push(PpcQ3SubmissionMaterialRecord {
             view: secondary_only_view,
             kind: PpcQ3SubmissionKind::TriMesh,
@@ -26432,7 +26432,7 @@ fn hle_import_runner_removes_q3_side_state_on_object_dispose() {
             mipmap_texture: None,
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view: object,
             kind: PpcQ3SubmissionKind::Object,
@@ -26451,7 +26451,7 @@ fn hle_import_runner_removes_q3_side_state_on_object_dispose() {
             }],
         });
     loaded
-        .q3_submission_lights
+        .q3.submission_lights
         .push(PpcQ3SubmissionLightRecord {
             view: secondary_only_view,
             kind: PpcQ3SubmissionKind::Object,
@@ -26470,7 +26470,7 @@ fn hle_import_runner_removes_q3_side_state_on_object_dispose() {
             }],
         });
     loaded
-        .q3_view_state_stack
+        .q3.view_state_stack
         .push(PpcQ3ViewStateSnapshotRecord {
             view: object,
             transform: Some(PpcQ3ViewTransformRecord {
@@ -26495,7 +26495,7 @@ fn hle_import_runner_removes_q3_side_state_on_object_dispose() {
                 }],
             }),
         });
-    loaded.q3_completed_frames.push(PpcQ3CompletedFrameRecord {
+    loaded.q3.completed_frames.push(PpcQ3CompletedFrameRecord {
         view_snapshot: None,
         view: object,
         submissions: vec![PpcQ3SubmissionRecord {
@@ -26509,7 +26509,7 @@ fn hle_import_runner_removes_q3_side_state_on_object_dispose() {
         submission_lights: Vec::new(),
         retained_trimeshes: Vec::new(),
     });
-    loaded.q3_completed_frames.push(PpcQ3CompletedFrameRecord {
+    loaded.q3.completed_frames.push(PpcQ3CompletedFrameRecord {
         view_snapshot: None,
         view: PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 4,
         submissions: Vec::new(),
@@ -26535,7 +26535,7 @@ fn hle_import_runner_removes_q3_side_state_on_object_dispose() {
         submission_lights: Vec::new(),
         retained_trimeshes: Vec::new(),
     });
-    loaded.q3_completed_frames.push(PpcQ3CompletedFrameRecord {
+    loaded.q3.completed_frames.push(PpcQ3CompletedFrameRecord {
         view_snapshot: None,
         view: PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE * 10,
         submissions: Vec::new(),
@@ -26566,7 +26566,7 @@ fn hle_import_runner_removes_q3_side_state_on_object_dispose() {
         submission_lights: Vec::new(),
         retained_trimeshes: Vec::new(),
     });
-    loaded.q3_fog_styles.push(PpcQ3FogStyleRecord {
+    loaded.q3.fog_styles.push(PpcQ3FogStyleRecord {
         view: object,
         data_ptr: PPC_DATA_BASE,
         data: PpcQ3FogStyleData {
@@ -26578,49 +26578,49 @@ fn hle_import_runner_removes_q3_side_state_on_object_dispose() {
             color: (1.0, 1.0, 1.0, 1.0),
         },
     });
-    loaded.q3_memory_storages.push(PpcQ3MemoryStorageRecord {
+    loaded.q3.memory_storages.push(PpcQ3MemoryStorageRecord {
         storage: object,
         buffer_ptr: PPC_DATA_BASE,
         valid_size: 16,
         buffer_size: 32,
         owns_buffer: false,
     });
-    loaded.q3_attributes.push(PpcQ3AttributeRecord {
+    loaded.q3.attributes.push(PpcQ3AttributeRecord {
         attribute_set: object,
         attribute_type: PPC_Q3_ATTRIBUTE_TYPE_DIFFUSE_COLOR,
         data: vec![0; 12],
     });
     loaded
-        .q3_shader_uv_transforms
+        .q3.shader_uv_transforms
         .push(PpcQ3ShaderUvTransformRecord {
             shader: object,
             matrix: ppc_q3_matrix3x3_identity(),
         });
-    loaded.q3_shader_boundaries.push(PpcQ3ShaderBoundaryRecord {
+    loaded.q3.shader_boundaries.push(PpcQ3ShaderBoundaryRecord {
         shader: object,
         u_boundary: PPC_Q3_SHADER_UV_BOUNDARY_CLAMP,
         v_boundary: PPC_Q3_SHADER_UV_BOUNDARY_WRAP,
     });
-    loaded.q3_mipmap_textures.push(PpcQ3MipmapTextureRecord {
+    loaded.q3.mipmap_textures.push(PpcQ3MipmapTextureRecord {
         texture: object,
         mipmap: vec![0; PPC_Q3_MIPMAP_COPY_SIZE as usize],
     });
-    loaded.q3_texture_shaders.push(PpcQ3TextureShaderRecord {
+    loaded.q3.texture_shaders.push(PpcQ3TextureShaderRecord {
         shader: object,
         texture: PPC_Q3_OBJECT_BASE + PPC_Q3_OBJECT_STRIDE,
     });
-    loaded.q3_trimeshes.push(PpcQ3TriMeshRecord {
+    loaded.q3.trimeshes.push(PpcQ3TriMeshRecord {
         trimesh: object,
         data: vec![0; PPC_Q3_TRIMESH_DATA_SIZE as usize],
         triangle_attribute_sets: Vec::new(),
         get_data_copies: Vec::new(),
     });
-    loaded.q3_styles.push(PpcQ3StyleRecord {
+    loaded.q3.styles.push(PpcQ3StyleRecord {
         style: object,
         kind: PpcQ3StyleKind::Fill,
         value: 1,
     });
-    loaded.q3_cameras.push(PpcQ3CameraRecord {
+    loaded.q3.cameras.push(PpcQ3CameraRecord {
         camera: object,
         camera_type: PPC_Q3_CAMERA_TYPE_VIEW_ANGLE_ASPECT,
         placement: PpcQ3CameraPlacement {
@@ -26638,7 +26638,7 @@ fn hle_import_runner_removes_q3_side_state_on_object_dispose() {
             aspect_ratio_x_to_y: 4.0 / 3.0,
         },
     });
-    loaded.q3_lights.push(PpcQ3LightRecord {
+    loaded.q3.lights.push(PpcQ3LightRecord {
         light: object,
         light_type: PPC_Q3_LIGHT_TYPE_AMBIENT,
         data: PpcQ3LightData {
@@ -26655,12 +26655,12 @@ fn hle_import_runner_removes_q3_side_state_on_object_dispose() {
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], 1);
-    assert!(loaded.q3_objects.is_empty());
-    assert!(loaded.q3_renderer_preferences.is_empty());
-    assert!(loaded.q3_files.is_empty());
-    assert!(loaded.q3_group_memberships.is_empty());
+    assert!(loaded.q3.objects.is_empty());
+    assert!(loaded.q3.renderer_preferences.is_empty());
+    assert!(loaded.q3.files.is_empty());
+    assert!(loaded.q3.group_memberships.is_empty());
     assert_eq!(
-        loaded.q3_file_groups,
+        loaded.q3.file_groups,
         vec![PpcQ3FileGroupRecord {
             owns_members: false,
             retained_by: Vec::new(),
@@ -26672,12 +26672,12 @@ fn hle_import_runner_removes_q3_side_state_on_object_dispose() {
             group_depth: 2,
         }]
     );
-    assert!(loaded.q3_views.is_empty());
-    assert!(loaded.q3_submissions.is_empty());
-    assert!(loaded.q3_view_transforms.is_empty());
-    assert!(loaded.q3_submission_transforms.is_empty());
+    assert!(loaded.q3.views.is_empty());
+    assert!(loaded.q3.submissions.is_empty());
+    assert!(loaded.q3.view_transforms.is_empty());
+    assert!(loaded.q3.submission_transforms.is_empty());
     assert_eq!(
-        loaded.q3_view_materials,
+        loaded.q3.view_materials,
         vec![PpcQ3ViewMaterialRecord {
             view: surviving_view,
             shader: surviving_shader,
@@ -26691,21 +26691,21 @@ fn hle_import_runner_removes_q3_side_state_on_object_dispose() {
             }],
         }]
     );
-    assert!(loaded.q3_submission_materials.is_empty());
-    assert!(loaded.q3_submission_lights.is_empty());
-    assert!(loaded.q3_view_state_stack.is_empty());
-    assert!(loaded.q3_completed_frames.is_empty());
-    assert!(loaded.q3_fog_styles.is_empty());
-    assert!(loaded.q3_memory_storages.is_empty());
-    assert!(loaded.q3_attributes.is_empty());
-    assert!(loaded.q3_shader_uv_transforms.is_empty());
-    assert!(loaded.q3_shader_boundaries.is_empty());
-    assert!(loaded.q3_mipmap_textures.is_empty());
-    assert!(loaded.q3_texture_shaders.is_empty());
-    assert!(loaded.q3_trimeshes.is_empty());
-    assert!(loaded.q3_styles.is_empty());
-    assert!(loaded.q3_cameras.is_empty());
-    assert!(loaded.q3_lights.is_empty());
+    assert!(loaded.q3.submission_materials.is_empty());
+    assert!(loaded.q3.submission_lights.is_empty());
+    assert!(loaded.q3.view_state_stack.is_empty());
+    assert!(loaded.q3.completed_frames.is_empty());
+    assert!(loaded.q3.fog_styles.is_empty());
+    assert!(loaded.q3.memory_storages.is_empty());
+    assert!(loaded.q3.attributes.is_empty());
+    assert!(loaded.q3.shader_uv_transforms.is_empty());
+    assert!(loaded.q3.shader_boundaries.is_empty());
+    assert!(loaded.q3.mipmap_textures.is_empty());
+    assert!(loaded.q3.texture_shaders.is_empty());
+    assert!(loaded.q3.trimeshes.is_empty());
+    assert!(loaded.q3.styles.is_empty());
+    assert!(loaded.q3.cameras.is_empty());
+    assert!(loaded.q3.lights.is_empty());
 }
 
 #[test]
@@ -26998,23 +26998,14 @@ fn qd3d_trace_snapshot_tracks_latest_object_submission_and_frame() {
         retained_trimeshes: Vec::new(),
     };
 
-    let snapshot = qd3d_trace_snapshot(
-        &[object],
-        &[PpcQ3ViewStateRecord::new(0x0500_0010)],
-        &[submission],
-        &[frame],
-        &[],
-        &[],
-        &[],
-        &[],
-        &[],
-        &[],
-        &[],
-        &[],
-        &[],
-        &[],
-        &[],
-    );
+    let q3 = PpcQd3dState {
+        objects: vec![object],
+        views: vec![PpcQ3ViewStateRecord::new(0x0500_0010)],
+        submissions: vec![submission],
+        completed_frames: vec![frame],
+        ..Default::default()
+    };
+    let snapshot = qd3d_trace_snapshot(&q3);
 
     assert_eq!(snapshot.objects, 1);
     assert_eq!(snapshot.views, 1);
@@ -27945,8 +27936,8 @@ fn check_loaded_file_group_lifetimes(nested: bool, retain_early: bool) {
     chunk(&mut bytes, b"endg", &[]);
     loaded.memory.add_region(storage_ptr, bytes.clone());
     loaded.memory.add_region(output_ptr, vec![0; 4]);
-    loaded.q3_objects.push(test_q3_object(file, PPC_Q3_TYPE_FILE));
-    loaded.q3_objects.push(PpcQ3ObjectRecord {
+    loaded.q3.objects.push(test_q3_object(file, PPC_Q3_TYPE_FILE));
+    loaded.q3.objects.push(PpcQ3ObjectRecord {
         object: storage,
         kind: PpcQ3ObjectKind::MemoryStorage,
         object_type: PPC_Q3_STORAGE_TYPE_MEMORY,
@@ -27954,8 +27945,8 @@ fn check_loaded_file_group_lifetimes(nested: bool, retain_early: bool) {
         data_ptr: storage_ptr,
         data_size: bytes.len() as u32,
     });
-    loaded.next_q3_object = storage + PPC_Q3_OBJECT_STRIDE;
-    loaded.q3_files.push(PpcQ3FileRecord {
+    loaded.q3.next_object = storage + PPC_Q3_OBJECT_STRIDE;
+    loaded.q3.files.push(PpcQ3FileRecord {
         file, storage, is_open: true, object_type: 0, read_offset: 0, read_object: 0,
     });
     let list = call(&mut loaded, PpcImportDispatcherTarget::Q3DisplayGroupNew, &[]);
@@ -27990,17 +27981,17 @@ fn check_loaded_file_group_lifetimes(nested: bool, retain_early: bool) {
         assert_eq!(call(&mut loaded, PpcImportDispatcherTarget::Q3FileClose, &[file]), 1);
         assert_eq!(call(&mut loaded, PpcImportDispatcherTarget::Q3ObjectDispose, &[file]), 1);
     }
-    let meshes: Vec<_> = loaded.q3_trimeshes.iter().map(|mesh| mesh.trimesh).collect();
+    let meshes: Vec<_> = loaded.q3.trimeshes.iter().map(|mesh| mesh.trimesh).collect();
     assert_eq!(meshes.len(), 4);
     assert_eq!(call(&mut loaded, PpcImportDispatcherTarget::Q3ObjectDispose, &[list]), 1);
     for mesh in meshes {
-        assert!(loaded.q3_trimeshes.iter().any(|record| record.trimesh == mesh),
+        assert!(loaded.q3.trimeshes.iter().any(|record| record.trimesh == mesh),
             "loaded geometry {mesh:#x} vanished while its model group is retained");
     }
     for group in groups {
         assert_eq!(call(&mut loaded, PpcImportDispatcherTarget::Q3ObjectDispose, &[group]), 1);
     }
-    assert!(loaded.q3_trimeshes.is_empty(), "model disposal must release its geometry");
+    assert!(loaded.q3.trimeshes.is_empty(), "model disposal must release its geometry");
 }
 
 // Render independently submitted tiles into an 8x8 target without a camera.
@@ -28017,7 +28008,7 @@ fn render_subpixel_tile_scene(front_base: u32, meshes: &[[(f32, f32, f32); 3]]) 
         pixels_locked: false, pixels_no_purge: false, private_gdevice: false,
     }];
     loaded.current_gworld.with_mut(|current| *current = PPC_MAIN_GWORLD);
-    loaded.q3_views.push(PpcQ3ViewStateRecord::new(view));
+    loaded.q3.views.push(PpcQ3ViewStateRecord::new(view));
     for (index, points) in meshes.iter().enumerate() {
         let trimesh_data = PPC_DATA_BASE + 0x1000 + 0x100 * index as u32;
         let points_ptr = trimesh_data + 0x80;
@@ -28037,20 +28028,20 @@ fn render_subpixel_tile_scene(front_base: u32, meshes: &[[(f32, f32, f32); 3]]) 
                 .unwrap();
         }
         let kind = PpcQ3SubmissionKind::TriMesh;
-        loaded.q3_submissions.push(PpcQ3SubmissionRecord {
+        loaded.q3.submissions.push(PpcQ3SubmissionRecord {
             view, kind, primary: trimesh_data, secondary: 0,
         });
-        loaded.q3_submission_transforms.push(PpcQ3SubmissionTransformRecord {
+        loaded.q3.submission_transforms.push(PpcQ3SubmissionTransformRecord {
             view, kind, primary: trimesh_data, secondary: 0,
             local_to_world: ppc_q3_matrix4x4_identity(),
         });
-        loaded.q3_submission_materials.push(PpcQ3SubmissionMaterialRecord {
+        loaded.q3.submission_materials.push(PpcQ3SubmissionMaterialRecord {
             view, kind, primary: trimesh_data, secondary: 0, shader: 0,
             illumination_type: PPC_Q3_ILLUMINATION_TYPE_NULL, styles: Vec::new(),
             fog_style: None, attributes: Vec::new(), shader_uv_transform: None,
             shader_boundary: None, texture_shader: None, mipmap_texture: None,
         });
-        loaded.q3_submission_lights.push(PpcQ3SubmissionLightRecord {
+        loaded.q3.submission_lights.push(PpcQ3SubmissionLightRecord {
             view, kind, primary: trimesh_data, secondary: 0, light_group: 0, lights: Vec::new(),
         });
     }

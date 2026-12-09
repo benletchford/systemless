@@ -1,27 +1,15 @@
 use super::*;
 
-pub(super) struct PpcQ3CoreDispatchContext<'a> {
-    pub(super) target: &'a PpcImportDispatcherTarget,
-    pub(super) cpu: &'a PpcCpu,
-    pub(super) memory: &'a mut PpcSectionMem,
-    pub(super) q3_objects: &'a mut Vec<PpcQ3ObjectRecord>,
-    pub(super) next_q3_object: &'a mut u32,
-    pub(super) q3_error_state: &'a mut PpcQ3ErrorState,
-    pub(super) q3_lifecycle: &'a mut PpcQ3LifecycleState,
-}
-
 pub(super) fn dispatch_q3_core_import(
-    context: PpcQ3CoreDispatchContext<'_>,
+    target: &PpcImportDispatcherTarget,
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    q3: &mut PpcQd3dState,
 ) -> Option<PpcImportAction> {
-    let PpcQ3CoreDispatchContext {
-        target,
-        cpu,
-        memory,
-        q3_objects,
-        next_q3_object,
-        q3_error_state,
-        q3_lifecycle,
-    } = context;
+    let q3_objects = &mut q3.objects;
+    let next_q3_object = &mut q3.next_object;
+    let q3_error_state = &mut q3.error_state;
+    let q3_lifecycle = &mut q3.lifecycle;
     match target {
         PpcImportDispatcherTarget::Q3Initialize => {
             q3_lifecycle.initialize_count = q3_lifecycle.initialize_count.saturating_add(1);
@@ -75,62 +63,36 @@ pub(super) fn dispatch_q3_core_import(
     }
 }
 
-pub(super) struct PpcQ3SubmitDispatchContext<'a> {
-    pub(super) target: &'a PpcImportDispatcherTarget,
-    pub(super) cpu: &'a PpcCpu,
-    pub(super) memory: &'a mut PpcSectionMem,
-    pub(super) q3_objects: &'a [PpcQ3ObjectRecord],
-    pub(super) q3_group_memberships: &'a [PpcQ3GroupMembershipRecord],
-    pub(super) q3_views: &'a mut Vec<PpcQ3ViewStateRecord>,
-    pub(super) q3_view_transforms: &'a mut Vec<PpcQ3ViewTransformRecord>,
-    pub(super) q3_submissions: &'a mut Vec<PpcQ3SubmissionRecord>,
-    pub(super) q3_submission_transforms: &'a mut Vec<PpcQ3SubmissionTransformRecord>,
-    pub(super) q3_view_materials: &'a mut Vec<PpcQ3ViewMaterialRecord>,
-    pub(super) q3_submission_materials: &'a mut Vec<PpcQ3SubmissionMaterialRecord>,
-    pub(super) q3_submission_lights: &'a mut Vec<PpcQ3SubmissionLightRecord>,
-    pub(super) q3_view_state_stack: &'a mut Vec<PpcQ3ViewStateSnapshotRecord>,
-    pub(super) q3_attributes: &'a [PpcQ3AttributeRecord],
-    pub(super) q3_styles: &'a [PpcQ3StyleRecord],
-    pub(super) q3_shader_boundaries: &'a [PpcQ3ShaderBoundaryRecord],
-    pub(super) q3_shader_uv_transforms: &'a [PpcQ3ShaderUvTransformRecord],
-    pub(super) q3_texture_shaders: &'a [PpcQ3TextureShaderRecord],
-    pub(super) q3_mipmap_textures: &'a [PpcQ3MipmapTextureRecord],
-    pub(super) q3_trimeshes: &'a [PpcQ3TriMeshRecord],
-    pub(super) q3_fog_styles: &'a mut Vec<PpcQ3FogStyleRecord>,
-    pub(super) q3_lights: &'a [PpcQ3LightRecord],
-    pub(super) q3_immediate_trimeshes: &'a mut PpcQ3ImmediateTriMeshStore,
-    pub(super) q3_error_state: &'a mut PpcQ3ErrorState,
-}
-
 pub(super) fn dispatch_q3_submit_import_fast(
-    context: PpcQ3SubmitDispatchContext<'_>,
+    target: &PpcImportDispatcherTarget,
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    q3: &mut PpcQd3dState,
 ) -> Option<PpcImportAction> {
-    let PpcQ3SubmitDispatchContext {
-        target,
-        cpu,
-        memory,
-        q3_objects,
-        q3_group_memberships,
-        q3_views,
-        q3_view_transforms,
-        q3_submissions,
-        q3_submission_transforms,
-        q3_view_materials,
-        q3_submission_materials,
-        q3_submission_lights,
-        q3_view_state_stack,
-        q3_attributes,
-        q3_styles,
-        q3_shader_boundaries,
-        q3_shader_uv_transforms,
-        q3_texture_shaders,
-        q3_mipmap_textures,
-        q3_trimeshes,
-        q3_fog_styles,
-        q3_lights,
-        q3_immediate_trimeshes,
-        q3_error_state,
-    } = context;
+    let PpcQd3dState {
+        objects: q3_objects,
+        group_memberships: q3_group_memberships,
+        views: q3_views,
+        view_transforms: q3_view_transforms,
+        submissions: q3_submissions,
+        submission_transforms: q3_submission_transforms,
+        view_materials: q3_view_materials,
+        submission_materials: q3_submission_materials,
+        submission_lights: q3_submission_lights,
+        view_state_stack: q3_view_state_stack,
+        attributes: q3_attributes,
+        styles: q3_styles,
+        shader_boundaries: q3_shader_boundaries,
+        shader_uv_transforms: q3_shader_uv_transforms,
+        texture_shaders: q3_texture_shaders,
+        mipmap_textures: q3_mipmap_textures,
+        trimeshes: q3_trimeshes,
+        fog_styles: q3_fog_styles,
+        lights: q3_lights,
+        immediate_trimeshes: q3_immediate_trimeshes,
+        error_state: q3_error_state,
+        ..
+    } = q3;
     let kind = match target {
         PpcImportDispatcherTarget::Q3ShaderSubmit => PpcQ3SubmissionKind::Shader,
         PpcImportDispatcherTarget::Q3StyleSubmit => PpcQ3SubmissionKind::Style,
@@ -287,26 +249,15 @@ pub(super) fn dispatch_q3_submit_import_fast(
     ))))
 }
 
-pub(super) struct PpcQ3MathDispatchContext<'a> {
-    pub(super) target: &'a PpcImportDispatcherTarget,
-    pub(super) cpu: &'a mut PpcCpu,
-    pub(super) memory: &'a mut PpcSectionMem,
-    pub(super) q3_objects: &'a mut Vec<PpcQ3ObjectRecord>,
-    pub(super) next_q3_object: &'a mut u32,
-    pub(super) q3_error_state: &'a mut PpcQ3ErrorState,
-}
-
 pub(super) fn dispatch_q3_math_import_fast(
-    context: PpcQ3MathDispatchContext<'_>,
+    target: &PpcImportDispatcherTarget,
+    cpu: &mut PpcCpu,
+    memory: &mut PpcSectionMem,
+    q3: &mut PpcQd3dState,
 ) -> Option<PpcImportAction> {
-    let PpcQ3MathDispatchContext {
-        target,
-        cpu,
-        memory,
-        q3_objects,
-        next_q3_object,
-        q3_error_state,
-    } = context;
+    let q3_objects = &mut q3.objects;
+    let next_q3_object = &mut q3.next_object;
+    let q3_error_state = &mut q3.error_state;
     match target {
         PpcImportDispatcherTarget::Q3Vector3DNormalize => Some(PpcImportAction::Return(
             ppc_q3_vector3d_normalize(cpu, memory, cpu.gpr[3], cpu.gpr[4]),
@@ -430,38 +381,24 @@ pub(super) fn dispatch_q3_math_import_fast(
     }
 }
 
-pub(super) struct PpcQ3ShaderStyleDispatchContext<'a> {
-    pub(super) target: &'a PpcImportDispatcherTarget,
-    pub(super) cpu: &'a PpcCpu,
-    pub(super) memory: &'a mut PpcSectionMem,
-    pub(super) q3_objects: &'a mut Vec<PpcQ3ObjectRecord>,
-    pub(super) q3_object_refs: &'a mut Vec<PpcQ3ObjectReferenceRecord>,
-    pub(super) q3_error_state: &'a mut PpcQ3ErrorState,
-    pub(super) next_q3_object: &'a mut u32,
-    pub(super) q3_texture_shaders: &'a mut Vec<PpcQ3TextureShaderRecord>,
-    pub(super) q3_mipmap_textures: &'a mut Vec<PpcQ3MipmapTextureRecord>,
-    pub(super) q3_shader_uv_transforms: &'a mut Vec<PpcQ3ShaderUvTransformRecord>,
-    pub(super) q3_shader_boundaries: &'a mut Vec<PpcQ3ShaderBoundaryRecord>,
-    pub(super) q3_styles: &'a mut Vec<PpcQ3StyleRecord>,
-}
-
 pub(super) fn dispatch_q3_shader_style_import_fast(
-    context: PpcQ3ShaderStyleDispatchContext<'_>,
+    target: &PpcImportDispatcherTarget,
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    q3: &mut PpcQd3dState,
 ) -> Option<PpcImportAction> {
-    let PpcQ3ShaderStyleDispatchContext {
-        target,
-        cpu,
-        memory,
-        q3_objects,
-        q3_object_refs,
-        q3_error_state,
-        next_q3_object,
-        q3_texture_shaders,
-        q3_mipmap_textures,
-        q3_shader_uv_transforms,
-        q3_shader_boundaries,
-        q3_styles,
-    } = context;
+    let PpcQd3dState {
+        objects: q3_objects,
+        object_refs: q3_object_refs,
+        error_state: q3_error_state,
+        next_object: next_q3_object,
+        texture_shaders: q3_texture_shaders,
+        mipmap_textures: q3_mipmap_textures,
+        shader_uv_transforms: q3_shader_uv_transforms,
+        shader_boundaries: q3_shader_boundaries,
+        styles: q3_styles,
+        ..
+    } = q3;
     match target {
         PpcImportDispatcherTarget::Q3ShaderGetType => {
             Some(PpcImportAction::Return(ppc_q3_class_object_type(
@@ -661,30 +598,17 @@ pub(super) fn dispatch_q3_shader_style_import_fast(
     }
 }
 
-pub(super) struct PpcQ3SceneDispatchContext<'a> {
-    pub(super) target: &'a PpcImportDispatcherTarget,
-    pub(super) cpu: &'a PpcCpu,
-    pub(super) memory: &'a mut PpcSectionMem,
-    pub(super) q3_objects: &'a mut Vec<PpcQ3ObjectRecord>,
-    pub(super) next_q3_object: &'a mut u32,
-    pub(super) q3_cameras: &'a mut Vec<PpcQ3CameraRecord>,
-    pub(super) q3_lights: &'a mut Vec<PpcQ3LightRecord>,
-    pub(super) q3_error_state: &'a mut PpcQ3ErrorState,
-}
-
 pub(super) fn dispatch_q3_scene_import_fast(
-    context: PpcQ3SceneDispatchContext<'_>,
+    target: &PpcImportDispatcherTarget,
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    q3: &mut PpcQd3dState,
 ) -> Option<PpcImportAction> {
-    let PpcQ3SceneDispatchContext {
-        target,
-        cpu,
-        memory,
-        q3_objects,
-        next_q3_object,
-        q3_cameras,
-        q3_lights,
-        q3_error_state,
-    } = context;
+    let q3_objects = &mut q3.objects;
+    let next_q3_object = &mut q3.next_object;
+    let q3_cameras = &mut q3.cameras;
+    let q3_lights = &mut q3.lights;
+    let q3_error_state = &mut q3.error_state;
     match target {
         PpcImportDispatcherTarget::Q3ViewAngleAspectCameraNew => Some(PpcImportAction::Return(
             ppc_q3_view_angle_aspect_camera_new(
@@ -1006,9 +930,7 @@ pub(super) struct PpcQ3StorageFileDispatchContext<'a> {
     pub(super) cpu: &'a PpcCpu,
     pub(super) process_memory_manager: &'a mut ProcessNativeMemoryManager,
     pub(super) memory: &'a mut PpcSectionMem,
-    pub(super) stores: PpcQ3ObjectStores<'a>,
-    pub(super) next_q3_object: &'a mut u32,
-    pub(super) q3_error_state: &'a mut PpcQ3ErrorState,
+    pub(super) q3: &'a mut PpcQd3dState,
     pub(super) heap_cursor: &'a mut u32,
     pub(super) heap_limit: u32,
     pub(super) last_mem_error: &'a mut i16,
@@ -1025,9 +947,7 @@ pub(super) fn dispatch_q3_storage_file_import(
         cpu,
         process_memory_manager,
         memory,
-        stores,
-        next_q3_object,
-        q3_error_state,
+        q3,
         heap_cursor,
         heap_limit,
         last_mem_error,
@@ -1035,6 +955,7 @@ pub(super) fn dispatch_q3_storage_file_import(
         vfs_directories,
         vfs_files,
     } = context;
+    let (stores, next_q3_object, q3_error_state, _, _) = q3.split_stores_mut();
     match target {
         PpcImportDispatcherTarget::Q3MemoryStorageNew => {
             Some(PpcImportAction::Return(ppc_q3_memory_storage_new(
@@ -1251,9 +1172,7 @@ pub(super) struct PpcQ3GeometryDispatchContext<'a> {
     pub(super) cpu: &'a PpcCpu,
     pub(super) process_memory_manager: &'a mut ProcessNativeMemoryManager,
     pub(super) memory: &'a mut PpcSectionMem,
-    pub(super) stores: PpcQ3ObjectStores<'a>,
-    pub(super) next_q3_object: &'a mut u32,
-    pub(super) q3_error_state: &'a mut PpcQ3ErrorState,
+    pub(super) q3: &'a mut PpcQd3dState,
     pub(super) heap_cursor: &'a mut u32,
     pub(super) last_mem_error: &'a mut i16,
     pub(super) gworlds: &'a [PpcGWorldRecord],
@@ -1267,13 +1186,12 @@ pub(super) fn dispatch_q3_geometry_import(
         cpu,
         process_memory_manager,
         memory,
-        stores,
-        next_q3_object,
-        q3_error_state,
+        q3,
         heap_cursor,
         last_mem_error,
         gworlds,
     } = context;
+    let (stores, next_q3_object, q3_error_state, _, _) = q3.split_stores_mut();
     match target {
         PpcImportDispatcherTarget::Q3TriMeshNew => {
             Some(PpcImportAction::Return(ppc_q3_trimesh_new(
@@ -1488,15 +1406,11 @@ pub(super) struct PpcQ3GroupViewDispatchContext<'a> {
     pub(super) target: &'a PpcImportDispatcherTarget,
     pub(super) cpu: &'a mut PpcCpu,
     pub(super) memory: &'a mut PpcSectionMem,
-    pub(super) stores: PpcQ3ObjectStores<'a>,
-    pub(super) next_q3_object: &'a mut u32,
-    pub(super) q3_state_only_completed_frame_batches:
-        &'a mut Vec<PpcQ3StateOnlyCompletedFrameBatch>,
+    pub(super) q3: &'a mut PpcQd3dState,
     pub(super) gworlds: &'a mut Vec<PpcGWorldRecord>,
     pub(super) current_gworld: u32,
-    pub(super) q3_error_state: &'a mut PpcQ3ErrorState,
     pub(super) input_idle: bool,
-    pub(super) q3_present_pacing: Option<PpcQ3PresentPacing<'a>>,
+    pub(super) q3_present_clock: Option<PpcQ3PresentClock<'a>>,
 }
 
 pub(super) fn dispatch_q3_group_view_import(
@@ -1506,15 +1420,20 @@ pub(super) fn dispatch_q3_group_view_import(
         target,
         cpu,
         memory,
-        mut stores,
-        next_q3_object,
-        q3_state_only_completed_frame_batches,
+        q3,
         gworlds,
         current_gworld,
-        q3_error_state,
         input_idle,
-        q3_present_pacing,
+        q3_present_clock,
     } = context;
+    let (
+        mut stores,
+        next_q3_object,
+        q3_error_state,
+        q3_state_only_completed_frame_batches,
+        q3_present_pacing_state,
+    ) = q3.split_stores_mut();
+    let q3_present_pacing = q3_present_clock.map(|clock| clock.with_state(q3_present_pacing_state));
 
     macro_rules! set_owned_view_slot {
         ($slot:expr) => {
@@ -1795,26 +1714,13 @@ pub(super) fn dispatch_q3_group_view_import(
     }
 }
 
-pub(super) struct PpcQ3ObjectRendererDispatchContext<'a> {
-    pub(super) target: &'a PpcImportDispatcherTarget,
-    pub(super) cpu: &'a PpcCpu,
-    pub(super) memory: &'a mut PpcSectionMem,
-    pub(super) stores: PpcQ3ObjectStores<'a>,
-    pub(super) q3_error_state: &'a mut PpcQ3ErrorState,
-    pub(super) next_q3_object: &'a mut u32,
-}
-
 pub(super) fn dispatch_q3_object_renderer_import_fast(
-    context: PpcQ3ObjectRendererDispatchContext<'_>,
+    target: &PpcImportDispatcherTarget,
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    q3: &mut PpcQd3dState,
 ) -> Option<PpcImportAction> {
-    let PpcQ3ObjectRendererDispatchContext {
-        target,
-        cpu,
-        memory,
-        mut stores,
-        q3_error_state,
-        next_q3_object,
-    } = context;
+    let (mut stores, next_q3_object, q3_error_state, _, _) = q3.split_stores_mut();
     match target {
         PpcImportDispatcherTarget::Q3ObjectDispose => {
             let disposed = ppc_q3_object_release_reference(&mut stores, cpu.gpr[3]);
@@ -1990,32 +1896,18 @@ pub(super) fn dispatch_q3_object_renderer_import_fast(
     }
 }
 
-pub(super) struct PpcQ3ObjectGroupDispatchContext<'a> {
-    pub(super) target: &'a PpcImportDispatcherTarget,
-    pub(super) cpu: &'a PpcCpu,
-    pub(super) memory: &'a mut PpcSectionMem,
-    pub(super) q3_objects: &'a [PpcQ3ObjectRecord],
-    pub(super) q3_object_refs: &'a mut Vec<PpcQ3ObjectReferenceRecord>,
-    pub(super) q3_group_memberships: &'a [PpcQ3GroupMembershipRecord],
-    pub(super) q3_file_groups: &'a mut [PpcQ3FileGroupRecord],
-    pub(super) q3_lights: &'a [PpcQ3LightRecord],
-    pub(super) q3_error_state: &'a mut PpcQ3ErrorState,
-}
-
 pub(super) fn dispatch_q3_object_group_import_fast(
-    context: PpcQ3ObjectGroupDispatchContext<'_>,
+    target: &PpcImportDispatcherTarget,
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    q3: &mut PpcQd3dState,
 ) -> Option<PpcImportAction> {
-    let PpcQ3ObjectGroupDispatchContext {
-        target,
-        cpu,
-        memory,
-        q3_objects,
-        q3_object_refs,
-        q3_group_memberships,
-        q3_file_groups,
-        q3_lights,
-        q3_error_state,
-    } = context;
+    let q3_objects = &q3.objects;
+    let q3_object_refs = &mut q3.object_refs;
+    let q3_group_memberships = &q3.group_memberships;
+    let q3_file_groups = &mut q3.file_groups;
+    let q3_lights = &q3.lights;
+    let q3_error_state = &mut q3.error_state;
     match target {
         PpcImportDispatcherTarget::Q3GroupGetFirstPosition => Some(PpcImportAction::Return(
             u32::from(ppc_q3_group_get_first_position(
