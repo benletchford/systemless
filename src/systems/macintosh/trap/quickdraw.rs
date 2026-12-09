@@ -18,9 +18,12 @@ use crate::trap::pict;
 use crate::Result;
 use std::sync::OnceLock;
 
+mod color_mask;
 mod deep_mask_transfer;
 mod gpu_deep_mask;
 mod icon_suite;
+
+pub(crate) use color_mask::PendingColorMask;
 
 #[derive(Clone, Copy)]
 pub(super) struct CopyBitmapInfo {
@@ -13396,34 +13399,34 @@ impl super::TrapDispatcher {
             // ========== Stubs — Mask / Fill ==========
 
             // CalcCMask ($AA4F)
-            // Builds a mask bitmap from a seed fill in a color source. No-op stub.
+            // Builds a mask of the srcRect pixels that paint cannot reach from
+            // outside, with seedRGB (or matchProc) defining the boundary.
             // PROCEDURE CalcCMask(srcBits, dstBits: BitMap; srcRect, maskRect: Rect;
             //                     seedRGB: RGBColor; matchProc: ProcPtr;
             //                     matchData: LongInt);
-            // Imaging With QuickDraw, 3-100
+            // Inside Macintosh Volume V (1986), V-88; ROM MaskAsm.a.
             // Stack: SP+0:matchData(4), SP+4:matchProc(4), SP+8:seedRGB(4),
             //        SP+12:maskRect(4), SP+16:srcRect(4), SP+20:dstBits(4),
             //        SP+24:srcBits(4). Pop 28.
-            // CalcCMask ($AA4F): Pops 28 bytes; color seed-fill mask not synthesized per Imaging With QuickDraw 3-100
+            // CalcCMask ($AA4F): One-bit image through the default or application search procedure, then CalcMask, per IM:V V-88 and ROM MaskAsm.a
             (true, 0x24F) => {
-                let sp = cpu.read_reg(Register::A7);
-                cpu.write_reg(Register::A7, sp + 28);
+                self.dispatch_color_mask(cpu, bus, false);
                 Ok(())
             }
 
             // SeedCFill ($AA50)
-            // Performs a color-seeded flood fill into dstBits. No-op stub.
+            // Builds a mask of the srcRect pixels that paint reaches from the
+            // seed point, through pixels matching the seed colour.
             // PROCEDURE SeedCFill(srcBits, dstBits: BitMap; srcRect, dstRect: Rect;
             //                     seedH, seedV: INTEGER; matchProc: ProcPtr;
             //                     matchData: LongInt);
-            // Imaging With QuickDraw, 3-101
+            // Inside Macintosh Volume V (1986), V-87; ROM MaskAsm.a.
             // Stack: SP+0:matchData(4), SP+4:matchProc(4), SP+8:seedV(2),
             //        SP+10:seedH(2), SP+12:dstRect(4), SP+16:srcRect(4),
             //        SP+20:dstBits(4), SP+24:srcBits(4). Pop 28.
-            // SeedCFill ($AA50): Pops 28 bytes; color flood-fill not implemented per Imaging With QuickDraw 3-101
+            // SeedCFill ($AA50): One-bit image through the default or application search procedure, then SeedFill, per IM:V V-87 and ROM MaskAsm.a
             (true, 0x250) => {
-                let sp = cpu.read_reg(Register::A7);
-                cpu.write_reg(Register::A7, sp + 28);
+                self.dispatch_color_mask(cpu, bus, true);
                 Ok(())
             }
 
@@ -15670,20 +15673,23 @@ impl super::TrapDispatcher {
             //   sp+12..15 srcPtr     (first pushed → deepest)
             // 16-byte total pop, no result slot (PROCEDURE).
             //
-            // BII-vs-Systemless divergence: BII System 7.5.3 ROM walks the src
-            // bit image and writes the lasso-style mask into dst per IM:IV
-            // IV-22.  Systemless HLE is a no-op stub because masks are not
-            // modeled at the QuickDraw bottleneck-proc layer (high-level
-            // CopyMask reads/writes the bitmap directly via Rust code).
-            // The only shared, verifiable behaviour is the 16-byte pop
-            // discipline; IM:IV IV-22 explicitly disclaims clipping, so
-            // the src/dst mask contents are not comparable.
+            // Systemless writes the lasso mask: paint floods 0 bits inward
+            // from every edge of the words*16 x height image, and dst gets 1's
+            // where it never reached. CalcCMask builds on this call.
             //
             // Contract-test coverage in this file (mod tests):
             //   src/trap/quickdraw.rs::tests::calcmask_consumes_16_byte_argument_frame
             //   src/trap/quickdraw.rs::tests::calcmask_five_call_composition_pops_eighty_bytes_total
+            //   src/trap/quickdraw.rs::tests::calcmask_marks_pixels_enclosed_from_the_edges
             (true, 0x038) => {
                 let sp = cpu.read_reg(Register::A7);
+                let words = bus.read_word(sp) as i16;
+                let height = bus.read_word(sp + 2) as i16;
+                let dst_row = bus.read_word(sp + 4) as i16;
+                let src_row = bus.read_word(sp + 6) as i16;
+                let dst_ptr = bus.read_long(sp + 8);
+                let src_ptr = bus.read_long(sp + 12);
+                Self::calc_mask_1bpp(bus, src_ptr, dst_ptr, src_row, dst_row, height, words);
                 cpu.write_reg(Register::A7, sp + 16);
                 Ok(())
             }
