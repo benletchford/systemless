@@ -7364,6 +7364,31 @@ fn pb_read_async_queues_completion_and_leaves_ioresult_in_progress() {
 }
 
 #[test]
+fn pb_read_async_to_empty_driver_unit_fails_without_completion() {
+    // DeviceMgr.a IORWCS: MapUnit rejects an empty unit with badUnitErr in
+    // D0 and ioResult before queueing, so the completion routine never runs.
+    // Command HQ polls refnum -1 with async reads; a completion per call made
+    // it treat every failed read as a received serial byte.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let pb = 0x300000u32;
+    let completion_addr = 0x320000u32;
+
+    cpu.write_reg(Register::A0, pb);
+    bus.write_long(pb + 12, completion_addr);
+    bus.write_word(pb + 16, 0x7777);
+    bus.write_word(pb + 24, 0xFFFF); // refnum -1, unit 0
+    bus.write_long(pb + 32, 0x310000);
+    bus.write_long(pb + 36, 1);
+
+    call_trap_word(&mut disp, 0xA402, &mut cpu, &mut bus).unwrap();
+
+    assert_eq!(cpu.read_reg(Register::D0), (-21i32) as u32); // badUnitErr
+    assert_eq!(bus.read_word(pb + 16) as i16, -21);
+    assert_eq!(bus.read_long(pb + 12), completion_addr);
+    assert!(disp.pending_file_completions.is_empty());
+}
+
+#[test]
 fn pb_read_sync_clears_completion_and_returns_final_result_directly() {
     let (mut disp, mut cpu, mut bus) = setup();
     let pb = 0x300000u32;
