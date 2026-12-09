@@ -25220,8 +25220,27 @@ impl super::TrapDispatcher {
         bus.free(handle);
     }
 
+    /// Returns the data pointer of `handle`, first growing the block to at
+    /// least `min_size` bytes when it is smaller. The handle keeps its
+    /// existing contents; a block that cannot grow yields 0.
+    fn grow_handle_to_at_least(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        handle: u32,
+        min_size: u32,
+    ) -> u32 {
+        let ptr = bus.read_long(handle);
+        if ptr == 0 {
+            return 0;
+        }
+        match bus.get_alloc_size(ptr) {
+            Some(size) if size >= min_size => ptr,
+            _ => self.resize_handle_allocation(bus, handle, min_size),
+        }
+    }
+
     fn ensure_makergbpat_backing(
-        &self,
+        &mut self,
         bus: &mut MacMemoryBus,
         pp_handle: u32,
         rgb: (u16, u16, u16),
@@ -25238,8 +25257,11 @@ impl super::TrapDispatcher {
             bus.write_long(pp_ptr + 6, handle);
             handle
         };
+        // ROM MakeRGBPat (Patterns.a) sizes patData to the 16 bytes of its
+        // 8x8 2-bit dither with RSetHSize before writing it; NewPixPat leaves
+        // the handle empty, so writing in place would overrun the heap.
         let pat_data = if pat_data_handle != 0 && bus.read_long(pat_data_handle) != 0 {
-            bus.read_long(pat_data_handle)
+            self.grow_handle_to_at_least(bus, pat_data_handle, 16)
         } else {
             let data = bus.alloc(16);
             if pat_data_handle != 0 {
@@ -25262,7 +25284,7 @@ impl super::TrapDispatcher {
             handle
         };
         let pat_map = if pat_map_handle != 0 && bus.read_long(pat_map_handle) != 0 {
-            bus.read_long(pat_map_handle)
+            self.grow_handle_to_at_least(bus, pat_map_handle, 50)
         } else {
             let map = bus.alloc(50);
             if pat_map_handle != 0 {
@@ -25282,7 +25304,7 @@ impl super::TrapDispatcher {
             handle
         };
         let ctab = if ctab_handle != 0 && bus.read_long(ctab_handle) != 0 {
-            bus.read_long(ctab_handle)
+            self.grow_handle_to_at_least(bus, ctab_handle, 24)
         } else {
             let table = bus.alloc(24);
             if ctab_handle != 0 {

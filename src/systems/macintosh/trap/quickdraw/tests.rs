@@ -20813,6 +20813,46 @@ fn copy_bits_converts_between_direct_color_depths() {
     }
 
     #[test]
+    fn makergbpat_sizes_new_pixpat_pattern_data_before_writing_it() {
+        // ROM MakeRGBPat (Patterns.a) calls RSetHSize to make patData the
+        // 16 bytes of its 8x8 2-bit dither before filling it. NewPixPat
+        // leaves patData empty, so writing the dither in place overran the
+        // next heap block (Digital Wipeout lost a master pointer to it).
+        let (mut d, mut cpu, mut bus) = setup();
+        assert!(d
+            .dispatch_quickdraw(true, 0x207, &mut cpu, &mut bus)
+            .unwrap()
+            .is_ok());
+        let pp_handle = bus.read_long(TEST_SP);
+        assert_ne!(pp_handle, 0);
+        let pat_data_handle = bus.read_long(bus.read_long(pp_handle) + 6);
+        let empty_data = bus.read_long(pat_data_handle);
+        let neighbour = bus.alloc(16);
+        let sentinel = [0x5Au8; 16];
+        bus.write_bytes(neighbour, &sentinel);
+
+        let color_ptr = bus.alloc(6);
+        bus.write_word(color_ptr, 0xFFFF);
+        bus.write_word(color_ptr + 2, 0);
+        bus.write_word(color_ptr + 4, 0);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, color_ptr);
+        bus.write_long(TEST_SP + 4, pp_handle);
+        assert!(d
+            .dispatch_quickdraw(true, 0x20D, &mut cpu, &mut bus)
+            .unwrap()
+            .is_ok());
+
+        let pat_data = bus.read_long(pat_data_handle);
+        assert_eq!(bus.read_long(bus.read_long(pp_handle) + 6), pat_data_handle);
+        assert!(
+            bus.get_alloc_size(pat_data).unwrap_or(0) >= 16,
+            "patData must hold the 16-byte RGB dither (was ${empty_data:08X})"
+        );
+        assert_eq!(bus.read_bytes(neighbour, 16), sentinel.to_vec());
+    }
+
+    #[test]
     fn penpixpat_generated_rgb_drives_framerect_color() {
         // IM:V V-72: PenPixPat installs the multicolor pixel pattern used
         // by subsequent pen operations. A MakeRGBPat-generated pattern must
