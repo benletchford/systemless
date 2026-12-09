@@ -1057,7 +1057,7 @@ fn protected_ranges_overlap(ranges: &[(u32, u32)], address: u64, end: u64) -> bo
 /// core. Past the cap the probe is voided on the spot so normal fast paths
 /// resume immediately, and the runner backs off from that site for the rest
 /// of the tick.
-pub(crate) const WRITE_PROBE_MAX_ENTRIES: usize = 4096;
+pub(crate) const WRITE_PROBE_MAX_ENTRIES: usize = 512;
 
 /// Stores a write probe journals before it is voided, counting repeats to
 /// the same word. A wait pass stores little: in the measured titles a cap of
@@ -1842,7 +1842,9 @@ impl MacMemoryBus {
         let src_end = (src as u64).saturating_add(count as u64);
         let dst_end = (dst as u64).saturating_add(count as u64);
         if flat_route
-            && (fast || self.only_write_probe_blocks_fast_path())
+            && (fast
+                || (!self.presentation_active()
+                    && self.only_write_probe_blocks_fast_path_for(dst, count_usize)))
             && translated_src.is_some()
             && translated_dst.is_some()
             && !self.readonly_code_overlaps(dst, count)
@@ -2539,13 +2541,18 @@ impl MacMemoryBus {
     }
 
     /// True when an armed write probe is the only thing keeping a
-    /// multi-byte write off its fast path: no framebuffer-write tracer and
-    /// (in debug builds) no watchpoint, both of which need to observe each
-    /// byte through `write_byte`. The probe only needs the words journaled
-    /// before the write, which the caller does.
+    /// multi-byte write to `[translated_address, translated_address + len)`
+    /// off its fast path: presentation is quiescent for the range, no
+    /// framebuffer-write tracer is active, and (in debug builds) no
+    /// watchpoint is armed. The probe only needs the words journaled before
+    /// the write, which the caller does.
     #[inline]
-    fn only_write_probe_blocks_fast_path(&self) -> bool {
-        if self.presentation_active() {
+    fn only_write_probe_blocks_fast_path_for(&self, translated_address: u32, len: usize) -> bool {
+        if self
+            .presentation
+            .as_ref()
+            .is_some_and(|p| !p.store_is_quiescent(translated_address, len))
+        {
             return false;
         }
         #[cfg(debug_assertions)]
@@ -2595,9 +2602,12 @@ impl MacMemoryBus {
         self.write_probe_stores = self.write_probe_stores.saturating_add(1);
         if !self.write_probe_uncapped && self.write_probe_stores > WRITE_PROBE_MAX_STORES {
             // Many stores, even to a few words, is work rather than a wait:
-            // void the probe as for too many distinct words.
+            // void the probe as for too many distinct words, and refresh the
+            // JIT store filter immediately so direct stores resume within the
+            // active batch.
             self.park_write_probe_journal();
             self.write_probe_overflowed = true;
+            self.refresh_store_filter();
             return;
         }
         let end = u64::from(address) + u64::from(len);
@@ -2607,6 +2617,16 @@ impl MacMemoryBus {
         }
         let last = ((end - 1) as u32) & !3;
         let mut word = address & !3;
+        if !self.write_probe_uncapped
+            && (((last - word) >> 2) as usize + 1) > WRITE_PROBE_MAX_ENTRIES
+        {
+            // This single write covers more distinct words than a wait probe
+            // permits: void it in O(1) without filling the journal first.
+            self.park_write_probe_journal();
+            self.write_probe_overflowed = true;
+            self.refresh_store_filter();
+            return;
+        }
         loop {
             if u64::from(word) + 4 > u64::from(self.ram_size) {
                 self.write_probe_invalid = true;
@@ -2623,10 +2643,11 @@ impl MacMemoryBus {
             journal.entry(word).or_insert((original, 0)).1 |= mask;
             if !self.write_probe_uncapped && journal.len() > WRITE_PROBE_MAX_ENTRIES {
                 // Too much written for a wait cycle: void the probe now so
-                // the fast paths (and fastmem) come back for the work in
-                // progress.
+                // the fast paths (and fastmem / JIT store filter) come back
+                // for the work in progress.
                 self.park_write_probe_journal();
                 self.write_probe_overflowed = true;
+                self.refresh_store_filter();
                 return;
             }
             if word == last {
@@ -3332,7 +3353,9 @@ impl MacMemoryBus {
                 .copy_bytes_in_bounds(src as usize, dst as usize, len as usize);
             return true;
         }
-        if self.only_write_probe_blocks_fast_path() && !self.readonly_code_overlaps(dst, len) {
+        if self.only_write_probe_blocks_fast_path_for(dst, len as usize)
+            && !self.readonly_code_overlaps(dst, len)
+        {
             self.record_write_probe_range(dst, len);
             self.ram
                 .copy_bytes_in_bounds(src as usize, dst as usize, len as usize);
@@ -3414,7 +3437,9 @@ impl MacMemoryBus {
                 .copy_mapped_bytes_in_bounds(src as usize, dst as usize, len as usize, map);
             return true;
         }
-        if self.only_write_probe_blocks_fast_path() && !self.readonly_code_overlaps(dst, len) {
+        if self.only_write_probe_blocks_fast_path_for(dst, len as usize)
+            && !self.readonly_code_overlaps(dst, len)
+        {
             self.record_write_probe_range(dst, len);
             self.ram
                 .copy_mapped_bytes_in_bounds(src as usize, dst as usize, len as usize, map);
@@ -3745,10 +3770,13 @@ impl MacMemoryBus {
     // Preserve the original probe and per-byte observation order.
     #[inline(never)]
     fn write_word_observed(&mut self, address: u32, foreign_address: u32, value: u16) {
-        if self.only_write_probe_blocks_fast_path() {
+        if !self.foreign_ordinary_sparse_overlaps(foreign_address, 2)
+            && self.only_write_probe_blocks_fast_path_for(foreign_address, 2)
+        {
             self.record_write_probe_range(foreign_address, 2);
             self.ram
                 .write_word_in_bounds(foreign_address as usize, value);
+            self.learn_store_page(foreign_address);
             return;
         }
         self.write_byte(address, (value >> 8) as u8);
@@ -3789,10 +3817,13 @@ impl MacMemoryBus {
     // Preserve the original probe and per-byte observation order.
     #[inline(never)]
     fn write_long_observed(&mut self, address: u32, foreign_address: u32, value: u32) {
-        if self.only_write_probe_blocks_fast_path() {
+        if !self.foreign_ordinary_sparse_overlaps(foreign_address, 4)
+            && self.only_write_probe_blocks_fast_path_for(foreign_address, 4)
+        {
             self.record_write_probe_range(foreign_address, 4);
             self.ram
                 .write_long_in_bounds(foreign_address as usize, value);
+            self.learn_store_page(foreign_address);
             return;
         }
         self.write_word(address, (value >> 16) as u16);
@@ -4484,7 +4515,7 @@ impl MemoryBus for MacMemoryBus {
                 self.ram.write_bytes_in_bounds(translated_address as usize, data);
                 return;
             }
-            if self.only_write_probe_blocks_fast_path() {
+            if self.only_write_probe_blocks_fast_path_for(translated_address, data.len()) {
                 self.record_write_probe_range(translated_address, data.len() as u32);
                 self.ram.write_bytes_in_bounds(translated_address as usize, data);
                 return;
@@ -4531,7 +4562,7 @@ impl MemoryBus for MacMemoryBus {
                     .fill_zeros_in_bounds(translated_address as usize, len as usize);
                 return;
             }
-            if self.only_write_probe_blocks_fast_path() {
+            if self.only_write_probe_blocks_fast_path_for(translated_address, len as usize) {
                 self.record_write_probe_range(translated_address, len);
                 self.ram
                     .fill_zeros_in_bounds(translated_address as usize, len as usize);
@@ -4633,7 +4664,7 @@ impl MemoryBus for MacMemoryBus {
                     .fill_bytes_in_bounds(translated_address as usize, len as usize, value);
                 return;
             }
-            if self.only_write_probe_blocks_fast_path() {
+            if self.only_write_probe_blocks_fast_path_for(translated_address, len as usize) {
                 self.record_write_probe_range(translated_address, len);
                 self.ram
                     .fill_bytes_in_bounds(translated_address as usize, len as usize, value);
@@ -5486,6 +5517,19 @@ mod tests {
         assert!(bus.copy_ram_bytes(0x200, 0x204, 4));
 
         assert!(!bus.finish_write_probe_unchanged());
+    }
+
+    #[test]
+    fn write_probe_oversized_range_voids_without_filling_journal() {
+        let mut bus = MacMemoryBus::new(64 * 1024);
+        bus.begin_write_probe();
+        bus.fill_zeros(0x1000, (WRITE_PROBE_MAX_ENTRIES as u32 + 1) * 4);
+        assert!(bus.take_write_probe_overflow());
+        assert_eq!(
+            bus.write_probe_spare.capacity(),
+            0,
+            "an oversized range should void the probe before inserting into the journal"
+        );
     }
 
     #[test]

@@ -1508,6 +1508,16 @@ impl Presentation {
             && !self.observes_range(dst, len)
     }
 
+    /// A write to `[address, address + len)` leaves no presentation state
+    /// behind when no glyph capture or superseded store is active and the
+    /// range touches neither the screen nor any retained offscreen detail.
+    #[inline]
+    pub(super) fn store_is_quiescent(&self, address: u32, len: usize) -> bool {
+        self.glyph.is_none()
+            && self.superseded_write.is_none()
+            && !self.observes_range(address, len)
+    }
+
     /// A glyph capture observes every byte write, wherever it lands.
     pub(crate) fn glyph_active(&self) -> bool {
         self.glyph.is_some()
@@ -5608,6 +5618,100 @@ mod tests {
         bus.finish_write_probe_unchanged();
         bus.store_filter_for_batch();
         assert_eq!(bus.store_filter_byte(0), Some(0));
+    }
+
+    #[test]
+    fn unobserved_wide_writes_stay_on_probe_fast_path_with_presentation() {
+        let mut bus = bus();
+        // Store count on unobserved RAM with a presentation installed must
+        // count one store per `write_long` (matching the non-presentation
+        // path), not four split byte writes.
+        bus.begin_write_probe();
+        for _ in 0..(super::super::bus::WRITE_PROBE_MAX_STORES - 1) as usize {
+            bus.write_long(0x8_0000, 0x1234_5678);
+        }
+        bus.write_long(0x8_0000, 0);
+        assert!(
+            !bus.take_write_probe_overflow(),
+            "wide stores to unobserved RAM must not split into per-byte stores"
+        );
+        assert!(bus.finish_write_probe_unchanged());
+
+        // Bulk unobserved operations remain observed by the write probe.
+        bus.begin_write_probe();
+        bus.write_word(0x8_0010, 0xABCD);
+        bus.write_bytes(0x8_0020, &[1, 2, 3, 4]);
+        bus.fill_bytes(0x8_0030, 4, 0x55);
+        bus.fill_zeros(0x8_0030, 4);
+        assert!(bus.copy_ram_bytes(0x8_0020, 0x8_0040, 4));
+        let mut identity = [0u8; 256];
+        for (i, slot) in identity.iter_mut().enumerate() {
+            *slot = i as u8;
+        }
+        assert!(bus.copy_mapped_ram_bytes(0x8_0020, 0x8_0050, 4, &identity));
+        assert!(!bus.finish_write_probe_unchanged());
+
+        // An observed framebuffer write while a probe is armed must still
+        // pass through presentation and invalidate retained outline detail.
+        paint_detail(&mut bus, 0x1002);
+        assert!(bus.has_visible_outline_detail());
+        bus.begin_write_probe();
+        bus.write_long(0x1000, 0x1122_3344);
+        assert!(
+            !bus.has_visible_outline_detail(),
+            "observed screen writes must still reach presentation under a write probe"
+        );
+        assert!(!bus.finish_write_probe_unchanged());
+    }
+
+    #[test]
+    fn write_probe_overflow_clears_store_filter_global_byte_immediately() {
+        let mut bus = bus();
+        bus.store_filter_for_batch();
+
+        // Distinct-word overflow via wide stores clears filter[0] immediately
+        // without waiting for a new batch or a byte write.
+        bus.begin_write_probe();
+        bus.store_filter_for_batch();
+        assert_eq!(bus.store_filter_byte(0), Some(1));
+        for word in 0..=super::super::bus::WRITE_PROBE_MAX_ENTRIES as u32 {
+            bus.write_long(0x8_0000 + word * 4, 0xA5A5_5A5A);
+        }
+        assert!(bus.take_write_probe_overflow());
+        assert_eq!(
+            bus.store_filter_byte(0),
+            Some(0),
+            "distinct-word overflow must clear the JIT store filter global byte immediately"
+        );
+
+        // Store-count overflow via repeated wide stores to one word.
+        bus.begin_write_probe();
+        bus.store_filter_for_batch();
+        assert_eq!(bus.store_filter_byte(0), Some(1));
+        for _ in 0..=super::super::bus::WRITE_PROBE_MAX_STORES {
+            bus.write_long(0x8_0000, 0x1111_2222);
+        }
+        assert!(bus.take_write_probe_overflow());
+        assert_eq!(
+            bus.store_filter_byte(0),
+            Some(0),
+            "store-count overflow must clear the JIT store filter global byte immediately"
+        );
+
+        // Single oversized bulk write overflows in O(1) and clears filter[0].
+        bus.begin_write_probe();
+        bus.store_filter_for_batch();
+        assert_eq!(bus.store_filter_byte(0), Some(1));
+        bus.fill_zeros(
+            0x8_0000,
+            (super::super::bus::WRITE_PROBE_MAX_ENTRIES as u32 + 1) * 4,
+        );
+        assert!(bus.take_write_probe_overflow());
+        assert_eq!(
+            bus.store_filter_byte(0),
+            Some(0),
+            "oversized range overflow must clear the JIT store filter global byte immediately"
+        );
     }
 
     /// A screen whose rows may be wider than their visible pixels, so spans
