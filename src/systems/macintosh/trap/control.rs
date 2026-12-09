@@ -1558,6 +1558,32 @@ impl super::TrapDispatcher {
     /// so the output matches real Mac CDEF rendering.
     /// Coordinates in the control record are local to the owning window.
     /// QuickDraw shape methods handle the local→screen conversion via the port.
+    /// Redraw a control after SetCtlValue, SetCtlMin or SetCtlMax, through
+    /// its application CDEF when it has one (ROM SetCtlCommon sends drawCntl).
+    /// Inside Macintosh Volume I, I-326 to I-328.
+    fn redraw_control_after_setting<C: CpuOps>(
+        &mut self,
+        cpu: &mut C,
+        bus: &mut MacMemoryBus,
+        ctrl_handle: u32,
+        ctrl_ptr: u32,
+    ) {
+        let owner = bus.read_long(ctrl_ptr + 4);
+        let drew_initial_dialog_controls = self.dialog_items.contains_key(&owner)
+            && !self.dialog_cdefs_initially_drawn.contains(&owner)
+            && self.arm_dialog_control_def_draws(cpu, bus, owner);
+        if !drew_initial_dialog_controls
+            && !self.arm_control_def_messages(
+                cpu,
+                bus,
+                ctrl_handle,
+                &[(Self::CDEF_DRAW_CNTL_MSG, 0, None)],
+            )
+        {
+            self.draw_control(cpu, bus, ctrl_ptr);
+        }
+    }
+
     pub(crate) fn draw_control<C: CpuOps>(
         &mut self,
         cpu: &mut C,
@@ -3650,20 +3676,7 @@ impl super::TrapDispatcher {
                         self.control_trace_control_fields(bus, ctrl_handle),
                     );
                 }
-                let owner = bus.read_long(ctrl_ptr + 4);
-                let drew_initial_dialog_controls = self.dialog_items.contains_key(&owner)
-                    && !self.dialog_cdefs_initially_drawn.contains(&owner)
-                    && self.arm_dialog_control_def_draws(cpu, bus, owner);
-                if !drew_initial_dialog_controls
-                    && !self.arm_control_def_messages(
-                        cpu,
-                        bus,
-                        ctrl_handle,
-                        &[(Self::CDEF_DRAW_CNTL_MSG, 0, None)],
-                    )
-                {
-                    self.draw_control(cpu, bus, ctrl_ptr);
-                }
+                self.redraw_control_after_setting(cpu, bus, ctrl_handle, ctrl_ptr);
                 Ok(())
             }
 
@@ -3699,17 +3712,25 @@ impl super::TrapDispatcher {
                 cpu.write_reg(Register::A7, sp + 6);
                 let ctrl_ptr = Self::control_record_ptr(bus, ctrl_handle);
                 if ctrl_ptr != 0 {
+                    // ROM SetCtlCommon (ControlMgr.a): a changed minimum is
+                    // stored, the value is pinned to the new range and the
+                    // control is redrawn, so a scroll bar given a range
+                    // gains its thumb. An unchanged minimum draws nothing.
+                    let changed = bus.read_word(ctrl_ptr + 20) as i16 != min;
                     bus.write_word(ctrl_ptr + 20, min as u16);
                     let proc_id = self.control_manager.proc_id(ctrl_ptr);
                     let value = bus.read_word(ctrl_ptr + 18) as i16;
-                    if !Self::is_popup_menu_proc_id(proc_id) && value < min {
+                    let pinned = !Self::is_popup_menu_proc_id(proc_id) && value < min;
+                    if pinned {
                         bus.write_word(ctrl_ptr + 18, min as u16);
                         if let Some((dlg_ptr, item_no)) =
                             self.dialog_control_handles.get(&ctrl_handle).copied()
                         {
                             self.dialog_control_values.insert((dlg_ptr, item_no), min);
                         }
-                        self.draw_control(cpu, bus, ctrl_ptr);
+                    }
+                    if pinned || (changed && !Self::is_popup_menu_proc_id(proc_id)) {
+                        self.redraw_control_after_setting(cpu, bus, ctrl_handle, ctrl_ptr);
                     }
                 }
                 Ok(())
@@ -3746,17 +3767,25 @@ impl super::TrapDispatcher {
                 cpu.write_reg(Register::A7, sp + 6);
                 let ctrl_ptr = Self::control_record_ptr(bus, ctrl_handle);
                 if ctrl_ptr != 0 {
+                    // ROM SetCtlCommon (ControlMgr.a): a changed maximum is
+                    // stored, the value is pinned to the new range and the
+                    // control is redrawn, so a scroll bar given a range
+                    // gains its thumb. An unchanged maximum draws nothing.
+                    let changed = bus.read_word(ctrl_ptr + 22) as i16 != max;
                     bus.write_word(ctrl_ptr + 22, max as u16);
                     let proc_id = self.control_manager.proc_id(ctrl_ptr);
                     let value = bus.read_word(ctrl_ptr + 18) as i16;
-                    if !Self::is_popup_menu_proc_id(proc_id) && value > max {
+                    let pinned = !Self::is_popup_menu_proc_id(proc_id) && value > max;
+                    if pinned {
                         bus.write_word(ctrl_ptr + 18, max as u16);
                         if let Some((dlg_ptr, item_no)) =
                             self.dialog_control_handles.get(&ctrl_handle).copied()
                         {
                             self.dialog_control_values.insert((dlg_ptr, item_no), max);
                         }
-                        self.draw_control(cpu, bus, ctrl_ptr);
+                    }
+                    if pinned || (changed && !Self::is_popup_menu_proc_id(proc_id)) {
+                        self.redraw_control_after_setting(cpu, bus, ctrl_handle, ctrl_ptr);
                     }
                 }
                 Ok(())

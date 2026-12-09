@@ -4577,3 +4577,42 @@ fn multiline_dialog_control_titles_draw_two_separate_text_bands() {
         );
     }
 }
+
+#[test]
+fn setctlmax_redraws_a_scroll_bar_when_its_range_grows() {
+    // ROM SetCtlCommon (ControlMgr.a) stores a changed maximum, pins the
+    // value and redraws the control (Inside Macintosh Volume I, I-327).
+    // TacOps creates its briefing scroll bar with max 0 and then calls
+    // SetCtlMax; without the redraw the bar never showed a thumb.
+    let (mut disp, mut cpu, mut bus) = setup_with_port();
+    let window = 0x181000;
+    disp.set_current_port_state(&mut bus, &mut cpu, window, None);
+    let base = bus.read_long(window + 2);
+    let row_bytes = u32::from(bus.read_word(window + 6));
+    disp.set_screen_mode_for_test(base, row_bytes, 512, 342, 1);
+    disp.front_window = window;
+    disp.window_list.replace(vec![window]);
+    let bounds = (0, 0, 342, 512);
+    let (handle, pointer) = alloc_button_control(&mut disp, &mut bus, window, (20, 20, 160, 36));
+    disp.control_manager.set_proc_id(pointer, 16);
+    bus.write_word(pointer + 18, 0);
+    bus.write_word(pointer + 20, 0);
+    bus.write_word(pointer + 22, 0);
+    disp.draw_control(&mut cpu, &mut bus, pointer);
+    let before = disp.save_dialog_pixels(&bus, bounds);
+
+    let sp = 0x2F0000;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_word(sp, 62);
+    bus.write_long(sp + 2, handle);
+    disp.dispatch_control(true, 0x165, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(bus.read_word(pointer + 22), 62);
+    assert_eq!(cpu.read_reg(Register::A7), sp + 6);
+    assert_ne!(
+        disp.save_dialog_pixels(&bus, bounds),
+        before,
+        "an active range must redraw the scroll bar with its thumb"
+    );
+}
