@@ -2126,6 +2126,10 @@ pub struct TrapDispatcher {
     /// application has patched MoveWindow, so the patch sees the move as
     /// the ROM's `_MoveWindow` call would deliver it.
     pub(crate) drag_window_move_stub: u32,
+    /// Guest loops (CalcCMask, SeedCFill) that run an application matchProc
+    /// over the source colours before the trap re-enters to finish the mask.
+    pub(crate) color_mask_stubs: [u32; 2],
+    pub(crate) pending_color_mask: Option<super::quickdraw::PendingColorMask>,
     /// Extra instruction-budget units reported by HLE traps that completed
     /// sizeable manager work inside Rust rather than through guest 68k code.
     pub(crate) pending_hle_tick_cost: i32,
@@ -4328,6 +4332,8 @@ impl TrapDispatcher {
             system_task_wne_stub: 0,
             system_task_wne_returns: Vec::new(),
             drag_window_move_stub: 0,
+            color_mask_stubs: [0; 2],
+            pending_color_mask: None,
             pending_hle_tick_cost: 0,
             yield_for_ui: false,
             pending_delay_ticks: 0,

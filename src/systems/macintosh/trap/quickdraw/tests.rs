@@ -1237,6 +1237,208 @@
     }
 
     #[test]
+    fn calcmask_marks_pixels_enclosed_from_the_edges() {
+        // Inside Macintosh Volume IV (1986), p. IV-22: CalcMask sets the
+        // pixels paint cannot reach from the outer edges through 0 bits, so
+        // an outlined box and its enclosed hole are masked.
+        let (mut d, mut cpu, mut bus) = setup();
+        let src = bus.alloc(10);
+        let dst = bus.alloc(10);
+        let source_rows = [0x00, 0x3C, 0x24, 0x3C, 0x00];
+        for (row, byte) in source_rows.iter().enumerate() {
+            bus.write_byte(src + row as u32 * 2, *byte);
+            bus.write_byte(src + row as u32 * 2 + 1, 0);
+            bus.write_byte(dst + row as u32 * 2, 0xAA);
+            bus.write_byte(dst + row as u32 * 2 + 1, 0x55);
+        }
+        bus.write_word(TEST_SP, 1); // words
+        bus.write_word(TEST_SP + 2, 5); // height
+        bus.write_word(TEST_SP + 4, 2); // dstRow
+        bus.write_word(TEST_SP + 6, 2); // srcRow
+        bus.write_long(TEST_SP + 8, dst);
+        bus.write_long(TEST_SP + 12, src);
+
+        let result = d.dispatch_quickdraw(true, 0x038, &mut cpu, &mut bus);
+        assert!(result.unwrap().is_ok());
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 16);
+        for (row, expected) in [0x00, 0x3C, 0x3C, 0x3C, 0x00].iter().enumerate() {
+            assert_eq!(
+                [bus.read_byte(dst + row as u32 * 2), bus.read_byte(dst + row as u32 * 2 + 1)],
+                [*expected, 0],
+                "CalcMask row {row}"
+            );
+        }
+    }
+
+    /// An 8x6 8-bit source with a red (index 1) ring around a white hole on a
+    /// white background, and a garbage-filled one-bit destination.
+    fn write_color_mask_frame(
+        bus: &mut crate::memory::MacMemoryBus,
+        seed: [u16; 3],
+        match_proc: u32,
+    ) -> u32 {
+        let src_pixmap = 0x320100u32;
+        let dst_bitmap = 0x320200u32;
+        let src_base = 0x321000u32;
+        let dst_base = 0x322000u32;
+        let ctab = 0x323000u32;
+        let rect = 0x324000u32;
+        let seed_rgb = 0x324010u32;
+        write_color_table(
+            bus,
+            ctab,
+            0x40,
+            &[(0, 0xFFFF, 0xFFFF, 0xFFFF), (1, 0xFFFF, 0, 0), (2, 0, 0, 0)],
+        );
+        write_pixmap_indexed(bus, src_pixmap, src_base, 8, 8, 6, 8, ctab);
+        let rows: [[u8; 8]; 6] = [
+            [0, 0, 0, 0, 0, 0, 0, 0],
+            [0, 0, 1, 1, 1, 1, 0, 0],
+            [0, 0, 1, 0, 0, 1, 0, 0],
+            [0, 0, 1, 0, 0, 1, 0, 0],
+            [0, 0, 1, 1, 1, 1, 0, 0],
+            [0, 0, 0, 0, 0, 0, 0, 0],
+        ];
+        for (y, row) in rows.iter().enumerate() {
+            bus.write_bytes(src_base + y as u32 * 8, row);
+            bus.write_bytes(dst_base + y as u32 * 2, &[0xAA, 0x55]);
+        }
+        bus.write_long(dst_bitmap, dst_base);
+        bus.write_word(dst_bitmap + 4, 2);
+        for (offset, value) in [(6, 0), (8, 0), (10, 6), (12, 8)] {
+            bus.write_word(dst_bitmap + offset, value);
+            bus.write_word(rect + offset - 6, value);
+        }
+        for (channel, value) in seed.iter().enumerate() {
+            bus.write_word(seed_rgb + channel as u32 * 2, *value);
+        }
+        // CalcCMask(srcBits, dstBits, srcRect, maskRect, seedRGB, matchProc,
+        // matchData); SeedCFill shares the frame with seedH/seedV at +10/+8.
+        bus.write_long(TEST_SP + 24, src_pixmap);
+        bus.write_long(TEST_SP + 20, dst_bitmap);
+        bus.write_long(TEST_SP + 16, rect);
+        bus.write_long(TEST_SP + 12, rect);
+        bus.write_long(TEST_SP + 8, seed_rgb);
+        bus.write_long(TEST_SP + 4, match_proc);
+        bus.write_long(TEST_SP, 0x1234_5678);
+        dst_base
+    }
+
+    fn read_color_mask_rows(bus: &crate::memory::MacMemoryBus, dst_base: u32) -> Vec<[u8; 2]> {
+        (0..6)
+            .map(|y| {
+                [
+                    bus.read_byte(dst_base + y * 2),
+                    bus.read_byte(dst_base + y * 2 + 1),
+                ]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn calc_c_mask_default_proc_masks_the_region_enclosed_by_the_seed_colour() {
+        // ROM MaskAsm.a: CalcCMask's default search procedure sets the pixels
+        // whose RGB equals seedRGB, then CalcMask keeps what paint from the
+        // edges cannot reach (Inside Macintosh Volume V, V-88). The red ring
+        // and the white hole it encloses are masked; garbage is overwritten.
+        let (mut d, mut cpu, mut bus) = setup();
+        let dst_base = write_color_mask_frame(&mut bus, [0xFFFF, 0, 0], 0);
+        cpu.write_reg(Register::PC, 0x2000);
+
+        let result = d.dispatch_quickdraw(true, 0x24F, &mut cpu, &mut bus);
+        assert!(result.unwrap().is_ok());
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 28);
+        assert_eq!(cpu.read_reg(Register::PC), 0x2000);
+        assert_eq!(
+            read_color_mask_rows(&bus, dst_base),
+            vec![[0x00, 0], [0x3C, 0], [0x3C, 0], [0x3C, 0], [0x3C, 0], [0x00, 0]]
+        );
+    }
+
+    #[test]
+    fn seed_c_fill_default_proc_fills_pixels_matching_the_seed_pixel() {
+        // ROM MaskAsm.a: SeedCFill clears the pixels matching the colour at
+        // the seed point, then SeedFill floods from the seed (Inside
+        // Macintosh Volume V, V-87). Seeding inside the hole fills only it.
+        let (mut d, mut cpu, mut bus) = setup();
+        let dst_base = write_color_mask_frame(&mut bus, [0, 0, 0], 0);
+        bus.write_word(TEST_SP + 10, 3); // seedH
+        bus.write_word(TEST_SP + 8, 2); // seedV
+
+        let result = d.dispatch_quickdraw(true, 0x250, &mut cpu, &mut bus);
+        assert!(result.unwrap().is_ok());
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 28);
+        assert_eq!(
+            read_color_mask_rows(&bus, dst_base),
+            vec![[0x00, 0], [0x00, 0], [0x18, 0], [0x18, 0], [0x00, 0], [0x00, 0]]
+        );
+    }
+
+    #[test]
+    fn calc_c_mask_runs_the_application_match_proc_before_masking() {
+        // ROM MaskAsm.a: a non-NIL matchProc replaces the default search
+        // procedure and reads the seed colour and matchData from the matchRec
+        // at theGDevice^^.gdRefCon. Macromedia Director passes seedRGB white
+        // and a proc answering 0 for white and 1 for every other colour; its
+        // matte sprites (ColorMind pegs) need the resulting lasso mask.
+        let (mut d, mut cpu, mut bus) = setup();
+        let match_proc = 0x330000u32;
+        let dst_base = write_color_mask_frame(&mut bus, [0xFFFF; 3], match_proc);
+        for (register, value) in [
+            (Register::D3, 0xD3D3_D3D3),
+            (Register::A2, 0xA2A2_A2A2),
+            (Register::A3, 0xA3A3_A3A3),
+            (Register::A4, 0xA4A4_A4A4),
+            (Register::PC, 0x2000),
+        ] {
+            cpu.write_reg(register, value);
+        }
+
+        let result = d.dispatch_quickdraw(true, 0x24F, &mut cpu, &mut bus);
+        assert!(result.unwrap().is_ok());
+        let stub = cpu.read_reg(Register::PC);
+        assert_ne!(stub, 0x2000, "the trap enters the guest matchProc loop");
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP, "the frame stays for the re-entry");
+        assert_eq!(cpu.read_reg(Register::A4), match_proc);
+        assert_eq!(cpu.read_reg(Register::D3), 1, "two source colours: white and red");
+        let rgbs = cpu.read_reg(Register::A2);
+        let results = cpu.read_reg(Register::A3);
+        let rgb = |index: u32| {
+            [0, 2, 4].map(|offset| bus.read_word(rgbs + index * 6 + offset))
+        };
+        assert_eq!(rgb(0), [0xFFFF, 0xFFFF, 0xFFFF]);
+        assert_eq!(rgb(1), [0xFFFF, 0, 0]);
+        let gdevice = d.active_gdevice_or_main(&mut bus);
+        let gd = bus.read_long(gdevice);
+        let match_rec = bus.read_long(gd + 26);
+        assert_eq!(
+            [0, 2, 4].map(|offset| bus.read_word(match_rec + offset)),
+            [0xFFFF, 0xFFFF, 0xFFFF]
+        );
+        assert_eq!(bus.read_long(match_rec + 6), 0x1234_5678);
+        // Run the loop's effect: Director's proc answers 0 for white, 1 else.
+        bus.write_long(results, 0);
+        bus.write_long(results + 4, 1);
+        let resume = stub + 26;
+        assert_eq!(bus.read_word(resume - 2), 0xAA4F, "the loop re-issues CalcCMask");
+        cpu.write_reg(Register::PC, resume);
+
+        let result = d.dispatch_quickdraw(true, 0x24F, &mut cpu, &mut bus);
+        assert!(result.unwrap().is_ok());
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 28);
+        assert_eq!(cpu.read_reg(Register::PC), 0x2000);
+        assert_eq!(cpu.read_reg(Register::D3), 0xD3D3_D3D3);
+        assert_eq!(cpu.read_reg(Register::A2), 0xA2A2_A2A2);
+        assert_eq!(cpu.read_reg(Register::A3), 0xA3A3_A3A3);
+        assert_eq!(cpu.read_reg(Register::A4), 0xA4A4_A4A4);
+        assert_ne!(bus.read_long(gd + 26), match_rec, "gdRefCon is restored");
+        assert_eq!(
+            read_color_mask_rows(&bus, dst_base),
+            vec![[0x00, 0], [0x3C, 0], [0x3C, 0], [0x3C, 0], [0x3C, 0], [0x00, 0]]
+        );
+    }
+
+    #[test]
     fn seedfill_consumes_20_byte_argument_frame() {
         // Inside Macintosh Volume IV (1986), p. IV-22:
         // SeedFill(srcPtr, dstPtr, srcRow, dstRow, height, words, seedH, seedV).
