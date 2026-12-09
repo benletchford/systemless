@@ -409,7 +409,7 @@ pub(super) fn dispatch_stdc_import(ctx: PpcStdCDispatchContext<'_>) -> Option<Pp
             // year. CPython 2.1 Modules/timemodule.c and MIT Support
             // Library UtilitiesLib document the MSL epoch distinction.
             const MSL_EPOCH_OFFSET_FROM_MAC: u32 = 1_460 * 86_400;
-            let seconds = PPC_FIXED_MAC_TIME.wrapping_add(MSL_EPOCH_OFFSET_FROM_MAC);
+            let seconds = ppc_current_mac_time(memory).wrapping_add(MSL_EPOCH_OFFSET_FROM_MAC);
             if cpu.gpr[3] != 0 {
                 let _ = memory.write_u32_be(cpu.gpr[3], seconds);
             }

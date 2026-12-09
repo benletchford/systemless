@@ -666,14 +666,16 @@ pub(super) fn dispatch_time_import(context: PpcTimeDispatchContext<'_>) -> Optio
         PpcImportDispatcherTarget::GetDateTime => {
             let secs_ptr = cpu.gpr[3];
             if secs_ptr != 0 && ppc_memory_can_write_bytes(memory, secs_ptr, 4) {
-                let _ = memory.write_u32_be(secs_ptr, PPC_FIXED_MAC_TIME);
+                let seconds = ppc_current_mac_time(memory);
+                let _ = memory.write_u32_be(secs_ptr, seconds);
             }
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::ReadDateTime => {
             let secs_ptr = cpu.gpr[3];
             let result = if secs_ptr != 0 && ppc_memory_can_write_bytes(memory, secs_ptr, 4) {
-                let _ = memory.write_u32_be(secs_ptr, PPC_FIXED_MAC_TIME);
+                let seconds = ppc_current_mac_time(memory);
+                let _ = memory.write_u32_be(secs_ptr, seconds);
                 PPC_NO_ERR
             } else {
                 PPC_PARAM_ERR
@@ -690,7 +692,8 @@ pub(super) fn dispatch_time_import(context: PpcTimeDispatchContext<'_>) -> Optio
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::GetTime => {
-            ppc_seconds_to_date(memory, PPC_FIXED_MAC_TIME, cpu.gpr[3]);
+            let seconds = ppc_current_mac_time(memory);
+            ppc_seconds_to_date(memory, seconds, cpu.gpr[3]);
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::Delay => {
@@ -726,7 +729,7 @@ pub(super) fn dispatch_time_import(context: PpcTimeDispatchContext<'_>) -> Optio
         PpcImportDispatcherTarget::LMGetTime => {
             // Universal Interfaces 3.4 LowMem.h declares LMGetTime as the
             // accessor for the UInt32 Time low-memory global at $020C.
-            Some(PpcImportAction::Return(PPC_FIXED_MAC_TIME))
+            Some(PpcImportAction::Return(ppc_current_mac_time(memory)))
         }
         PpcImportDispatcherTarget::SecondsToDate => {
             ppc_seconds_to_date(memory, cpu.gpr[3], cpu.gpr[4]);
