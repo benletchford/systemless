@@ -2367,6 +2367,7 @@ impl super::TrapDispatcher {
         top: i16,
         directory: bool,
         selected: bool,
+        gray_index: Option<u8>,
     ) {
         // The classic list uses small monochrome document and folder icons.
         let rows = if directory {
@@ -2378,8 +2379,13 @@ impl super::TrapDispatcher {
         for (y, row) in rows.into_iter().enumerate() {
             for x in 0..crate::systems::macintosh::ui_art::STANDARD_FILE_ICON_WIDTH {
                 if row & (1 << (11 - x)) != 0 {
-                    Self::fb_set_pixel(bus, base, row_bytes, depth, width, height,
-                        left + x, top + y as i16, !selected);
+                    if let Some(index) = gray_index {
+                        Self::fb_set_pixel_index(bus, base, row_bytes, depth, width, height,
+                            left + x, top + y as i16, index);
+                    } else {
+                        Self::fb_set_pixel(bus, base, row_bytes, depth, width, height,
+                            left + x, top + y as i16, !selected);
+                    }
                 }
             }
         }
@@ -2490,7 +2496,7 @@ impl super::TrapDispatcher {
                     true,
                 );
             }
-            self.draw_standard_file_entry_icon(bus, left + 4, row_top + 1, entry.is_directory, selected);
+            self.draw_standard_file_entry_icon(bus, left + 4, row_top + 1, entry.is_directory, selected, None);
             let text = Self::standard_file_get_display_name(&entry.display_name);
             if selected {
                 Self::fb_draw_string_styled_ink(
@@ -3274,7 +3280,11 @@ impl super::TrapDispatcher {
             };
             let row_top = top + 2 + (row as i16 * STANDARD_FILE_GET_ROW_HEIGHT);
             let row_bottom = (row_top + STANDARD_FILE_GET_ROW_HEIGHT).min(bottom - 1);
-            let selected = tracking.selected == Some(index);
+            // Mac OS 8.1 lists documents in the save dialog dimmed and never
+            // selects them; only folders can be chosen (Basilisk II capture
+            // tests/toolbox-showcase/reference/basiliskii-68k/overview-12-save.png).
+            let dimmed = !entry.is_directory;
+            let selected = !dimmed && tracking.selected == Some(index);
             if selected {
                 Self::fb_fill_rect(
                     bus,
@@ -3290,9 +3300,33 @@ impl super::TrapDispatcher {
                     true,
                 );
             }
-            self.draw_standard_file_entry_icon(bus, left + 4, row_top + 1, entry.is_directory, selected);
+            let gray_index = (dimmed && pixel_size == 8).then(|| self.disabled_gray_index());
+            self.draw_standard_file_entry_icon(
+                bus,
+                left + 4,
+                row_top + 1,
+                entry.is_directory,
+                selected,
+                gray_index,
+            );
             let text = Self::standard_file_get_display_name(&entry.display_name);
-            if selected {
+            if let Some(gray_index) = gray_index {
+                Self::fb_draw_string_styled_index(
+                    bus,
+                    screen_base,
+                    row_bytes,
+                    pixel_size,
+                    screen_width,
+                    screen_height,
+                    left + 20,
+                    row_top + 11,
+                    &text,
+                    0,
+                    12,
+                    0,
+                    gray_index,
+                );
+            } else if selected {
                 Self::fb_draw_string_styled_ink(
                     bus,
                     screen_base,
@@ -3322,6 +3356,12 @@ impl super::TrapDispatcher {
                     0,
                     12,
                 );
+                // Below 8 bits there is no grey ink: dim with the grey
+                // pattern, as disabled button titles are.
+                if dimmed {
+                    let text_w = Self::fb_measure_string(&text, 0, 12);
+                    self.dim_rect(bus, row_top + 1, left + 4, row_bottom, left + 20 + text_w);
+                }
             }
         }
         let max = tracking
@@ -3648,15 +3688,29 @@ impl super::TrapDispatcher {
             let relative_v = local_v - STANDARD_FILE_PUT_SCROLL_RECT.0;
             let height = STANDARD_FILE_PUT_SCROLL_RECT.2 - STANDARD_FILE_PUT_SCROLL_RECT.0;
             let selected = tracking.selected.unwrap_or(0);
-            tracking.selected = Some(if relative_v < 16 {
-                selected.saturating_sub(1)
+            let (target, forward) = if relative_v < 16 {
+                (selected.saturating_sub(1), false)
             } else if relative_v >= height - 16 {
-                (selected + 1).min(tracking.entries.len() - 1)
+                ((selected + 1).min(tracking.entries.len() - 1), true)
             } else if relative_v < height / 2 {
-                selected.saturating_sub(Self::standard_file_put_visible_rows())
+                (selected.saturating_sub(Self::standard_file_put_visible_rows()), false)
             } else {
-                (selected + Self::standard_file_put_visible_rows()).min(tracking.entries.len() - 1)
-            });
+                (
+                    (selected + Self::standard_file_put_visible_rows())
+                        .min(tracking.entries.len() - 1),
+                    true,
+                )
+            };
+            // Documents are dimmed and cannot be selected; step to the
+            // nearest folder in the scroll direction, if any.
+            let folder = if forward {
+                (target..tracking.entries.len()).find(|&i| tracking.entries[i].is_directory)
+            } else {
+                (0..=target).rev().find(|&i| tracking.entries[i].is_directory)
+            };
+            if folder.is_some() {
+                tracking.selected = folder;
+            }
             None
         } else if Self::standard_file_point_in_rect(local_v, local_h, STANDARD_FILE_PUT_LIST_RECT)
             && !tracking.entries.is_empty()
@@ -3667,7 +3721,11 @@ impl super::TrapDispatcher {
             if index >= tracking.entries.len() {
                 return None;
             }
-            if tracking.selected == Some(index) && tracking.entries[index].is_directory {
+            // A click on a dimmed document changes nothing (Mac OS 8.1).
+            if !tracking.entries[index].is_directory {
+                return None;
+            }
+            if tracking.selected == Some(index) {
                 return Some(StandardFilePutAction::Navigate);
             }
             tracking.selected = Some(index);

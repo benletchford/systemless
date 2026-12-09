@@ -8861,6 +8861,21 @@ impl super::TrapDispatcher {
         self.fill_dialog_rect(bus, bottom - 1, left + 3, bottom, right - 3, false);
     }
 
+    /// The CLUT entry nearest $AAAA grey, in which 8-bit screens draw
+    /// disabled text.
+    pub(crate) fn disabled_gray_index(&self) -> u8 {
+        self.device_clut
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, rgb)| {
+                rgb.iter()
+                    .map(|component| (i32::from(*component) - 0xAAAA).unsigned_abs())
+                    .sum::<u32>()
+            })
+            .map(|(index, _)| index as u8)
+            .unwrap_or(0)
+    }
+
     fn draw_button_label(
         &self,
         bus: &mut MacMemoryBus,
@@ -8917,17 +8932,7 @@ impl super::TrapDispatcher {
                 );
             }
         } else {
-            let gray_index = self
-                .device_clut
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, rgb)| {
-                    rgb.iter()
-                        .map(|component| (i32::from(*component) - 0xAAAA).unsigned_abs())
-                        .sum::<u32>()
-                })
-                .map(|(index, _)| index as u8)
-                .unwrap_or(0);
+            let gray_index = self.disabled_gray_index();
             Self::fb_draw_string_styled_index(
                 bus,
                 screen_base,
