@@ -9587,6 +9587,90 @@ fn draw_dialog_clips_picture_items_to_the_dialog_port() {
     );
 }
 
+#[test]
+fn draw_dialog_draws_picture_items_over_controls() {
+    // Lode Runner 2's About alert (DITL 1100) covers PICT 1000 with an
+    // untitled push button of the same rect so any click dismisses it.
+    // DialogMgr.a DrawDialog/UpdtDialog run _DrawControls first and then
+    // ScanAD the remaining items, so the picture must end up on top.
+    let pef = synthetic_pef_with_import(b"GetNewDialog");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let mut dlog = vec![0; 22];
+    dlog[0..2].copy_from_slice(&40i16.to_be_bytes());
+    dlog[2..4].copy_from_slice(&60i16.to_be_bytes());
+    dlog[4..6].copy_from_slice(&140i16.to_be_bytes());
+    dlog[6..8].copy_from_slice(&260i16.to_be_bytes());
+    dlog[10] = 1;
+    dlog[18..20].copy_from_slice(&128i16.to_be_bytes());
+    let full = [0i16, 0, 100, 200];
+    let mut ditl = 1i16.to_be_bytes().to_vec();
+    for (item_type, data) in [
+        (crate::dialog_manager::DIALOG_ITEM_BUTTON, Vec::new()),
+        (crate::dialog_manager::DIALOG_ITEM_PICTURE, 128i16.to_be_bytes().to_vec()),
+    ] {
+        ditl.extend_from_slice(&[0; 4]);
+        for value in full {
+            ditl.extend_from_slice(&value.to_be_bytes());
+        }
+        ditl.push(item_type);
+        ditl.push(data.len() as u8);
+        ditl.extend_from_slice(&data);
+    }
+    // Version 1 picture: frame (0,0)-(100,200), PaintRect over the frame.
+    let mut pict = vec![0, 0];
+    for value in full {
+        pict.extend_from_slice(&value.to_be_bytes());
+    }
+    pict.extend_from_slice(&[0x11, 0x01, 0x31]);
+    for value in full {
+        pict.extend_from_slice(&value.to_be_bytes());
+    }
+    pict.push(0xFF);
+    for (res_type, data) in [(*b"DLOG", dlog), (*b"DITL", ditl), (*b"PICT", pict)] {
+        let current_resource_refnum = *loaded.process_file_system.current_resource_file;
+        loaded
+            .process_file_system
+            .push_vfs_resource(PpcVfsResourceRecord {
+                ref_num: current_resource_refnum,
+                path: String::new(),
+                res_type: u32::from_be_bytes(res_type),
+                res_id: 128,
+                name: Vec::new(),
+                data: data.into(),
+                raw_data: None,
+                raw_attrs: None,
+                attrs: 0,
+                handle: 0,
+            });
+    }
+    loaded.cpu.gpr[3] = 128;
+    loaded.run_with_hle_imports(128);
+    let dialog = loaded.cpu.gpr[3];
+    assert_eq!(loaded.controls.records().len(), 1);
+
+    assert!(ppc_draw_dialog(
+        &loaded.window_list,
+        &loaded.param_text,
+        &mut loaded.memory,
+        &test_handle_records!(loaded),
+        &loaded.controls.records(),
+        &loaded.gworlds,
+        &loaded.screen_clut,
+        &loaded.process_file_system.vfs_resources,
+        *loaded.process_file_system.current_resource_file,
+        dialog,
+    ));
+
+    let black = dialog_color_pixel(&mut loaded, dialog, PPC_RGB_BLACK);
+    for point in [(100, 50), (20, 20), (180, 80)] {
+        assert_eq!(
+            dialog_icon_pixel(&mut loaded, dialog, point),
+            black,
+            "button face drawn over the picture at {point:?}"
+        );
+    }
+}
+
 /// Build a 60x80 dialog holding one icon item at local (10,20)-(42,52) and
 /// draw it over a white screen, returning the loaded app and dialog.
 fn draw_dialog_with_icon_item(
