@@ -325,10 +325,136 @@ impl super::TrapDispatcher {
         self.restore_window_drag_outline_pixels(bus, &tracking.outline_saved_pixels);
         tracking.outline_saved_pixels.clear();
         tracking.outline_rect = next_outline;
-        if let Some(rect) = next_outline {
-            tracking.outline_saved_pixels = self.save_window_drag_outline_pixels(bus, rect);
-            self.draw_drag_outline_pattern(bus, rect, tracking.outline_pattern);
+        if next_outline.is_some() {
+            tracking.outline_saved_pixels = Self::region_drag_outline_strips(tracking)
+                .into_iter()
+                .filter_map(|strip| self.save_screen_rect_pixels(bus, strip))
+                .collect();
+            self.draw_region_drag_outline(bus, tracking);
         }
+    }
+
+    /// The screen strips covering the region's outline at its current
+    /// position: the frame of the region itself when it is not a rectangle.
+    fn region_drag_outline_strips(
+        tracking: &super::dispatch::RegionTrackingState,
+    ) -> Vec<(i16, i16, i16, i16)> {
+        let Some(rect) = tracking.outline_rect else {
+            return Vec::new();
+        };
+        let Some(runs) = tracking.outline_runs.as_ref() else {
+            return Self::window_drag_outline_strips(rect);
+        };
+        let delta_v = rect.0.wrapping_sub(tracking.original_outline_rect.0);
+        let delta_h = rect.1.wrapping_sub(tracking.original_outline_rect.1);
+        runs.iter()
+            .map(|&(v, left, right)| {
+                let top = v.wrapping_add(delta_v);
+                (
+                    top,
+                    left.wrapping_add(delta_h),
+                    top.wrapping_add(1),
+                    right.wrapping_add(delta_h),
+                )
+            })
+            .collect()
+    }
+
+    pub(crate) fn draw_region_drag_outline(
+        &self,
+        bus: &mut MacMemoryBus,
+        tracking: &super::dispatch::RegionTrackingState,
+    ) {
+        let Some(rect) = tracking.outline_rect else {
+            return;
+        };
+        if tracking.outline_runs.is_none() {
+            self.draw_drag_outline_pattern(bus, rect, tracking.outline_pattern);
+            return;
+        }
+        let (screen_base, row_bytes, screen_width, screen_height, pixel_size) =
+            self.get_screen_params();
+        let pattern = tracking.outline_pattern;
+        for (top, left, _, right) in Self::region_drag_outline_strips(tracking) {
+            for x in left..right {
+                Self::fb_set_pixel(
+                    bus,
+                    screen_base,
+                    row_bytes,
+                    pixel_size,
+                    screen_width,
+                    screen_height,
+                    x,
+                    top,
+                    (pattern[(top as i32).rem_euclid(8) as usize]
+                        & (0x80 >> (x as i32).rem_euclid(8)))
+                        != 0,
+                );
+            }
+        }
+    }
+
+    /// The frame DragTheRgn drags for a non-rectangular region.
+    ///
+    /// The ROM (WindowMgr.a DragTheRgn) copies the region, insets the copy by
+    /// (1,1) and subtracts it, then paints that frame at each position. A
+    /// pixel is in the frame when it is in the region and one of its eight
+    /// neighbours is not. Returns `None` for rectangular or oversized
+    /// regions, whose outline is the bounding rectangle's frame.
+    fn region_frame_runs(
+        bus: &MacMemoryBus,
+        region_handle: u32,
+        bbox: (i16, i16, i16, i16),
+    ) -> Option<Vec<(i16, i16, i16)>> {
+        const MAX_FRAME_AREA: usize = 1 << 20;
+        let rgn_ptr = bus.read_long(region_handle);
+        if rgn_ptr == 0 || bus.read_word(rgn_ptr) <= 10 || Self::rect_is_empty(bbox) {
+            return None;
+        }
+        let (top, left, bottom, right) = bbox;
+        let width = (i32::from(right) - i32::from(left)) as usize;
+        let height = (i32::from(bottom) - i32::from(top)) as usize;
+        if width.checked_mul(height)? > MAX_FRAME_AREA {
+            return None;
+        }
+        let cache = Self::build_region_membership_cache(bus, region_handle, top, bottom)?;
+        let mut inside = vec![false; width * height];
+        for (row, endpoints) in cache.rows.iter().enumerate().take(height) {
+            for (col, cell) in inside[row * width..(row + 1) * width].iter_mut().enumerate() {
+                *cell = Self::endpoints_contain_point(endpoints, left.wrapping_add(col as i16));
+            }
+        }
+        let is_inside = |row: isize, col: isize| {
+            row >= 0
+                && col >= 0
+                && (row as usize) < height
+                && (col as usize) < width
+                && inside[row as usize * width + col as usize]
+        };
+        let mut runs = Vec::new();
+        for row in 0..height {
+            let mut run_start = None;
+            for col in 0..=width {
+                let framed = col < width && inside[row * width + col] && {
+                    let (r, c) = (row as isize, col as isize);
+                    (-1..=1).any(|dr| (-1..=1).any(|dc| !is_inside(r + dr, c + dc)))
+                };
+                match (framed, run_start) {
+                    (true, None) => run_start = Some(col),
+                    (false, Some(start)) => {
+                        let v = top.wrapping_add(row as i16);
+                        runs.push((
+                            v,
+                            left.wrapping_add(start as i16),
+                            left.wrapping_add(col as i16),
+                        ));
+                        run_start = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Some(runs)
     }
 
     pub(crate) fn handle_drag_region_trap<C: CpuOps>(
@@ -427,6 +553,7 @@ impl super::TrapDispatcher {
             action_proc: bus.read_long(sp),
             callback_stub: 0,
             last_callback_tick: None,
+            outline_runs: Self::region_frame_runs(bus, region_handle, original_outline_rect),
         };
         let mouse = self.drag_region_local_mouse(bus, port_bounds_origin);
         self.refresh_region_drag_outline(bus, &mut tracking, mouse);

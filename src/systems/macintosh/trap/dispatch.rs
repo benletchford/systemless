@@ -1057,6 +1057,10 @@ pub(crate) struct RegionTrackingState {
     pub callback_stub: u32,
     /// Ticks when the callbacks last ran.
     pub last_callback_tick: Option<u32>,
+    /// One-pixel-high runs `(v, left, right)` of a non-rectangular
+    /// region's frame, in the region's original local coordinates; `None`
+    /// outlines `original_outline_rect`.
+    pub outline_runs: Option<Vec<(i16, i16, i16)>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

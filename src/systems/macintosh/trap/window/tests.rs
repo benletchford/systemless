@@ -11596,3 +11596,51 @@ fn trackgoaway_lets_an_application_definition_test_and_highlight_its_close_box()
         assert!(disp.event_queue.iter().all(|event| event.what != 2));
     }
 }
+
+/// An L-shaped region: (0,0)-(20,10) plus (10,10)-(20,20).
+fn l_shaped_region(bus: &mut crate::memory::MacMemoryBus, handle: u32, ptr: u32) {
+    let words: [u16; 18] = [
+        36, 0, 0, 20, 20, // rgnSize, rgnBBox
+        0, 0, 10, 0x7FFF, // v=0: h 0..10
+        10, 10, 20, 0x7FFF, // v=10: add h 10..20
+        20, 0, 20, 0x7FFF, // v=20: clear
+        0x7FFF,
+    ];
+    for (index, word) in words.iter().enumerate() {
+        bus.write_word(ptr + index as u32 * 2, *word);
+    }
+    bus.write_long(handle, ptr);
+}
+
+// WindowMgr.a DragTheRgn drags the region minus its (1,1) inset, so a
+// non-rectangular region keeps its own outline rather than its bounding box.
+#[test]
+fn drag_region_frame_follows_a_non_rectangular_region() {
+    let (_disp, _cpu, mut bus) = setup();
+    l_shaped_region(&mut bus, 0x250000, 0x250010);
+    let runs = crate::trap::dispatch::TrapDispatcher::region_frame_runs(&bus, 0x250000, (0, 0, 20, 20)).unwrap();
+
+    let mut expected = vec![(0, 0, 10)];
+    for v in 1..10 {
+        expected.extend([(v, 0, 1), (v, 9, 10)]);
+    }
+    expected.extend([(10, 0, 1), (10, 9, 20)]);
+    for v in 11..19 {
+        expected.extend([(v, 0, 1), (v, 19, 20)]);
+    }
+    expected.push((19, 0, 20));
+    assert_eq!(runs, expected);
+}
+
+#[test]
+fn drag_region_frame_leaves_rectangles_to_the_bounding_box_outline() {
+    let (_disp, _cpu, mut bus) = setup();
+    for (index, word) in [10u16, 0, 0, 20, 20].iter().enumerate() {
+        bus.write_word(0x250010 + index as u32 * 2, *word);
+    }
+    bus.write_long(0x250000, 0x250010);
+    assert_eq!(
+        crate::trap::dispatch::TrapDispatcher::region_frame_runs(&bus, 0x250000, (0, 0, 20, 20)),
+        None
+    );
+}

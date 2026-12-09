@@ -2534,6 +2534,7 @@
             action_proc: 0,
             callback_stub: 0,
             last_callback_tick: None,
+            outline_runs: None,
         });
     }
 
