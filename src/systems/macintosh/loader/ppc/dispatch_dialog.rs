@@ -5653,10 +5653,13 @@ fn ppc_draw_dialog_items(
     // Control items are Control Manager controls. DITL controls are created in
     // item order and NewControl prepends each to the window's control list,
     // so DrawControls draws them in reverse item order with the earliest
-    // control frontmost. Draw the other items first, then the controls in
-    // that order, as the classic Dialog Manager does. Inside Macintosh
-    // Volume I (1985), pp. I-319 and I-322; Macintosh Toolbox Essentials
-    // (1992), pp. 5-87--5-88.
+    // control frontmost. Inside Macintosh Volume I (1985), pp. I-319 and
+    // I-322; Macintosh Toolbox Essentials (1992), pp. 5-87--5-88.
+    // DialogMgr.a DrawDialog and UpdtDialog call _DrawControls/_UpdtControl
+    // first and only then ScanAD the remaining items (DCtrlItem is a no-op),
+    // so picture, icon and text items draw over any control they overlap.
+    // Lode Runner 2's About alert covers its PICT with an untitled push
+    // button that dismisses the box on a click.
     let is_control = |item: &PpcDialogItemView| {
         matches!(
             dialog_item_base_type(item.item_type),
@@ -5666,8 +5669,10 @@ fn ppc_draw_dialog_items(
     let draw_order = items
         .iter()
         .enumerate()
-        .filter(|(_, item)| !is_control(item))
-        .chain(items.iter().enumerate().rev().filter(|(_, item)| is_control(item)));
+        .rev()
+        .filter(|(_, item)| is_control(item))
+        .chain(items.iter().enumerate().filter(|(_, item)| !is_control(item)));
+    let mut default_outlines = Vec::new();
     for (index, item) in draw_order {
         if text_handle.is_some_and(|handle| {
             item.handle != handle
@@ -5706,21 +5711,15 @@ fn ppc_draw_dialog_items(
                     true,
                 );
                 if ppc_ui_theme(gworlds) == UiThemeId::ClassicSystem7 {
-                    if let Some(outline) = evaluate_dialog_item_default_button_outline(
+                    // The default-button ring is drawn after DrawDialog by
+                    // the Alert code or the standard filter, so it stays on
+                    // top of the picture and text items drawn below.
+                    default_outlines.extend(evaluate_dialog_item_default_button_outline(
                         (index + 1) as i16,
                         default_item as i16,
                         item.item_type,
                         rect,
-                    ) {
-                        let _ = ppc_frame_front_round_rect(
-                            memory,
-                            front,
-                            outline.outer_rect(),
-                            outline.oval(),
-                            outline.thickness(),
-                            ppc_theme_rgb(palette.frame_dark),
-                        );
-                    }
+                    ));
                 }
             }
             DIALOG_ITEM_STATIC_TEXT | DIALOG_ITEM_EDIT_TEXT => {
@@ -5952,6 +5951,16 @@ fn ppc_draw_dialog_items(
             }
             _ => {}
         }
+    }
+    for outline in default_outlines {
+        let _ = ppc_frame_front_round_rect(
+            memory,
+            front,
+            outline.outer_rect(),
+            outline.oval(),
+            outline.thickness(),
+            ppc_theme_rgb(palette.frame_dark),
+        );
     }
     if text_handle.is_some() {
         return true;
