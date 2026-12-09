@@ -1825,6 +1825,56 @@
     }
 
     #[test]
+    fn get_new_dialog_keeps_dlog_go_away_flag_and_ref_con() {
+        // GetNewDialog passes the DLOG's goAwayFlag and refCon to NewDialog
+        // (Inside Macintosh Volume I, I-413 and I-425). TacOps closes its
+        // rDocProc "mission" briefing only through the close box, so a
+        // dropped goAwayFlag left FindWindow reporting inDrag there and the
+        // demo could never leave its introduction.
+        let (mut disp, mut cpu, mut bus) = setup();
+        let screen_base = bus.alloc((640 * 480) as u32);
+        bus.write_long(0x0824, screen_base);
+        disp.screen_mode = (screen_base, 640, 640, 480, 8);
+
+        let mut dlog = build_test_dlog((60, 80, 200, 300), 1921, 0);
+        dlog[8..10].copy_from_slice(&16i16.to_be_bytes()); // rDocProc
+        dlog[10] = 1; // visible
+        dlog[12] = 1; // goAwayFlag
+        dlog[14..18].copy_from_slice(&0x1234_5678u32.to_be_bytes());
+        let ditl = build_test_ditl_item(16 | 0x80, (10, 10, 100, 200), b"");
+        disp.install_test_resource(&mut bus, *b"DLOG", 1920, &dlog);
+        disp.install_test_resource(&mut bus, *b"DITL", 1921, &ditl);
+
+        bus.write_long(TEST_SP, 0xFFFF_FFFF); // behind
+        bus.write_long(TEST_SP + 4, 0); // dStorage = NIL
+        bus.write_word(TEST_SP + 8, 1920);
+        bus.write_long(TEST_SP + 10, 0);
+        disp.dispatch_dialog(true, 0x17C, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        let dialog_ptr = bus.read_long(TEST_SP + 10);
+        assert_ne!(dialog_ptr, 0);
+        assert_ne!(bus.read_byte(dialog_ptr + 112), 0, "goAwayFlag");
+        assert_eq!(bus.read_long(dialog_ptr + 152), 0x1234_5678, "refCon");
+
+        // FindWindow in the close box of the active dialog answers inGoAway.
+        // The activate event hilites the front dialog; do that directly.
+        bus.write_byte(dialog_ptr + 111, 1);
+        let which_window = bus.alloc(4);
+        let sp = TEST_SP + 0x100;
+        cpu.write_reg(Register::A7, sp);
+        bus.write_long(sp, which_window);
+        bus.write_word(sp + 4, 50); // v: title bar
+        bus.write_word(sp + 6, 92); // h: close box
+        bus.write_word(sp + 8, 0xFFFF);
+        disp.dispatch_window(true, 0x12C, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bus.read_long(which_window), dialog_ptr);
+        assert_eq!(bus.read_word(sp + 8), 6, "inGoAway");
+    }
+
+    #[test]
     fn get_new_dialog_without_dctb_exposes_grafport_bitmap_bounds() {
         // MTE 1992, p. 6-55: GetNewDialog uses a black-and-white GrafPort
         // unless a matching 'dctb' resource requests a color port. Old

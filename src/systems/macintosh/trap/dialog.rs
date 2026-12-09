@@ -11658,6 +11658,14 @@ impl super::TrapDispatcher {
                     let dlog_len = bus.get_alloc_size(dlog_data).unwrap_or(0);
                     let (raw_bounds, proc_id, visible, items_id, title, position) =
                         Self::parse_dlog(bus, dlog_data, dlog_len);
+                    // NewDialog receives the template's goAwayFlag and refCon
+                    // too (IM:I I-413, I-425), so a DLOG with a close box
+                    // reports inGoAway and GetWRefCon returns its refCon.
+                    let (go_away_flag, ref_con) = crate::dialog_manager::parse_dialog_template(
+                        &bus.read_bytes(dlog_data, dlog_len as usize),
+                    )
+                    .map(|template| (template.go_away, template.ref_con))
+                    .unwrap_or((false, 0));
                     let mut bounds = raw_bounds;
 
                     // Look up DITL resource
@@ -11763,8 +11771,8 @@ impl super::TrapDispatcher {
                         &title,
                         visible,
                         proc_id,
-                        false,
-                        0,
+                        go_away_flag,
+                        ref_con,
                         items_handle,
                         items,
                         dialog_color_table,
