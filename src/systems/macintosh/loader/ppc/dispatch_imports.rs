@@ -1272,7 +1272,8 @@ pub(crate) fn dispatch_supported_import(
         return Some(action);
     }
 
-    if let Some(action) = dispatch_standard_file::dispatch_standard_file_import(
+    let standard_file_was_active = toolbox_startup.standard_file_active();
+    let standard_file_action = dispatch_standard_file::dispatch_standard_file_import(
         dispatch_standard_file::PpcStandardFileDispatchContext {
             binding,
             cpu,
@@ -1294,7 +1295,26 @@ pub(crate) fn dispatch_supported_import(
             handles,
             apple_event_descriptors: &apple_events.descriptors,
         },
-    ) {
+    );
+    let standard_file_active = toolbox_startup.standard_file_active();
+    if standard_file_active != standard_file_was_active {
+        // Mac OS 8 dims the application's menu titles while a Standard File
+        // dialog is up and restores them when it closes (Mac OS 8.1
+        // reference captures; the 68k menu bar does the same).
+        set_ppc_modal_menu_bar_dimmed(standard_file_active);
+        if !toolbox_startup.host_menu_bar_hidden {
+            let current_menu_list = ppc_current_menu_list(memory);
+            let menu_color_bytes = ppc_menu_color_table_bytes(memory, handles);
+            let _ = ppc_draw_menu_bar_with_colors(
+                memory,
+                gworlds,
+                current_menu_list,
+                screen_clut,
+                MenuColorTable::new(&menu_color_bytes),
+            );
+        }
+    }
+    if let Some(action) = standard_file_action {
         return Some(action);
     }
 

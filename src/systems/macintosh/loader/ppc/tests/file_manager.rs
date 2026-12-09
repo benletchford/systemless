@@ -3315,6 +3315,63 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     }
 
     #[test]
+    fn standard_get_file_dims_application_menu_titles_while_open() {
+        // Mac OS 8.1 dims the application's menu titles while a Standard
+        // File dialog is up and redraws them enabled once it closes
+        // (tests/toolbox-showcase/reference/sheepshaver-ppc/
+        // overview-12-open.png). Odyssey left its menus live behind Open Game.
+        let pef = synthetic_pef_with_import(b"StandardGetFile");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        super::menu_manager::install_test_menu(
+            &mut loaded,
+            PPC_DATA_BASE + 0x2000,
+            128,
+            b"File",
+            b"Open",
+        );
+        let menu_list = ppc_current_menu_list(&mut loaded.memory);
+        let region = ppc_menu_list_definition(&mut loaded.memory, menu_list)
+            .unwrap()
+            .regular_title_regions()[0];
+        let title_has_black_ink = |loaded: &mut PpcLoadedApp| {
+            let front = ppc_live_front_buffer_for_gworld(
+                &mut loaded.memory,
+                &loaded.gworlds,
+                PPC_MAIN_GWORLD,
+            )
+            .unwrap();
+            let black =
+                ppc_physical_screen_color_pixel(front, PPC_RGB_BLACK, &loaded.screen_clut).unwrap();
+            let (top, left, bottom, right) = region.highlighted_rect(20);
+            (i32::from(top) + 1..i32::from(bottom) - 1).any(|y| {
+                (i32::from(left)..i32::from(right)).any(|x| {
+                    ppc_quickdraw_read_pixel(&mut loaded.memory, front, (x, y)) == Some(black)
+                })
+            })
+        };
+
+        let reply = PPC_DATA_BASE + 0x1000;
+        loaded.memory.add_region(reply, vec![0xaa; 88]);
+        loaded.cpu.gpr[3] = 0;
+        loaded.cpu.gpr[4] = 0xffff;
+        loaded.cpu.gpr[5] = 0;
+        loaded.cpu.gpr[6] = reply;
+        let probe = loaded.run_with_hle_imports(64);
+        assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+        assert!(loaded.toolbox_startup.standard_file_get_tracking.is_some());
+        assert!(
+            !title_has_black_ink(&mut loaded),
+            "File title stayed enabled under the Standard File dialog",
+        );
+
+        standard_get_file_cancel(&mut loaded);
+        assert!(
+            title_has_black_ink(&mut loaded),
+            "File title was not redrawn enabled after the dialog closed",
+        );
+    }
+
+    #[test]
     fn standard_get_file_reopens_in_the_folder_it_last_showed() {
         // Inside Macintosh: Files (1992), p. 3-65: Standard File records the
         // directory it displayed in CurDirStore, so the next dialog opens in
