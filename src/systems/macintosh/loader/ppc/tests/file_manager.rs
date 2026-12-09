@@ -3821,6 +3821,100 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     }
 
     #[test]
+    fn idle_put_dialog_passes_leave_the_drawn_dialog_alone() {
+        // RoboWar's New Robot SFPutFile: repainting the whole dialog on every
+        // idle import pass made each tick with it open ~400 times slower than
+        // an idle application. Only an event redraws it.
+        let pef = synthetic_pef_with_import(b"StandardPutFile");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        start_put_dialog_with_saves_folder(&mut loaded);
+        let tracking = loaded.toolbox_startup.standard_file_put_tracking.clone().unwrap();
+        let front = tracking.front_buffer;
+        let probe = (
+            i32::from(tracking.bounds.1 + PPC_STANDARD_FILE_PUT_LIST_RECT.1 + 60),
+            i32::from(tracking.bounds.0 + PPC_STANDARD_FILE_PUT_LIST_RECT.2 - 4),
+        );
+        let drawn = ppc_quickdraw_read_pixel(&mut loaded.memory, front, probe).unwrap();
+        let black = ppc_front_rgb_pixel(&mut loaded.memory, front, PPC_RGB_BLACK).unwrap();
+        assert_ne!(drawn, black, "the list's empty bottom row is white");
+        ppc_quickdraw_write_pixel(&mut loaded.memory, front, probe, PPC_RGB_BLACK);
+
+        loaded.set_event_queue(std::iter::empty());
+        let probe_result = loaded.run_with_hle_imports(64);
+        assert!(matches!(probe_result.result, PpcRunResult::CycleLimit { .. }));
+        assert!(loaded.toolbox_startup.standard_file_put_tracking.is_some());
+        assert_eq!(
+            ppc_quickdraw_read_pixel(&mut loaded.memory, front, probe),
+            Some(black),
+            "an idle pass must not repaint the dialog"
+        );
+
+        // Typing into the name field redraws the dialog.
+        let result = put_dialog_event(
+            &mut loaded,
+            PpcQueuedEvent {
+                what: 3,
+                message: (0x00 << 8) | u32::from(b'a'),
+                when: 0,
+                where_v: 0,
+                where_h: 0,
+                modifiers: 0,
+            },
+        );
+        assert!(matches!(result, PpcRunResult::CycleLimit { .. }));
+        assert_eq!(ppc_quickdraw_read_pixel(&mut loaded.memory, front, probe), Some(drawn));
+    }
+
+    #[test]
+    fn put_dialog_folder_menu_follows_the_pointer_while_idle() {
+        let pef = synthetic_pef_with_import(b"StandardPutFile");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        start_put_dialog_with_saves_folder(&mut loaded);
+        put_dialog_open_saves_folder(&mut loaded);
+        let tracking = loaded.toolbox_startup.standard_file_put_tracking.clone().unwrap();
+        assert_eq!(tracking.folder_chain.len(), 2);
+        let bounds = tracking.bounds;
+        let front = tracking.front_buffer;
+        let popup = ppc_standard_file_folder_popup_rect(
+            PPC_STANDARD_FILE_PUT_VOLUME_RECT,
+            PPC_STANDARD_FILE_PUT_LIST_RECT,
+            &tracking.folder_chain,
+        );
+        let set_mouse = |loaded: &mut PpcLoadedApp, mouse_v: i16, mouse_h: i16| {
+            loaded.set_input_snapshot(PpcInputSnapshot {
+                mouse_button: true,
+                mouse_v,
+                mouse_h,
+                ..PpcInputSnapshot::default()
+            });
+        };
+        let button = (popup.0 + 5, popup.1 + 5);
+        set_mouse(&mut loaded, bounds.0 + button.0, bounds.1 + button.1);
+        put_dialog_click(&mut loaded, button);
+        assert!(loaded.toolbox_startup.standard_file_put_tracking.as_ref().unwrap().folder_popup_open);
+        let menu_left = bounds.1 + popup.1;
+        let row_top = |row: i16| bounds.0 + popup.2 + row * PPC_STANDARD_FILE_GET_FOLDER_MENU_ROW_HEIGHT;
+        let white = ppc_front_rgb_pixel(&mut loaded.memory, front, PPC_RGB_WHITE).unwrap();
+        let black = ppc_front_rgb_pixel(&mut loaded.memory, front, PPC_RGB_BLACK).unwrap();
+        let row_fill = |loaded: &mut PpcLoadedApp, row: i16| {
+            let y = i32::from(row_top(row)) + 1;
+            let x = i32::from(menu_left) + 3;
+            ppc_quickdraw_read_pixel(&mut loaded.memory, front, (x, y)).unwrap()
+        };
+
+        loaded.set_event_queue(std::iter::empty());
+        set_mouse(&mut loaded, row_top(1) + 4, menu_left + 10);
+        loaded.run_with_hle_imports(64);
+        assert_eq!(row_fill(&mut loaded, 0), white);
+        assert_eq!(row_fill(&mut loaded, 1), black, "the row under the pointer is inverted");
+
+        set_mouse(&mut loaded, row_top(0) + 4, menu_left + 10);
+        loaded.run_with_hle_imports(64);
+        assert_eq!(row_fill(&mut loaded, 0), black);
+        assert_eq!(row_fill(&mut loaded, 1), white);
+    }
+
+    #[test]
     fn save_list_clips_wide_folder_names() {
         fn outside_list(name: &[u8]) -> Vec<Option<u16>> {
             let pef = synthetic_pef_with_import(b"StandardPutFile");
@@ -4234,6 +4328,7 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
             selected: None,
             folder_chain: Vec::new(),
             folder_popup_open: false,
+            folder_menu_hover: None,
             prompt: Vec::new(),
             name: vec![b'x'; 63],
             sel_start: 63,

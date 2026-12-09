@@ -86,6 +86,8 @@ pub(super) struct PpcStandardFilePutTrackingState {
     /// Current folder first, then each enclosing folder up to the volume.
     pub(super) folder_chain: Vec<(u32, Vec<u8>)>,
     pub(super) folder_popup_open: bool,
+    /// The folder menu row last drawn highlighted while the menu is open.
+    pub(super) folder_menu_hover: Option<usize>,
     pub(super) prompt: Vec<u8>,
     pub(super) name: Vec<u8>,
     pub(super) sel_start: usize,
@@ -2700,6 +2702,7 @@ fn ppc_standard_file_put_start(
         selected: None,
         folder_chain: ppc_standard_file_folder_chain(vfs_directories, dir_id),
         folder_popup_open: false,
+        folder_menu_hover: None,
         prompt: ppc_standard_file_prompt(memory, prompt_ptr, c_strings),
         name: name.clone(),
         sel_start: 0,
@@ -2790,8 +2793,23 @@ fn ppc_standard_file_put_service(
         .position(|event| matches!(event.what, 1 | 2 | 3 | 5))
         .and_then(|index| event_queue.remove(index));
     let Some(event) = event else {
-        // Keep the dialog on top of anything the application drew meanwhile.
-        ppc_standard_file_draw_put_dialog(memory, gworlds, &tracking);
+        // Like the 68K package's ModalDialog loop, an idle pass redraws
+        // nothing unless the open folder menu's highlighted row follows the
+        // pointer. The dialog is a retained host overlay, so nothing paints
+        // over it meanwhile; repainting the whole dialog on every pass made
+        // each tick with the dialog open hundreds of times slower.
+        if tracking.folder_popup_open {
+            let hover = ppc_standard_file_folder_menu_hover(
+                memory,
+                tracking.bounds,
+                &tracking.folder_chain,
+                ppc_standard_file_put_popup_rect(&tracking),
+            );
+            if hover != tracking.folder_menu_hover {
+                tracking.folder_menu_hover = hover;
+                ppc_standard_file_draw_put_dialog(memory, gworlds, &tracking);
+            }
+        }
         startup.standard_file_put_tracking = Some(tracking);
         return PpcImportAction::Yield(u64::MAX);
     };
