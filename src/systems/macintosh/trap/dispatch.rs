@@ -8391,11 +8391,24 @@ impl TrapDispatcher {
     /// instruction executes, so the runner can validate PC and SP and retire
     /// the exact invocation without single-stepping all intervening code.
     /// Native trap patch invocations still in flight.
+    #[inline]
     pub(crate) fn pending_native_trap_call_count(&self) -> usize {
+        if self.pending_native_trap_calls.is_empty() {
+            return 0;
+        }
         self.pending_native_trap_calls.values().map(Vec::len).sum()
     }
 
+    #[inline]
     pub(crate) fn append_pending_native_trap_return_pcs(&self, pcs: &mut Vec<u32>) {
+        if self.native_trap_return_counts.is_empty() {
+            return;
+        }
+        self.append_pending_native_trap_return_pcs_slow(pcs);
+    }
+
+    #[inline(never)]
+    fn append_pending_native_trap_return_pcs_slow(&self, pcs: &mut Vec<u32>) {
         // Call stacks retain every invocation; batches need only the distinct
         // return targets. Maintain their references when calls enter/leave so
         // rebuilding a batch does not scan every retained nested invocation.
@@ -8416,7 +8429,16 @@ impl TrapDispatcher {
     /// Retire a native trap invocation that returned directly instead of
     /// following its saved daisy-chain link. Both the return PC and the
     /// post-RTS stack pointer must match the frame synthesized at dispatch.
+    #[inline]
     pub(crate) fn retire_returned_native_trap_call<C: CpuOps>(&mut self, cpu: &mut C) {
+        if self.pending_native_trap_calls.is_empty() {
+            return;
+        }
+        self.retire_returned_native_trap_call_slow(cpu);
+    }
+
+    #[inline(never)]
+    fn retire_returned_native_trap_call_slow<C: CpuOps>(&mut self, cpu: &mut C) {
         let pc = cpu.read_reg(Register::PC);
         let sp = cpu.read_reg(Register::A7);
         let returned_trap =
