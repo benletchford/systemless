@@ -121,6 +121,27 @@
     }
 
     #[test]
+    fn window_collapse_queries_answer_false_and_pop_the_window() {
+        // IsWindowCollapsable ($000F) and IsWindowCollapsed ($0010) are
+        // Boolean functions of one WindowRef (MacWindows.h). Freddi Fish 4
+        // halted on them before its first screen.
+        let (mut d, mut cpu, mut bus) = setup();
+        for selector in [0x000Fu32, 0x0010] {
+            cpu.write_reg(Register::A7, TEST_SP);
+            cpu.write_reg(Register::D0, selector);
+            bus.write_long(TEST_SP, 0x0024_AD54);
+            bus.write_word(TEST_SP + 4, 0xFFFF);
+            bus.write_long(TEST_SP + 6, 0xDEAD_BEEF);
+            d.dispatch_quickdraw(true, 0x274, &mut cpu, &mut bus)
+                .expect("window collapse selector")
+                .unwrap();
+            assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 4);
+            assert_eq!(bus.read_word(TEST_SP + 4), 0, "FALSE");
+            assert_eq!(bus.read_long(TEST_SP + 6), 0xDEAD_BEEF);
+        }
+    }
+
+    #[test]
     fn is_theme_in_color_uses_theme_and_pascal_device_arguments() {
         use crate::ui_theme::UiThemeId;
 
