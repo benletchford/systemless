@@ -13275,6 +13275,81 @@ fn standard_put_file_sets_replacing_for_existing_current_directory_file() {
 // Retained Standard File tracking re-enters on every frame. A pass that
 // consumes no event leaves an intact dialog as it is, and repaints it
 // when something drew over it or a key edited the name.
+// Mac OS 8.1 lists documents in the save dialog dimmed and only folders can
+// be selected (Basilisk II capture basiliskii-68k/overview-12-save.png).
+#[test]
+fn standard_put_dims_documents_and_selects_only_folders() {
+    let _env = clear_standard_file_env();
+    let (mut disp, mut cpu, mut bus) = setup();
+    let base = bus.alloc(800 * 600);
+    disp.set_screen_mode_for_test(base, 800, 800, 600, 8);
+    let app_dir = disp.ensure_vfs_directory("Game");
+    disp.ensure_vfs_directory("Game/Saves");
+    disp.default_dir_id
+        .with_mut(|default_dir_id| *default_dir_id = app_dir);
+    disp.vfs_rsrc.insert("Game/Notes".to_string(), vec![1]);
+    disp.set_vfs_entry_metadata("Game/Notes", *b"TEXT", *b"ttxt", 0);
+    disp.yield_for_ui = true;
+    bus.write_word(TEST_SP, 0x0005);
+    bus.write_long(TEST_SP + 2, 0x3201c0);
+    disp.dispatch_toolbox(true, 0x1EA, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    let tracking = disp.standard_file_put_tracking.as_ref().unwrap();
+    let bounds = tracking.bounds;
+    let index_of = |name: &str| {
+        tracking
+            .entries
+            .iter()
+            .position(|entry| entry.display_name == name)
+            .unwrap()
+    };
+    let (folder, document) = (index_of("Saves"), index_of("Notes"));
+    let row_v = |index: usize| {
+        bounds.0 + super::STANDARD_FILE_PUT_LIST_RECT.0 + 2 + index as i16 * 14 + 6
+    };
+
+    // The document's name is drawn in the disabled grey, never in black.
+    let gray = disp.disabled_gray_index();
+    let (left, right) = (
+        bounds.1 + super::STANDARD_FILE_PUT_LIST_RECT.1 + 2,
+        bounds.1 + super::STANDARD_FILE_PUT_LIST_RECT.1 + 80,
+    );
+    let row_pixels = |bus: &MacMemoryBus, index: usize| -> Vec<u8> {
+        let top = row_v(index) - 5;
+        (top..top + 12)
+            .flat_map(|v| (left..right).map(move |h| (v, h)))
+            .map(|(v, h)| bus.read_byte(base + v as u32 * 800 + h as u32))
+            .collect()
+    };
+    let document_pixels = row_pixels(&bus, document);
+    assert!(document_pixels.contains(&gray), "document drawn in grey");
+    assert!(!document_pixels.contains(&255), "no black ink in a document row");
+    assert!(row_pixels(&bus, folder).contains(&255), "folders stay black");
+
+    let click = |disp: &mut TrapDispatcher, cpu: &mut MockCpu, bus: &mut MacMemoryBus, v| {
+        for what in [1, 2] {
+            disp.event_queue.push_back(QueuedEvent {
+                what,
+                message: 0,
+                when: 0,
+                where_v: v,
+                where_h: left + 30,
+                modifiers: 0,
+            });
+            disp.dispatch_toolbox(true, 0x1EA, cpu, bus).unwrap().unwrap();
+        }
+        disp.standard_file_put_tracking.as_ref().unwrap().selected
+    };
+    assert_eq!(click(&mut disp, &mut cpu, &mut bus, row_v(document)), None);
+    assert_eq!(click(&mut disp, &mut cpu, &mut bus, row_v(folder)), Some(folder));
+    assert_eq!(
+        click(&mut disp, &mut cpu, &mut bus, row_v(document)),
+        Some(folder),
+        "clicking a document keeps the folder selected"
+    );
+}
+
 #[test]
 fn standard_put_cancel_tracks_release_and_drag_out() {
     let (mut disp, mut cpu, mut bus) = setup();
