@@ -84,6 +84,11 @@ impl super::TrapDispatcher {
     const LOWMEM_WMGR_PORT: u32 = 0x09DE;
     const LOWMEM_GRAY_RGN: u32 = 0x09EE;
     const LOWMEM_DRAG_PATTERN: u32 = 0x0A34;
+    const LOWMEM_DRAG_HOOK: u32 = 0x09F6;
+    const LOWMEM_TICKS: u32 = 0x016A;
+    /// DragTheRgn's loop waits at least two ticks between iterations.
+    const DRAG_REGION_CALLBACK_TICKS: u32 = 2;
+    const DRAG_REGION_STUB_BYTES: u32 = 22;
     pub(super) const GRAY_DRAG_PATTERN: [u8; 8] = [0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55];
     const WDEF_TRAMPOLINE_SIZE: u32 = 76;
     /// The wHit trampoline, followed by the four-byte answer slot.
@@ -239,6 +244,59 @@ impl super::TrapDispatcher {
         offset
     }
 
+    /// Run DragTheRgn's per-iteration callbacks from retained tracking.
+    ///
+    /// While the button stays down the ROM loop (WindowMgr.a DragTheRgn,
+    /// NoMotion) calls the non-NIL actionProc, then the DragHook low-memory
+    /// procedure, and waits at least two ticks before polling WaitMouseUp
+    /// again. Both are parameterless procedures (Inside Macintosh Volume I,
+    /// I-324). Execution enters a guest stub that makes those calls and jumps
+    /// back to the trap, which re-fires with the tracking state intact.
+    fn enter_drag_region_callbacks<C: CpuOps>(
+        &mut self,
+        cpu: &mut C,
+        bus: &mut MacMemoryBus,
+        tracking: &mut super::dispatch::RegionTrackingState,
+    ) {
+        let ram_limit = bus.ram_size().saturating_sub(2);
+        let valid = |proc_ptr: u32| proc_ptr != 0 && proc_ptr <= ram_limit;
+        let action_proc = tracking.action_proc;
+        if !valid(action_proc) && !valid(bus.read_long(Self::LOWMEM_DRAG_HOOK)) {
+            return;
+        }
+        let tick = bus.read_long(Self::LOWMEM_TICKS);
+        if tracking
+            .last_callback_tick
+            .is_some_and(|last| tick.wrapping_sub(last) < Self::DRAG_REGION_CALLBACK_TICKS)
+        {
+            return;
+        }
+        if tracking.callback_stub == 0 {
+            let stub = bus.alloc(Self::DRAG_REGION_STUB_BYTES);
+            if stub == 0 {
+                return;
+            }
+            if valid(action_proc) {
+                bus.write_word(stub, 0x4EB9); // JSR actionProc
+                bus.write_long(stub + 2, action_proc);
+            } else {
+                for offset in [0, 2, 4] {
+                    bus.write_word(stub + offset, 0x4E71); // NOP
+                }
+            }
+            bus.write_word(stub + 6, 0x2038); // MOVE.L DragHook,D0
+            bus.write_word(stub + 8, Self::LOWMEM_DRAG_HOOK as u16);
+            bus.write_word(stub + 10, 0x6704); // BEQ.S over the call
+            bus.write_word(stub + 12, 0x2040); // MOVEA.L D0,A0
+            bus.write_word(stub + 14, 0x4E90); // JSR (A0)
+            bus.write_word(stub + 16, 0x4EF9); // JMP trap
+            bus.write_long(stub + 18, cpu.read_reg(Register::PC).wrapping_sub(2));
+            tracking.callback_stub = stub;
+        }
+        tracking.last_callback_tick = Some(tick);
+        cpu.write_reg(Register::PC, tracking.callback_stub);
+    }
+
     fn refresh_region_drag_outline(
         &self,
         bus: &mut MacMemoryBus,
@@ -284,10 +342,14 @@ impl super::TrapDispatcher {
             if self.window_tracking_button_down(bus) {
                 self.refresh_region_drag_outline(bus, &mut tracking, mouse);
                 cpu.write_reg(Register::A7, tracking.stack_ptr);
+                self.enter_drag_region_callbacks(cpu, bus, &mut tracking);
                 self.region_tracking = Some(tracking);
                 return Ok(());
             }
 
+            if tracking.callback_stub != 0 {
+                bus.free(tracking.callback_stub);
+            }
             Self::offset_dragged_region(bus, &mut tracking, mouse);
             self.restore_window_drag_outline_pixels(bus, &tracking.outline_saved_pixels);
             if let Some(index) = self.event_queue.iter().position(|event| event.what == 2) {
@@ -362,6 +424,9 @@ impl super::TrapDispatcher {
             outline_rect: None,
             outline_saved_pixels: Vec::new(),
             outline_pattern,
+            action_proc: bus.read_long(sp),
+            callback_stub: 0,
+            last_callback_tick: None,
         };
         let mouse = self.drag_region_local_mouse(bus, port_bounds_origin);
         self.refresh_region_drag_outline(bus, &mut tracking, mouse);

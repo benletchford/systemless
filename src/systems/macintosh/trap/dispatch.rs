@@ -1050,6 +1050,13 @@ pub(crate) struct RegionTrackingState {
     pub outline_rect: Option<(i16, i16, i16, i16)>,
     pub outline_saved_pixels: Vec<(i16, i16, i16, i16, SavedPixels)>,
     pub outline_pattern: [u8; 8],
+    /// The caller's actionProc (NIL when absent).
+    pub action_proc: u32,
+    /// Guest stub that runs actionProc and DragHook, then re-issues the
+    /// trap; allocated on first use and freed when tracking ends.
+    pub callback_stub: u32,
+    /// Ticks when the callbacks last ran.
+    pub last_callback_tick: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4538,6 +4545,14 @@ impl TrapDispatcher {
     /// Whether DragGrayRgn or DragTheRgn is actively tracking the mouse.
     pub fn is_region_tracking(&self) -> bool {
         self.region_tracking.is_some()
+    }
+
+    /// Whether retained DragGrayRgn/DragTheRgn tracking runs guest
+    /// callbacks, so guest time must keep moving while it is presented.
+    pub(crate) fn region_tracking_runs_callbacks(&self) -> bool {
+        self.region_tracking
+            .as_ref()
+            .is_some_and(|tracking| tracking.callback_stub != 0)
     }
 
     /// Whether TrackControl has redirected execution into a guest scrollbar
