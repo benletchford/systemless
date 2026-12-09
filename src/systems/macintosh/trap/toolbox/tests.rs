@@ -6646,6 +6646,118 @@ fn draggrayrgn_retains_tracking_until_release_and_returns_live_offset() {
     assert!(disp.event_queue.iter().all(|event| event.what != 2));
 }
 
+/// Start a retained DragGrayRgn at `trap_pc` and return its frame pointer.
+fn start_retained_drag_gray_rgn(
+    disp: &mut TrapDispatcher,
+    cpu: &mut MockCpu,
+    bus: &mut crate::memory::MacMemoryBus,
+    action_proc: u32,
+    trap_pc: u32,
+) -> u32 {
+    let sp = TEST_SP - 22;
+    cpu.write_reg(Register::A7, sp);
+    let limit_rect = 0x240000;
+    let slop_rect = 0x240008;
+    write_test_rect(bus, limit_rect, (0, 0, 100, 100));
+    write_test_rect(bus, slop_rect, (0, 0, 120, 120));
+    write_drag_region_frame(bus, sp, (10, 20), limit_rect, slop_rect, 0);
+    bus.write_long(sp, action_proc);
+    let region = test_region_handle(bus, 5, 10, 45, 70);
+    bus.write_long(sp + 18, region);
+    bus.write_long(0x016A, 100);
+    disp.push_mouse_down(10, 20);
+    cpu.write_reg(Register::PC, trap_pc + 2);
+    assert!(disp.dispatch_toolbox(true, 0x105, cpu, bus).unwrap().is_ok());
+    assert!(disp.region_tracking.is_some());
+    sp
+}
+
+// WindowMgr.a DragTheRgn (NoMotion): while the button stays down each loop
+// iteration calls the non-NIL actionProc, then DragHook, then waits at least
+// two ticks. IM:I I-324 documents both as parameterless procedures.
+#[test]
+fn draggrayrgn_runs_action_proc_and_drag_hook_while_tracking() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let trap_pc = 0x1000;
+    let action_proc = 0x5000;
+    let drag_hook = 0x5100;
+    bus.write_long(0x09F6, drag_hook);
+    let sp = start_retained_drag_gray_rgn(&mut disp, &mut cpu, &mut bus, action_proc, trap_pc);
+
+    // A refire with the button still down enters the callback stub, which
+    // calls actionProc, then DragHook, then jumps back to the trap.
+    disp.set_mouse_position(30, 50);
+    cpu.write_reg(Register::PC, trap_pc + 2);
+    assert!(disp.dispatch_toolbox(true, 0x105, &mut cpu, &mut bus).unwrap().is_ok());
+    assert_eq!(cpu.read_reg(Register::A7), sp);
+    let stub = cpu.read_reg(Register::PC);
+    assert_eq!(disp.region_tracking.as_ref().unwrap().callback_stub, stub);
+    assert!(disp.region_tracking_runs_callbacks());
+    assert_eq!(bus.read_word(stub), 0x4EB9);
+    assert_eq!(bus.read_long(stub + 2), action_proc);
+    assert_eq!(bus.read_word(stub + 6), 0x2038);
+    assert_eq!(bus.read_word(stub + 8), 0x09F6);
+    assert_eq!(bus.read_word(stub + 10), 0x6704);
+    assert_eq!(bus.read_word(stub + 12), 0x2040);
+    assert_eq!(bus.read_word(stub + 14), 0x4E90);
+    assert_eq!(bus.read_word(stub + 16), 0x4EF9);
+    assert_eq!(bus.read_long(stub + 18), trap_pc);
+
+    // The next iteration within two ticks only tracks the outline.
+    bus.write_long(0x016A, 101);
+    cpu.write_reg(Register::PC, trap_pc + 2);
+    assert!(disp.dispatch_toolbox(true, 0x105, &mut cpu, &mut bus).unwrap().is_ok());
+    assert_eq!(cpu.read_reg(Register::PC), trap_pc + 2);
+
+    // Two ticks later the callbacks run again.
+    bus.write_long(0x016A, 102);
+    assert!(disp.dispatch_toolbox(true, 0x105, &mut cpu, &mut bus).unwrap().is_ok());
+    assert_eq!(cpu.read_reg(Register::PC), stub);
+
+    // Release finishes the drag without another callback.
+    bus.write_long(0x016A, 110);
+    disp.push_mouse_up(30, 50);
+    cpu.write_reg(Register::PC, trap_pc + 2);
+    assert!(disp.dispatch_toolbox(true, 0x105, &mut cpu, &mut bus).unwrap().is_ok());
+    assert_eq!(cpu.read_reg(Register::PC), trap_pc + 2);
+    assert_eq!(cpu.read_reg(Register::A7), TEST_SP);
+    assert_eq!(bus.read_long(TEST_SP), 0x0014_001E);
+    assert!(disp.region_tracking.is_none());
+}
+
+#[test]
+fn draggrayrgn_without_action_proc_or_drag_hook_stays_in_the_trap() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let trap_pc = 0x1000;
+    bus.write_long(0x09F6, 0);
+    start_retained_drag_gray_rgn(&mut disp, &mut cpu, &mut bus, 0, trap_pc);
+
+    disp.set_mouse_position(30, 50);
+    cpu.write_reg(Register::PC, trap_pc + 2);
+    assert!(disp.dispatch_toolbox(true, 0x105, &mut cpu, &mut bus).unwrap().is_ok());
+    assert_eq!(cpu.read_reg(Register::PC), trap_pc + 2);
+    assert!(!disp.region_tracking_runs_callbacks());
+}
+
+#[test]
+fn draggrayrgn_with_only_drag_hook_skips_the_action_call() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let trap_pc = 0x1000;
+    bus.write_long(0x09F6, 0x5100);
+    start_retained_drag_gray_rgn(&mut disp, &mut cpu, &mut bus, 0, trap_pc);
+
+    disp.set_mouse_position(30, 50);
+    cpu.write_reg(Register::PC, trap_pc + 2);
+    assert!(disp.dispatch_toolbox(true, 0x105, &mut cpu, &mut bus).unwrap().is_ok());
+    let stub = cpu.read_reg(Register::PC);
+    assert_ne!(stub, trap_pc + 2);
+    for offset in [0, 2, 4] {
+        assert_eq!(bus.read_word(stub + offset), 0x4E71);
+    }
+    assert_eq!(bus.read_word(stub + 6), 0x2038);
+    assert_eq!(bus.read_long(stub + 18), trap_pc);
+}
+
 // SetResLoad ($A99B) — Mac Pascal Boolean is in the high byte
 #[test]
 fn test_set_res_load_reads_high_byte_boolean() {

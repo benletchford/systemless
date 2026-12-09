@@ -9005,6 +9005,11 @@ impl FixtureRunner {
                                 let timed_scrollbar = opcode & !0x0400 == 0xA968
                                     && self.dispatcher.control_tracking.as_ref().is_some_and(|tracking|
                                         tracking.simple_part == 0 && tracking.scrollbar_action_proc != 0);
+                                // DragTheRgn's actionProc and DragHook run on
+                                // the guest clock (e.g. a turn timer).
+                                let timed_region_drag = matches!(opcode & !0x0400, 0xA905 | 0xA926)
+                                    && self.dispatcher.region_tracking_runs_callbacks();
+                                let timed_scrollbar = timed_scrollbar || timed_region_drag;
                                 let freeze_ticks = tracking_refire_should_freeze_ticks(opcode) && !timed_scrollbar;
                                 if yield_for_ui
                                     && self.frozen_ticks.is_none()

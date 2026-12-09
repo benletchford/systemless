@@ -2531,6 +2531,9 @@
             outline_rect: None,
             outline_saved_pixels: Vec::new(),
             outline_pattern: [0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55],
+            action_proc: 0,
+            callback_stub: 0,
+            last_callback_tick: None,
         });
     }
 
