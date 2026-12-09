@@ -6587,12 +6587,8 @@ impl super::TrapDispatcher {
         {
             self.toggle_standard_go_away_highlight(bus, tracking.highlight_rect);
         }
-        if let Some((rect, pattern)) = self.region_tracking.as_ref().and_then(|tracking| {
-            tracking
-                .outline_rect
-                .map(|rect| (rect, tracking.outline_pattern))
-        }) {
-            self.draw_drag_outline_pattern(bus, rect, pattern);
+        if let Some(tracking) = self.region_tracking.as_ref() {
+            self.draw_region_drag_outline(bus, tracking);
         }
         self.capture_gui_frame(bus, "redraw_chrome");
     }
