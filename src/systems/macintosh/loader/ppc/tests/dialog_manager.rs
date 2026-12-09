@@ -964,6 +964,55 @@ fn modal_dialog_returns_the_item_a_filter_stores_for_a_disabled_button() {
 }
 
 #[test]
+fn modal_dialog_stamps_no_item_from_an_activate_before_a_filter_swallows_an_update() {
+    // Odyssey's welcome dialog reuses an itemHit local that still holds
+    // "Open Game" after a cancelled SFPGetFile, and its filter returns true
+    // for update events without storing an item. GetNextEvent hands
+    // ModalDialog the new dialog's activate event before the older update
+    // left behind by the file dialog; the filter declines it and
+    // DialogSelect stores -1, so the swallowed update returns no item
+    // instead of reopening the file dialog forever.
+    let filter = PPC_CODE_BASE + 0x1000;
+    let (mut loaded, dialog, item_hit_ptr) = modal_dialog_with_filter(filter);
+    let words = [
+        d_form_u(40, 12, 4, 0),                    // lhz r12, 0(r4) (what)
+        d_form_u(14, 3, 0, MODAL_FILTER_FALSE),    // li r3, false
+        d_form_u(11, 0, 12, 6),                    // cmpwi r12, updateEvt
+        (16 << 26) | (4 << 21) | (2 << 16) | 8,    // bne +8
+        d_form_u(14, 3, 0, MODAL_FILTER_TRUE),     // li r3, true
+        BLR,
+    ];
+    let code = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+    loaded.memory.add_region(filter, code);
+    loaded.memory.write_u16_be(item_hit_ptr, 1).unwrap();
+    let event = |what, message, modifiers| PpcQueuedEvent {
+        what,
+        message,
+        when: 0,
+        where_v: 0,
+        where_h: 0,
+        modifiers,
+    };
+    loaded.set_event_queue([event(6, dialog + 0x400, 0), event(8, dialog, 1)]);
+
+    // The filter declines the activate event: ModalDialog keeps waiting.
+    let probe = loaded.run_with_hle_imports(512);
+    assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+    assert_eq!(loaded.memory.read_u16_be(item_hit_ptr), Some(u16::MAX));
+
+    // It swallows the update on the next pass without storing an item.
+    let probe = loaded.run_with_hle_imports(512);
+    assert!(matches!(
+        probe.result,
+        PpcRunResult::Halted {
+            pc: PPC_HALT_PC,
+            ..
+        }
+    ));
+    assert_eq!(loaded.memory.read_u16_be(item_hit_ptr), Some(u16::MAX));
+}
+
+#[test]
 fn modal_dialog_offers_null_events_to_its_filter_on_every_idle_pass() {
     let filter = PPC_CODE_BASE + 0x1000;
     let record = PPC_DATA_BASE + 0x1800;

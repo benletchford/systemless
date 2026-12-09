@@ -6444,6 +6444,10 @@ fn ppc_finish_modal_filter(
     Some(PpcModalFilterResult { handled, event })
 }
 
+/// GetNextEvent mask ModalDialog reads with: every event except disk
+/// inserts and the OS and high-level events (DialogMgr.a ModalDialog).
+const PPC_MODAL_DIALOG_EVENT_MASK: u16 = 0x017F;
+
 fn ppc_read_event_record(memory: &mut PpcSectionMem, event_ptr: u32) -> Option<PpcQueuedEvent> {
     Some(PpcQueuedEvent {
         what: memory.read_u16_be(event_ptr)?,
@@ -6583,8 +6587,12 @@ fn ppc_modal_dialog(
         Some(event) => event,
         None => {
             // ModalDialog offers every event, null events included, to the
-            // application's filter before handling it itself.
-            let event = event_queue.pop_front();
+            // application's filter before handling it itself. It reads them
+            // with GetNextEvent (mask $017F, DialogMgr.a ModalDialog), so
+            // activate events come before older updates and disk or
+            // high-level events stay queued for the application.
+            let event = ppc_matching_event_index(event_queue, PPC_MODAL_DIALOG_EVENT_MASK, false)
+                .and_then(|index| event_queue.remove(index));
             if let Some(launch) = ppc_prepare_modal_filter(
                 cpu,
                 memory,
@@ -6952,6 +6960,19 @@ fn ppc_modal_dialog(
                 "[PPC-TRACE] ModalDialog dialog=${dialog:08X} edit={:?}",
                 String::from_utf8_lossy(&text)
             );
+        }
+        if event
+            .as_ref()
+            .is_some_and(|event| event.what == 8 && event.message == dialog)
+        {
+            // DialogSelect stores its result through itemHit even when no
+            // item is hit (-1; DialogMgr.a NotDS), as it does for the
+            // dialog's own activate event. Filters that later return true
+            // without storing an item rely on that: Odyssey's welcome dialog
+            // filter swallows update events, and its itemHit local still
+            // held "Open Game" after a cancelled SFPGetFile, reopening the
+            // file dialog forever.
+            let _ = memory.write_u16_be(params.item_hit_ptr(), u16::MAX);
         }
         // ModalDialog is synchronous. Keep the PC at the import until a host
         // event selects an enabled item; returning item 0 makes guest code
