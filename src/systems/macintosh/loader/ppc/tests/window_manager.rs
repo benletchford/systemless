@@ -12188,6 +12188,32 @@ fn select_window_preserves_current_port_and_device() {
 }
 
 #[test]
+fn select_window_posts_deactivate_and_activate_events() {
+    // Odyssey selects its character window from a key press and shows the
+    // list scroll bars only from its activateEvt handler (IM:I I-286).
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"SelectWindow")).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1400;
+    loaded.memory.add_region(scratch, vec![0; 0x100]);
+    let selected = create_test_cwindow(&mut loaded, scratch, (20, 20, 120, 220), 0, true, u32::MAX);
+    let previous = create_test_cwindow(&mut loaded, scratch, (40, 250, 140, 450), 0, true, u32::MAX);
+    loaded.event_queue.clear();
+    loaded.cpu.gpr[3] = selected;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SelectWindow);
+    let activations: Vec<(u32, u16)> = loaded
+        .event_queue
+        .iter()
+        .filter(|event| event.what == 8)
+        .map(|event| (event.message, event.modifiers & 1))
+        .collect();
+    assert_eq!(activations, vec![(previous, 0), (selected, 1)]);
+
+    // Selecting the already active window generates no activation events.
+    loaded.event_queue.clear();
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SelectWindow);
+    assert!(!loaded.event_queue.iter().any(|event| event.what == 8));
+}
+
+#[test]
 fn classic_window_creation_preserves_port_for_hidden_and_backmost_windows() {
     use PpcImportDispatcherTarget as T;
     for target in [T::NewCWindow, T::LegacyWindow(PpcLegacyWindowOperation::NewWindow)] {

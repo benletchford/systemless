@@ -1278,6 +1278,17 @@ pub(super) fn dispatch_window_import(
                     ) {
                         ppc_queue_application_frame(memory, window_list, toolbox_startup, redrawn);
                     }
+                    // Inside Macintosh Volume I, I-286: SelectWindow unhighlights
+                    // the previously active window and generates the deactivate
+                    // and activate events, as the 68K Window Manager does.
+                    let next_front = ppc_front_visible_process_window(memory, window_list);
+                    ppc_enqueue_window_activation_transition(
+                        memory,
+                        event_queue,
+                        previous_front,
+                        next_front,
+                        tick_count,
+                    );
                 }
                 ppc_expose_window_brought_forward(
                     memory,
