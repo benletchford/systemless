@@ -361,15 +361,29 @@ impl super::TrapDispatcher {
         raw
     }
 
-    /// Read `(qLink, qType, QueuedEvent)` from a 22-byte guest `EvQEl` in one
-    /// contiguous bus read so the unchanged fast path avoids 7 separate bus
-    /// lookups per node.
+    /// Read `(qLink, QueuedEvent)` from a 22-byte guest `EvQEl` if its `qType`
+    /// matches `EVQEL_QTYPE`. When scalar read tracing is inactive, read the
+    /// node in one contiguous bus copy to avoid 7 separate bus lookups; when
+    /// tracing is active, keep the original scalar field reads so
+    /// `SYSTEMLESS_TRACE_MEM_READ_RANGE` observes every event field on
+    /// unchanged queues.
     #[inline]
-    fn read_evqel_node(bus: &MacMemoryBus, ptr: u32) -> (u32, u16, super::dispatch::QueuedEvent) {
+    fn read_evqel_node(bus: &MacMemoryBus, ptr: u32) -> Option<(u32, super::dispatch::QueuedEvent)> {
+        if crate::memory::bus::mem_read_trace_active() {
+            if bus.read_word(ptr + 4) != Self::EVQEL_QTYPE {
+                return None;
+            }
+            let event = Self::read_evqel(bus, ptr);
+            let next = bus.read_long(ptr);
+            return Some((next, event));
+        }
         let mut raw = [0u8; 22];
         bus.read_bytes_into(ptr, &mut raw);
-        let next = u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]);
         let qtype = u16::from_be_bytes([raw[4], raw[5]]);
+        if qtype != Self::EVQEL_QTYPE {
+            return None;
+        }
+        let next = u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]);
         let event = super::dispatch::QueuedEvent {
             what: u16::from_be_bytes([raw[6], raw[7]]),
             message: u32::from_be_bytes([raw[8], raw[9], raw[10], raw[11]]),
@@ -378,7 +392,7 @@ impl super::TrapDispatcher {
             where_h: i16::from_be_bytes([raw[18], raw[19]]),
             modifiers: u16::from_be_bytes([raw[20], raw[21]]),
         };
-        (next, qtype, event)
+        Some((next, event))
     }
 
     #[inline]
@@ -407,8 +421,10 @@ impl super::TrapDispatcher {
             if node != expected_ptr || node == 0 || node & 1 != 0 {
                 return false;
             }
-            let (next, qtype, event) = Self::read_evqel_node(bus, node);
-            if qtype != Self::EVQEL_QTYPE || event != expected_event {
+            let Some((next, event)) = Self::read_evqel_node(bus, node) else {
+                return false;
+            };
+            if event != expected_event {
                 return false;
             }
             node = next;

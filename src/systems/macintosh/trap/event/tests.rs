@@ -2038,3 +2038,72 @@ fn reconcile_os_event_queue_flat_ram_version_fast_path_guards_mutations_and_obse
     cloned.merge(other);
     assert_ne!(cloned.events_version(), v_before_merge);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn reconcile_os_event_queue_emits_scalar_read_trace_for_unchanged_nonempty_queue() {
+    const CHILD_ENV: &str = "SYSTEMLESS_TEST_EVQ_READ_TRACE_CHILD";
+    if std::env::var_os(CHILD_ENV).is_some() {
+        let (mut disp, mut cpu, mut bus) = setup();
+        bus.write_word(crate::memory::globals::addr::SYS_EVT_MASK, u16::MAX);
+        bus.set_addressing_32_bit(true);
+
+        cpu.write_reg(Register::A0, 3);
+        cpu.write_reg(Register::D0, 0x0B61);
+        disp.dispatch_event(false, 0x2F, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        disp.reconcile_os_event_queue(&mut bus);
+
+        let head = bus.read_long(0x014A + 2);
+        assert_ne!(head, 0);
+        assert!(!disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+        eprintln!("EVQ_HEAD=${head:08X}");
+        disp.reconcile_os_event_queue(&mut bus);
+        return;
+    }
+
+    let exe = std::env::current_exe().expect("test binary path");
+    let output = std::process::Command::new(exe)
+        .arg("--exact")
+        .arg("systems::macintosh::trap::event::tests::reconcile_os_event_queue_emits_scalar_read_trace_for_unchanged_nonempty_queue")
+        .arg("--nocapture")
+        .env(CHILD_ENV, "1")
+        .env("SYSTEMLESS_TRACE_MEM_READ_RANGE", "0x0:0xFFFFFFFF")
+        .output()
+        .expect("spawn child test");
+    assert!(
+        output.status.success(),
+        "child test failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let marker = stderr
+        .lines()
+        .position(|line| line.starts_with("EVQ_HEAD=$"))
+        .expect("EVQ_HEAD marker in child stderr");
+    let head_hex = stderr
+        .lines()
+        .nth(marker)
+        .unwrap()
+        .trim_start_matches("EVQ_HEAD=$");
+    let head = u32::from_str_radix(head_hex, 16).expect("valid head address");
+    let after_marker: Vec<&str> = stderr.lines().skip(marker + 1).collect();
+    for (offset, width) in [
+        (4u32, 2u8),
+        (6, 2),
+        (8, 4),
+        (12, 4),
+        (16, 2),
+        (18, 2),
+        (20, 2),
+        (0, 4),
+    ] {
+        let needle = format!("addr=${:08X} width={width}", head + offset);
+        assert!(
+            after_marker.iter().any(|line| line.contains(&needle)),
+            "expected scalar read trace containing `{needle}` after marker; got:\n{}",
+            after_marker.join("\n")
+        );
+    }
+}
