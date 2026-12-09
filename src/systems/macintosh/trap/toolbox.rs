@@ -2624,6 +2624,7 @@ impl super::TrapDispatcher {
             bounds,
             saved_pixels,
             active_button: None,
+            type_select: (Vec::new(), 0),
         };
         self.draw_standard_file_get_dialog(bus, &tracking);
         self.standard_file_get_tracking = Some(tracking);
@@ -2726,10 +2727,16 @@ impl super::TrapDispatcher {
                     break;
                 }
                 3 | 5 => {
+                    let key_thresh = match bus.read_word(crate::memory::globals::addr::KEY_THRESH) {
+                        0 => crate::memory::globals::DEFAULT_AUTO_KEY_THRESHOLD_TICKS,
+                        ticks => ticks,
+                    };
                     action = Self::standard_file_get_key_action(
                         &mut tracking,
                         event.message,
                         event.modifiers,
+                        event.when,
+                        u32::from(key_thresh) * 2,
                     );
                     break;
                 }
@@ -2879,6 +2886,8 @@ impl super::TrapDispatcher {
         tracking: &mut StandardFileGetTrackingState,
         message: u32,
         modifiers: u16,
+        when: u32,
+        type_select_reset_ticks: u32,
     ) -> Option<StandardFileGetAction> {
         let key_code = ((message >> 8) & 0xFF) as u8;
         let char_code = (message & 0xFF) as u8;
@@ -2903,6 +2912,21 @@ impl super::TrapDispatcher {
             tracking.selected = tracking.selected.saturating_sub(1);
         } else if key_code == 0x7D || char_code == 0x1F {
             tracking.selected = (tracking.selected + 1).min(tracking.entries.len() - 1);
+        } else if char_code >= 0x20 && char_code != 0x7F && !command_down {
+            // Type-select: typed characters build a prefix that selects the
+            // first entry sorting at or after it; a pause longer than twice
+            // KeyThresh starts a new prefix (Inside Macintosh: Files, 3-8).
+            let (typed, last_when) = &mut tracking.type_select;
+            if when.wrapping_sub(*last_when) > type_select_reset_ticks {
+                typed.clear();
+            }
+            *last_when = when;
+            typed.push(char_code.to_ascii_lowercase());
+            tracking.selected = tracking
+                .entries
+                .iter()
+                .position(|entry| entry.name.to_ascii_lowercase().as_slice() >= typed.as_slice())
+                .unwrap_or(tracking.entries.len() - 1);
         }
         None
     }
