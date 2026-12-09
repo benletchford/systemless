@@ -2867,6 +2867,22 @@ impl super::TrapDispatcher {
                 Ok(())
             }
 
+            (true, 0x274) if matches!(cpu.read_reg(Register::D0) as u16, 0x0F | 0x10) => {
+                // IsWindowCollapsable ($AA74, selector $000F) and
+                // IsWindowCollapsed ($AA74, selector $0010).
+                // Boolean IsWindowCollapsable(WindowRef window);
+                // Boolean IsWindowCollapsed(WindowRef window);
+                // Apple, MacWindows.h (Universal Interfaces 3.4), lines 4061
+                // and 4073. Systemless windows have no collapse box and are
+                // never collapsed, as the PowerPC binding also answers, so
+                // both queries are FALSE. Freddi Fish 4 asks before every
+                // full-screen redraw.
+                let sp = cpu.read_reg(Register::A7);
+                bus.write_word(sp + 4, 0);
+                cpu.write_reg(Register::A7, sp + 4);
+                Ok(())
+            }
+
             (true, 0x274) if cpu.read_reg(Register::D0) as u16 == 0x15 => {
                 // RegisterAppearanceClient ($AA74, selector $0015)
                 // Registers the current application as an Appearance Manager client.
