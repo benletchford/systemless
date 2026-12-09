@@ -4197,6 +4197,23 @@ impl super::TrapDispatcher {
                     );
                 }
 
+                if (ref_num as i16) < 0 && !self.synthetic_drivers.contains_key(&ref_num) {
+                    // A negative refnum is a Device Manager call. The ROM's
+                    // IORWCS maps the unit before it queues anything; an
+                    // empty or out-of-range unit returns badUnitErr in D0 and
+                    // ioResult at once, so an asynchronous read never runs
+                    // its completion routine (DeviceMgr.a IORWCS, MapUnit
+                    // and BadUnit).
+                    if trace_file_read_enabled() {
+                        eprintln!("[TRAP] PBRead -> badUnitErr (refnum {})", ref_num as i16);
+                    }
+                    self.recent_file_read = None;
+                    bus.write_word(pb + 16, (-21i16) as u16); // badUnitErr
+                    bus.write_long(pb + 40, 0);
+                    cpu.write_reg(Register::D0, (-21i32) as u32);
+                    return Some(Ok(()));
+                }
+
                 if let Some(filename) = self.open_files.get(&ref_num).cloned() {
                     if let Some(file_buf) = self.vfs.get(&filename) {
                         let file_len = file_buf.len();
