@@ -177,6 +177,8 @@ pub struct PpcToolboxStartupState {
 
 impl Default for PpcToolboxStartupState {
     fn default() -> Self {
+        // A new process starts with no Standard File dialog open.
+        super::menu::set_ppc_modal_menu_bar_dimmed(false);
         Self {
             default_aux_window_handle: 0,
             descriptors: Default::default(),
@@ -307,6 +309,14 @@ impl Default for PpcToolboxStartupState {
 }
 
 impl PpcToolboxStartupState {
+    /// A Standard File get or put dialog is open, including while its file
+    /// filter runs.
+    pub(super) fn standard_file_active(&self) -> bool {
+        self.standard_file_get_tracking.is_some()
+            || self.standard_file_put_tracking.is_some()
+            || self.standard_file_get_filtering.is_some()
+    }
+
     pub(crate) fn window_default_button(&self, window: u32) -> u32 {
         self.window_default_buttons.get(&window).copied().unwrap_or(0)
     }

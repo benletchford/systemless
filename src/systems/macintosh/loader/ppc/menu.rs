@@ -5449,6 +5449,20 @@ pub(crate) fn ppc_apply_menu_title_dim_pattern(
     }
 }
 
+thread_local! {
+    static PPC_MODAL_MENU_BAR_DIMMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While set, the menu bar draws every application menu title dimmed, as
+/// Mac OS 8 does under a Standard File dialog. The Apple menu stays enabled.
+pub(crate) fn set_ppc_modal_menu_bar_dimmed(dimmed: bool) {
+    PPC_MODAL_MENU_BAR_DIMMED.with(|cell| cell.set(dimmed));
+}
+
+fn ppc_modal_menu_bar_dimmed() -> bool {
+    PPC_MODAL_MENU_BAR_DIMMED.with(std::cell::Cell::get)
+}
+
 pub(crate) fn ppc_draw_menu_bar_with_colors(
     memory: &mut PpcSectionMem,
     gworlds: &[PpcGWorldRecord],
@@ -5573,13 +5587,14 @@ pub(crate) fn ppc_draw_menu_bar_with_colors(
         // but is drawn in gray. Match the 68k standard definition procedure:
         // use the GetGray midpoint when the device can represent it, otherwise
         // fall back to the shared 50% gray pattern (IM:V 1986 p. V-142).
-        let menu_enabled = memory.read_u32_be(menu + 10).unwrap_or(0) & 1 != 0;
         let title_ptr = menu.wrapping_add(14);
         let Some(title) = ppc_read_pascal_string(memory, title_ptr) else {
             continue;
         };
         let title_h = region.title_origin();
         let system_menu_mark = is_standard_system_menu_title(&title);
+        let menu_enabled = memory.read_u32_be(menu + 10).unwrap_or(0) & 1 != 0
+            && (system_menu_mark || !ppc_modal_menu_bar_dimmed());
         let (cell_top, cell_left, cell_bottom, cell_right) =
             region.highlighted_rect(menu_bar_height);
         for y in cell_top.max(0)..cell_bottom.min(ppc_u32_to_i16_saturating(front_buffer.height)) {
