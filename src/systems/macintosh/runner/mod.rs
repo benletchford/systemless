@@ -3322,6 +3322,10 @@ impl FixtureRunner {
             // the application recognizes the menu-bar click.
             self.push_canonical_mouse_down(10, 15);
             self.push_canonical_mouse_up(10, 15);
+            // This synthetic click moved the guest mouse; the guest did not
+            // warp its own cursor. Treat the next frontend report as an
+            // absolute position again, even if the host pointer is unmoved.
+            self.last_host_mouse_position = None;
             return true;
         }
         let Some((_v, _h)) =
