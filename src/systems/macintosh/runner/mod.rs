@@ -1918,6 +1918,12 @@ pub struct FixtureRunner {
     /// slice. A second same-tick visit starts an exact-state cycle probe; no
     /// optimization is enabled by this observation alone.
     idle_cycle_last_seen: Option<(u32, u32)>,
+    /// Reusable scratch CPU core for speculative `_TickCount` spin-loop evaluation.
+    spin_dry_cpu: Option<Box<m68k::CpuCore>>,
+    /// Most recent `(trap_pc, tick, tested)` seen at `_TickCount`, so non-looping
+    /// single `_TickCount` calls skip dry-runs and busy loops are tested at most
+    /// once per `(trap_pc, tick)`.
+    spin_last_tickcount: Option<(u32, u32, bool)>,
     /// One-cycle proof in progress. The paired memory-bus journal disables
     /// direct fast-memory stores until this call site repeats or the proof is
     /// canceled by a non-quiescent trap.
@@ -2219,6 +2225,8 @@ impl FixtureRunner {
             tick_budget: crate::machine_profile::DEFAULT_HOST_EXECUTION_POLICY
                 .scripted_instructions_per_tick as i32,
             idle_cycle_last_seen: None,
+            spin_dry_cpu: None,
+            spin_last_tickcount: None,
             idle_cycle_probe: None,
             idle_counter: None,
             idle_cycle_sites: [IdleCycleSiteRecord::default(); IDLE_CYCLE_SITE_SLOTS],
@@ -6148,192 +6156,31 @@ impl FixtureRunner {
         &mut self,
         pc_after_trap: u32,
         tick_cap: Option<u32>,
-        count: &mut usize,
+        _count: &mut usize,
     ) -> bool {
-        let w0 = self.bus.read_word(pc_after_trap);
-
-        // Template D consumes TickCount directly from its stack result slot:
-        //   CLR.L -(A7) or SUBQ #4,A7; _TickCount; CMP.L (A7)+,Dn; Bcc.S back
-        // Lemmings uses the BEQ form for its frame delay loop; Missions of
-        // the Reliant's delay routine uses SUBQ and BGT.
-        if (w0 & 0xF1FF) == 0xB09F {
-            let dn = ((w0 >> 9) & 7) as usize;
-            return self.try_spin_template_d(pc_after_trap, dn, tick_cap);
-        }
-
-        // Template E computes a signed deadline after TickCount returns:
-        //   MOVE.W (d16,An),Dn; EXT.L Dn; ADD.L (d16,Am),Dn
-        //   CMP.L (A7)+,Dn; BGT.S/BGE.S <back-to-SUBQ.W #4,A7>
-        if (w0 & 0xF1F8) == 0x3028 {
-            let dn = ((w0 >> 9) & 7) as usize;
-            return self.try_spin_template_e(pc_after_trap, dn, w0, tick_cap);
-        }
-
-        // Step 1: MOVE.L (A7)+, Dn (shared by templates A-C).
-        if (w0 & 0xF1FF) != 0x201F {
+        if crate::memory::bus::mem_read_trace_active()
+            || crate::memory::bus::mem_write_trace_active()
+            || crate::memory::bus::fb_write_trace_active()
+            || crate::memory::bus::watchpoint_armed()
+            || self.idle_counter.is_some()
+        {
             return false;
         }
-        let dn = ((w0 >> 9) & 7) as usize;
-
-        let w1 = self.bus.read_word(pc_after_trap.wrapping_add(2));
-
-        // Template F: compare this TickCount result with a saved register.
-        // Repeat while equal, or while an unsigned deadline is still ahead:
-        //   MOVE.L (A7)+,Dn; CMP.L Dn,Dm; BEQ.S/BHI.S <back-to-SUBQ #4,A7>
-        if (w1 & 0xF1F8) == 0xB080 && (w1 & 7) as usize == dn {
-            return self.try_spin_template_f(pc_after_trap, w1, tick_cap);
-        }
-
-        // Template G stores the sampled tick in a frame local, subtracts a
-        // stable tick origin, and compares the elapsed value with a signed
-        // word delay. This is another common classic-compiler delay shape.
-        if (w1 & 0xF1F8) == 0x2140 && (w1 & 7) as usize == dn {
-            return self.try_spin_template_g(pc_after_trap, dn, w1, tick_cap);
-        }
-
-        // Template H: compare with a saved tick plus a small constant.
-        //   MOVE.L (A7)+,Dn; MOVE.L (d16,An),Dm; ADDQ.L #q,Dm
-        //   CMP.L Dm,Dn; BLT.S/BLE.S <back-to-CLR.L -(A7) or SUBQ #4,A7>
-        // Continuum uses this as its frame limiter.
-        if (w1 & 0xF1F8) == 0x2028 && ((w1 >> 9) & 7) as usize != dn {
-            return self.try_spin_template_h(pc_after_trap, dn, w1, tick_cap);
-        }
-
-        // Template A: SUBQ.L #imm, Dn; CMP.L Dn, Dm; BHI.S <back-to-SUBQ-#4,A7>
-        if (w1 & 0xF1F8) == 0x5180 && (w1 & 0x0007) as usize == dn {
-            return self.try_spin_template_a(pc_after_trap, dn, w1, tick_cap, count);
-        }
-
-        // Template B: CMP.L (d16, An), Dn; BLS.S/BLT.S/BLE.S <back>
-        if (w1 & 0xF1F8) == 0xB0A8 && ((w1 >> 9) & 7) as usize == dn {
-            return self.try_spin_template_b(pc_after_trap, dn, w1, tick_cap, count);
-        }
-
-        // Template C: CMP.L (xxx).L, Dn; BCS.S <back>
-        if (w1 & 0xF1FF) == 0xB0B9 && ((w1 >> 9) & 7) as usize == dn {
-            return self.try_spin_template_c(pc_after_trap, dn, tick_cap, count);
-        }
-
-        false
-    }
-
-    /// Template H: saved-tick plus constant frame limiter.
-    ///   CLR.L -(A7) or SUBQ #4,A7; _TickCount; MOVE.L (A7)+,Dn
-    ///   MOVE.L (d16,An),Dm; ADDQ.L #q,Dm; CMP.L Dm,Dn; BLT.S/BLE.S back
-    ///
-    /// The loop exits once the signed sample reaches `saved + q` (BLT) or
-    /// passes it (BLE). As with template F, only the stacked TickCount result
-    /// is replaced; the post-trap instructions run exactly once on the CPU.
-    fn try_spin_template_h(
-        &mut self,
-        pc_after_trap: u32,
-        dn: usize,
-        w_load: u16,
-        tick_cap: Option<u32>,
-    ) -> bool {
-        let dm = ((w_load >> 9) & 7) as usize;
-        let an = (w_load & 7) as usize;
-        let disp = self.bus.read_word(pc_after_trap.wrapping_add(4)) as i16 as i32;
-        let w_add = self.bus.read_word(pc_after_trap.wrapping_add(6));
-        if (w_add & 0xF1F8) != 0x5080 || (w_add & 7) as usize != dm {
+        let now = self.guest_tick();
+        let dry_cpu = self
+            .spin_dry_cpu
+            .get_or_insert_with(|| Box::new(m68k::CpuCore::new()));
+        let Some(target_tick) = idle::find_speculative_tickcount_exit_tick(
+            dry_cpu,
+            &self.m68k.cpu.core,
+            &self.bus,
+            pc_after_trap,
+            now,
+            tick_cap,
+        ) else {
             return false;
-        }
-        let addend = match (w_add >> 9) & 7 {
-            0 => 8,
-            q => q as i32,
         };
-        let w_cmp = self.bus.read_word(pc_after_trap.wrapping_add(8));
-        if (w_cmp & 0xF1F8) != 0xB080
-            || ((w_cmp >> 9) & 7) as usize != dn
-            || (w_cmp & 7) as usize != dm
-        {
-            return false;
-        }
-        let branch_pc = pc_after_trap.wrapping_add(10);
-        let w_branch = self.bus.read_word(branch_pc);
-        if !matches!(w_branch & 0xFF00, 0x6D00 | 0x6F00) || (w_branch & 0x00FF) == 0 {
-            return false;
-        }
-        let displacement = (w_branch & 0xFF) as i8 as i32;
-        let target = (branch_pc.wrapping_add(2) as i32).wrapping_add(displacement) as u32;
-        let canonical_target = pc_after_trap.wrapping_sub(4);
-        if target != canonical_target
-            || !matches!(self.bus.read_word(canonical_target), 0x42A7 | 0x594F | 0x598F)
-            || self.bus.read_word(canonical_target.wrapping_add(2)) != 0xA975
-        {
-            return false;
-        }
-
         let sp = self.m68k.cpu.core.a(7);
-        let captured_tick = self.bus.read_long(sp) as i32;
-        let base_addr = (self.m68k.cpu.core.a(an) as i32).wrapping_add(disp) as u32;
-        let deadline = (self.bus.read_long(base_addr) as i32).wrapping_add(addend);
-        let exit_tick = if w_branch & 0xFF00 == 0x6F00 {
-            deadline.wrapping_add(1)
-        } else {
-            deadline
-        };
-        if exit_tick.wrapping_sub(captured_tick) <= 0 {
-            return false;
-        }
-        match self.advance_until_tick(exit_tick as u32, tick_cap) {
-            AdvanceResult::CapHit => {
-                self.bus.write_long(sp, self.guest_tick());
-                true
-            }
-            AdvanceResult::Advanced => {
-                self.bus.write_long(sp, self.guest_tick());
-                false
-            }
-            AdvanceResult::Interrupted | AdvanceResult::TooFar => false,
-        }
-    }
-
-    /// Template F: saved-register tick-change or unsigned-deadline wait.
-    ///   SUBQ #4,A7; _TickCount; MOVE.L (A7)+,Dn
-    ///   CMP.L Dn,Dm; BEQ.S/BHI.S back-to-SUBQ
-    ///
-    /// Leave the post-trap instructions for exact CPU execution after moving
-    /// the captured result to the first tick that makes the branch fall through.
-    fn try_spin_template_f(
-        &mut self,
-        pc_after_trap: u32,
-        w_cmp: u16,
-        tick_cap: Option<u32>,
-    ) -> bool {
-        let dm = ((w_cmp >> 9) & 7) as usize;
-        let dn = (w_cmp & 7) as usize;
-        // MOVE overwrites Dn before CMP. If it also holds the deadline, CMP
-        // compares the sample with itself, not with the old register value.
-        if dm == dn {
-            return false;
-        }
-        let branch_pc = pc_after_trap.wrapping_add(4);
-        let w_branch = self.bus.read_word(branch_pc);
-        if !matches!(w_branch & 0xFF00, 0x6200 | 0x6700) || (w_branch & 0x00FF) == 0 {
-            return false;
-        }
-        let displacement = (w_branch & 0xFF) as i8 as i32;
-        let target = (branch_pc.wrapping_add(2) as i32).wrapping_add(displacement) as u32;
-        let canonical_target = pc_after_trap.wrapping_sub(4);
-        if target != canonical_target
-            || !matches!(self.bus.read_word(canonical_target), 0x594F | 0x598F)
-            || self.bus.read_word(canonical_target.wrapping_add(2)) != 0xA975
-        {
-            return false;
-        }
-
-        let sp = self.m68k.cpu.core.a(7);
-        let captured_tick = self.bus.read_long(sp);
-        let saved_tick = self.m68k.cpu.core.d(dm);
-        let target_tick = match w_branch & 0xFF00 {
-            0x6700 if captured_tick == saved_tick => captured_tick.wrapping_add(1),
-            // CMP.L Dn,Dm; BHI waits while saved_tick > captured_tick using
-            // unsigned arithmetic. Do not reinterpret an expired/wrapped
-            // deadline as a future wait. SC2K uses this for its newspaper.
-            0x6200 if saved_tick > captured_tick => saved_tick,
-            _ => return false,
-        };
         match self.advance_until_tick(target_tick, tick_cap) {
             AdvanceResult::CapHit => {
                 self.bus.write_long(sp, self.guest_tick());
@@ -6341,96 +6188,7 @@ impl FixtureRunner {
             }
             AdvanceResult::Advanced => {
                 self.bus.write_long(sp, self.guest_tick());
-                false
-            }
-            AdvanceResult::Interrupted | AdvanceResult::TooFar => false,
-        }
-    }
-
-    /// Template G: elapsed-tick delay through a frame local.
-    ///   SUBQ #4,A7; _TickCount; MOVE.L (A7)+,Dn
-    ///   MOVE.L Dn,(d16,Am); MOVE.L (d16,Am),Dn
-    ///   SUB.L (d16,Ab),Dn; MOVEA.W (d16,Af),An
-    ///   CMPA.L Dn,An; BGT.S back-to-SUBQ
-    ///
-    /// The loop exits when `TickCount - base >= signed_delay`. All post-trap
-    /// instructions remain for the CPU so stack, local, registers, and flags
-    /// are produced by the guest exactly once at the synthetic exit tick.
-    fn try_spin_template_g(
-        &mut self,
-        pc_after_trap: u32,
-        dn: usize,
-        w_store: u16,
-        tick_cap: Option<u32>,
-    ) -> bool {
-        let local_an = ((w_store >> 9) & 7) as usize;
-        let local_disp = self.bus.read_word(pc_after_trap.wrapping_add(4));
-
-        let w_reload = self.bus.read_word(pc_after_trap.wrapping_add(6));
-        if (w_reload & 0xF1F8) != 0x2028
-            || ((w_reload >> 9) & 7) as usize != dn
-            || (w_reload & 7) as usize != local_an
-            || self.bus.read_word(pc_after_trap.wrapping_add(8)) != local_disp
-        {
-            return false;
-        }
-
-        let w_sub = self.bus.read_word(pc_after_trap.wrapping_add(10));
-        if (w_sub & 0xF1F8) != 0x90A8 || ((w_sub >> 9) & 7) as usize != dn {
-            return false;
-        }
-        let base_disp = self.bus.read_word(pc_after_trap.wrapping_add(12)) as i16 as i32;
-        let base_an = (w_sub & 7) as usize;
-
-        let w_delay = self.bus.read_word(pc_after_trap.wrapping_add(14));
-        if (w_delay & 0xF1F8) != 0x3068 || (w_delay & 7) as usize != local_an {
-            return false;
-        }
-        let delay_an = ((w_delay >> 9) & 7) as usize;
-        let delay_disp = self.bus.read_word(pc_after_trap.wrapping_add(16)) as i16 as i32;
-
-        let w_cmp = self.bus.read_word(pc_after_trap.wrapping_add(18));
-        if (w_cmp & 0xF1F8) != 0xB1C0
-            || ((w_cmp >> 9) & 7) as usize != delay_an
-            || (w_cmp & 7) as usize != dn
-        {
-            return false;
-        }
-
-        let branch_pc = pc_after_trap.wrapping_add(20);
-        let w_branch = self.bus.read_word(branch_pc);
-        if (w_branch & 0xFF00) != 0x6E00 || (w_branch & 0x00FF) == 0 {
-            return false;
-        }
-        let displacement = (w_branch & 0xFF) as i8 as i32;
-        let target = (branch_pc.wrapping_add(2) as i32).wrapping_add(displacement) as u32;
-        let canonical_target = pc_after_trap.wrapping_sub(4);
-        if target != canonical_target
-            || !matches!(self.bus.read_word(canonical_target), 0x594F | 0x598F)
-            || self.bus.read_word(canonical_target.wrapping_add(2)) != 0xA975
-        {
-            return false;
-        }
-
-        let base_addr = (self.m68k.cpu.core.a(base_an) as i32).wrapping_add(base_disp) as u32;
-        let base_tick = self.bus.read_long(base_addr);
-        let delay_addr = (self.m68k.cpu.core.a(local_an) as i32).wrapping_add(delay_disp) as u32;
-        let delay = self.bus.read_word(delay_addr) as i16 as i32;
-        let sp = self.m68k.cpu.core.a(7);
-        let captured_tick = self.bus.read_long(sp);
-        let elapsed = captured_tick.wrapping_sub(base_tick) as i32;
-        if delay <= elapsed {
-            return false;
-        }
-        let target_tick = base_tick.wrapping_add(delay as u32);
-        match self.advance_until_tick(target_tick, tick_cap) {
-            AdvanceResult::CapHit => {
-                self.bus.write_long(sp, self.guest_tick());
-                true
-            }
-            AdvanceResult::Advanced => {
-                self.bus.write_long(sp, self.guest_tick());
-                false
+                tick_cap.is_some_and(|cap| self.guest_tick() >= cap)
             }
             AdvanceResult::Interrupted | AdvanceResult::TooFar => false,
         }
@@ -7417,375 +7175,6 @@ impl FixtureRunner {
 
         let wake_tick = self.guest_tick().wrapping_add(1);
         self.try_exact_idle_cycle_fastfwd(trap_pc, wake_tick, tick_cap)
-    }
-
-    /// Template E: signed computed-deadline variant.
-    ///   SUBQ.W  #4, A7
-    ///   _TickCount
-    ///   MOVE.W (d16, An), Dn
-    ///   EXT.L   Dn
-    ///   ADD.L   (d16, Am), Dn
-    ///   CMP.L   (A7)+, Dn
-    ///   BGT.S/BGE.S <back-to-SUBQ.W #4,A7>
-    ///
-    /// The loop repeats while `base_tick + signed_delay > TickCount()` or
-    /// `>= TickCount()`, according to the branch condition. Read the two stable
-    /// operands to obtain that deadline, advance to the first tick that exits
-    /// the loop, and leave the five post-trap instructions for the CPU.
-    /// Executing the final iteration normally preserves the exact arithmetic
-    /// flags, stack pop, register result, and branch behavior.
-    fn try_spin_template_e(
-        &mut self,
-        pc_after_trap: u32,
-        dn: usize,
-        w_move: u16,
-        tick_cap: Option<u32>,
-    ) -> bool {
-        let w_ext = self.bus.read_word(pc_after_trap.wrapping_add(4));
-        if w_ext != (0x48C0 | dn as u16) {
-            return false;
-        }
-
-        let w_add = self.bus.read_word(pc_after_trap.wrapping_add(6));
-        if (w_add & 0xF1F8) != 0xD0A8 || ((w_add >> 9) & 7) as usize != dn {
-            return false;
-        }
-
-        let w_cmp = self.bus.read_word(pc_after_trap.wrapping_add(10));
-        if (w_cmp & 0xF1FF) != 0xB09F || ((w_cmp >> 9) & 7) as usize != dn {
-            return false;
-        }
-
-        let branch_pc = pc_after_trap.wrapping_add(12);
-        let w_branch = self.bus.read_word(branch_pc);
-        let condition = w_branch & 0xFF00;
-        if condition != 0x6E00 && condition != 0x6C00 {
-            return false;
-        }
-        let displacement = (w_branch & 0xFF) as i8 as i32;
-        if displacement == 0 {
-            return false;
-        }
-        let target = (branch_pc.wrapping_add(2) as i32).wrapping_add(displacement) as u32;
-        if target != pc_after_trap.wrapping_sub(4) || self.bus.read_word(target) != 0x594F {
-            return false;
-        }
-
-        let move_an = (w_move & 7) as usize;
-        let move_disp = self.bus.read_word(pc_after_trap.wrapping_add(2)) as i16 as i32;
-        let delay_addr = (self.m68k.cpu.core.a(move_an) as i32).wrapping_add(move_disp) as u32;
-        let delay = self.bus.read_word(delay_addr) as i16 as i32;
-
-        let add_an = (w_add & 7) as usize;
-        let add_disp = self.bus.read_word(pc_after_trap.wrapping_add(8)) as i16 as i32;
-        let base_addr = (self.m68k.cpu.core.a(add_an) as i32).wrapping_add(add_disp) as u32;
-        let deadline = self.bus.read_long(base_addr).wrapping_add(delay as u32);
-
-        let sp = self.m68k.cpu.core.a(7);
-        let captured_tick = self.bus.read_long(sp);
-        let deadline_signed = deadline as i32;
-        let captured_tick_signed = captured_tick as i32;
-        let still_waiting = match condition {
-            0x6E00 => deadline_signed > captured_tick_signed,
-            0x6C00 => deadline_signed >= captured_tick_signed,
-            _ => unreachable!(),
-        };
-        if !still_waiting {
-            // The branch would already fall through, so there is no wait to skip.
-            return false;
-        }
-
-        // BGE needs the first signed tick strictly after the deadline. Crossing
-        // i32::MAX would instead wrap to i32::MIN and keep the branch taken, so
-        // leave that rare boundary to normal execution.
-        let exit_tick = if condition == 0x6C00 {
-            if deadline_signed == i32::MAX {
-                return false;
-            }
-            deadline.wrapping_add(1)
-        } else {
-            deadline
-        };
-
-        match self.advance_until_tick(exit_tick, tick_cap) {
-            AdvanceResult::CapHit => {
-                self.bus.write_long(sp, self.guest_tick());
-                true
-            }
-            AdvanceResult::Advanced => {
-                self.bus.write_long(sp, self.guest_tick());
-                false
-            }
-            AdvanceResult::Interrupted | AdvanceResult::TooFar => false,
-        }
-    }
-
-    /// Template D: direct stack-result compare variant.
-    ///   CLR.L  -(A7)
-    ///   _TickCount
-    ///   CMP.L  (A7)+, Dn
-    ///   BCC.S/BEQ.S <back-to-CLR.L>
-    ///
-    /// BCC repeats while `Dn >= TickCount()`, so its first fall-through tick is
-    /// `Dn + 1`. BEQ repeats while `Dn == TickCount()`; only accelerate it when
-    /// the just-captured tick equals Dn, and advance by exactly one tick. Leave
-    /// CMP/Bcc for the CPU to execute once after advancing; that preserves its
-    /// exact flags, stack update, and instruction count.
-    fn try_spin_template_d(
-        &mut self,
-        pc_after_trap: u32,
-        dn: usize,
-        tick_cap: Option<u32>,
-    ) -> bool {
-        let w_branch = self.bus.read_word(pc_after_trap.wrapping_add(2));
-        let branch_condition = w_branch & 0xFF00;
-        if !matches!(branch_condition, 0x6400 | 0x6700 | 0x6C00 | 0x6E00) {
-            return false;
-        }
-        let displacement = (w_branch & 0xFF) as i8 as i32;
-        if displacement == 0 {
-            return false;
-        }
-        let branch_pc = pc_after_trap.wrapping_add(2);
-        let target = (branch_pc.wrapping_add(2) as i32).wrapping_add(displacement) as u32;
-        // The result slot may be reserved by CLR.L -(A7) or SUBQ #4,A7.
-        if target != pc_after_trap.wrapping_sub(4)
-            || !matches!(self.bus.read_word(target), 0x42A7 | 0x594F | 0x598F)
-        {
-            return false;
-        }
-
-        let dn_value = self.m68k.cpu.core.d(dn);
-        let captured_tick = self.bus.read_long(self.m68k.cpu.core.a(7));
-        if branch_condition == 0x6700 && captured_tick != dn_value {
-            // BEQ would already fall through, so there is no wait to skip.
-            return false;
-        }
-        let target_tick = match branch_condition {
-            // CMP.L (A7)+,Dn; BGT repeats while the signed deadline Dn is
-            // still after the sample, so the first exiting tick is Dn. BGE
-            // also repeats at Dn itself. Leave expired deadlines to the CPU.
-            0x6E00 | 0x6C00 => {
-                let exit = if branch_condition == 0x6E00 {
-                    dn_value
-                } else {
-                    dn_value.wrapping_add(1)
-                };
-                if (exit.wrapping_sub(captured_tick) as i32) <= 0 {
-                    return false;
-                }
-                exit
-            }
-            _ => dn_value.wrapping_add(1),
-        };
-        match self.advance_until_tick(target_tick, tick_cap) {
-            AdvanceResult::CapHit => {
-                // The trap's result was captured before the synthetic VBLs.
-                // Refresh it so the resumed comparison observes the same tick
-                // that a real busy loop would obtain on its next iteration.
-                let sp = self.m68k.cpu.core.a(7);
-                self.bus.write_long(sp, self.guest_tick());
-                true
-            }
-            AdvanceResult::Advanced => {
-                let sp = self.m68k.cpu.core.a(7);
-                self.bus.write_long(sp, self.guest_tick());
-                false
-            }
-            AdvanceResult::Interrupted | AdvanceResult::TooFar => false,
-        }
-    }
-
-    /// Template A: classic pre-System-7 SUBQ-compare spin.
-    ///   MOVE.L (A7)+, Dn
-    ///   SUBQ.L #imm, Dn
-    ///   CMP.L  Dn, Dm
-    ///   BHI.S  <SUBQ.W #4, A7 before the _TickCount>
-    fn try_spin_template_a(
-        &mut self,
-        pc_after_trap: u32,
-        dn: usize,
-        w1: u16,
-        tick_cap: Option<u32>,
-        count: &mut usize,
-    ) -> bool {
-        let imm_bits = ((w1 >> 9) & 7) as u32;
-        let imm = if imm_bits == 0 { 8 } else { imm_bits };
-
-        let w2 = self.bus.read_word(pc_after_trap.wrapping_add(4));
-        let w3 = self.bus.read_word(pc_after_trap.wrapping_add(6));
-
-        // CMP.L Dn, Dm (0xB_80 family, src-mode 000 = data reg direct).
-        if (w2 & 0xF1F8) != 0xB080 || (w2 & 0x0007) as usize != dn {
-            return false;
-        }
-        let dm = ((w2 >> 9) & 7) as usize;
-
-        // BHI.S
-        if (w3 & 0xFF00) != 0x6200 {
-            return false;
-        }
-        let disp8 = (w3 & 0xFF) as i8 as i32;
-        if disp8 == 0 {
-            return false;
-        }
-        let branch_src = pc_after_trap.wrapping_add(6);
-        let target = (branch_src.wrapping_add(2) as i32).wrapping_add(disp8) as u32;
-        if target != pc_after_trap.wrapping_sub(4) {
-            return false;
-        }
-
-        let dm_val = self.m68k.cpu.core.d(dm);
-        let target_tick = dm_val.wrapping_add(imm);
-        match self.advance_until_tick(target_tick, tick_cap) {
-            AdvanceResult::CapHit => return true,
-            AdvanceResult::Interrupted | AdvanceResult::TooFar => return false,
-            AdvanceResult::Advanced => {}
-        }
-
-        // Synthesise exit: Dn = final_tick - imm = Dm (by definition of
-        // the fall-through condition), A7 += 4, PC past BHI.S.
-        let final_tick = self.guest_tick();
-        let sp = self.m68k.cpu.core.a(7);
-        self.m68k.cpu.core.set_a(7, sp.wrapping_add(4));
-        self.m68k.cpu.core.set_d(dn, final_tick.wrapping_sub(imm));
-        self.m68k.cpu.core.pc = pc_after_trap.wrapping_add(8);
-
-        *count += 4;
-        self.total_instructions = self.total_instructions.wrapping_add(4);
-        false
-    }
-
-    /// Template B: memory-target variant.
-    ///   MOVE.L (A7)+, Dn
-    ///   CMP.L  (d16, An), Dn    ; 4 bytes (opcode word + d16)
-    ///   BLS.S/BLT.S/BLE.S <back-to-SUBQ.W #4,A7 before the _TickCount>
-    ///
-    /// BLS and BLE exit after the memory target; BLT exits at the target.
-    /// Classic compilers use both signed and unsigned comparisons. A signed
-    /// inclusive comparison is accelerated only while incrementing its target
-    /// cannot cross i32::MAX.
-    fn try_spin_template_b(
-        &mut self,
-        pc_after_trap: u32,
-        dn: usize,
-        w1: u16,
-        tick_cap: Option<u32>,
-        count: &mut usize,
-    ) -> bool {
-        let an = (w1 & 7) as usize;
-        let d16 = self.bus.read_word(pc_after_trap.wrapping_add(4)) as i16 as i32;
-        let w_brk = self.bus.read_word(pc_after_trap.wrapping_add(6));
-
-        // BLS.S/BLT.S/BLE.S disp8
-        let branch_condition = w_brk & 0xFF00;
-        if branch_condition != 0x6300 && branch_condition != 0x6D00 && branch_condition != 0x6F00 {
-            return false;
-        }
-        let disp8 = (w_brk & 0xFF) as i8 as i32;
-        if disp8 == 0 {
-            return false;
-        }
-        // Only skip the canonical result-slot allocation and _TickCount trap.
-        // A branch farther back may include stateful work (for example, a
-        // calibration counter) that must execute on every iteration.
-        let branch_src = pc_after_trap.wrapping_add(6);
-        let target = (branch_src.wrapping_add(2) as i32).wrapping_add(disp8) as u32;
-        let canonical_target = pc_after_trap.wrapping_sub(4);
-        if target != canonical_target
-            || self.bus.read_word(canonical_target) != 0x594F
-            || self.bus.read_word(canonical_target.wrapping_add(2)) != 0xA975
-        {
-            return false;
-        }
-
-        let an_val = self.m68k.cpu.core.a(an);
-        let mem_addr = (an_val as i32).wrapping_add(d16) as u32;
-        let mem_target = self.bus.read_long(mem_addr);
-        if branch_condition == 0x6D00 || branch_condition == 0x6F00 {
-            let captured_tick = self.bus.read_long(self.m68k.cpu.core.a(7));
-            let still_waiting = if branch_condition == 0x6D00 {
-                (captured_tick as i32) < (mem_target as i32)
-            } else {
-                (captured_tick as i32) <= (mem_target as i32)
-            };
-            if !still_waiting || (branch_condition == 0x6F00 && mem_target == i32::MAX as u32) {
-                // The signed branch would already fall through, or signed
-                // TickCount overflow would keep BLE taken at target + 1.
-                return false;
-            }
-        }
-        let target_tick = if branch_condition == 0x6D00 {
-            mem_target
-        } else {
-            mem_target.wrapping_add(1)
-        };
-
-        match self.advance_until_tick(target_tick, tick_cap) {
-            AdvanceResult::CapHit => return true,
-            AdvanceResult::Interrupted | AdvanceResult::TooFar => return false,
-            AdvanceResult::Advanced => {}
-        }
-
-        // Synthesise exit: Dn = final_tick, A7 += 4, PC past the branch.
-        // body_size: MOVE.L (2) + CMP.L w/d16 (4) + Bcc.S (2) = 8 bytes.
-        let final_tick = self.guest_tick();
-        let sp = self.m68k.cpu.core.a(7);
-        self.m68k.cpu.core.set_a(7, sp.wrapping_add(4));
-        self.m68k.cpu.core.set_d(dn, final_tick);
-        self.m68k.cpu.core.pc = pc_after_trap.wrapping_add(8);
-
-        *count += 3;
-        self.total_instructions = self.total_instructions.wrapping_add(3);
-        false
-    }
-
-    /// Template C: absolute-long target variant.
-    ///   MOVE.L (A7)+, Dn
-    ///   CMP.L  (xxx).L, Dn
-    ///   BCS.S  <back-to-SUBQ.W #4,A7 before the _TickCount>
-    ///
-    /// Exit when `TickCount() >= *(xxx).L`.
-    fn try_spin_template_c(
-        &mut self,
-        pc_after_trap: u32,
-        dn: usize,
-        tick_cap: Option<u32>,
-        count: &mut usize,
-    ) -> bool {
-        let target_addr = self.bus.read_long(pc_after_trap.wrapping_add(4));
-        let w_brk = self.bus.read_word(pc_after_trap.wrapping_add(8));
-
-        // BCS.S/BLO.S disp8. The loop repeats while Dn < *(xxx).L.
-        if (w_brk & 0xFF00) != 0x6500 {
-            return false;
-        }
-        let disp8 = (w_brk & 0xFF) as i8 as i32;
-        if disp8 == 0 {
-            return false;
-        }
-        let branch_src = pc_after_trap.wrapping_add(8);
-        let target = (branch_src.wrapping_add(2) as i32).wrapping_add(disp8) as u32;
-        if target != pc_after_trap.wrapping_sub(4) {
-            return false;
-        }
-
-        let target_tick = self.bus.read_long(target_addr);
-        match self.advance_until_tick(target_tick, tick_cap) {
-            AdvanceResult::CapHit => return true,
-            AdvanceResult::Interrupted | AdvanceResult::TooFar => return false,
-            AdvanceResult::Advanced => {}
-        }
-
-        let final_tick = self.guest_tick();
-        let sp = self.m68k.cpu.core.a(7);
-        self.m68k.cpu.core.set_a(7, sp.wrapping_add(4));
-        self.m68k.cpu.core.set_d(dn, final_tick);
-        self.m68k.cpu.core.pc = pc_after_trap.wrapping_add(10);
-
-        *count += 3;
-        self.total_instructions = self.total_instructions.wrapping_add(3);
-        false
     }
 
     /// Shared helper: advance guest ticks until `target_tick` is
@@ -8927,7 +8316,25 @@ impl FixtureRunner {
                                     &mut count,
                                     tick_cap,
                                 );
+                                let tc_tick = self.guest_tick();
+                                let should_try_spin = match self.spin_last_tickcount {
+                                    Some((last_pc, last_tick, tested))
+                                        if last_pc == pc && last_tick == tc_tick =>
+                                    {
+                                        if tested {
+                                            false
+                                        } else {
+                                            self.spin_last_tickcount = Some((pc, tc_tick, true));
+                                            true
+                                        }
+                                    }
+                                    _ => {
+                                        self.spin_last_tickcount = Some((pc, tc_tick, false));
+                                        false
+                                    }
+                                };
                                 let hit_cap = skipped == 0
+                                    && should_try_spin
                                     && self.try_tickcount_spin_fastfwd(
                                         pc.wrapping_add(2),
                                         tick_cap,
