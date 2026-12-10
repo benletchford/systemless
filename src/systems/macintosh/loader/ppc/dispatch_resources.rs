@@ -14,7 +14,7 @@ pub(super) struct PpcResourceDispatchContext<'a> {
     pub(super) vfs_files: &'a mut ProcessVfsFileRecords,
     pub(super) resource_files: &'a mut Vec<PpcResourceFileRecord>,
     pub(super) vfs_resource_files: &'a mut ProcessVfsResourceFileRecords,
-    pub(super) vfs_resources: &'a mut Vec<PpcVfsResourceRecord>,
+    pub(super) vfs_resources: &'a mut ProcessVfsResourceRecords,
     pub(super) current_resource_refnum: &'a mut i16,
     pub(super) resource_policy: &'a SharedProcessResourcePolicy,
     pub(super) last_resource_error: &'a mut i16,
@@ -103,7 +103,7 @@ pub(super) fn dispatch_resource_import(
                 .iter()
                 .position(|resource| resource.handle == handle)
             {
-                let _ = ppc_materialize_vfs_resource_handle(
+                let _ = ppc_materialize_vfs_resource_handle_cached(
                     process_memory_manager,
                     memory,
                     heap_cursor,
@@ -651,12 +651,12 @@ fn ppc_get_picture(
     last_mem_error: &mut i16,
     last_resource_error: &mut i16,
     handles: &mut Vec<PpcHandleRecord>,
-    vfs_resources: &mut [PpcVfsResourceRecord],
+    vfs_resources: &mut ProcessVfsResourceRecords,
     current_resource_refnum: i16,
 ) -> u32 {
     let picture_id = cpu.gpr[3] as u16 as i16;
     let pict_type = u32::from_be_bytes(*b"PICT");
-    if let Some(index) = ppc_vfs_resource_index(
+    if let Some(index) = ppc_vfs_resource_index_cached(
         vfs_resources,
         current_resource_refnum,
         pict_type,
@@ -678,7 +678,7 @@ fn ppc_get_picture(
                 *last_resource_error = PPC_RES_NOT_FOUND_ERR;
                 return 0;
             }
-            vfs_resources[index].handle = handle;
+            vfs_resources.set_handle(index, handle);
         }
         *last_mem_error = PPC_NO_ERR;
         *last_resource_error = PPC_NO_ERR;
@@ -712,7 +712,7 @@ fn ppc_get_picture(
 fn ppc_get_ind_pattern(
     cpu: &PpcCpu,
     memory: &mut PpcSectionMem,
-    vfs_resources: &[PpcVfsResourceRecord],
+    vfs_resources: &ProcessVfsResourceRecords,
     current_resource_refnum: i16,
     last_resource_error: &mut i16,
 ) {
@@ -724,7 +724,7 @@ fn ppc_get_ind_pattern(
         *last_resource_error = PPC_PARAM_ERR;
         return;
     }
-    let Some(resource_index) = ppc_vfs_resource_index(
+    let Some(resource_index) = ppc_vfs_resource_index_cached(
         vfs_resources,
         current_resource_refnum,
         u32::from_be_bytes(*b"PAT#"),
@@ -768,13 +768,13 @@ fn ppc_get_pix_pat(
     heap_cursor: &mut u32,
     last_mem_error: &mut i16,
     handles: &mut Vec<PpcHandleRecord>,
-    vfs_resources: &[PpcVfsResourceRecord],
+    vfs_resources: &ProcessVfsResourceRecords,
     current_resource_refnum: i16,
     last_resource_error: &mut i16,
 ) -> u32 {
     let pattern_id = cpu.gpr[3] as u16 as i16;
     let pattern_type = u32::from_be_bytes(*b"ppat");
-    let Some(index) = ppc_vfs_resource_index(
+    let Some(index) = ppc_vfs_resource_index_cached(
         vfs_resources,
         current_resource_refnum,
         pattern_type,
@@ -836,7 +836,7 @@ fn ppc_get_icon_suite(
     heap_limit: u32,
     last_mem_error: &mut i16,
     handles: &mut Vec<PpcHandleRecord>,
-    vfs_resources: &mut Vec<PpcVfsResourceRecord>,
+    vfs_resources: &mut ProcessVfsResourceRecords,
     current_resource_refnum: i16,
     resource_load_enabled: bool,
     last_resource_error: &mut i16,

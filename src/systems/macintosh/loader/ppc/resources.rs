@@ -146,7 +146,7 @@ pub(crate) fn ppc_get_resource(
     heap_limit: u32,
     last_mem_error: &mut i16,
     handles: &mut Vec<PpcHandleRecord>,
-    vfs_resources: &mut Vec<PpcVfsResourceRecord>,
+    vfs_resources: &mut ProcessVfsResourceRecords,
     current_resource_refnum: i16,
     current_only: bool,
     load_data: bool,
@@ -154,7 +154,7 @@ pub(crate) fn ppc_get_resource(
 ) -> u32 {
     let res_type = cpu.gpr[3];
     let res_id = cpu.gpr[4] as u16 as i16;
-    let index = match ppc_vfs_resource_index(
+    let index = match ppc_vfs_resource_index_cached(
         vfs_resources,
         current_resource_refnum,
         res_type,
@@ -240,7 +240,7 @@ pub(crate) fn ppc_get_resource(
             }
         }
     };
-    let handle = ppc_materialize_vfs_resource_handle(
+    let handle = ppc_materialize_vfs_resource_handle_cached(
         process_memory_manager,
         memory,
         heap_cursor,
@@ -278,7 +278,7 @@ pub(crate) fn ppc_get_named_resource(
     heap_limit: u32,
     last_mem_error: &mut i16,
     handles: &mut Vec<PpcHandleRecord>,
-    vfs_resources: &mut [PpcVfsResourceRecord],
+    vfs_resources: &mut ProcessVfsResourceRecords,
     current_resource_refnum: i16,
     current_only: bool,
     c_string: bool,
@@ -329,7 +329,7 @@ pub(crate) fn ppc_get_named_resource(
         };
         return 0;
     };
-    let handle = ppc_materialize_vfs_resource_handle(
+    let handle = ppc_materialize_vfs_resource_handle_cached(
         process_memory_manager,
         memory,
         heap_cursor,
@@ -352,7 +352,7 @@ pub(crate) fn ppc_get_ind_resource(
     heap_limit: u32,
     last_mem_error: &mut i16,
     handles: &mut Vec<PpcHandleRecord>,
-    vfs_resources: &mut [PpcVfsResourceRecord],
+    vfs_resources: &mut ProcessVfsResourceRecords,
     current_resource_refnum: i16,
     current_only: bool,
     load_data: bool,
@@ -387,7 +387,7 @@ pub(crate) fn ppc_get_ind_resource(
         }
         return 0;
     };
-    let handle = ppc_materialize_vfs_resource_handle(
+    let handle = ppc_materialize_vfs_resource_handle_cached(
         process_memory_manager,
         memory,
         heap_cursor,
@@ -426,7 +426,7 @@ pub(crate) fn ppc_get_ind_string(
     heap_limit: u32,
     last_mem_error: &mut i16,
     handles: &mut Vec<PpcHandleRecord>,
-    vfs_resources: &mut [PpcVfsResourceRecord],
+    vfs_resources: &mut ProcessVfsResourceRecords,
     current_resource_refnum: i16,
     last_resource_error: &mut i16,
 ) {
@@ -434,7 +434,7 @@ pub(crate) fn ppc_get_ind_string(
     let str_list_id = cpu.gpr[4] as u16 as i16;
     let index = cpu.gpr[5] as u16 as usize;
     let res_type = u32::from_be_bytes(*b"STR#");
-    let Some(resource_index) = ppc_vfs_resource_index(
+    let Some(resource_index) = ppc_vfs_resource_index_cached(
         vfs_resources,
         current_resource_refnum,
         res_type,
@@ -444,7 +444,7 @@ pub(crate) fn ppc_get_ind_string(
         let _ = ppc_write_empty_pstring(memory, string_ptr);
         return;
     };
-    let handle = ppc_materialize_vfs_resource_handle(
+    let handle = ppc_materialize_vfs_resource_handle_cached(
         process_memory_manager,
         memory,
         heap_cursor,
@@ -468,11 +468,43 @@ pub(crate) fn ppc_get_ind_string(
     let _ = ppc_write_pstring_bytes(memory, string_ptr, &string);
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ppc_materialize_vfs_resource_handle_cached(
+    process_memory_manager: &mut ProcessNativeMemoryManager,
+    memory: &mut PpcSectionMem,
+    heap_cursor: &mut u32,
+    heap_limit: u32,
+    last_mem_error: &mut i16,
+    handles: &mut Vec<PpcHandleRecord>,
+    vfs_resources: &mut ProcessVfsResourceRecords,
+    index: usize,
+    load_data: bool,
+    last_resource_error: &mut i16,
+) -> u32 {
+    let mut new_handle = None;
+    let handle = ppc_materialize_vfs_resource_record(
+        process_memory_manager,
+        memory,
+        heap_cursor,
+        heap_limit,
+        last_mem_error,
+        handles,
+        &vfs_resources[index],
+        &mut new_handle,
+        load_data,
+        last_resource_error,
+    );
+    if let Some(handle) = new_handle {
+        vfs_resources.set_handle(index, handle);
+    }
+    handle
+}
+
 pub(crate) fn ppc_materialize_vfs_resource_handle(
     process_memory_manager: &mut ProcessNativeMemoryManager,
     memory: &mut PpcSectionMem,
     heap_cursor: &mut u32,
-    _heap_limit: u32,
+    heap_limit: u32,
     last_mem_error: &mut i16,
     handles: &mut Vec<PpcHandleRecord>,
     vfs_resources: &mut [PpcVfsResourceRecord],
@@ -480,13 +512,45 @@ pub(crate) fn ppc_materialize_vfs_resource_handle(
     load_data: bool,
     last_resource_error: &mut i16,
 ) -> u32 {
-    let existing = vfs_resources[index].handle;
+    let mut new_handle = None;
+    let handle = ppc_materialize_vfs_resource_record(
+        process_memory_manager,
+        memory,
+        heap_cursor,
+        heap_limit,
+        last_mem_error,
+        handles,
+        &vfs_resources[index],
+        &mut new_handle,
+        load_data,
+        last_resource_error,
+    );
+    if let Some(handle) = new_handle {
+        vfs_resources[index].handle = handle;
+    }
+    handle
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ppc_materialize_vfs_resource_record(
+    process_memory_manager: &mut ProcessNativeMemoryManager,
+    memory: &mut PpcSectionMem,
+    heap_cursor: &mut u32,
+    _heap_limit: u32,
+    last_mem_error: &mut i16,
+    handles: &mut Vec<PpcHandleRecord>,
+    record: &PpcVfsResourceRecord,
+    new_handle: &mut Option<u32>,
+    load_data: bool,
+    last_resource_error: &mut i16,
+) -> u32 {
+    let existing = record.handle;
     let materialized = existing == 0 || (load_data && memory.read_u32_be(existing) == Some(0));
-    if existing == 0 {
+    let handle = if existing == 0 {
         // Inside Macintosh Volume I (1985), I-118 through I-120:
         // SetResLoad(FALSE) still returns a resource Handle, but its master
         // pointer remains NIL until LoadResource (or a later loading lookup).
-        let data = load_data.then(|| vfs_resources[index].data.clone());
+        let data = load_data.then(|| record.data.clone());
         let handle = process_memory_manager.new_native_resource_handle(memory, data.as_deref());
         ppc_apply_process_native_resource_handle(
             process_memory_manager,
@@ -501,10 +565,11 @@ pub(crate) fn ppc_materialize_vfs_resource_handle(
             *last_resource_error = PPC_RES_NOT_FOUND_ERR;
             return 0;
         }
-        vfs_resources[index].handle = handle;
-    } else if load_data && memory.read_u32_be(vfs_resources[index].handle) == Some(0) {
-        let data = vfs_resources[index].data.clone();
-        let handle = vfs_resources[index].handle;
+        *new_handle = Some(handle);
+        handle
+    } else if load_data && memory.read_u32_be(existing) == Some(0) {
+        let data = record.data.clone();
+        let handle = existing;
         if process_memory_manager.native_allocation(handle).is_some() {
             let result = process_memory_manager.load_native_resource_handle(memory, handle, &data);
             ppc_apply_process_native_resource_handle(
@@ -544,13 +609,15 @@ pub(crate) fn ppc_materialize_vfs_resource_handle(
                 *heap_cursor,
             );
         }
-    }
-    let handle = vfs_resources[index].handle;
+        handle
+    } else {
+        existing
+    };
     if materialized {
         // Resource-map attributes initialize a newly loaded block. A lookup
         // of an already resident block must preserve HLock/HNoPurge changes;
         // SetResAttrs changes take effect on the next load, not each lookup.
-        let attrs = vfs_resources[index].attrs;
+        let attrs = record.attrs;
         process_memory_manager.set_process_handle_purgeable(handle, attrs & 0x20 != 0);
         if attrs & 0x10 != 0 {
             process_memory_manager.lock_process_handle(handle, false);
@@ -893,12 +960,54 @@ pub(crate) fn ppc_vfs_resource_index(
     }
     ppc_resource_chain_position(vfs_resources, current_resource_refnum, |record| {
         record.path != SYSTEM_WCTB_PATH && matches_id(record)
-    }).or_else(|| {
+    })
+    .or_else(|| {
         // A cached System fallback cannot shadow an actual open resource or
         // become visible to Get1Resource through the application refnum alias.
-        vfs_resources.iter().position(|record| {
-            record.path == SYSTEM_WCTB_PATH && matches_id(record)
-        })
+        vfs_resources
+            .iter()
+            .position(|record| record.path == SYSTEM_WCTB_PATH && matches_id(record))
+    })
+}
+
+pub(crate) fn ppc_vfs_resource_index_cached(
+    vfs_resources: &ProcessVfsResourceRecords,
+    current_resource_refnum: i16,
+    res_type: u32,
+    res_id: i16,
+    current_only: bool,
+) -> Option<usize> {
+    vfs_resources.with_type_id_candidates(res_type, res_id, |records, candidates| {
+        let current_match = candidates.iter().copied().find(|&index| {
+            let record = &records[index];
+            record.ref_num == current_resource_refnum && record.path != SYSTEM_WCTB_PATH
+        });
+        if current_only || current_match.is_some() {
+            return current_match;
+        }
+        let mut chain_match: Option<(usize, i16)> = None;
+        let mut fallback_open: Option<usize> = None;
+        let mut system_wctb: Option<usize> = None;
+        for &index in candidates {
+            let record = &records[index];
+            if record.path == SYSTEM_WCTB_PATH {
+                system_wctb.get_or_insert(index);
+                continue;
+            }
+            if record.ref_num == PPC_CLOSED_RESOURCE_REF_NUM {
+                continue;
+            }
+            fallback_open.get_or_insert(index);
+            if record.ref_num < current_resource_refnum
+                && chain_match.is_none_or(|(_, ref_num)| record.ref_num > ref_num)
+            {
+                chain_match = Some((index, record.ref_num));
+            }
+        }
+        chain_match
+            .map(|(index, _)| index)
+            .or(fallback_open)
+            .or(system_wctb)
     })
 }
 
@@ -1108,18 +1217,18 @@ pub(crate) fn ppc_release_resource(
     heap_limit: u32,
     last_mem_error: &mut i16,
     handles: &mut Vec<PpcHandleRecord>,
-    vfs_resources: &mut [PpcVfsResourceRecord],
+    vfs_resources: &mut ProcessVfsResourceRecords,
     last_resource_error: &mut i16,
 ) {
     let handle = cpu.gpr[3];
-    let Some(record) = vfs_resources
-        .iter_mut()
-        .find(|record| record.handle == handle)
+    let Some(index) = vfs_resources
+        .iter()
+        .position(|record| record.handle == handle)
     else {
         *last_resource_error = PPC_RES_NOT_FOUND_ERR;
         return;
     };
-    if (record.attrs & PPC_RES_CHANGED_ATTR) != 0 {
+    if (vfs_resources[index].attrs & PPC_RES_CHANGED_ATTR) != 0 {
         *last_resource_error = PPC_NO_ERR;
         return;
     }
@@ -1135,7 +1244,7 @@ pub(crate) fn ppc_release_resource(
         handles,
         handle,
     ) {
-        record.handle = 0;
+        vfs_resources.set_handle(index, 0);
         *last_resource_error = PPC_NO_ERR;
     } else {
         *last_resource_error = PPC_RES_NOT_FOUND_ERR;
@@ -1145,22 +1254,22 @@ pub(crate) fn ppc_release_resource(
 pub(crate) fn ppc_detach_resource(
     cpu: &mut PpcCpu,
     process_memory_manager: &mut ProcessNativeMemoryManager,
-    vfs_resources: &mut [PpcVfsResourceRecord],
+    vfs_resources: &mut ProcessVfsResourceRecords,
     last_resource_error: &mut i16,
 ) {
     let handle = cpu.gpr[3];
-    let Some(record) = vfs_resources
-        .iter_mut()
-        .find(|record| record.handle == handle)
+    let Some(index) = vfs_resources
+        .iter()
+        .position(|record| record.handle == handle)
     else {
         *last_resource_error = PPC_RES_NOT_FOUND_ERR;
         return;
     };
-    if (record.attrs & PPC_RES_CHANGED_ATTR) != 0 {
+    if (vfs_resources[index].attrs & PPC_RES_CHANGED_ATTR) != 0 {
         *last_resource_error = PPC_NO_ERR;
         return;
     }
-    record.handle = 0;
+    vfs_resources.set_handle(index, 0);
     process_memory_manager.set_process_handle_resource(handle, false);
     *last_resource_error = PPC_NO_ERR;
 }

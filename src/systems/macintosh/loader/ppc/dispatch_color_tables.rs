@@ -11,7 +11,7 @@ pub(super) struct PpcColorTableDispatchContext<'a> {
     pub(super) heap_limit: u32,
     pub(super) last_mem_error: &'a mut i16,
     pub(super) handles: &'a mut Vec<PpcHandleRecord>,
-    pub(super) vfs_resources: &'a mut Vec<PpcVfsResourceRecord>,
+    pub(super) vfs_resources: &'a mut ProcessVfsResourceRecords,
     pub(super) current_resource_refnum: &'a i16,
     pub(super) current_gworld: &'a u32,
     pub(super) quickdraw_hilite_colors: &'a SharedProcessQuickDrawHiliteColors,

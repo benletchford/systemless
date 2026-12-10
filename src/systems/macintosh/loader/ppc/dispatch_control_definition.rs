@@ -292,7 +292,7 @@ pub(super) fn ppc_definition_continuation(
     controls: &mut Vec<PpcControlRecord>,
     gworlds: &[PpcGWorldRecord],
     window_list: &SharedProcessWindowList,
-    resources: &mut [PpcVfsResourceRecord],
+    resources: &mut ProcessVfsResourceRecords,
     resource_file: i16,
     last_resource_error: &mut i16,
     startup: &mut PpcToolboxStartupState,

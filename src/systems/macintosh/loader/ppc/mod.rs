@@ -61,7 +61,7 @@ use crate::process_context::{
     ProcessNativeHeapState, ProcessNativeMemoryManager, ProcessNewHandleBackend,
     ProcessNewHandleRequest, ProcessPtrRecord, ProcessResourceManagerState,
     ProcessSyntheticAppleEvent, ProcessVfsDirectoryRecords, ProcessVfsFileRecords,
-    ProcessVfsResourceFileRecords,
+    ProcessVfsResourceFileRecords, ProcessVfsResourceRecords,
     ProcessWorkingDirectory, SharedProcessAppleEventDescriptors, SharedProcessAppleEventHandlers,
     SharedProcessAppleEventLaunchState, SharedProcessCallbackScheduling,
     SharedProcessCollectionManager, SharedProcessControlManager, SharedProcessCursorState,

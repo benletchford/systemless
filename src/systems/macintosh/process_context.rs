@@ -983,6 +983,134 @@ pub struct ProcessVfsResourceRecord {
     pub handle: u32,
 }
 
+/// Native VFS resource records with a lazy `(res_type, res_id)` index.
+///
+/// Any mutable borrow via `DerefMut` invalidates the index so callers that
+/// mutate `ref_num`, `res_type`, `res_id`, `path`, or vector ordering cannot
+/// leave stale entries behind. Targeted helpers (`push`, `extend`,
+/// `set_handle`, `clear_handle`) preserve or incrementally maintain the index.
+#[derive(Debug, Default)]
+pub(crate) struct ProcessVfsResourceRecords {
+    records: Vec<ProcessVfsResourceRecord>,
+    by_type_id: std::cell::RefCell<Option<HashMap<(u32, i16), Vec<usize>>>>,
+}
+
+impl Clone for ProcessVfsResourceRecords {
+    fn clone(&self) -> Self {
+        Self {
+            records: self.records.clone(),
+            by_type_id: std::cell::RefCell::new(None),
+        }
+    }
+}
+
+impl PartialEq for ProcessVfsResourceRecords {
+    fn eq(&self, other: &Self) -> bool {
+        self.records == other.records
+    }
+}
+
+impl PartialEq<Vec<ProcessVfsResourceRecord>> for ProcessVfsResourceRecords {
+    fn eq(&self, other: &Vec<ProcessVfsResourceRecord>) -> bool {
+        self.records == *other
+    }
+}
+
+impl Eq for ProcessVfsResourceRecords {}
+
+impl<'a> IntoIterator for &'a ProcessVfsResourceRecords {
+    type Item = &'a ProcessVfsResourceRecord;
+    type IntoIter = std::slice::Iter<'a, ProcessVfsResourceRecord>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.records.iter()
+    }
+}
+
+impl From<Vec<ProcessVfsResourceRecord>> for ProcessVfsResourceRecords {
+    fn from(records: Vec<ProcessVfsResourceRecord>) -> Self {
+        Self {
+            records,
+            by_type_id: std::cell::RefCell::new(None),
+        }
+    }
+}
+
+impl std::ops::Deref for ProcessVfsResourceRecords {
+    type Target = Vec<ProcessVfsResourceRecord>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.records
+    }
+}
+
+impl std::ops::DerefMut for ProcessVfsResourceRecords {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        *self.by_type_id.get_mut() = None;
+        &mut self.records
+    }
+}
+
+impl ProcessVfsResourceRecords {
+    pub(crate) fn push(&mut self, record: ProcessVfsResourceRecord) {
+        let index = self.records.len();
+        let key = (record.res_type, record.res_id);
+        self.records.push(record);
+        if let Some(map) = self.by_type_id.get_mut().as_mut() {
+            map.entry(key).or_default().push(index);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn extend(&mut self, records: impl IntoIterator<Item = ProcessVfsResourceRecord>) {
+        for record in records {
+            self.push(record);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_type_id_index(&self) -> bool {
+        self.by_type_id.borrow().is_some()
+    }
+
+    pub(crate) fn replace(&mut self, records: Vec<ProcessVfsResourceRecord>) {
+        *self.by_type_id.get_mut() = None;
+        self.records = records;
+    }
+
+    pub(crate) fn set_handle(&mut self, index: usize, handle: u32) {
+        self.records[index].handle = handle;
+    }
+
+    pub(crate) fn clear_handle(&mut self, handle: u32) {
+        for record in &mut self.records {
+            if record.handle == handle {
+                record.handle = 0;
+            }
+        }
+    }
+
+    pub(crate) fn with_type_id_candidates<R>(
+        &self,
+        res_type: u32,
+        res_id: i16,
+        f: impl FnOnce(&[ProcessVfsResourceRecord], &[usize]) -> R,
+    ) -> R {
+        let mut cache = self.by_type_id.borrow_mut();
+        let map = cache.get_or_insert_with(|| {
+            let mut map: HashMap<(u32, i16), Vec<usize>> = HashMap::new();
+            for (index, record) in self.records.iter().enumerate() {
+                map.entry((record.res_type, record.res_id))
+                    .or_default()
+                    .push(index);
+            }
+            map
+        });
+        let indices = map.get(&(res_type, res_id)).map(Vec::as_slice).unwrap_or(&[]);
+        f(&self.records, indices)
+    }
+}
+
 /// Guest-memory view of one open classic resource file.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ProcessResourceFileMap {
@@ -1032,7 +1160,7 @@ pub struct ProcessResourceManagerState {
     pub(crate) resident_resources: HashSet<(u16, [u8; 4], i16)>,
     pub(crate) resource_files: Vec<ProcessResourceFileRecord>,
     pub(crate) vfs_resource_files: ProcessVfsResourceFileRecords,
-    pub(crate) vfs_resources: Vec<ProcessVfsResourceRecord>,
+    pub(crate) vfs_resources: ProcessVfsResourceRecords,
 }
 
 /// Process-wide Resource Manager switches that are not represented in a
@@ -1576,7 +1704,7 @@ impl ProcessFileSystemState {
             resource_manager
                 .vfs_resource_files
                 .replace(vfs_resource_files);
-            resource_manager.vfs_resources = vfs_resources;
+            resource_manager.vfs_resources.replace(vfs_resources);
         });
         self
     }

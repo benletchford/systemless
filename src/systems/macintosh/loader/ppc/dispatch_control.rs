@@ -19,7 +19,7 @@ pub(super) struct PpcControlDispatchContext<'a> {
     pub(super) current_gworld: u32,
     pub(super) toolbox_startup: &'a mut PpcToolboxStartupState,
     pub(super) input: PpcInputSnapshot,
-    pub(super) vfs_resources: &'a mut [PpcVfsResourceRecord],
+    pub(super) vfs_resources: &'a mut ProcessVfsResourceRecords,
     pub(super) current_resource_refnum: i16,
     pub(super) last_resource_error: &'a mut i16,
 }

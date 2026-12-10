@@ -88,7 +88,7 @@ pub(crate) struct PpcDispatchContext<'a> {
     pub(crate) deleted_vfs_file_paths: &'a mut Vec<String>,
     pub(crate) resource_files: &'a mut Vec<PpcResourceFileRecord>,
     pub(crate) vfs_resource_files: &'a mut ProcessVfsResourceFileRecords,
-    pub(crate) vfs_resources: &'a mut Vec<PpcVfsResourceRecord>,
+    pub(crate) vfs_resources: &'a mut ProcessVfsResourceRecords,
     pub(crate) next_file_ref_num: &'a mut i16,
     pub(crate) current_gworld: &'a mut u32,
     pub(crate) current_gdevice: &'a mut u32,
