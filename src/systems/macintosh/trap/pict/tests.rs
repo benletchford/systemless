@@ -3392,3 +3392,117 @@ fn pict_reserved_line_mode_moves_pen_without_drawing() {
         &[0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 0, 0, 0, 0, 0, 0]
     );
 }
+
+#[test]
+fn directbitsrect_fills_every_enlarged_destination_pixel() {
+    // Super Mac Freecell draws a 58x58 32-bit DirectBitsRect PICT into a
+    // 290x290 rectangle. CopyBits stretches each source pixel over its whole
+    // share of the destination; only plotting each pixel origin left a
+    // one-in-25 stipple over the table. Imaging With QuickDraw (1994),
+    // pp. 3-113, 3-116.
+    let mut bus = MacMemoryBus::new(2 * 1024 * 1024);
+    let screen_base = 0x08_0000u32;
+    let (screen_w, screen_h): (u16, u16) = (4, 4);
+    let row_bytes = u32::from(screen_w) * 2;
+    bus.write_bytes(screen_base, &[0x11; 32]);
+
+    let pic = 0x10_0000u32;
+    let mut p = pic + 10;
+    for byte in [0x11u8, 0x02, 0xFF, 0x00] {
+        bus.write_byte(p, byte);
+        p += 1; // VersionOp, PICT v2, padding, alignment
+    }
+    bus.write_word(p, 0x009A);
+    p += 2; // DirectBitsRect
+    bus.write_long(p, 0x0000_00FF);
+    p += 4; // baseAddr
+    bus.write_word(p, 0x8000 | 8);
+    p += 2; // PixMap rowBytes: 2 pixels * 4 bytes
+    for value in [0u16, 0, 2, 2] {
+        bus.write_word(p, value);
+        p += 2;
+    }
+    for (value, width) in [
+        (0u32, 2u32), // version
+        (4, 2),       // packType 4: component PackBits
+        (0, 4),       // packSize
+        (0x0048_0000, 4),
+        (0x0048_0000, 4),
+        (16, 2), // direct pixelType
+        (32, 2), // pixelSize
+        (3, 2),  // cmpCount: RGB only
+        (8, 2),  // cmpSize
+        (0, 4),  // planeBytes
+        (0, 4),  // pmTable
+        (0, 4),  // pmReserved
+    ] {
+        if width == 2 {
+            bus.write_word(p, value as u16);
+        } else {
+            bus.write_long(p, value);
+        }
+        p += width;
+    }
+    for _ in 0..2 {
+        for value in [0u16, 0, 2, 2] {
+            bus.write_word(p, value);
+            p += 2;
+        }
+    }
+    bus.write_word(p, 64);
+    p += 2; // ditherCopy, as recorded by the game's picture
+
+    // Rows of R, G and B planes: red, green / blue, white.
+    for planes in [
+        [0xFFu8, 0x00, 0x00, 0xFF, 0x00, 0x00],
+        [0x00, 0xFF, 0x00, 0xFF, 0xFF, 0xFF],
+    ] {
+        bus.write_byte(p, 7);
+        p += 1; // packed byte count
+        bus.write_byte(p, 5);
+        p += 1; // six literal bytes
+        for byte in planes {
+            bus.write_byte(p, byte);
+            p += 1;
+        }
+    }
+    bus.write_word(p, 0x00FF);
+    p += 2; // EndOfPicture
+
+    bus.write_word(pic, (p - pic) as u16);
+    for (offset, value) in [(2u32, 0u16), (4, 0), (6, 2), (8, 2)] {
+        bus.write_word(pic + offset, value);
+    }
+
+    let clut = [[0u16; 3]; 256];
+    let (ok, _) = draw_picture(
+        &mut bus,
+        pic,
+        0,
+        0,
+        screen_h as i16,
+        screen_w as i16,
+        (screen_base, row_bytes, screen_w, screen_h, 16),
+        &clut,
+        0,
+        None,
+    );
+
+    assert!(ok);
+    let (red, green, blue, white) = (0x7C00u16, 0x03E0, 0x001F, 0x7FFF);
+    let expected = [
+        [red, red, green, green],
+        [red, red, green, green],
+        [blue, blue, white, white],
+        [blue, blue, white, white],
+    ];
+    for (y, row) in expected.iter().enumerate() {
+        for (x, &pixel) in row.iter().enumerate() {
+            assert_eq!(
+                bus.read_word(screen_base + y as u32 * row_bytes + x as u32 * 2),
+                pixel,
+                "destination pixel ({x}, {y})"
+            );
+        }
+    }
+}
