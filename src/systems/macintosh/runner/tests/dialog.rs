@@ -1167,3 +1167,55 @@ fn dialog_draw_proc_pascal_stack_places_item_number_before_window_pointer() {
     assert_eq!(runner.bus.read_word(seen_item_addr) as i16, item_no);
     assert_eq!(runner.bus.read_long(seen_dialog_addr), dialog_ptr);
 }
+
+#[test]
+fn modaldialog_filter_waits_for_released_button_hit_to_finish() {
+    // Super Mac Freecell's registration filter returns TRUE with itemHit -1
+    // for every null event. A null-event callback between the button release
+    // and ModalDialog returning the button replaced "Not Yet" with -1, so the
+    // reminder could never be dismissed. ModalDialog tracks and flashes the
+    // button synchronously before returning it. IM:I 1985 I-415.
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let mut tracking = dialog_tracking_for_test(0x0001_1000, 0x0010_0100);
+    tracking.active_button = Some(DialogButtonTrackingState {
+        mouse_down: QueuedEvent {
+            what: 1,
+            message: 0,
+            when: 0,
+            where_v: 30,
+            where_h: 40,
+            modifiers: 0,
+        },
+        item_no: 2,
+        rect: (20, 20, 40, 100),
+        title: "Not Yet".into(),
+        is_default: false,
+        highlighted: true,
+    });
+    runner.dispatcher.dialog_tracking = Some(tracking);
+    runner
+        .dispatcher
+        .input_state
+        .set_mouse_button_for_test(false);
+    assert!(
+        !runner.should_fire_dialog_filter_proc(),
+        "a released button must be returned before the filter sees another event"
+    );
+
+    let tracking = runner.dispatcher.dialog_tracking.as_mut().unwrap();
+    tracking.active_button = None;
+    tracking.flash_item = 2;
+    tracking.flash_remaining = 1;
+    assert!(
+        !runner.should_fire_dialog_filter_proc(),
+        "the accepted item's flash must finish before the filter sees another event"
+    );
+
+    runner
+        .dispatcher
+        .dialog_tracking
+        .as_mut()
+        .unwrap()
+        .flash_remaining = 0;
+    assert!(runner.should_fire_dialog_filter_proc());
+}

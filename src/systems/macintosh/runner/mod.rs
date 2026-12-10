@@ -14246,6 +14246,16 @@ impl FixtureRunner {
             return false;
         }
 
+        // A button click or keyboard flash that ModalDialog's default
+        // handling already accepted finishes inside the same ModalDialog
+        // call: TrackControl and the flash run synchronously, and the item
+        // is returned without dequeuing another event. A filter that answers
+        // null events with TRUE would otherwise replace the clicked item.
+        // IM:I 1985 I-415; MTE 1992 6-136.
+        if tracking.active_button.is_some() || tracking.flash_remaining > 0 {
+            return false;
+        }
+
         let dialog_ptr = tracking.dialog_ptr;
         let has_real_event = self.dialog_filter_has_real_event_pending(dialog_ptr);
 
