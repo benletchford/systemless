@@ -1935,6 +1935,232 @@ pub(crate) struct SharedProcessFileSystem(Rc<UnsafeCell<ProcessFileSystemState>>
 #[derive(Debug)]
 pub struct SharedProcessValue<T>(Rc<UnsafeCell<T>>);
 
+macro_rules! impl_shared_process_value {
+    ($wrapper:ident, $inner:ty) => {
+        #[allow(dead_code)]
+        impl $wrapper {
+            pub(crate) fn from_value(value: $inner) -> Self {
+                Self(SharedProcessValue::from_value(value))
+            }
+
+            pub(crate) fn shared_handle(&self) -> Self {
+                Self(self.0.shared_handle())
+            }
+
+            pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+                self.0.ptr_eq(&other.0)
+            }
+
+            pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&$inner) -> R) -> R {
+                self.0.with_ref(operation)
+            }
+
+            pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut $inner) -> R) -> R {
+                self.0.with_mut(operation)
+            }
+        }
+    };
+    ($wrapper:ident, $inner:ty, attach_to: $is_pristine:expr) => {
+        impl_shared_process_value!($wrapper, $inner);
+
+        #[allow(dead_code)]
+        impl $wrapper {
+            pub(crate) fn attach_to(&mut self, process_state: &Self) {
+                self.0.attach_to(&process_state.0, $is_pristine);
+            }
+
+            pub(crate) fn is_pristine(&self) -> bool {
+                self.with_ref($is_pristine)
+            }
+        }
+    };
+    ($wrapper:ident, $inner:ty, attach_to_copy: $is_pristine:expr) => {
+        impl_shared_process_value!($wrapper, $inner);
+
+        #[allow(dead_code)]
+        impl $wrapper {
+            pub(crate) fn attach_to(&mut self, process_state: &Self) {
+                self.0.attach_copy_to(&process_state.0, $is_pristine);
+            }
+
+            pub(crate) fn is_pristine(&self) -> bool {
+                self.with_ref($is_pristine)
+            }
+        }
+    };
+    ($wrapper:ident, $inner:ty, attach_copy_to: $is_pristine:expr) => {
+        impl_shared_process_value!($wrapper, $inner);
+
+        #[allow(dead_code)]
+        impl $wrapper {
+            pub(crate) fn attach_copy_to(&mut self, process_state: &Self) {
+                self.0.attach_copy_to(&process_state.0, $is_pristine);
+            }
+
+            pub(crate) fn is_pristine(&self) -> bool {
+                self.with_ref($is_pristine)
+            }
+        }
+    };
+}
+
+macro_rules! impl_shared_process_partial_eq {
+    ($wrapper:ident, $inner:ty) => {
+        impl PartialEq<$inner> for $wrapper {
+            fn eq(&self, other: &$inner) -> bool {
+                self.with_ref(|value| value == other)
+            }
+        }
+
+        impl PartialEq<&$inner> for $wrapper {
+            fn eq(&self, other: &&$inner) -> bool {
+                self.with_ref(|value| value == *other)
+            }
+        }
+
+        impl PartialEq<$wrapper> for $inner {
+            fn eq(&self, other: &$wrapper) -> bool {
+                other.with_ref(|value| self == value)
+            }
+        }
+
+        impl PartialEq<$wrapper> for &$inner {
+            fn eq(&self, other: &$wrapper) -> bool {
+                other.with_ref(|value| *self == value)
+            }
+        }
+    };
+}
+
+macro_rules! impl_shared_process_u32_handle {
+    ($wrapper:ident) => {
+        impl Default for $wrapper {
+            fn default() -> Self {
+                Self::from_value(0)
+            }
+        }
+
+        impl std::ops::Deref for $wrapper {
+            type Target = u32;
+
+            fn deref(&self) -> &Self::Target {
+                &self.0
+            }
+        }
+
+        impl_shared_process_partial_eq!($wrapper, u32);
+
+        impl std::fmt::Display for $wrapper {
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(formatter, "0x{:08X}", self.get())
+            }
+        }
+
+        impl_shared_process_value!($wrapper, u32, attach_copy_to: |value| *value == 0);
+
+        #[allow(dead_code)]
+        impl $wrapper {
+            pub(crate) fn activate_copy_to(&mut self, process_state: &Self) {
+                self.0.activate_copy_to(&process_state.0);
+            }
+
+            pub(crate) fn get(&self) -> u32 {
+                self.with_ref(|value| *value)
+            }
+
+            pub(crate) fn set(&self, value: u32) {
+                self.with_mut(|slot| *slot = value);
+            }
+
+            pub(crate) fn replace(&self, value: u32) -> u32 {
+                self.with_mut(|slot| {
+                    let previous = *slot;
+                    *slot = value;
+                    previous
+                })
+            }
+
+            pub(crate) fn clear(&self) {
+                self.set(0);
+            }
+
+            pub(crate) fn is_null(&self) -> bool {
+                self.get() == 0
+            }
+
+            pub(crate) fn is_valid(&self) -> bool {
+                self.get() != 0
+            }
+
+            pub(crate) fn snapshot(&self) -> u32 {
+                self.get()
+            }
+        }
+    };
+}
+
+macro_rules! impl_shared_process_task_vec {
+    ($wrapper:ident, $item:ty) => {
+        #[allow(dead_code)]
+        impl $wrapper {
+            pub(crate) fn from_value(tasks: Vec<$item>) -> Self {
+                Self(SharedProcessValue::from_value(tasks))
+            }
+
+            pub(crate) fn shared_handle(&self) -> Self {
+                Self(self.0.shared_handle())
+            }
+
+            pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+                self.0.ptr_eq(&other.0)
+            }
+
+            pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&[$item]) -> R) -> R {
+                self.0.with_ref(|tasks| operation(tasks.as_slice()))
+            }
+
+            pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut Vec<$item>) -> R) -> R {
+                self.0.with_mut(operation)
+            }
+
+            pub(crate) fn attach_to(&mut self, process_state: &Self) {
+                self.0.attach_to(&process_state.0, |tasks| tasks.is_empty());
+            }
+
+            pub(crate) fn is_pristine(&self) -> bool {
+                self.with_ref(|tasks| tasks.is_empty())
+            }
+
+            pub(crate) fn is_empty(&self) -> bool {
+                self.with_ref(|tasks| tasks.is_empty())
+            }
+
+            pub(crate) fn len(&self) -> usize {
+                self.with_ref(|tasks| tasks.len())
+            }
+
+            pub(crate) fn push(&self, task: $item) {
+                self.with_mut(|tasks| tasks.push(task));
+            }
+
+            pub(crate) fn extend<I>(&self, tasks: I)
+            where
+                I: IntoIterator<Item = $item>,
+            {
+                self.with_mut(|installed| installed.extend(tasks));
+            }
+
+            pub(crate) fn clear(&self) {
+                self.with_mut(|tasks| tasks.clear());
+            }
+
+            pub(crate) fn snapshot(&self) -> Vec<$item> {
+                self.with_ref(|tasks| tasks.to_vec())
+            }
+        }
+    };
+}
+
 /// Detached-by-default attachment handle for process-owned Resource Manager bookkeeping.
 ///
 /// Ordinary clones are snapshots so cloning an adapter cannot couple two
@@ -1954,28 +2180,10 @@ impl std::ops::Deref for SharedProcessResourceManager {
     }
 }
 
+impl_shared_process_value!(SharedProcessResourceManager, ProcessResourceManagerState);
+
 #[allow(dead_code)]
 impl SharedProcessResourceManager {
-    pub(crate) fn from_value(state: ProcessResourceManagerState) -> Self {
-        Self(SharedProcessValue::from_value(state))
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&ProcessResourceManagerState) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut ProcessResourceManagerState) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
     pub(crate) fn attach_to(&mut self, target: &Self) {
         if self.ptr_eq(target) {
             return;
@@ -2022,29 +2230,8 @@ impl std::ops::Deref for SharedProcessDisplayClut {
     }
 }
 
-impl PartialEq<[[u16; 3]; 256]> for SharedProcessDisplayClut {
-    fn eq(&self, other: &[[u16; 3]; 256]) -> bool {
-        self.with_ref(|clut| clut == other)
-    }
-}
+impl_shared_process_partial_eq!(SharedProcessDisplayClut, [[u16; 3]; 256]);
 
-impl PartialEq<&[[u16; 3]; 256]> for SharedProcessDisplayClut {
-    fn eq(&self, other: &&[[u16; 3]; 256]) -> bool {
-        self.with_ref(|clut| clut == *other)
-    }
-}
-
-impl PartialEq<SharedProcessDisplayClut> for [[u16; 3]; 256] {
-    fn eq(&self, other: &SharedProcessDisplayClut) -> bool {
-        other.with_ref(|clut| self == clut)
-    }
-}
-
-impl PartialEq<SharedProcessDisplayClut> for &[[u16; 3]; 256] {
-    fn eq(&self, other: &SharedProcessDisplayClut) -> bool {
-        other.with_ref(|clut| *self == clut)
-    }
-}
 /// Detached-by-default attachment handle for the process-owned QuickDraw error code.
 ///
 /// Ordinary clones are snapshots so cloning an adapter cannot couple two
@@ -2068,29 +2255,7 @@ impl std::ops::Deref for SharedProcessQuickDrawError {
     }
 }
 
-impl PartialEq<i16> for SharedProcessQuickDrawError {
-    fn eq(&self, other: &i16) -> bool {
-        self.with_ref(|error| error == other)
-    }
-}
-
-impl PartialEq<&i16> for SharedProcessQuickDrawError {
-    fn eq(&self, other: &&i16) -> bool {
-        self.with_ref(|error| error == *other)
-    }
-}
-
-impl PartialEq<SharedProcessQuickDrawError> for i16 {
-    fn eq(&self, other: &SharedProcessQuickDrawError) -> bool {
-        other.with_ref(|error| self == error)
-    }
-}
-
-impl PartialEq<SharedProcessQuickDrawError> for &i16 {
-    fn eq(&self, other: &SharedProcessQuickDrawError) -> bool {
-        other.with_ref(|error| *self == error)
-    }
-}
+impl_shared_process_partial_eq!(SharedProcessQuickDrawError, i16);
 
 impl std::fmt::Display for SharedProcessQuickDrawError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -2098,37 +2263,10 @@ impl std::fmt::Display for SharedProcessQuickDrawError {
     }
 }
 
+impl_shared_process_value!(SharedProcessQuickDrawError, i16, attach_copy_to: |value| *value == 0);
+
 #[allow(dead_code)]
 impl SharedProcessQuickDrawError {
-    pub(crate) fn from_value(error: i16) -> Self {
-        Self(SharedProcessValue::from_value(error))
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&i16) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut i16) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    pub(crate) fn attach_copy_to(&mut self, process_state: &Self) {
-        self.0.attach_copy_to(&process_state.0, |value| *value == 0);
-    }
-
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.with_ref(|error| *error == 0)
-    }
-
     pub(crate) fn get(&self) -> i16 {
         self.with_ref(|error| *error)
     }
@@ -2195,28 +2333,7 @@ impl std::ops::Deref for SharedProcessCollectionManager {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SharedProcessDragManager(SharedProcessValue<DragManager>);
 
-impl SharedProcessDragManager {
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&DragManager) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut DragManager) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    pub(crate) fn attach_to(&mut self, process_state: &Self) {
-        self.0.attach_to(&process_state.0, DragManager::is_pristine);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-}
+impl_shared_process_value!(SharedProcessDragManager, DragManager, attach_to: DragManager::is_pristine);
 
 #[derive(Clone, Default, Eq, PartialEq)]
 pub(crate) struct SharedProcessCursorState(SharedProcessValue<ProcessCursorState>);
@@ -2501,37 +2618,14 @@ pub struct SharedProcessQuickDrawOpColors(
     SharedProcessValue<HashMap<u32, (u16, u16, u16)>>,
 );
 
+impl_shared_process_value!(
+    SharedProcessQuickDrawOpColors,
+    HashMap<u32, (u16, u16, u16)>,
+    attach_to: HashMap::is_empty
+);
+
 #[allow(dead_code)]
 impl SharedProcessQuickDrawOpColors {
-    pub(crate) fn from_value(colors: HashMap<u32, (u16, u16, u16)>) -> Self {
-        Self(SharedProcessValue::from_value(colors))
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&HashMap<u32, (u16, u16, u16)>) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut HashMap<u32, (u16, u16, u16)>) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    pub(crate) fn attach_to(&mut self, process_state: &Self) {
-        self.0.attach_to(&process_state.0, |colors| colors.is_empty());
-    }
-
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.with_ref(|colors| colors.is_empty())
-    }
-
     pub(crate) fn is_empty(&self) -> bool {
         self.with_ref(|colors| colors.is_empty())
     }
@@ -2590,37 +2684,14 @@ pub struct SharedProcessQuickDrawHiliteColors(
     SharedProcessValue<HashMap<u32, (u16, u16, u16)>>,
 );
 
+impl_shared_process_value!(
+    SharedProcessQuickDrawHiliteColors,
+    HashMap<u32, (u16, u16, u16)>,
+    attach_to: HashMap::is_empty
+);
+
 #[allow(dead_code)]
 impl SharedProcessQuickDrawHiliteColors {
-    pub(crate) fn from_value(colors: HashMap<u32, (u16, u16, u16)>) -> Self {
-        Self(SharedProcessValue::from_value(colors))
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&HashMap<u32, (u16, u16, u16)>) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut HashMap<u32, (u16, u16, u16)>) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    pub(crate) fn attach_to(&mut self, process_state: &Self) {
-        self.0.attach_to(&process_state.0, |colors| colors.is_empty());
-    }
-
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.with_ref(|colors| colors.is_empty())
-    }
-
     pub(crate) fn is_empty(&self) -> bool {
         self.with_ref(|colors| colors.is_empty())
     }
@@ -2811,116 +2882,7 @@ impl SharedProcessQuickDrawPixelStates {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SharedProcessGraphicsPort(SharedProcessValue<u32>);
 
-impl Default for SharedProcessGraphicsPort {
-    fn default() -> Self {
-        Self::from_value(0)
-    }
-}
-
-impl std::ops::Deref for SharedProcessGraphicsPort {
-    type Target = u32;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl PartialEq<u32> for SharedProcessGraphicsPort {
-    fn eq(&self, other: &u32) -> bool {
-        self.with_ref(|port| port == other)
-    }
-}
-
-impl PartialEq<&u32> for SharedProcessGraphicsPort {
-    fn eq(&self, other: &&u32) -> bool {
-        self.with_ref(|port| port == *other)
-    }
-}
-
-impl PartialEq<SharedProcessGraphicsPort> for u32 {
-    fn eq(&self, other: &SharedProcessGraphicsPort) -> bool {
-        other.with_ref(|port| self == port)
-    }
-}
-
-impl PartialEq<SharedProcessGraphicsPort> for &u32 {
-    fn eq(&self, other: &SharedProcessGraphicsPort) -> bool {
-        other.with_ref(|port| *self == port)
-    }
-}
-
-impl std::fmt::Display for SharedProcessGraphicsPort {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "0x{:08X}", self.get())
-    }
-}
-
-#[allow(dead_code)]
-impl SharedProcessGraphicsPort {
-    pub(crate) fn from_value(port: u32) -> Self {
-        Self(SharedProcessValue::from_value(port))
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&u32) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut u32) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    pub(crate) fn attach_copy_to(&mut self, process_state: &Self) {
-        self.0.attach_copy_to(&process_state.0, |port| *port == 0);
-    }
-
-    pub(crate) fn activate_copy_to(&mut self, process_state: &Self) {
-        self.0.activate_copy_to(&process_state.0);
-    }
-
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.with_ref(|port| *port == 0)
-    }
-
-    pub(crate) fn get(&self) -> u32 {
-        self.with_ref(|port| *port)
-    }
-
-    pub(crate) fn set(&self, port: u32) {
-        self.with_mut(|p| *p = port);
-    }
-
-    pub(crate) fn replace(&self, port: u32) -> u32 {
-        self.with_mut(|p| {
-            let previous = *p;
-            *p = port;
-            previous
-        })
-    }
-
-    pub(crate) fn clear(&self) {
-        self.set(0);
-    }
-
-    pub(crate) fn is_null(&self) -> bool {
-        self.get() == 0
-    }
-
-    pub(crate) fn is_valid(&self) -> bool {
-        self.get() != 0
-    }
-
-    pub(crate) fn snapshot(&self) -> u32 {
-        self.get()
-    }
-}
+impl_shared_process_u32_handle!(SharedProcessGraphicsPort);
 
 /// Canonical current graphics device handle for one Macintosh process.
 ///
@@ -2931,116 +2893,7 @@ impl SharedProcessGraphicsPort {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SharedProcessGraphicsDevice(SharedProcessValue<u32>);
 
-impl Default for SharedProcessGraphicsDevice {
-    fn default() -> Self {
-        Self::from_value(0)
-    }
-}
-
-impl std::ops::Deref for SharedProcessGraphicsDevice {
-    type Target = u32;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl PartialEq<u32> for SharedProcessGraphicsDevice {
-    fn eq(&self, other: &u32) -> bool {
-        self.with_ref(|device| device == other)
-    }
-}
-
-impl PartialEq<&u32> for SharedProcessGraphicsDevice {
-    fn eq(&self, other: &&u32) -> bool {
-        self.with_ref(|device| device == *other)
-    }
-}
-
-impl PartialEq<SharedProcessGraphicsDevice> for u32 {
-    fn eq(&self, other: &SharedProcessGraphicsDevice) -> bool {
-        other.with_ref(|device| self == device)
-    }
-}
-
-impl PartialEq<SharedProcessGraphicsDevice> for &u32 {
-    fn eq(&self, other: &SharedProcessGraphicsDevice) -> bool {
-        other.with_ref(|device| *self == device)
-    }
-}
-
-impl std::fmt::Display for SharedProcessGraphicsDevice {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "0x{:08X}", self.get())
-    }
-}
-
-#[allow(dead_code)]
-impl SharedProcessGraphicsDevice {
-    pub(crate) fn from_value(device: u32) -> Self {
-        Self(SharedProcessValue::from_value(device))
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&u32) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut u32) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    pub(crate) fn attach_copy_to(&mut self, process_state: &Self) {
-        self.0.attach_copy_to(&process_state.0, |device| *device == 0);
-    }
-
-    pub(crate) fn activate_copy_to(&mut self, process_state: &Self) {
-        self.0.activate_copy_to(&process_state.0);
-    }
-
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.with_ref(|device| *device == 0)
-    }
-
-    pub(crate) fn get(&self) -> u32 {
-        self.with_ref(|device| *device)
-    }
-
-    pub(crate) fn set(&self, device: u32) {
-        self.with_mut(|d| *d = device);
-    }
-
-    pub(crate) fn replace(&self, device: u32) -> u32 {
-        self.with_mut(|d| {
-            let previous = *d;
-            *d = device;
-            previous
-        })
-    }
-
-    pub(crate) fn clear(&self) {
-        self.set(0);
-    }
-
-    pub(crate) fn is_null(&self) -> bool {
-        self.get() == 0
-    }
-
-    pub(crate) fn is_valid(&self) -> bool {
-        self.get() != 0
-    }
-
-    pub(crate) fn snapshot(&self) -> u32 {
-        self.get()
-    }
-}
+impl_shared_process_u32_handle!(SharedProcessGraphicsDevice);
 
 /// Canonical desktop scrap for one Macintosh process.
 ///
@@ -3342,27 +3195,15 @@ impl ProcessCursorState {
     }
 }
 
+impl_shared_process_value!(
+    SharedProcessCursorState,
+    ProcessCursorState,
+    attach_to: ProcessCursorState::is_pristine
+);
+
 impl SharedProcessCursorState {
     pub(crate) fn snapshot(&self) -> ProcessCursorState {
         self.with_ref(Clone::clone)
-    }
-
-    fn with_ref<R>(&self, operation: impl FnOnce(&ProcessCursorState) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    fn with_mut<R>(&self, operation: impl FnOnce(&mut ProcessCursorState) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    fn attach_to(&mut self, process_state: &Self) {
-        self.0
-            .attach_to(&process_state.0, ProcessCursorState::is_pristine);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
     }
 
     pub(crate) fn visible_image(&self) -> Option<&CursorImage> {
@@ -3427,25 +3268,13 @@ impl std::fmt::Debug for SharedProcessCursorState {
     }
 }
 
+impl_shared_process_value!(
+    SharedProcessMixedModeM68kState,
+    ProcessMixedModeM68kState,
+    attach_to_copy: ProcessMixedModeM68kState::is_pristine
+);
+
 impl SharedProcessMixedModeM68kState {
-    fn with_ref<R>(&self, operation: impl FnOnce(&ProcessMixedModeM68kState) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    fn with_mut<R>(&self, operation: impl FnOnce(&mut ProcessMixedModeM68kState) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    fn attach_to(&mut self, process_state: &Self) {
-        self.0
-            .attach_copy_to(&process_state.0, ProcessMixedModeM68kState::is_pristine);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
     pub(crate) fn storage_pair(&self) -> (u32, u32) {
         self.with_ref(|state| (state.gateway, state.stack_top))
     }
@@ -3472,6 +3301,12 @@ impl std::fmt::Debug for SharedProcessMixedModeM68kState {
     }
 }
 
+impl_shared_process_value!(
+    SharedProcessInputState,
+    ProcessInputState,
+    attach_to: ProcessInputState::is_pristine
+);
+
 impl SharedProcessInputState {
     pub(crate) fn cursor_device_records(
         &self,
@@ -3484,28 +3319,6 @@ impl SharedProcessInputState {
         records: crate::cursor_manager::CursorDeviceRecords,
     ) {
         self.with_mut(|state| state.cursor_device_records = Some(records));
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    fn with_ref<R>(&self, operation: impl FnOnce(&ProcessInputState) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    fn with_mut<R>(&self, operation: impl FnOnce(&mut ProcessInputState) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    fn attach_to(&mut self, process_input: &Self) {
-        self.0
-            .attach_to(&process_input.0, ProcessInputState::is_pristine);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
     }
 
     pub(crate) fn mouse_position(&self) -> (i16, i16) {
@@ -3724,23 +3537,13 @@ impl<T> SharedProcessValue<T> {
     }
 }
 
+impl_shared_process_value!(
+    SharedProcessSoundManager,
+    SoundManager,
+    attach_to: SoundManager::is_pristine
+);
+
 impl SharedProcessSoundManager {
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut SoundManager) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    pub(crate) fn attach_to(&mut self, process_state: &Self) {
-        self.0.attach_to(&process_state.0, SoundManager::is_pristine);
-    }
     /// Mutate one process-owned sound channel for the duration of a serialized
     /// operation without allowing the channel borrow to escape.
     pub(crate) fn with_channel_mut<R>(
@@ -3974,40 +3777,11 @@ impl SharedProcessSoundManager {
     }
 }
 
-impl SharedProcessCollectionManager {
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn with_ref<R>(
-        &self,
-        operation: impl FnOnce(&ProcessCollectionManagerState) -> R,
-    ) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(
-        &self,
-        operation: impl FnOnce(&mut ProcessCollectionManagerState) -> R,
-    ) -> R {
-        self.0.with_mut(operation)
-    }
-
-    pub(crate) fn attach_to(&mut self, process_state: &Self) {
-        self.0
-            .attach_to(&process_state.0, ProcessCollectionManagerState::is_pristine);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.with_ref(ProcessCollectionManagerState::is_pristine)
-    }
-}
+impl_shared_process_value!(
+    SharedProcessCollectionManager,
+    ProcessCollectionManagerState,
+    attach_to: ProcessCollectionManagerState::is_pristine
+);
 
 impl SharedProcessValue<HashSet<u16>> {
     pub(crate) fn insert(&self, refnum: u16) -> bool {
@@ -4374,39 +4148,13 @@ impl SharedProcessValue<ProcessVfsDirectoryRecords> {
     }
 }
 
+impl_shared_process_value!(
+    SharedProcessDisplayClut,
+    [[u16; 3]; 256],
+    attach_copy_to: |clut: &[[u16; 3]; 256]| *clut == [[0; 3]; 256] || *clut == standard_mac_8bpp_clut()
+);
+
 impl SharedProcessDisplayClut {
-    pub(crate) fn from_value(clut: [[u16; 3]; 256]) -> Self {
-        Self(SharedProcessValue::from_value(clut))
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&[[u16; 3]; 256]) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut [[u16; 3]; 256]) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    pub(crate) fn attach_copy_to(&mut self, process_state: &Self) {
-        let clut_is_pristine =
-            |clut: &[[u16; 3]; 256]| *clut == [[0; 3]; 256] || *clut == standard_mac_8bpp_clut();
-        self.0.attach_copy_to(&process_state.0, clut_is_pristine);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.with_ref(|clut| *clut == [[0; 3]; 256] || *clut == standard_mac_8bpp_clut())
-    }
-
     /// Replace one logical or physical display palette as a single serialized
     /// operation. The copied table cannot retain a reference into shared state.
     pub(crate) fn replace(&self, clut: [[u16; 3]; 256]) {
@@ -4427,25 +4175,13 @@ impl SharedProcessDisplayClut {
     }
 }
 
+impl_shared_process_value!(
+    SharedProcessScrapState,
+    ProcessScrapState,
+    attach_to: ProcessScrapState::is_pristine
+);
+
 impl SharedProcessScrapState {
-    fn with_ref<R>(&self, operation: impl FnOnce(&ProcessScrapState) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    fn with_mut<R>(&self, operation: impl FnOnce(&mut ProcessScrapState) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    fn attach_to(&mut self, process_state: &Self) {
-        self.0
-            .attach_to(&process_state.0, ProcessScrapState::is_pristine);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
     /// Return a copied manager summary without exposing process-owned state.
     pub(crate) fn summary(&self) -> ProcessScrapSummary {
         self.with_ref(ProcessScrapState::summary)
@@ -4537,25 +4273,13 @@ impl fmt::Debug for SharedProcessControlManager {
     }
 }
 
+impl_shared_process_value!(
+    SharedProcessControlManager,
+    ProcessControlManagerState,
+    attach_to: ProcessControlManagerState::is_pristine
+);
+
 impl SharedProcessControlManager {
-    #[cfg(test)]
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&ProcessControlManagerState) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut ProcessControlManagerState) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    fn attach_to(&mut self, process_state: &Self) {
-        self.0
-            .attach_to(&process_state.0, ProcessControlManagerState::is_pristine);
-    }
-
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.with_ref(|manager| manager.is_empty())
@@ -4623,32 +4347,15 @@ impl SharedProcessControlManager {
     pub(crate) fn remove_handle(&self, handle: u32) {
         self.with_mut(|manager| manager.remove_handle(handle));
     }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
 }
 
+impl_shared_process_value!(
+    SharedProcessTextEditManager,
+    ProcessTextEditManagerState,
+    attach_to: ProcessTextEditManagerState::is_pristine
+);
+
 impl SharedProcessTextEditManager {
-    fn with_ref<R>(&self, operation: impl FnOnce(&ProcessTextEditManagerState) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    fn with_mut<R>(&self, operation: impl FnOnce(&mut ProcessTextEditManagerState) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    fn attach_to(&mut self, process_state: &Self) {
-        self.0
-            .attach_to(&process_state.0, ProcessTextEditManagerState::is_pristine);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
     pub(crate) fn register(&self, handle: u32) {
         self.with_mut(|manager| manager.register(handle));
     }
@@ -4723,34 +4430,14 @@ impl PartialEq<&[Vec<u8>; 4]> for SharedProcessDialogText {
     }
 }
 
+impl_shared_process_value!(
+    SharedProcessDialogText,
+    [Vec<u8>; 4],
+    attach_to: |slots: &[Vec<u8>; 4]| slots.iter().all(Vec::is_empty)
+);
+
 #[allow(dead_code)]
 impl SharedProcessDialogText {
-    pub(crate) fn from_value(slots: [Vec<u8>; 4]) -> Self {
-        Self(SharedProcessValue::from_value(slots))
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn attach_to(&mut self, process_state: &Self) {
-        self.0.attach_to(&process_state.0, |slots| {
-            slots.iter().all(Vec::is_empty)
-        });
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&[Vec<u8>; 4]) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut [Vec<u8>; 4]) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
     pub(crate) fn slot(&self, index: usize) -> Option<Vec<u8>> {
         self.with_ref(|slots| slots.get(index).cloned())
     }
@@ -4779,10 +4466,6 @@ impl SharedProcessDialogText {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.with_ref(|slots| slots.iter().all(Vec::is_empty))
-    }
-
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.is_empty()
     }
 
     pub(crate) fn clear(&self) {
@@ -4827,43 +4510,20 @@ impl PartialEq<&std::collections::VecDeque<QueuedEvent>> for SharedProcessEventQ
     }
 }
 
+impl_shared_process_value!(
+    SharedProcessEventQueue,
+    EventQueue,
+    attach_to: EventQueue::is_pristine
+);
+
 #[allow(dead_code)]
 impl SharedProcessEventQueue {
-    #[allow(dead_code)]
-    pub(crate) fn from_value(queue: EventQueue) -> Self {
-        Self(SharedProcessValue::from_value(queue))
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn attach_to(&mut self, process_state: &Self) {
-        self.0.attach_to(&process_state.0, EventQueue::is_pristine);
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&EventQueue) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut EventQueue) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
     pub(crate) fn is_empty(&self) -> bool {
         self.with_ref(|queue| queue.is_empty())
     }
 
     pub(crate) fn len(&self) -> usize {
         self.with_ref(|queue| queue.len())
-    }
-
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.with_ref(EventQueue::is_pristine)
     }
 
     pub(crate) fn front(&self) -> Option<QueuedEvent> {
@@ -5505,26 +5165,13 @@ impl fmt::Debug for SharedProcessListManager {
     }
 }
 
+impl_shared_process_value!(
+    SharedProcessListManager,
+    ProcessListManagerState,
+    attach_to: ProcessListManagerState::is_pristine
+);
+
 impl SharedProcessListManager {
-    #[cfg(test)]
-    #[allow(dead_code)]
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&ProcessListManagerState) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut ProcessListManagerState) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    fn attach_to(&mut self, process_state: &Self) {
-        self.0
-            .attach_to(&process_state.0, ProcessListManagerState::is_pristine);
-    }
-
     pub(crate) fn insert_record(
         &self,
         handle: u32,
@@ -5587,176 +5234,36 @@ impl SharedProcessListManager {
     pub(crate) fn clear(&self) {
         self.with_mut(ProcessListManagerState::clear);
     }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
 }
+
+impl_shared_process_task_vec!(SharedProcessTimerTasks, ProcessTimerTask);
 
 #[allow(dead_code)]
 impl SharedProcessTimerTasks {
-    pub(crate) fn from_value(tasks: Vec<ProcessTimerTask>) -> Self {
-        Self(SharedProcessValue::from_value(tasks))
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&[ProcessTimerTask]) -> R) -> R {
-        self.0.with_ref(|tasks| operation(tasks.as_slice()))
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut Vec<ProcessTimerTask>) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    pub(crate) fn attach_to(&mut self, process_state: &Self) {
-        self.0.attach_to(&process_state.0, |tasks| tasks.is_empty());
-    }
-
     pub(crate) fn attach_timer_tasks_to(&mut self, target: &Self) {
         self.attach_to(target);
     }
-
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.with_ref(|tasks| tasks.is_empty())
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.with_ref(|tasks| tasks.is_empty())
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.with_ref(|tasks| tasks.len())
-    }
-
-    pub(crate) fn push(&self, task: ProcessTimerTask) {
-        self.with_mut(|tasks| tasks.push(task));
-    }
-
-    pub(crate) fn extend<I>(&self, tasks: I)
-    where
-        I: IntoIterator<Item = ProcessTimerTask>,
-    {
-        self.with_mut(|installed| installed.extend(tasks));
-    }
-
-    pub(crate) fn clear(&self) {
-        self.with_mut(|tasks| tasks.clear());
-    }
-
-    pub(crate) fn snapshot(&self) -> Vec<ProcessTimerTask> {
-        self.with_ref(|tasks| tasks.to_vec())
-    }
 }
+
+impl_shared_process_task_vec!(SharedProcessVblTasks, ProcessVblTask);
 
 #[allow(dead_code)]
 impl SharedProcessVblTasks {
-    pub(crate) fn from_value(tasks: Vec<ProcessVblTask>) -> Self {
-        Self(SharedProcessValue::from_value(tasks))
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&[ProcessVblTask]) -> R) -> R {
-        self.0.with_ref(|tasks| operation(tasks.as_slice()))
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut Vec<ProcessVblTask>) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    pub(crate) fn attach_to(&mut self, process_state: &Self) {
-        self.0.attach_to(&process_state.0, |tasks| tasks.is_empty());
-    }
-
     pub(crate) fn attach_vbl_tasks_to(&mut self, target: &Self) {
         self.attach_to(target);
     }
-
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.with_ref(|tasks| tasks.is_empty())
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.with_ref(|tasks| tasks.is_empty())
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.with_ref(|tasks| tasks.len())
-    }
-
-    pub(crate) fn push(&self, task: ProcessVblTask) {
-        self.with_mut(|tasks| tasks.push(task));
-    }
-
-    pub(crate) fn extend<I>(&self, tasks: I)
-    where
-        I: IntoIterator<Item = ProcessVblTask>,
-    {
-        self.with_mut(|installed| installed.extend(tasks));
-    }
-
-    pub(crate) fn clear(&self) {
-        self.with_mut(|tasks| tasks.clear());
-    }
-
-    pub(crate) fn snapshot(&self) -> Vec<ProcessVblTask> {
-        self.with_ref(|tasks| tasks.to_vec())
-    }
 }
+
+impl_shared_process_value!(
+    SharedProcessAppleEventDescriptors,
+    ProcessAppleEventDescriptors,
+    attach_to: ProcessAppleEventDescriptors::is_pristine
+);
 
 #[allow(dead_code)]
 impl SharedProcessAppleEventDescriptors {
-    pub(crate) fn from_value(descriptors: ProcessAppleEventDescriptors) -> Self {
-        Self(SharedProcessValue::from_value(descriptors))
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn with_ref<R>(
-        &self,
-        operation: impl FnOnce(&ProcessAppleEventDescriptors) -> R,
-    ) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(
-        &self,
-        operation: impl FnOnce(&mut ProcessAppleEventDescriptors) -> R,
-    ) -> R {
-        self.0.with_mut(operation)
-    }
-
-    pub(crate) fn attach_to(&mut self, process_state: &Self) {
-        self.0
-            .attach_to(&process_state.0, ProcessAppleEventDescriptors::is_pristine);
-    }
-
     pub(crate) fn attach_apple_event_descriptors_to(&mut self, target: &Self) {
         self.attach_to(target);
-    }
-
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.with_ref(ProcessAppleEventDescriptors::is_pristine)
     }
 
     pub(crate) fn snapshot(&self) -> ProcessAppleEventDescriptors {
@@ -5775,33 +5282,14 @@ impl fmt::Debug for SharedProcessDisplayGamma {
     }
 }
 
+impl_shared_process_value!(
+    SharedProcessDisplayGamma,
+    ProcessDisplayGammaState,
+    attach_to: ProcessDisplayGammaState::is_pristine
+);
+
 #[allow(dead_code)]
 impl SharedProcessDisplayGamma {
-    pub(crate) fn from_value(state: ProcessDisplayGammaState) -> Self {
-        Self(SharedProcessValue::from_value(state))
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn attach_to(&mut self, process_state: &Self) {
-        self.0
-            .attach_to(&process_state.0, ProcessDisplayGammaState::is_pristine);
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&ProcessDisplayGammaState) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut ProcessDisplayGammaState) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
     /// Copy the current transfer table without lending a reference into the
     /// process-owned storage across an ABI or callback boundary.
     pub(crate) fn table(&self) -> DisplayGamma {
@@ -5832,10 +5320,6 @@ impl SharedProcessDisplayGamma {
     pub(crate) fn snapshot(&self) -> ProcessDisplayGammaState {
         self.with_ref(|state| *state)
     }
-
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.with_ref(ProcessDisplayGammaState::is_pristine)
-    }
 }
 
 impl fmt::Debug for SharedProcessCallbackScheduling {
@@ -5852,39 +5336,16 @@ impl fmt::Debug for SharedProcessCallbackScheduling {
     }
 }
 
+impl_shared_process_value!(
+    SharedProcessCallbackScheduling,
+    ProcessCallbackScheduling,
+    attach_to: ProcessCallbackScheduling::is_pristine
+);
+
 #[allow(dead_code)]
 impl SharedProcessCallbackScheduling {
-    pub(crate) fn from_value(state: ProcessCallbackScheduling) -> Self {
-        Self(SharedProcessValue::from_value(state))
-    }
-
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
-    pub(crate) fn attach_to(&mut self, process_state: &Self) {
-        self.0
-            .attach_to(&process_state.0, ProcessCallbackScheduling::is_pristine);
-    }
-
-    pub(crate) fn with_ref<R>(&self, operation: impl FnOnce(&ProcessCallbackScheduling) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(&self, operation: impl FnOnce(&mut ProcessCallbackScheduling) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
     pub(crate) fn snapshot(&self) -> ProcessCallbackScheduling {
         self.with_ref(Clone::clone)
-    }
-
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.with_ref(ProcessCallbackScheduling::is_pristine)
     }
 
     pub(crate) fn current_subtick(&self) -> u64 {
@@ -5944,32 +5405,13 @@ impl PartialEq<&ProcessCallbackScheduling> for SharedProcessCallbackScheduling {
     }
 }
 
+impl_shared_process_value!(
+    SharedProcessResourcePolicy,
+    ProcessResourcePolicyState,
+    attach_to_copy: ProcessResourcePolicyState::is_pristine
+);
+
 impl SharedProcessResourcePolicy {
-    pub(crate) fn shared_handle(&self) -> Self {
-        Self(self.0.shared_handle())
-    }
-
-    pub(crate) fn with_ref<R>(
-        &self,
-        operation: impl FnOnce(&ProcessResourcePolicyState) -> R,
-    ) -> R {
-        self.0.with_ref(operation)
-    }
-
-    pub(crate) fn with_mut<R>(
-        &self,
-        operation: impl FnOnce(&mut ProcessResourcePolicyState) -> R,
-    ) -> R {
-        self.0.with_mut(operation)
-    }
-
-    fn attach_to(&mut self, process_policy: &Self) {
-        self.0.attach_copy_to(
-            &process_policy.0,
-            ProcessResourcePolicyState::is_pristine,
-        );
-    }
-
     #[allow(dead_code)]
     pub(crate) fn snapshot(&self) -> ProcessResourcePolicyState {
         self.with_ref(|policy| *policy)
@@ -5978,16 +5420,6 @@ impl SharedProcessResourcePolicy {
     #[allow(dead_code)]
     pub(crate) fn reset(&self) {
         self.with_mut(|policy| *policy = ProcessResourcePolicyState::default());
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn is_pristine(&self) -> bool {
-        self.with_ref(ProcessResourcePolicyState::is_pristine)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
     }
 
     /// Return whether Resource Manager lookups automatically load data.
@@ -6011,27 +5443,13 @@ impl SharedProcessResourcePolicy {
     }
 }
 
+impl_shared_process_value!(
+    SharedProcessAppleEventLaunchState,
+    ProcessAppleEventLaunchState,
+    attach_to_copy: ProcessAppleEventLaunchState::is_pristine
+);
+
 impl SharedProcessAppleEventLaunchState {
-    fn with_ref<R>(&self, operation: impl FnOnce(&ProcessAppleEventLaunchState) -> R) -> R {
-        self.0.with_ref(operation)
-    }
-
-    fn with_mut<R>(&self, operation: impl FnOnce(&mut ProcessAppleEventLaunchState) -> R) -> R {
-        self.0.with_mut(operation)
-    }
-
-    fn attach_to(&mut self, process_state: &Self) {
-        self.0.attach_copy_to(
-            &process_state.0,
-            ProcessAppleEventLaunchState::is_pristine,
-        );
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-
     /// Read the launch capability without returning a reference into the
     /// process-owned `UnsafeCell`. A callback may enter the other ISA gateway
     /// after this operation returns, so no borrow can cross that boundary.
