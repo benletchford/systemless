@@ -3865,8 +3865,178 @@ fn exact_idle_cycle_admits_real_dialog_and_bit_queries() {
 }
 
 #[test]
+fn exact_idle_cycle_admits_null_event_dialog_select() {
+    for event in [0u32, 0x0020_0000u32] {
+        let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+        let code = 0x0002_0000u32;
+        let dialog_out = 0x0020_0100u32;
+        let item_out = 0x0020_0104u32;
+        let stack = 0x0010_0000u32;
+        if event != 0 {
+            runner.bus.write_word(event, 0); // nullEvent
+        }
+        // TickCount; discard result; IsDialogEvent(event); discard result;
+        // DialogSelect(event, &dialog_out, &item_out); discard result;
+        // branch back to TickCount.
+        let mut words = vec![
+            0x594F, 0xA975, 0x588F,
+            0x554F, 0x4879, (event >> 16) as u16, event as u16, 0xA97F, 0x4A1F,
+            0x554F,
+            0x4879, (event >> 16) as u16, event as u16,
+            0x4879, (dialog_out >> 16) as u16, dialog_out as u16,
+            0x4879, (item_out >> 16) as u16, item_out as u16,
+            0xA980, 0x4A1F,
+            0x6000,
+        ];
+        let disp = -((words.len() as i32) * 2) as i16 as u16;
+        words.push(disp);
+        for (i, word) in words.into_iter().enumerate() {
+            runner.bus.write_word(code + (i as u32 * 2), word);
+        }
+        runner.m68k.cpu.write_reg(Register::PC, code);
+        runner.m68k.cpu.write_reg(Register::A7, stack);
+        runner.bus.write_long(0x016A, 100);
+        runner.set_guest_tick_for_test(100);
+        runner.dispatcher.set_sent_open_app_event_for_test(true);
+        let (_, running) = runner.run_steps_internal(
+            2_000, Some(100), 0, true, false, FrameFinalization::Deferred,
+        );
+        assert!(running);
+        assert!(
+            runner.idle_cycle_sleep.is_some(),
+            "null-event DialogSelect cycle (event=${event:08X}) must be proven",
+        );
+    }
+}
+
+#[test]
+fn dialog_select_non_null_event_or_input_trace_cancels_idle_probe() {
+    for (event_what, trace_enabled) in [(1u16, false), (6u16, false), (0u16, true)] {
+        let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+        let code = 0x0002_0000u32;
+        let event = 0x0020_0000u32;
+        let dialog_out = 0x0020_0100u32;
+        let item_out = 0x0020_0104u32;
+        let stack = 0x0010_0000u32;
+        runner.bus.write_word(event, event_what);
+        // Same TickCount + DialogSelect + BRA loop as the positive test:
+        // only the non-null event or enabled input trace keeps it unparked.
+        let mut words = vec![
+            0x594F, 0xA975, 0x588F,
+            0x554F,
+            0x4879, (event >> 16) as u16, event as u16,
+            0x4879, (dialog_out >> 16) as u16, dialog_out as u16,
+            0x4879, (item_out >> 16) as u16, item_out as u16,
+            0xA980, 0x4A1F,
+            0x6000,
+        ];
+        let disp = -((words.len() as i32) * 2) as i16 as u16;
+        words.push(disp);
+        for (i, word) in words.into_iter().enumerate() {
+            runner.bus.write_word(code + (i as u32 * 2), word);
+        }
+        runner.m68k.cpu.write_reg(Register::PC, code);
+        runner.m68k.cpu.write_reg(Register::A7, stack);
+        runner.bus.write_long(0x016A, 100);
+        runner.set_guest_tick_for_test(100);
+        runner.dispatcher.set_sent_open_app_event_for_test(true);
+        runner.dispatcher.input_trace_enabled = trace_enabled;
+        let (_, running) = runner.run_steps_internal(
+            2_000, Some(100), 0, true, false, FrameFinalization::Deferred,
+        );
+        assert!(running);
+        assert!(
+            runner.idle_cycle_sleep.is_none() && runner.idle_cycle_probe.is_none(),
+            "DialogSelect (what={event_what}, trace={trace_enabled}) must never park",
+        );
+    }
+}
+
+#[test]
+fn dialog_select_autopop_uses_post_return_address_event_slot() {
+    let stub = 0x0002_0000u32;
+    let code = 0x0002_0200u32;
+    let event = 0x0020_0000u32;
+    let dialog_out_buf = 0x0020_0100u32;
+    let item_out = 0x0020_0104u32;
+    let sp = 0x0010_0000u32;
+
+    // Non-null event via auto-pop DialogSelect ($AD80) with dialog_out == 0
+    // (or *dialog_out == 0) must still inspect sp+12 and stay unparked even
+    // though DialogSelect returns FALSE for updateEvt (6).
+    for dialog_out in [0u32, dialog_out_buf] {
+        let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+        runner.bus.write_word(stub, 0xAD80);
+        runner.bus.write_word(event, 6); // updateEvt (returns FALSE)
+        runner.bus.write_long(dialog_out_buf, 0);
+        let mut words = vec![
+            0x594F, 0xA975, 0x588F,
+            0x554F,
+            0x4879, (event >> 16) as u16, event as u16,
+            0x4879, (dialog_out >> 16) as u16, dialog_out as u16,
+            0x4879, (item_out >> 16) as u16, item_out as u16,
+            0x4EB9, (stub >> 16) as u16, stub as u16,
+            0x4A1F,
+            0x6000,
+        ];
+        let disp = -((words.len() as i32) * 2) as i16 as u16;
+        words.push(disp);
+        for (i, word) in words.into_iter().enumerate() {
+            runner.bus.write_word(code + (i as u32 * 2), word);
+        }
+        runner.m68k.cpu.write_reg(Register::PC, code);
+        runner.m68k.cpu.write_reg(Register::A7, sp);
+        runner.bus.write_long(0x016A, 100);
+        runner.set_guest_tick_for_test(100);
+        runner.dispatcher.set_sent_open_app_event_for_test(true);
+        let (_, running) = runner.run_steps_internal(
+            2_000, Some(100), 0, true, false, FrameFinalization::Deferred,
+        );
+        assert!(running);
+        assert!(
+            runner.idle_cycle_sleep.is_none() && runner.idle_cycle_probe.is_none(),
+            "auto-pop $AD80 with non-null event (dialog_out=${dialog_out:08X}) must not park",
+        );
+    }
+
+    // Null event via auto-pop $AD80 with nonzero *dialog_out must park.
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.bus.write_word(stub, 0xAD80);
+    runner.bus.write_word(event, 0); // nullEvent
+    runner.bus.write_long(dialog_out_buf, 0x1234_5678);
+    let mut words = vec![
+        0x594F, 0xA975, 0x588F,
+        0x554F,
+        0x4879, (event >> 16) as u16, event as u16,
+        0x4879, (dialog_out_buf >> 16) as u16, dialog_out_buf as u16,
+        0x4879, (item_out >> 16) as u16, item_out as u16,
+        0x4EB9, (stub >> 16) as u16, stub as u16,
+        0x4A1F,
+        0x6000,
+    ];
+    let disp = -((words.len() as i32) * 2) as i16 as u16;
+    words.push(disp);
+    for (i, word) in words.into_iter().enumerate() {
+        runner.bus.write_word(code + (i as u32 * 2), word);
+    }
+    runner.m68k.cpu.write_reg(Register::PC, code);
+    runner.m68k.cpu.write_reg(Register::A7, sp);
+    runner.bus.write_long(0x016A, 100);
+    runner.set_guest_tick_for_test(100);
+    runner.dispatcher.set_sent_open_app_event_for_test(true);
+    let (_, running) = runner.run_steps_internal(
+        2_000, Some(100), 0, true, false, FrameFinalization::Deferred,
+    );
+    assert!(running);
+    assert!(
+        runner.idle_cycle_sleep.is_some(),
+        "null-event auto-pop $AD80 cycle must be proven",
+    );
+}
+
+#[test]
 fn patched_sound_dialog_and_bit_queries_cancel_an_idle_probe() {
-    for opcode in [0xA800u16, 0xA858, 0xA97F] {
+    for opcode in [0xA800u16, 0xA858, 0xA97F, 0xA980] {
         let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
         let code = 0x0002_0000u32;
         let handler = 0x0020_0000u32;
@@ -3945,8 +4115,12 @@ fn dialog_event_dispatch_syncs_quickdraw_mirror_before_handler() {
 
 #[test]
 fn pending_manager_calls_keep_dialog_queries_out_of_idle_proofs() {
-    let runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
     assert!(!runner.idle_query_has_unsafe_dispatch(0xA97F));
+    assert!(!runner.idle_query_has_unsafe_dispatch(0xA980));
+    runner.dispatcher.input_trace_enabled = true;
+    assert!(runner.idle_query_has_unsafe_dispatch(0xA980));
+    runner.dispatcher.input_trace_enabled = false;
     let before = IdleCycleHostSnapshot::capture(&runner.dispatcher);
     assert!(runner.dispatcher.guest_calls.begin_m68k(
         crate::guest_call::GuestCallTarget {
@@ -3958,6 +4132,7 @@ fn pending_manager_calls_keep_dialog_queries_out_of_idle_proofs() {
         0x3000,
     ));
     assert!(runner.idle_query_has_unsafe_dispatch(0xA97F));
+    assert!(runner.idle_query_has_unsafe_dispatch(0xA980));
     assert!(!runner.idle_query_has_unsafe_dispatch(0xA858));
     assert_ne!(before, IdleCycleHostSnapshot::capture(&runner.dispatcher));
 }
