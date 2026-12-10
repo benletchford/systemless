@@ -33,5 +33,11 @@ pub(crate) const STANDARD_FILE_FOLDER_ICON_ROWS: [u16; 11] =
 pub(crate) const STANDARD_FILE_DOCUMENT_ICON_ROWS: [u16; 11] =
     [0x7e0, 0x420, 0x430, 0x428, 0x427, 0x401, 0x401, 0x401, 0x401, 0x7ff, 0x000];
 
+/// Small monochrome hard-disk glyph Standard File draws beside the volume
+/// name and on the folder popup's volume row. Same layout as
+/// [`STANDARD_FILE_FOLDER_ICON_ROWS`].
+pub(crate) const STANDARD_FILE_VOLUME_ICON_ROWS: [u16; 11] =
+    [0x000, 0x000, 0xffe, 0x802, 0x802, 0x802, 0x8b2, 0x802, 0xffe, 0x000, 0x000];
+
 /// Width in pixels of the Standard File list glyphs.
 pub(crate) const STANDARD_FILE_ICON_WIDTH: i16 = 12;
