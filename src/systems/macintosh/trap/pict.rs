@@ -5569,31 +5569,10 @@ fn should_preserve_source_palette_indices(
     }
 }
 
-/// Map a source bitmap coordinate from a CopyBits srcRect into its dstRect.
-/// BitsRect, PackBitsRect, and DirectBitsRect use CopyBits-style rectangles,
-/// so pixels outside srcRect must not be transferred.
+/// Map a source bitmap pixel from a CopyBits srcRect to the destination span it
+/// covers. BitsRect, PackBitsRect, and DirectBitsRect use CopyBits-style
+/// rectangles, so pixels outside srcRect must not be transferred.
 /// Inside Macintosh Volume I, I-158; Imaging With QuickDraw 1994, A-17
-fn map_src_coord(
-    src_coord: i32,
-    src_start: i16,
-    src_end: i16,
-    dst_start: i16,
-    dst_end: i16,
-) -> Option<i32> {
-    let src_span = i32::from(src_end) - i32::from(src_start);
-    let dst_span = i32::from(dst_end) - i32::from(dst_start);
-    if src_span <= 0 || dst_span <= 0 {
-        return None;
-    }
-
-    let rel = src_coord - i32::from(src_start);
-    if rel < 0 || rel >= src_span {
-        return None;
-    }
-
-    Some(i32::from(dst_start) + (rel * dst_span) / src_span)
-}
-
 fn map_src_pixel_span(
     src_coord: i32,
     src_start: i16,
@@ -5627,6 +5606,45 @@ fn map_src_pixel_span(
     let screen_end = (((pic_end - i32::from(frame_start)) as f64 * scale) - 0.5).ceil() as i32
         + i32::from(dst_start);
     Some((pic_start, screen_start, screen_end))
+}
+
+/// Like `map_src_pixel_span`, but only fills spans along an axis that is
+/// enlarged or copied 1:1. When shrinking, QuickDraw ORs 1-bit source pixels
+/// together (Stretch.a SHRINK/Half and the vertical MergeCase); these paths
+/// do not model that yet, so reductions keep sampling one destination pixel
+/// per source pixel.
+fn map_src_pixel_enlarged_span(
+    src_coord: i32,
+    src_start: i16,
+    src_end: i16,
+    pic_dst_start: i16,
+    pic_dst_end: i16,
+    frame_start: i16,
+    dst_start: i16,
+    scale: f64,
+) -> Option<(i32, i32, i32)> {
+    let src_span = i32::from(src_end) - i32::from(src_start);
+    let pic_dst_span = i32::from(pic_dst_end) - i32::from(pic_dst_start);
+    if src_span > 0 && f64::from(pic_dst_span) * scale >= f64::from(src_span) {
+        return map_src_pixel_span(
+            src_coord,
+            src_start,
+            src_end,
+            pic_dst_start,
+            pic_dst_end,
+            frame_start,
+            dst_start,
+            scale,
+        );
+    }
+
+    let rel = src_coord - i32::from(src_start);
+    if src_span <= 0 || pic_dst_span <= 0 || rel < 0 || rel >= src_span {
+        return None;
+    }
+    let pic = i32::from(pic_dst_start) + (rel * pic_dst_span) / src_span;
+    let screen = ((pic - i32::from(frame_start)) as f64 * scale) as i32 + i32::from(dst_start);
+    Some((pic, screen, screen + 1))
 }
 
 /// Parse BitsRect / BitsRgn (1bpp bitmap, opcode 0x0090/0x0091)
@@ -5714,7 +5732,16 @@ fn parse_bits_rect(
     // Read unpacked bitmap data (row_bytes * height bytes)
     for row in 0..height {
         let src_y = i32::from(bounds_top) + row as i32;
-        let mapped_pic_y = map_src_coord(src_y, src_top, src_bottom, pic_dst_top, pic_dst_bottom);
+        let mapped_pic_y = map_src_pixel_enlarged_span(
+            src_y,
+            src_top,
+            src_bottom,
+            pic_dst_top,
+            pic_dst_bottom,
+            frame_top,
+            dst_top,
+            scale_y,
+        );
         for col_byte in 0..row_bytes as u32 {
             let byte = bus.read_byte(pos);
             pos += 1;
@@ -5731,32 +5758,43 @@ fn parse_bits_rect(
                 } else {
                     continue;
                 };
-                let Some(pic_y) = mapped_pic_y else {
+                let Some((pic_y, y_start, y_end)) = mapped_pic_y else {
                     continue;
                 };
                 let src_x = i32::from(bounds_left) + px as i32;
-                let Some(pic_x) =
-                    map_src_coord(src_x, src_left, src_right, pic_dst_left, pic_dst_right)
-                else {
+                let Some((pic_x, x_start, x_end)) = map_src_pixel_enlarged_span(
+                    src_x,
+                    src_left,
+                    src_right,
+                    pic_dst_left,
+                    pic_dst_right,
+                    frame_left,
+                    dst_left,
+                    scale_x,
+                ) else {
                     continue;
                 };
                 if clip_region.is_some_and(|clip| !clip.contains(pic_y, pic_x)) {
                     continue;
                 }
-                let x = ((pic_x - i32::from(frame_left)) as f64 * scale_x) as i32 + dst_left as i32;
-                let y = ((pic_y - i32::from(frame_top)) as f64 * scale_y) as i32 + dst_top as i32;
-                write_pixel_clipped(
-                    bus,
-                    screen_base,
-                    screen_rb,
-                    x,
-                    y,
-                    color_idx,
-                    screen_w,
-                    screen_h,
-                    scrn_ps,
-                    dst_clip,
-                );
+                // Enlarged bitmaps cover every destination pixel, as CopyBits does.
+                // Imaging With QuickDraw (1994), pp. 3-113, 3-116
+                for y in y_start..y_end {
+                    for x in x_start..x_end {
+                        write_pixel_clipped(
+                            bus,
+                            screen_base,
+                            screen_rb,
+                            x,
+                            y,
+                            color_idx,
+                            screen_w,
+                            screen_h,
+                            scrn_ps,
+                            dst_clip,
+                        );
+                    }
+                }
             }
         }
     }
@@ -6357,14 +6395,34 @@ fn blit_row(
     }
 
     let src_y = i32::from(pm.bounds_top) + row as i32;
-    let Some(pic_y) = map_src_coord(src_y, src_top, src_bottom, pic_dst_top, pic_dst_bottom) else {
+    // Every source pixel covers its whole destination span, as in the 4- and
+    // 8-bit paths below, so enlarged 1-, 2- and 16-bit pictures leave no holes.
+    // Imaging With QuickDraw (1994), pp. 3-113, 3-116
+    let Some((pic_y, y_start, y_end)) = map_src_pixel_enlarged_span(
+        src_y,
+        src_top,
+        src_bottom,
+        pic_dst_top,
+        pic_dst_bottom,
+        frame_top,
+        dst_top,
+        scale_y,
+    ) else {
         return;
     };
-    let base_y = ((pic_y - i32::from(frame_top)) as f64 * scale_y) as i32 + dst_top as i32;
 
     let map_x = |px: u32| {
         let src_x = i32::from(pm.bounds_left) + px as i32;
-        map_src_coord(src_x, src_left, src_right, pic_dst_left, pic_dst_right)
+        map_src_pixel_enlarged_span(
+            src_x,
+            src_left,
+            src_right,
+            pic_dst_left,
+            pic_dst_right,
+            frame_left,
+            dst_left,
+            scale_x,
+        )
     };
 
     match pm.pixel_size {
@@ -6381,26 +6439,28 @@ fn blit_row(
                     } else {
                         continue;
                     };
-                    let Some(pic_x) = map_x(px) else {
+                    let Some((pic_x, x_start, x_end)) = map_x(px) else {
                         continue;
                     };
                     if clip_region.is_some_and(|clip| !clip.contains(pic_y, pic_x)) {
                         continue;
                     }
-                    let x =
-                        ((pic_x - i32::from(frame_left)) as f64 * scale_x) as i32 + dst_left as i32;
-                    write_pixel_clipped(
-                        bus,
-                        screen_base,
-                        screen_rb,
-                        x,
-                        base_y,
-                        color_idx,
-                        screen_w,
-                        screen_h,
-                        scrn_ps,
-                        dst_clip,
-                    );
+                    for y in y_start..y_end {
+                        for x in x_start..x_end {
+                            write_pixel_clipped(
+                                bus,
+                                screen_base,
+                                screen_rb,
+                                x,
+                                y,
+                                color_idx,
+                                screen_w,
+                                screen_h,
+                                scrn_ps,
+                                dst_clip,
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -6413,55 +6473,57 @@ fn blit_row(
                     if mode_base == 36 && ci == 0 {
                         continue;
                     }
-                    let Some(pic_x) = map_x(px) else {
+                    let Some((pic_x, x_start, x_end)) = map_x(px) else {
                         continue;
                     };
                     if clip_region.is_some_and(|clip| !clip.contains(pic_y, pic_x)) {
                         continue;
                     }
-                    let x =
-                        ((pic_x - i32::from(frame_left)) as f64 * scale_x) as i32 + dst_left as i32;
-                    if scrn_ps == 16 && mode_base == 0 {
-                        write_rgb555_pixel_clipped(
-                            bus,
-                            screen_base,
-                            screen_rb,
-                            x,
-                            base_y,
-                            indexed_src_copy_rgb555(ci, src_clut, src_to_dst, device_clut),
-                            screen_w,
-                            screen_h,
-                            dst_clip,
-                        );
-                        continue;
+                    for y in y_start..y_end {
+                        for x in x_start..x_end {
+                            if scrn_ps == 16 && mode_base == 0 {
+                                write_rgb555_pixel_clipped(
+                                    bus,
+                                    screen_base,
+                                    screen_rb,
+                                    x,
+                                    y,
+                                    indexed_src_copy_rgb555(ci, src_clut, src_to_dst, device_clut),
+                                    screen_w,
+                                    screen_h,
+                                    dst_clip,
+                                );
+                                continue;
+                            }
+                            let Some(pixel) = pict_indexed_transfer_pixel(
+                                bus,
+                                ci,
+                                indexed_transfer,
+                                screen_base,
+                                screen_rb,
+                                x,
+                                y,
+                                screen_w,
+                                screen_h,
+                                scrn_ps,
+                                device_clut,
+                            ) else {
+                                continue;
+                            };
+                            write_pixel_clipped(
+                                bus,
+                                screen_base,
+                                screen_rb,
+                                x,
+                                y,
+                                pixel,
+                                screen_w,
+                                screen_h,
+                                scrn_ps,
+                                dst_clip,
+                            );
+                        }
                     }
-                    let Some(pixel) = pict_indexed_transfer_pixel(
-                        bus,
-                        ci,
-                        indexed_transfer,
-                        screen_base,
-                        screen_rb,
-                        x,
-                        base_y,
-                        screen_w,
-                        screen_h,
-                        scrn_ps,
-                        device_clut,
-                    ) else {
-                        continue;
-                    };
-                    write_pixel_clipped(
-                        bus,
-                        screen_base,
-                        screen_rb,
-                        x,
-                        base_y,
-                        pixel,
-                        screen_w,
-                        screen_h,
-                        scrn_ps,
-                        dst_clip,
-                    );
                 }
             }
         }
@@ -6715,26 +6777,28 @@ fn blit_row(
                         b as u16 * 257,
                         device_clut,
                     );
-                    let Some(pic_x) = map_x(px) else {
+                    let Some((pic_x, x_start, x_end)) = map_x(px) else {
                         continue;
                     };
                     if clip_region.is_some_and(|clip| !clip.contains(pic_y, pic_x)) {
                         continue;
                     }
-                    let x =
-                        ((pic_x - i32::from(frame_left)) as f64 * scale_x) as i32 + dst_left as i32;
-                    write_pixel_clipped(
-                        bus,
-                        screen_base,
-                        screen_rb,
-                        x,
-                        base_y,
-                        idx,
-                        screen_w,
-                        screen_h,
-                        scrn_ps,
-                        dst_clip,
-                    );
+                    for y in y_start..y_end {
+                        for x in x_start..x_end {
+                            write_pixel_clipped(
+                                bus,
+                                screen_base,
+                                screen_rb,
+                                x,
+                                y,
+                                idx,
+                                screen_w,
+                                screen_h,
+                                scrn_ps,
+                                dst_clip,
+                            );
+                        }
+                    }
                 }
             }
         }
