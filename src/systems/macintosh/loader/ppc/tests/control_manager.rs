@@ -6269,3 +6269,31 @@ fn tab_control_reads_its_tab_resource_draws_tabs_and_selects_the_clicked_tab() {
     assert_eq!(pixel(&mut loaded, (31, 14)), unselected_fill);
     assert_eq!(pixel(&mut loaded, (31, 31)), Some(black));
 }
+
+#[test]
+fn popup_use_window_font_variant_uses_owning_port_font() {
+    // The showcase's programmatic popup (popupMenuProc + popupFixedWidth +
+    // popupUseWFont) draws "Theme:" and its selected item in the window's
+    // Geneva 9 on Mac OS 8.1 (reference/sheepshaver-ppc/36-popup-lists-*).
+    // The PPC CDEF used Chicago 12 and a 19-pixel box for every popup.
+    let mut loaded = load_pef_application(&synthetic_pef()).unwrap();
+    let port = PPC_MAIN_GWORLD;
+    loaded.memory.write_u16_be(port + PPC_CGRAF_PORT_TX_FONT_OFFSET, 1).unwrap();
+    loaded.memory.write_u8(port + PPC_CGRAF_PORT_TX_FACE_OFFSET, 0).unwrap();
+    loaded.memory.write_u16_be(port + PPC_CGRAF_PORT_TX_SIZE_OFFSET, 9).unwrap();
+
+    assert_eq!(ppc_popup_control_font(&mut loaded.memory, port, 1017), (1, 9, 0));
+    assert_eq!(
+        ppc_popup_control_font(&mut loaded.memory, port, 1009),
+        (PPC_QD_TEXT_FONT_DEFAULT, PPC_QD_TEXT_SIZE_SYSTEM, 0),
+        "popups without useWFont keep the system font"
+    );
+
+    let (system_top, system_bottom) = ppc_popup_box_vertical_bounds(
+        0,
+        20,
+        (PPC_QD_TEXT_FONT_DEFAULT, PPC_QD_TEXT_SIZE_SYSTEM),
+    );
+    let (window_top, window_bottom) = ppc_popup_box_vertical_bounds(0, 20, (1, 9));
+    assert!(window_bottom - window_top < system_bottom - system_top);
+}

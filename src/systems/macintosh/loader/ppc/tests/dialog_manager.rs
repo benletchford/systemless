@@ -10403,7 +10403,11 @@ fn popup_box_height_comes_from_the_font_not_a_short_control_rect() {
         control_handle,
         true,
     );
-    let (box_top, box_bottom) = ppc_popup_box_vertical_bounds(38, 50);
+    let (box_top, box_bottom) = ppc_popup_box_vertical_bounds(
+        38,
+        50,
+        (PPC_QD_TEXT_FONT_DEFAULT, PPC_QD_TEXT_SIZE_SYSTEM),
+    );
     let metrics = get_font_metrics(PPC_QD_TEXT_FONT_DEFAULT, PPC_QD_TEXT_SIZE_SYSTEM);
     assert_eq!(
         box_bottom - box_top,

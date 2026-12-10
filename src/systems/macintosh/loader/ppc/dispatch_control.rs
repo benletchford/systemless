@@ -3167,13 +3167,46 @@ pub(super) fn ppc_find_control_at_point(
 /// rectangle's height when sizing the box: it uses the menu item height plus
 /// `popupSlopV` (3) and centres that box on the rectangle, so a short DITL
 /// rectangle still gets a full-height box instead of clipping the item text.
-pub(super) fn ppc_popup_box_vertical_bounds(top: i16, bottom: i16) -> (i16, i16) {
+pub(super) fn ppc_popup_box_vertical_bounds(
+    top: i16,
+    bottom: i16,
+    font: (i16, i16),
+) -> (i16, i16) {
     const POPUP_SLOP_V: i16 = 3;
-    let metrics = get_font_metrics(PPC_QD_TEXT_FONT_DEFAULT, PPC_QD_TEXT_SIZE_SYSTEM);
+    let metrics = get_font_metrics(font.0, font.1);
     let line_height = metrics.ascent + metrics.descent + metrics.leading;
     let box_height = line_height + POPUP_SLOP_V;
     let box_top = top.saturating_add((bottom.saturating_sub(top) - box_height) >> 1);
     (box_top, box_top.saturating_add(box_height))
+}
+
+/// Text font, size and face a standard pop-up control draws with. The
+/// `popupUseWFont` variant (8) draws its title, selected item and menu in the
+/// owning window's font; otherwise the CDEF uses the system font named by
+/// SysFontFam/SysFontSize. Apple PopupCDEF.c DoUseWFont; Macintosh Toolbox
+/// Essentials (1992), p. 5-24.
+pub(super) fn ppc_popup_control_font(
+    memory: &mut PpcSectionMem,
+    owner: u32,
+    proc_id: i16,
+) -> (i16, i16, u8) {
+    const POPUP_USE_W_FONT: i16 = 8;
+    if proc_id & POPUP_USE_W_FONT != 0 && owner != 0 {
+        let font = memory
+            .read_u16_be(owner + PPC_CGRAF_PORT_TX_FONT_OFFSET)
+            .unwrap_or(0) as i16;
+        let size = memory
+            .read_u16_be(owner + PPC_CGRAF_PORT_TX_SIZE_OFFSET)
+            .unwrap_or(0) as i16;
+        let face = memory
+            .read_u8(owner + PPC_CGRAF_PORT_TX_FACE_OFFSET)
+            .unwrap_or(0);
+        let (font, size) = ppc_resolve_system_font(memory, font, size);
+        return (font, size, face);
+    }
+    let (font, size) =
+        ppc_resolve_system_font(memory, PPC_QD_TEXT_FONT_DEFAULT, PPC_QD_TEXT_SIZE_SYSTEM);
+    (font, size, 0)
 }
 
 pub(super) fn ppc_popup_control_selected_text(
@@ -4480,7 +4513,12 @@ fn ppc_draw_control_with_pen_normal(
                     .unwrap_or(0)
                     .max(0);
                 let draw_left = draw_left.saturating_add(title_width);
-                let (draw_top, draw_bottom) = ppc_popup_box_vertical_bounds(draw_top, draw_bottom);
+                let popup_font = ppc_popup_control_font(memory, owner, proc_id);
+                let (draw_top, draw_bottom) = ppc_popup_box_vertical_bounds(
+                    draw_top,
+                    draw_bottom,
+                    (popup_font.0, popup_font.1),
+                );
                 let draw_right = draw_right.saturating_sub(1);
                 let mut wrote;
                 let enabled = memory
@@ -4596,17 +4634,22 @@ fn ppc_draw_control_with_pen_normal(
                 let display_title = ppc_popup_control_display_title(
                     &selected_text,
                     text_right.saturating_sub(text_left),
-                    PPC_QD_TEXT_FONT_DEFAULT,
-                    PPC_QD_TEXT_SIZE_SYSTEM,
+                    popup_font.0,
+                    popup_font.1,
                 );
                 if !display_title.is_empty() {
                     let _ = ppc_draw_text_bytes(
                         memory,
                         gworlds,
                         draw_owner,
-                        (text_left, draw_top.saturating_add(1).saturating_add(get_font_metrics(PPC_QD_TEXT_FONT_DEFAULT, PPC_QD_TEXT_SIZE_SYSTEM).ascent)),
-                        PPC_QD_TEXT_FONT_DEFAULT,
-                        PPC_QD_TEXT_SIZE_SYSTEM,
+                        (
+                            text_left,
+                            draw_top
+                                .saturating_add(1)
+                                .saturating_add(get_font_metrics(popup_font.0, popup_font.1).ascent),
+                        ),
+                        popup_font.0,
+                        popup_font.1,
                         PPC_QD_TEXT_MODE_SRC_OR,
                         ppc_theme_rgb(palette.frame_dark),
                         None,
@@ -4712,7 +4755,12 @@ fn ppc_draw_control_with_pen_normal(
             .collect::<Vec<_>>();
         let font_style = record.and_then(|record| record.font_style.as_ref());
         let mut title_style = ppc_control_title_style(proc_id, font_style);
-        if use_window_font && font_style.is_none() {
+        if crate::control_manager::is_popup_button_proc(proc_id) && font_style.is_none() {
+            let (font, size, face) = ppc_popup_control_font(memory, owner, proc_id);
+            title_style.font = font;
+            title_style.size = size;
+            title_style.face = face | title_style.face;
+        } else if use_window_font && font_style.is_none() {
             // useWFont titles use the owning port's text font, size and
             // face at draw time (PowerPlant sets them from a Txtr first).
             title_style.font = memory
