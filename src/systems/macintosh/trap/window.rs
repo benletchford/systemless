@@ -4951,9 +4951,8 @@ impl super::TrapDispatcher {
         // Inside Macintosh Volume I, I-276: titleHandle is a StringHandle.
         Self::set_title_handle(bus, window_ptr, &encode_mac_roman_lossy(wind_title));
 
-        // Window creation initializes the port as the current drawing target.
-        // Individual NewWindow/NewCWindow callers restore the previous port
-        // for the System 7.5.3 hidden/backmost cases that preserve it.
+        // OpenPort/OpenCPort make the new port current. The NewWindow family
+        // traps restore the caller's port afterwards, as NewWindowCommon does.
         self.set_current_port_state(bus, cpu, window_ptr, Some(gd_handle));
 
         // If the previous front window was a document-style window,
@@ -5427,14 +5426,9 @@ impl super::TrapDispatcher {
                     bus, window_ptr, visible, behind, old_front,
                 );
                 self.paint_new_window_content(bus, cpu, window_ptr, visible);
-                if !visible || behind == 0 {
-                    self.set_current_port_state(
-                        bus,
-                        cpu,
-                        old_current_port,
-                        Some(old_current_gdevice),
-                    );
-                }
+                // NewWindowCommon brackets creation with GetPort/SetPort, so
+                // the caller's port survives for every visibility and plane.
+                self.set_current_port_state(bus, cpu, old_current_port, Some(old_current_gdevice));
 
                 let param_size = 26u32;
                 bus.write_long(sp + param_size, window_ptr);
@@ -5496,6 +5490,8 @@ impl super::TrapDispatcher {
                 bus.write_word(window_ptr, 0);
 
                 let old_front = self.front_window;
+                let old_current_port = *self.current_port;
+                let old_current_gdevice = *self.current_gdevice;
                 self.init_graf_window(
                     bus,
                     cpu,
@@ -5539,6 +5535,8 @@ impl super::TrapDispatcher {
                     old_front,
                 );
                 self.paint_new_window_content(bus, cpu, window_ptr, template.visible);
+                // GetNewWindow/GetNewCWindow go through NewWindowCommon too.
+                self.set_current_port_state(bus, cpu, old_current_port, Some(old_current_gdevice));
 
                 bus.write_long(sp + 10, window_ptr);
                 cpu.write_reg(Register::A7, sp + 10);
@@ -5625,14 +5623,9 @@ impl super::TrapDispatcher {
                     bus, window_ptr, visible, behind, old_front,
                 );
                 self.paint_new_window_content(bus, cpu, window_ptr, visible);
-                if !visible || behind == 0 {
-                    self.set_current_port_state(
-                        bus,
-                        cpu,
-                        old_current_port,
-                        Some(old_current_gdevice),
-                    );
-                }
+                // NewWindowCommon brackets creation with GetPort/SetPort, so
+                // the caller's port survives for every visibility and plane.
+                self.set_current_port_state(bus, cpu, old_current_port, Some(old_current_gdevice));
 
                 let param_size = 26;
                 bus.write_long(sp + param_size, window_ptr);
@@ -5692,6 +5685,8 @@ impl super::TrapDispatcher {
                 };
                 let screen_base: u32 = bus.read_long(0x0824);
                 let old_front = self.front_window;
+                let old_current_port = *self.current_port;
+                let old_current_gdevice = *self.current_gdevice;
                 self.init_cgraf_window(
                     bus,
                     cpu,
@@ -5730,6 +5725,8 @@ impl super::TrapDispatcher {
                     old_front,
                 );
                 self.paint_new_window_content(bus, cpu, window_ptr, template.visible);
+                // GetNewWindow/GetNewCWindow go through NewWindowCommon too.
+                self.set_current_port_state(bus, cpu, old_current_port, Some(old_current_gdevice));
 
                 bus.write_long(sp + 10, window_ptr);
                 cpu.write_reg(Register::A7, sp + 10);
