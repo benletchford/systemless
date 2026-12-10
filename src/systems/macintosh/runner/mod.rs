@@ -1402,8 +1402,8 @@ fn idle_cycle_trap_is_journal_complete(
         // complete state; the journal and resume checks reject changes to the
         // input bytes, and patched dispatch remains a boundary.
         (true, 0x0051) => true,
-        // Pure transforms of a Point on the stack (quickdraw.rs).
-        (true, 0x0070) | (true, 0x0071) => true, // LocalToGlobal, GlobalToLocal
+        // Pure transforms and arithmetic on Points on the stack/RAM (quickdraw.rs).
+        (true, 0x0070) | (true, 0x0071) | (true, 0x007E..=0x0081) => true, // LocalToGlobal, GlobalToLocal, AddPt..=EqualPt
         // These utilities read only guest memory or stack operands and write
         // their results through the bus, where the idle journal observes them.
         (true, 0x0058) | (true, 0x005D) | (true, 0x006B) => true, // BitAnd, BitTst, LoWord

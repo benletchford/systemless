@@ -5571,3 +5571,78 @@ fn track_control_custom_cdef_released_global_start_point_hits_local_part() {
     assert_eq!(runner.bus.read_byte(pointer + 17), 0);
     assert_eq!(runner.m68k.cpu.read_reg(Register::A7), sp + 12);
 }
+
+#[test]
+fn exact_idle_cycle_parks_across_pure_quickdraw_point_ops() {
+    // A poll loop calling SetPt/AddPt/SubPt/EqualPt ($A87E..=$A881) around
+    // TickCount leaves CPU and RAM identical across passes and must park.
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.virtual_idle_enabled = false;
+    let code = 0x0002_0000u32;
+    let pt_addr = 0x0003_0000u32;
+    let mut words: Vec<u16> = vec![
+        0x42A7, // CLR.L -(A7)
+        0xA975, // _TickCount
+        0x588F, // ADDQ.L #4, A7
+        // SetPt(&pt, 10, 20): push pt_ptr (4), h (2), v (2)
+        0x4879,
+        (pt_addr >> 16) as u16,
+        pt_addr as u16,
+        0x3F3C,
+        10,
+        0x3F3C,
+        20,
+        0xA880, // _SetPt
+        // AddPt((5, 7), &pt): push srcPt (v, h) = (5, 7), dst_ptr
+        0x2F3C,
+        5,
+        7,
+        0x4879,
+        (pt_addr >> 16) as u16,
+        pt_addr as u16,
+        0xA87E, // _AddPt
+        // SubPt((5, 7), &pt): restore pt back to (20, 10)
+        0x2F3C,
+        5,
+        7,
+        0x4879,
+        (pt_addr >> 16) as u16,
+        pt_addr as u16,
+        0xA87F, // _SubPt
+        // EqualPt(pt, (20, 10)): push result slot (2), pt1 (4), pt2 (4)
+        0x4267, // CLR.W -(A7)
+        0x2F39,
+        (pt_addr >> 16) as u16,
+        pt_addr as u16,
+        0x2F3C,
+        20,
+        10,
+        0xA881, // _EqualPt
+        0x548F, // ADDQ.L #2, A7 (discard Boolean)
+        0x6000, // BRA.W loop_top
+    ];
+    words.push((-(words.len() as i32 * 2) as i16) as u16);
+    for (i, word) in words.into_iter().enumerate() {
+        runner.bus.write_word(code + i as u32 * 2, word);
+    }
+    runner.m68k.cpu.write_reg(Register::PC, code);
+    runner.m68k.cpu.write_reg(Register::A7, 0x0010_0000);
+    runner.bus.write_long(0x016A, 100);
+    runner.set_guest_tick_for_test(100);
+    runner.set_instructions_per_tick(100_000);
+    runner.dispatcher.set_sent_open_app_event_for_test(true);
+
+    for _ in 0..200 {
+        let (_, running) = runner.run_gui_cpu_slice_until_host_work(2_000, 100);
+        assert!(running);
+        if runner.idle_cycle_sleep.is_some() {
+            break;
+        }
+    }
+    assert!(
+        runner.idle_cycle_sleep.is_some(),
+        "poll loop with SetPt/AddPt/SubPt/EqualPt must prove and park"
+    );
+    assert_eq!(runner.bus.read_word(pt_addr), 20);
+    assert_eq!(runner.bus.read_word(pt_addr + 2), 10);
+}
