@@ -1348,7 +1348,7 @@ fn idle_cycle_trap_is_journal_complete(
     system_task_idle: bool,
     sound_command_rejected: bool,
     selector: u32,
-    hilite_menu_noop: bool,
+    pre_dispatch_noop: bool,
 ) -> bool {
     match canonical_trap_number(opcode) {
         (true, 0x0170) | (true, 0x0171) => null_event,
@@ -1366,7 +1366,7 @@ fn idle_cycle_trap_is_journal_complete(
         // argument without touching pixels, menu tracking or host caches.
         // The pre-dispatch fact must survive classification after dispatch;
         // actually clearing a title/dropdown remains excluded.
-        (true, 0x0138) => hilite_menu_noop,
+        (true, 0x0138) => pre_dispatch_noop,
         // Secs2Date is a pure Gregorian conversion of D0 into the fourteen
         // DateTimeRec bytes at A0; every result write passes through the bus.
         (true, 0x01C6) => true,
@@ -1421,6 +1421,12 @@ fn idle_cycle_trap_is_journal_complete(
         // Its Boolean result is a journaled stack write; it does not dispatch
         // the event or invoke guest callbacks.
         (true, 0x017F) => true,
+        // DialogSelect ($A980) on a null EventRecord (or NIL event pointer)
+        // only mirrors user-item proc pointers from guest DITL RAM, optionally
+        // delegates to `textedit_idle` (already admitted as TEIdle, $A9DA),
+        // and writes FALSE through the bus (journaled). Non-null events and
+        // input-traced calls remain excluded.
+        (true, 0x0180) => pre_dispatch_noop,
         // PtInRect: reads pt+rect from the stack/RAM, writes a Boolean at
         // sp+8 (journaled) and pops A7 (CPU state the proof compares).
         (true, 0x00AD) => true, // PtInRect
@@ -7063,7 +7069,7 @@ impl FixtureRunner {
             trap,
             (
                 true,
-                0x0000 | 0x0051 | 0x0058 | 0x013A | 0x0147 | 0x017F | 0x01A0 | 0x022A
+                0x0000 | 0x0051 | 0x0058 | 0x013A | 0x0147 | 0x017F | 0x0180 | 0x01A0 | 0x022A
             ) | (false, 0x002E | 0x0030 | 0x0046 | 0x0090)
         ) && self.dispatcher.has_native_trap_patch(&self.bus, opcode))
             || (trap == (false, 0x002E)
@@ -7075,6 +7081,9 @@ impl FixtureRunner {
             || (matches!(trap, (false, 0x0030 | 0x0090) | (true, 0x022A))
                 && self.idle_system_query_guard(opcode).is_none())
             || (trap == (true, 0x017F) && !self.dispatcher.guest_calls.is_empty())
+            || (trap == (true, 0x0180)
+                && (!self.dispatcher.guest_calls.is_empty()
+                    || self.dispatcher.input_trace_enabled))
     }
 
     /// Record whether a returned HLE trap remained quiescent during an exact
@@ -7087,7 +7096,7 @@ impl FixtureRunner {
         &mut self,
         opcode: u16,
         input_selector: u32,
-        hilite_menu_noop: bool,
+        pre_dispatch_noop: bool,
     ) -> bool {
         let null_event_poll = match canonical_trap_number(opcode) {
             (true, 0x0170) | (true, 0x0171) => true,
@@ -7113,13 +7122,16 @@ impl FixtureRunner {
         // SndDoCommand returns its OSErr on the popped stack.
         let sound_command_rejected = canonical_trap_number(opcode) == (true, 0x0003)
             && self.bus.read_word(self.m68k.cpu.core.a(7)) as i16 == SOUND_QUEUE_FULL;
+        let pre_dispatch_noop = pre_dispatch_noop
+            && (canonical_trap_number(opcode) != (true, 0x0180)
+                || self.bus.read_byte(self.m68k.cpu.core.a(7)) == 0);
         let quiescent = idle_cycle_trap_is_journal_complete(
             opcode,
             null_event,
             !self.dispatcher.system_task_has_periodic_work(&self.bus),
             sound_command_rejected,
             input_selector,
-            hilite_menu_noop,
+            pre_dispatch_noop,
         );
         if !quiescent {
             ws_note_cancel_trap(opcode);
@@ -8726,13 +8738,28 @@ impl FixtureRunner {
                     // Pre-dispatch the null-event and SystemTask outcomes
                     // are not yet known, so they pass here optimistically
                     // and are classified for real after dispatch.
-                    let hilite_menu_noop = canonical_trap_number(opcode) == (true, 0x0138)
-                        && !self.dispatcher.has_native_trap_patch(&self.bus, opcode)
-                        && self.dispatcher.hilite_menu_clear_is_noop(
-                            &self.bus,
-                            self.bus.read_word(self.m68k.cpu.core.a(7)) as i16,
-                        );
                     let unsafe_dispatch = self.idle_query_has_unsafe_dispatch(opcode);
+                    let pre_dispatch_noop = match canonical_trap_number(opcode) {
+                        (true, 0x0138) => {
+                            !self.dispatcher.has_native_trap_patch(&self.bus, opcode)
+                                && self.dispatcher.hilite_menu_clear_is_noop(
+                                    &self.bus,
+                                    self.bus.read_word(self.m68k.cpu.core.a(7)) as i16,
+                                )
+                        }
+                        (true, 0x0180) => {
+                            self.idle_cycle_probe.is_some()
+                                && !unsafe_dispatch
+                                && {
+                                    let sp = self.m68k.cpu.core.a(7);
+                                    let arg_base =
+                                        sp.wrapping_add(if (opcode & 0x0400) != 0 { 4 } else { 0 });
+                                    let event_ptr = self.bus.read_long(arg_base.wrapping_add(8));
+                                    event_ptr == 0 || self.bus.read_word(event_ptr) == 0
+                                }
+                        }
+                        _ => false,
+                    };
                     let resource_safe = if canonical_trap_number(opcode) == (true, 0x01A0)
                         && !unsafe_dispatch
                         && self.idle_cycle_probe.is_some()
@@ -8873,7 +8900,7 @@ impl FixtureRunner {
                                 true,
                                 true,
                                 self.m68k.cpu.read_reg(Register::D0),
-                                hilite_menu_noop,
+                                pre_dispatch_noop,
                             ))
                     {
                         if opcode == 0xAB1D {
@@ -8903,7 +8930,7 @@ impl FixtureRunner {
                             let null_event = self.note_idle_cycle_trap_result(
                                 opcode,
                                 input_selector,
-                                hilite_menu_noop,
+                                pre_dispatch_noop,
                             );
                             // TickCount spin-loop acceleration is a post-dispatch
                             // control-flow optimization. The generated trap gateway,
