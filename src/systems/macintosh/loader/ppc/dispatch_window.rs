@@ -1185,6 +1185,7 @@ pub(super) fn dispatch_window_import(
         PpcImportDispatcherTarget::PaintOne => {
             let params =
                 crate::window_manager::evaluate_paint_one_parameters(cpu.gpr[3], cpu.gpr[4]);
+            let before = ppc_window_update_bboxes(memory, gworlds, window_list);
             let mut allocator = PpcProcessAllocatorView {
                 memory_manager: process_memory_manager,
             };
@@ -1201,11 +1202,21 @@ pub(super) fn dispatch_window_import(
                 last_mem_error,
                 handles,
             );
+            ppc_post_grown_window_updates(
+                memory,
+                gworlds,
+                window_list,
+                &before,
+                event_queue,
+                tick_count,
+                input,
+            );
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::PaintBehind => {
             let params =
                 crate::window_manager::evaluate_paint_behind_parameters(cpu.gpr[3], cpu.gpr[4]);
+            let before = ppc_window_update_bboxes(memory, gworlds, window_list);
             let mut allocator = PpcProcessAllocatorView {
                 memory_manager: process_memory_manager,
             };
@@ -1221,6 +1232,15 @@ pub(super) fn dispatch_window_import(
                 heap_limit,
                 last_mem_error,
                 handles,
+            );
+            ppc_post_grown_window_updates(
+                memory,
+                gworlds,
+                window_list,
+                &before,
+                event_queue,
+                tick_count,
+                input,
             );
             Some(PpcImportAction::ReturnPreserve)
         }
@@ -4410,6 +4430,51 @@ pub(super) fn ppc_paint_behind(
     // update regions of startWindow and each window behind it, clipped to the
     // caller's clobbered region. PaintWhite is clear for this operation.
     *last_mem_error = PPC_NO_ERR;
+}
+
+/// The update-region bounding box of every visible process window.
+fn ppc_window_update_bboxes(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    window_list: &SharedProcessWindowList,
+) -> Vec<(u32, Option<(i16, i16, i16, i16)>)> {
+    let mut bboxes = Vec::new();
+    for port in gworlds.iter().map(|record| record.port) {
+        if !window_list.contains_window(port) || !ppc_window_is_visible(memory, port) {
+            continue;
+        }
+        let bbox = memory
+            .read_u32_be(port.wrapping_add(PPC_CWINDOW_UPDATE_RGN_OFFSET))
+            .and_then(|rgn| ppc_read_rgn_bbox(memory, rgn))
+            .filter(|&(top, left, bottom, right)| top < bottom && left < right);
+        bboxes.push((port, bbox));
+    }
+    bboxes
+}
+
+/// Posts an updateEvt for each window whose update region grew since
+/// `before`. The Event Manager reports an update event for any visible window
+/// with a nonempty update region (Macintosh Toolbox Essentials, 1992,
+/// pp. 2-28 and 4-117--4-119: PaintOne and PaintBehind add exposed content to
+/// update regions "so that the application receives update events").
+fn ppc_post_grown_window_updates(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    window_list: &SharedProcessWindowList,
+    before: &[(u32, Option<(i16, i16, i16, i16)>)],
+    event_queue: &mut EventQueue,
+    tick_count: u32,
+    input: PpcInputSnapshot,
+) {
+    for (window, bbox) in ppc_window_update_bboxes(memory, gworlds, window_list) {
+        let previous = before
+            .iter()
+            .find(|(port, _)| *port == window)
+            .and_then(|(_, bbox)| *bbox);
+        if bbox.is_some() && bbox != previous {
+            ppc_enqueue_window_update_event(event_queue, window, tick_count, input);
+        }
+    }
 }
 
 pub(super) fn ppc_window_is_visible(memory: &mut PpcSectionMem, window: u32) -> bool {
