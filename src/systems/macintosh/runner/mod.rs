@@ -1971,6 +1971,9 @@ pub struct FixtureRunner {
     default_cursor_task: u32,
     /// Latest guest-authored cursor position awaiting frontend presentation.
     pending_guest_cursor_warp: Option<(i16, i16)>,
+    /// Last canonical pointer position a frontend reported. A later report
+    /// at the same position is not physical mouse motion.
+    last_host_mouse_position: Option<(i16, i16)>,
     /// Guest-memory trampoline and packet buffer for ADB service routines.
     adb_callback_trampoline: u32,
     adb_packet_buffer: u32,
@@ -2235,6 +2238,7 @@ impl FixtureRunner {
             cursor_task_trampoline: 0,
             default_cursor_task: 0,
             pending_guest_cursor_warp: None,
+            last_host_mouse_position: None,
             adb_callback_trampoline: 0,
             adb_packet_buffer: 0,
             active_interrupt_callback: None,
@@ -3170,7 +3174,7 @@ impl FixtureRunner {
         if self.guest_work_is_suspended() {
             return;
         }
-        let (v, h) = self.canonical_mouse_position(v, h);
+        let (v, h) = self.host_mouse_position(v, h);
         self.dispatcher.set_mouse_position(v, h);
         if self.dispatcher.input_state.mouse_button_pressed() {
             if self.dispatcher.dialog_tracking.as_ref().is_some_and(|tracking| tracking.active_button.is_some()) {
@@ -3318,6 +3322,10 @@ impl FixtureRunner {
             // the application recognizes the menu-bar click.
             self.push_canonical_mouse_down(10, 15);
             self.push_canonical_mouse_up(10, 15);
+            // This synthetic click moved the guest mouse; the guest did not
+            // warp its own cursor. Treat the next frontend report as an
+            // absolute position again, even if the host pointer is unmoved.
+            self.last_host_mouse_position = None;
             return true;
         }
         let Some((_v, _h)) =
@@ -3344,7 +3352,7 @@ impl FixtureRunner {
         if self.guest_work_is_suspended() {
             return;
         }
-        let (v, h) = self.canonical_mouse_position(v, h);
+        let (v, h) = self.host_mouse_position(v, h);
         self.push_canonical_mouse_down(v, h);
     }
 
@@ -3389,7 +3397,7 @@ impl FixtureRunner {
         if self.guest_work_is_suspended() {
             return;
         }
-        let (v, h) = self.canonical_mouse_position(v, h);
+        let (v, h) = self.host_mouse_position(v, h);
         self.push_canonical_mouse_up(v, h);
     }
 
@@ -10565,6 +10573,27 @@ impl FixtureRunner {
             mouse_v,
             mouse_h,
         }
+    }
+
+    /// Resolve a frontend pointer report to the guest mouse position.
+    ///
+    /// The Macintosh mouse reports relative motion: the ADB/VBL handlers
+    /// add movement to MTemp/RawMouse, and a button transition without
+    /// motion leaves the position globals alone. Frontends report absolute
+    /// pointer positions, which match the guest position until the guest
+    /// moves its own cursor (games recentre `Mouse` every frame to read
+    /// deltas). A report at the frontend's previous position is therefore
+    /// no motion, and keeps any guest-authored position instead of
+    /// writing the stale host position back over it.
+    /// Apple Technical Note DV520, "How the Macintosh mouse/cursor mechanism
+    /// works"; Inside Macintosh Volume V (1986), V-365.
+    fn host_mouse_position(&mut self, v: i16, h: i16) -> (i16, i16) {
+        let position = self.canonical_mouse_position(v, h);
+        if self.last_host_mouse_position == Some(position) {
+            return self.dispatcher.input_state.mouse_position();
+        }
+        self.last_host_mouse_position = Some(position);
+        position
     }
 
     fn canonical_mouse_position(&self, v: i16, h: i16) -> (i16, i16) {
