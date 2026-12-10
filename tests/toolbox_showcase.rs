@@ -3194,14 +3194,17 @@ fn test_toolbox_showcase() {
         run_popup_tracking_tick(&mut runner, "programmatic popup scroll down");
     }
     // Item 36 is the Deep Field Archive row. At the bottom content origin
-    // (-284), its row is y=266..282, safely above the down indicator.
-    runner.set_mouse_position(274, popup_scroll_h);
+    // (-284), its 16-pixel 68k row is y=266..282, safely above the down
+    // indicator. The PPC menu opens in the window's Geneva 9 (popupUseWFont),
+    // whose 12-pixel rows put the same item at y=346..358, as on Mac OS 8.1.
+    let deep_field_v = if runner.is_powerpc_app() { 352 } else { 274 };
+    runner.set_mouse_position(deep_field_v, popup_scroll_h);
     run_popup_tracking_tick(&mut runner, "programmatic popup reveal long-row selection");
     runner.set_mouse_position(550, 760);
     assert_reference_frame(&mut runner, "36-popup-lists-scrolled.png");
-    runner.set_mouse_position(274, popup_scroll_h);
+    runner.set_mouse_position(deep_field_v, popup_scroll_h);
     run_popup_tracking_tick(&mut runner, "programmatic popup restore long-row hover");
-    runner.push_mouse_up(274, popup_scroll_h);
+    runner.push_mouse_up(deep_field_v, popup_scroll_h);
     step_until(
         &mut runner,
         "programmatic popup long-row selection",

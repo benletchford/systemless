@@ -733,7 +733,15 @@ pub(crate) fn ppc_menu_item_appearance(
         height: if is_separator {
             STANDARD_MENU_SEPARATOR_HEIGHT
         } else {
-            icon_kind.row_height(QuickDrawTextStyle::from_bits(style))
+            let text_style = QuickDrawTextStyle::from_bits(style);
+            match ppc_menu_item_text_row_height() {
+                Some(text_height)
+                    if icon_kind == StandardMenuIconKind::None && !text_style.shadow() =>
+                {
+                    text_height
+                }
+                _ => icon_kind.row_height(text_style),
+            }
         },
         icon_kind,
         icon: tracked_icon,
@@ -842,7 +850,10 @@ pub(crate) fn ppc_calc_menu_size_with_resources(
             .map(|appearance| appearance.icon_kind.width())
             .unwrap_or(0);
         Some(StandardMenuItemWidth {
-            text: standard_menu_text_advance(&text),
+            text: match PPC_POPUP_MENU_FONT.with(std::cell::Cell::get) {
+                Some((font, size)) => ppc_text_bytes_advance_for_font(&text, font, size),
+                None => standard_menu_text_advance(&text),
+            },
             icon,
             command,
         })
@@ -2874,6 +2885,7 @@ pub(crate) fn ppc_draw_tracked_menu(
         }
     }
     let popup_bottom = state.popup_top().saturating_add(state.popup_height());
+    let (item_font, item_size) = ppc_menu_item_font();
     for item in 1..=i16::try_from(state.item_appearances().len()).unwrap_or(i16::MAX) {
         let Some((address, len)) = ppc_menu_item(memory, state.menu_handle(), item) else {
             continue;
@@ -2960,7 +2972,7 @@ pub(crate) fn ppc_draw_tracked_menu(
                 }
             }
         }
-        let metrics = get_font_metrics(PPC_QD_TEXT_FONT_DEFAULT, PPC_QD_TEXT_SIZE_SYSTEM);
+        let metrics = get_font_metrics(item_font, item_size);
         let appearance = usize::try_from(item.saturating_sub(1))
             .ok()
             .and_then(|index| state.item_appearances().get(index));
@@ -3018,8 +3030,8 @@ pub(crate) fn ppc_draw_tracked_menu(
                 gworlds,
                 PPC_MAIN_GWORLD,
                 (layout.mark_left, text_baseline),
-                PPC_QD_TEXT_FONT_DEFAULT,
-                PPC_QD_TEXT_SIZE_SYSTEM,
+                item_font,
+                item_size,
                 PPC_QD_TEXT_MODE_SRC_OR,
                 mark_color,
                 mark_index,
@@ -3046,8 +3058,8 @@ pub(crate) fn ppc_draw_tracked_menu(
             gworlds,
             PPC_MAIN_GWORLD,
             (layout.text_left, text_baseline),
-            PPC_QD_TEXT_FONT_DEFAULT,
-            PPC_QD_TEXT_SIZE_SYSTEM,
+            item_font,
+            item_size,
             mode,
             name_color,
             name_index,
@@ -3074,8 +3086,8 @@ pub(crate) fn ppc_draw_tracked_menu(
                 gworlds,
                 PPC_MAIN_GWORLD,
                 (layout.command_left, text_baseline),
-                PPC_QD_TEXT_FONT_DEFAULT,
-                PPC_QD_TEXT_SIZE_SYSTEM,
+                item_font,
+                item_size,
                 mode,
                 command_color,
                 command_index,
@@ -5450,7 +5462,44 @@ pub(crate) fn ppc_apply_menu_title_dim_pattern(
 }
 
 thread_local! {
+    static PPC_POPUP_MENU_FONT: std::cell::Cell<Option<(i16, i16)>> = const { std::cell::Cell::new(None) };
     static PPC_MODAL_MENU_BAR_DIMMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `body` with the standard MDEF's item font redirected to `font`.
+///
+/// The standard pop-up CDEF opens a `popupUseWFont` menu in its window's
+/// font by stuffing SysFontFam/SysFontSize around PopUpMenuSelect, so the
+/// MDEF's system-font items, widths, and row heights follow that font for
+/// that one menu only (Macintosh Toolbox Essentials (1992), pp. 5-25--5-27;
+/// Mac OS 8.1 reference sheepshaver-ppc/36-popup-lists-scrolled.png shows
+/// Geneva 9 rows 12 pixels tall). `None` leaves the Chicago 12 default.
+pub(crate) fn with_ppc_popup_menu_font<T>(font: Option<(i16, i16)>, body: impl FnOnce() -> T) -> T {
+    let previous = PPC_POPUP_MENU_FONT.with(|cell| cell.replace(font));
+    let result = body();
+    PPC_POPUP_MENU_FONT.with(|cell| cell.set(previous));
+    result
+}
+
+/// The font the standard MDEF draws and measures menu items in.
+pub(crate) fn ppc_menu_item_font() -> (i16, i16) {
+    PPC_POPUP_MENU_FONT
+        .with(std::cell::Cell::get)
+        .unwrap_or((PPC_QD_TEXT_FONT_DEFAULT, PPC_QD_TEXT_SIZE_SYSTEM))
+}
+
+/// Text row height for a menu item drawn in a substituted font: the font's
+/// line height (ascent + descent + leading), as the MDEF computes it.
+fn ppc_menu_item_text_row_height() -> Option<i16> {
+    let (font, size) = PPC_POPUP_MENU_FONT.with(std::cell::Cell::get)?;
+    let metrics = get_font_metrics(font, size);
+    Some(
+        metrics
+            .ascent
+            .saturating_add(metrics.descent)
+            .saturating_add(metrics.leading)
+            .max(1),
+    )
 }
 
 /// While set, the menu bar draws every application menu title dimmed, as

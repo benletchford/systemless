@@ -338,18 +338,33 @@ pub(super) fn ppc_dispatch_popup_track_control(
             right.saturating_sub(18).saturating_sub(left.saturating_add(title_width))
         })
         .unwrap_or(0);
-    let action = ppc_dispatch_pop_up_menu_select_with_min_width(
-        &popup_cpu,
-        memory,
-        gworlds,
-        screen_clut,
-        menu_colors,
-        startup,
-        input,
-        vfs_resources,
-        current_resource_refnum,
-        box_width,
-    );
+    // A popupUseWFont control opens its menu in the window font, exactly as
+    // its closed box is drawn (PopupCDEF DoUseWFont stuffs SysFontFam and
+    // SysFontSize around PopUpMenuSelect).
+    let menu_font = controls
+        .iter()
+        .find(|record| record.handle == control_handle)
+        .filter(|record| record.proc_id & 8 != 0)
+        .and_then(|record| {
+            let owner = memory.read_u32_be(control + PPC_CONTROL_OWNER_OFFSET)?;
+            let (font, size, _face) = ppc_popup_control_font(memory, owner, record.proc_id);
+            Some((font, size))
+        })
+        .filter(|font| *font != (PPC_QD_TEXT_FONT_DEFAULT, PPC_QD_TEXT_SIZE_SYSTEM));
+    let action = super::menu::with_ppc_popup_menu_font(menu_font, || {
+        ppc_dispatch_pop_up_menu_select_with_min_width(
+            &popup_cpu,
+            memory,
+            gworlds,
+            screen_clut,
+            menu_colors,
+            startup,
+            input,
+            vfs_resources,
+            current_resource_refnum,
+            box_width,
+        )
+    });
     Some(match action {
         PpcImportAction::Return(result) => {
             let item = result as u16 as i16;
