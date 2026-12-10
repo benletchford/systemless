@@ -4155,6 +4155,59 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     }
 
     #[test]
+    fn classic_put_dialog_draws_folder_and_disk_glyphs_beside_locations() {
+        // Mac OS 8.1's Standard File shows the current folder's small icon in
+        // the folder popup (the disk's at the volume root) and the disk's icon
+        // before the volume name (SheepShaver capture
+        // tests/toolbox-showcase/reference/sheepshaver-ppc/overview-12-legacy-open.png).
+        let pef = synthetic_pef_with_import(b"StandardPutFile");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        loaded.set_ui_theme(UiThemeId::ClassicSystem7);
+        start_put_dialog_with_saves_folder(&mut loaded);
+        let black_at = |loaded: &mut PpcLoadedApp, local: (i16, i16)| {
+            let tracking = loaded
+                .toolbox_startup
+                .standard_file_put_tracking
+                .clone()
+                .unwrap();
+            ppc_standard_file_draw_put_dialog(&mut loaded.memory, &loaded.gworlds, &tracking);
+            let front = tracking.front_buffer;
+            let black = ppc_front_rgb_pixel(&mut loaded.memory, front, PPC_RGB_BLACK);
+            let (top, left, _, _) = tracking.bounds;
+            ppc_quickdraw_read_pixel(
+                &mut loaded.memory,
+                front,
+                (i32::from(left + local.1), i32::from(top + local.0)),
+            ) == black
+        };
+        let icon_origin = |loaded: &PpcLoadedApp| {
+            let popup = ppc_standard_file_put_popup_rect(
+                loaded.toolbox_startup.standard_file_put_tracking.as_ref().unwrap(),
+            );
+            (popup.0 + (popup.2 - popup.0 - 11) / 2, popup.1 + 5)
+        };
+        // At the volume root the popup shows the disk glyph: a box whose top
+        // (row 2) and bottom (row 8) edges are solid.
+        assert_eq!(put_dialog_dir_id(&loaded), PPC_ROOT_DIR_ID);
+        let (v, h) = icon_origin(&loaded);
+        assert!(black_at(&mut loaded, (v + 2, h + 9)));
+        assert!(black_at(&mut loaded, (v + 8, h + 9)));
+        assert!(!black_at(&mut loaded, (v + 3, h + 5)));
+        // The volume name is preceded by the same disk glyph.
+        let label = PPC_STANDARD_FILE_PUT_VOLUME_LABEL_RECT;
+        assert!(black_at(&mut loaded, (label.0 + 4, label.1 - 10)));
+        assert!(black_at(&mut loaded, (label.0 + 10, label.1 - 10)));
+
+        // Inside the "Saves" folder: the folder glyph, whose lid row (row 3)
+        // is solid and whose row 2 has only the tab's two sides.
+        put_dialog_open_saves_folder(&mut loaded);
+        let (v, h) = icon_origin(&loaded);
+        assert!(black_at(&mut loaded, (v + 3, h + 5)));
+        assert!(black_at(&mut loaded, (v + 2, h + 1)));
+        assert!(!black_at(&mut loaded, (v + 2, h + 9)));
+    }
+
+    #[test]
     fn standard_file_folder_popup_fits_the_folder_name() {
         // A short name keeps the dialog's popup item; a long one widens the
         // popup about the list's centre, up to the list's width.

@@ -558,7 +558,13 @@ fn ppc_standard_file_folder_chain(
 /// Horizontal chrome of the folder popup around its label: the label starts
 /// 15 pixels inside the box, the arrow takes the last 19, and 8 more keep the
 /// arrow clear of the label (as the 68K Standard File package draws it).
-const PPC_STANDARD_FILE_FOLDER_POPUP_CHROME: i16 = 42;
+const PPC_STANDARD_FILE_FOLDER_POPUP_CHROME: i16 = 48;
+/// The popup's label starts after its folder or disk glyph.
+const PPC_STANDARD_FILE_FOLDER_POPUP_TEXT_INSET: i16 = 21;
+/// How far before the volume name its disk glyph starts.
+const PPC_STANDARD_FILE_VOLUME_LABEL_ICON_ADVANCE: i16 = 15;
+/// Folder menu rows start their name after the row's glyph.
+const PPC_STANDARD_FILE_FOLDER_MENU_TEXT_INSET: i16 = 20;
 
 fn ppc_standard_file_folder_label(folder_chain: &[(u32, Vec<u8>)]) -> &[u8] {
     folder_chain
@@ -644,12 +650,19 @@ fn ppc_standard_file_draw_folder_menu(
                 PPC_RGB_BLACK,
             );
         }
+        ppc_standard_file_draw_location_icon(
+            memory,
+            front,
+            (top + (PPC_STANDARD_FILE_GET_FOLDER_MENU_ROW_HEIGHT - 11) / 2, menu.1 + 5),
+            row as usize + 1 == folder_chain.len(),
+            highlighted,
+        );
         ppc_draw_dialog_text(
             memory,
             gworlds,
             (
                 top.saturating_add(1),
-                menu.1.saturating_add(5),
+                menu.1.saturating_add(PPC_STANDARD_FILE_FOLDER_MENU_TEXT_INSET),
                 top + PPC_STANDARD_FILE_GET_FOLDER_MENU_ROW_HEIGHT,
                 menu.3.saturating_sub(3),
             ),
@@ -1417,13 +1430,45 @@ fn ppc_standard_file_draw_entry_icon(
 ) {
     use crate::systems::macintosh::ui_art::{
         STANDARD_FILE_DOCUMENT_ICON_ROWS, STANDARD_FILE_FOLDER_ICON_ROWS,
-        STANDARD_FILE_ICON_WIDTH,
     };
     let rows = if directory {
         STANDARD_FILE_FOLDER_ICON_ROWS
     } else {
         STANDARD_FILE_DOCUMENT_ICON_ROWS
     };
+    ppc_standard_file_draw_glyph(memory, front, origin, rows, selected, dimmed);
+}
+
+/// The folder or, for the volume itself, hard-disk glyph Standard File puts
+/// before a folder-popup entry and the volume name (Mac OS 8.1 shows the
+/// small icon there; the 12-pixel glyph stands in for it).
+fn ppc_standard_file_draw_location_icon(
+    memory: &mut PpcSectionMem,
+    front: PpcFrontBuffer,
+    origin: (i16, i16),
+    volume: bool,
+    selected: bool,
+) {
+    use crate::systems::macintosh::ui_art::{
+        STANDARD_FILE_FOLDER_ICON_ROWS, STANDARD_FILE_VOLUME_ICON_ROWS,
+    };
+    let rows = if volume {
+        STANDARD_FILE_VOLUME_ICON_ROWS
+    } else {
+        STANDARD_FILE_FOLDER_ICON_ROWS
+    };
+    ppc_standard_file_draw_glyph(memory, front, origin, rows, selected, false);
+}
+
+fn ppc_standard_file_draw_glyph(
+    memory: &mut PpcSectionMem,
+    front: PpcFrontBuffer,
+    origin: (i16, i16),
+    rows: [u16; 11],
+    selected: bool,
+    dimmed: bool,
+) {
+    use crate::systems::macintosh::ui_art::STANDARD_FILE_ICON_WIDTH;
     let pixel = if dimmed {
         match front.depth {
             1..=8 => ppc_sf_gray_index(memory, front)
@@ -1590,7 +1635,15 @@ fn ppc_standard_file_draw_folder_popup(
             );
         }
     }
-    let text_x = left + 15;
+    let icon_top = top + (bottom - top - 11) / 2;
+    ppc_standard_file_draw_location_icon(
+        memory,
+        front,
+        (icon_top, left + 5),
+        folder_chain.len() <= 1,
+        false,
+    );
+    let text_x = left + PPC_STANDARD_FILE_FOLDER_POPUP_TEXT_INSET;
     let text_right = (right - 19).max(text_x);
     let title = ppc_sf_popup_title(ppc_standard_file_folder_label(folder_chain), text_right - text_x);
     if !title.is_empty() {
@@ -1606,10 +1659,19 @@ fn ppc_standard_file_draw_folder_popup(
             Some((top, text_x, bottom, text_right)),
         );
     }
+    // The disk's small icon stands just before the volume name.
+    let label = ppc_standard_file_global_rect(bounds, label_rect);
+    ppc_standard_file_draw_location_icon(
+        memory,
+        front,
+        (label.0 + 2, label.1 - PPC_STANDARD_FILE_VOLUME_LABEL_ICON_ADVANCE),
+        true,
+        false,
+    );
     ppc_sf_static_text(
         memory,
         gworlds,
-        ppc_standard_file_global_rect(bounds, label_rect),
+        label,
         crate::trap::dispatch::BOOT_VOLUME_NAME.as_bytes(),
     );
 }
@@ -1695,7 +1757,7 @@ fn ppc_standard_file_get_popup_rect(
     )
 }
 
-fn ppc_standard_file_put_popup_rect(
+pub(super) fn ppc_standard_file_put_popup_rect(
     tracking: &PpcStandardFilePutTrackingState,
 ) -> (i16, i16, i16, i16) {
     ppc_standard_file_folder_popup_rect(
