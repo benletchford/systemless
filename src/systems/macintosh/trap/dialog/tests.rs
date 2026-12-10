@@ -6295,6 +6295,83 @@
         }
     }
 
+    #[test]
+    fn dialog_select_key_draws_typed_text_in_edit_item() {
+        // IM:I I-417: DialogSelect passes a keyDown for the active editText
+        // item to TEKey, and TEKey redraws the text before returning
+        // (IM:I I-385). Sigma Chess types its analysis time through
+        // DialogSelect; the characters must appear without an update event.
+        let (mut disp, mut cpu, mut bus) = setup_with_port();
+        let dialog_ptr = 0x181000u32; // the port from setup_with_port
+        let screen_base = bus.read_long(dialog_ptr + 2);
+        let row_bytes = u32::from(bus.read_word(dialog_ptr + 6) & 0x3FFF);
+        let event_ptr = 0x300000u32;
+        let dialog_out_ptr = 0x300100u32;
+        let item_hit_ptr = 0x300104u32;
+        let items_handle = bus.alloc(4);
+        let ditl_ptr = bus.alloc(16);
+        let item_text_handle = bus.alloc(4);
+        let text_h = TrapDispatcher::allocate_te_handle(&mut bus);
+        let rect = (20i16, 30i16, 40i16, 110i16);
+
+        disp.front_window = dialog_ptr;
+        bus.write_long(dialog_ptr + 156, items_handle);
+        bus.write_long(dialog_ptr + 160, text_h);
+        bus.write_word(dialog_ptr + 164, 0); // editField = first item
+        bus.write_long(items_handle, ditl_ptr);
+        bus.write_word(ditl_ptr, 0); // one item
+        bus.write_long(ditl_ptr + 2, item_text_handle);
+        bus.write_word(ditl_ptr + 6, rect.0 as u16);
+        bus.write_word(ditl_ptr + 8, rect.1 as u16);
+        bus.write_word(ditl_ptr + 10, rect.2 as u16);
+        bus.write_word(ditl_ptr + 12, rect.3 as u16);
+        bus.write_byte(ditl_ptr + 14, 16); // editText
+        bus.write_byte(ditl_ptr + 15, 0);
+        bus.write_long(item_text_handle, 0); // empty text handle
+
+        disp.current_port.with_mut(|current_port| *current_port = dialog_ptr);
+        disp.tx_font = 4;
+        disp.tx_size = 10;
+        disp.initialize_te_record(&mut bus, text_h, rect, rect);
+        let te_ptr = bus.read_long(text_h);
+        bus.write_word(te_ptr + TrapDispatcher::TE_ACTIVE_OFFSET, 1);
+        disp.dialog_items.insert(
+            dialog_ptr,
+            vec![DialogItem {
+                item_type: 16,
+                rect,
+                text: String::new(),
+                resource_id: 0,
+                proc_ptr: 0,
+                sel_start: 0,
+                sel_end: 0,
+            }],
+        );
+        assert_eq!(
+            count_set_pixels(&bus, screen_base, row_bytes, rect.0, rect.1, rect.2, rect.3),
+            0
+        );
+
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_word(event_ptr, 3); // keyDown
+        bus.write_long(event_ptr + 2, u32::from(b'W'));
+        bus.write_long(TEST_SP, item_hit_ptr);
+        bus.write_long(TEST_SP + 4, dialog_out_ptr);
+        bus.write_long(TEST_SP + 8, event_ptr);
+        disp.dispatch_dialog(true, 0x180, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(bus.read_byte(TEST_SP + 12), 1, "DialogSelect reports the edit item");
+        assert_eq!(bus.read_word(te_ptr + TrapDispatcher::TE_LENGTH_OFFSET), 1);
+        assert_eq!(TrapDispatcher::te_text_bytes(&bus, text_h)[0], b'W');
+        assert_eq!(text_handle_bytes(&bus, item_text_handle), b"W");
+        assert!(
+            count_set_pixels(&bus, screen_base, row_bytes, rect.0, rect.1, rect.2, rect.3) > 0,
+            "the typed character is drawn inside the editText item"
+        );
+    }
+
     fn dialog_select_edit_text_key_results_for_theme(
         theme_id: UiThemeId,
     ) -> DialogSelectEditTextKeySnapshot {
