@@ -3918,6 +3918,18 @@ fn ppc_new_dialog(
     // first eight parameters construct its window; the ninth installs the
     // caller-owned DITL handle in the DialogRecord, whose editing state starts
     // closed with no selected edit field and item 1 as the default button.
+    // Like NewCWindow, a new dialog window clips every window behind it out of
+    // its visRgn (Inside Macintosh: Macintosh Toolbox Essentials, p. 4-13), so
+    // a backdrop window's later update drawing cannot paint over the dialog.
+    ppc_recalculate_window_vis_regions(
+        process_memory_manager,
+        memory,
+        window_list,
+        heap_cursor,
+        heap_limit,
+        last_mem_error,
+        handles,
+    );
     *last_mem_error = PPC_NO_ERR;
     dialog
 }

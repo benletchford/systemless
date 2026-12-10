@@ -1515,6 +1515,67 @@ fn hle_import_runner_constructs_new_dialog_from_native_arguments() {
     );
 }
 
+/// Icebreaker opens a full-screen plainDBox backdrop, then a CautionAlert in
+/// front of it; the backdrop's update FillRect must not paint over the alert.
+#[test]
+fn new_dialog_clips_windows_behind_out_of_their_vis_regions() {
+    let pef = synthetic_pef_with_import(b"NewDialog");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1000;
+    let backdrop_bounds = scratch;
+    let dialog_bounds = scratch + 8;
+    loaded.memory.add_region(scratch, vec![0; 64]);
+    ppc_write_rect(&mut loaded.memory, backdrop_bounds, 0, 0, 600, 800).unwrap();
+    loaded.cpu.gpr[3] = 0;
+    loaded.cpu.gpr[4] = backdrop_bounds;
+    loaded.cpu.gpr[5] = 0;
+    loaded.cpu.gpr[6] = 1;
+    loaded.cpu.gpr[7] = 2;
+    loaded.cpu.gpr[8] = u32::MAX;
+    loaded.cpu.gpr[9] = 0;
+    loaded.cpu.gpr[10] = 0;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::NewCWindow);
+    let backdrop = loaded.cpu.gpr[3];
+    assert_ne!(backdrop, 0);
+    let vis_rgn = loaded
+        .memory
+        .read_u32_be(backdrop + PPC_CGRAF_PORT_VIS_RGN_OFFSET)
+        .unwrap();
+    assert!(ppc_point_in_region(&mut loaded.memory, vis_rgn, 380, 600));
+
+    ppc_write_rect(&mut loaded.memory, dialog_bounds, 300, 340, 465, 685).unwrap();
+    let items = ppc_alloc_handle_with_bytes(
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        test_handles!(loaded),
+        &[0xff, 0xff],
+    );
+    loaded.cpu.gpr[3] = 0;
+    loaded.cpu.gpr[4] = dialog_bounds;
+    loaded.cpu.gpr[5] = 0;
+    loaded.cpu.gpr[6] = 1;
+    loaded.cpu.gpr[7] = 1;
+    loaded.cpu.gpr[8] = u32::MAX;
+    loaded.cpu.gpr[9] = 0;
+    loaded.cpu.gpr[10] = 0;
+    loaded
+        .memory
+        .write_u32_be(
+            ppc_parameter_area_slot_addr(loaded.cpu.gpr[1], PPC_NATIVE_PARAMETER_GPR_COUNT)
+                .unwrap(),
+            items,
+        )
+        .unwrap();
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::NewDialog);
+    assert_ne!(loaded.cpu.gpr[3], 0);
+
+    // The dialog's content is no longer visible through the backdrop port,
+    // while the rest of the backdrop still is.
+    assert!(!ppc_point_in_region(&mut loaded.memory, vis_rgn, 380, 600));
+    assert!(ppc_point_in_region(&mut loaded.memory, vis_rgn, 100, 100));
+}
+
 #[test]
 fn new_dialog_keeps_missing_resource_items_nil_without_failing_the_dialog() {
     let pef = synthetic_pef_with_import(b"NewDialog");
@@ -8909,7 +8970,9 @@ fn hide_dialog_item_erases_a_visible_checkbox_and_moves_its_control_offscreen() 
     )
     .unwrap();
     let mut dlog = vec![0; 22];
-    dlog[4..6].copy_from_slice(&100i16.to_be_bytes());
+    // Below the 20-pixel menu bar, which windows cannot draw over.
+    dlog[0..2].copy_from_slice(&40i16.to_be_bytes());
+    dlog[4..6].copy_from_slice(&140i16.to_be_bytes());
     dlog[6..8].copy_from_slice(&200i16.to_be_bytes());
     dlog[10] = 1;
     dlog[18..20].copy_from_slice(&128i16.to_be_bytes());
@@ -9003,7 +9066,9 @@ fn set_dialog_item_text_redraws_only_its_visible_item_and_erases_shorter_text() 
         )
         .unwrap();
         let mut dlog = vec![0; 22];
-        dlog[4..6].copy_from_slice(&100i16.to_be_bytes());
+        // Below the 20-pixel menu bar, which windows cannot draw over.
+        dlog[0..2].copy_from_slice(&40i16.to_be_bytes());
+        dlog[4..6].copy_from_slice(&140i16.to_be_bytes());
         dlog[6..8].copy_from_slice(&200i16.to_be_bytes());
         dlog[10] = 1;
         dlog[18..20].copy_from_slice(&128i16.to_be_bytes());
@@ -10052,7 +10117,9 @@ fn control_hierarchy_dialog_static_text_items_are_text_controls() {
         )
         .unwrap();
         let mut dlog = vec![0; 22];
-        dlog[4..6].copy_from_slice(&100i16.to_be_bytes());
+        // Below the 20-pixel menu bar, which windows cannot draw over.
+        dlog[0..2].copy_from_slice(&40i16.to_be_bytes());
+        dlog[4..6].copy_from_slice(&140i16.to_be_bytes());
         dlog[6..8].copy_from_slice(&200i16.to_be_bytes());
         dlog[10] = 1;
         dlog[18..20].copy_from_slice(&128i16.to_be_bytes());
