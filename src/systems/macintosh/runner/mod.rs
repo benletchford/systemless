@@ -6651,13 +6651,15 @@ impl FixtureRunner {
         &mut self,
         hits: &[crate::memory::AccessHit],
         changes: &[(u32, u32, u32)],
+        watch: (u32, u32),
         units: i32,
     ) -> Option<bool> {
         let byte_of = |value: u32, word: u32, address: u32| (value >> (24 - 8 * (address - word))) as u8;
         let bus = &self.bus;
-        let Some(counter) = verified_idle_counter(
+        let Some(counter) = idle::verified_idle_counter_in_watch(
             hits,
             changes,
+            Some(watch),
             |pc| bus.read_word(pc),
             |address| {
                 let word = address & !3;
@@ -7253,6 +7255,7 @@ impl FixtureRunner {
                         self.try_skip_counted_idle_passes(
                             counter_hits.as_deref().unwrap_or_default(),
                             &changes,
+                            (candidate.watch_start, candidate.watch_end),
                             units,
                         )
                     } else {
@@ -7284,18 +7287,20 @@ impl FixtureRunner {
                     && !timer_due
                     && !backed_off
                 {
-                    if wait_stats_enabled() {
-                        WS_COUNTER_ARMED.fetch_add(1, AtomicOrdering::Relaxed);
+                    if let Some((watch_start, watch_end)) = idle::idle_counter_watch_span(&changes) {
+                        if wait_stats_enabled() {
+                            WS_COUNTER_ARMED.fetch_add(1, AtomicOrdering::Relaxed);
+                        }
+                        self.bus.arm_access_watch(watch_start, watch_end);
+                        self.idle_counter = Some(IdleCounterCandidate {
+                            trap_pc,
+                            tick,
+                            changes,
+                            units,
+                            watch_start,
+                            watch_end,
+                        });
                     }
-                    let start = changes[0].0;
-                    let end = changes[changes.len() - 1].0 + 4;
-                    self.bus.arm_access_watch(start, end);
-                    self.idle_counter = Some(IdleCounterCandidate {
-                        trap_pc,
-                        tick,
-                        changes,
-                        units,
-                    });
                 }
                 return false;
             }

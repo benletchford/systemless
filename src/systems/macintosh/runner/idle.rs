@@ -196,6 +196,29 @@ pub(crate) struct IdleCounterCandidate {
     pub(crate) tick: u32,
     pub(crate) changes: Vec<(u32, u32, u32)>,
     pub(crate) units: i32,
+    pub(crate) watch_start: u32,
+    pub(crate) watch_end: u32,
+}
+
+/// Compute the `[start, end)` access-watch range covering every byte of any
+/// 1-, 2-, or 4-byte counter that contains the bytes modified by `changes`.
+/// Watching 3 bytes before the first changed byte and 3 bytes after the last
+/// ensures 2-byte-aligned 32-bit counters (whose unchanged high word sits
+/// outside the changed 4-byte aligned word) are watched in full.
+pub(crate) fn idle_counter_watch_span(changes: &[(u32, u32, u32)]) -> Option<(u32, u32)> {
+    let mut first = u32::MAX;
+    let mut last_excl = 0u32;
+    for &(word, old, new) in changes {
+        for i in 0..4u32 {
+            let shift = 24 - 8 * i;
+            if ((old >> shift) & 0xFF) != ((new >> shift) & 0xFF) {
+                let addr = word.checked_add(i)?;
+                first = first.min(addr);
+                last_excl = last_excl.max(addr.checked_add(1)?);
+            }
+        }
+    }
+    (first < last_excl).then(|| (first.saturating_sub(3), last_excl.saturating_add(3)))
 }
 
 /// A loop counter proven to be touched only by one add- or
@@ -232,45 +255,100 @@ pub(crate) fn add_immediate_to_memory_width(opcode: u16) -> Option<u32> {
 
 /// Decide from a verification pass's watched accesses whether the words a
 /// pass changes form one counter that nothing but its own update reads:
-/// every access comes from the same add/subtract-immediate instruction,
-/// which first reads its whole operand and then writes within it (the bus
-/// may store only the bytes that changed), and the operand covers every
-/// changed byte. `old_and_new_byte` gives each byte's value before and
-/// after the pass (from the journal) so the per-pass step can be recovered.
+/// every access overlapping the counter comes from the same add/subtract-
+/// immediate instruction, which first reads its whole operand and then writes
+/// within it (the bus may store only the bytes that changed), and the operand
+/// covers every changed byte. Accesses completely disjoint from the counter's
+/// byte range (such as reads of an adjacent struct field sharing the same
+/// 4-byte aligned word or watch window) are ignored. `old_and_new_byte` gives
+/// each byte's value before and after the pass (from the journal) so the
+/// per-pass step can be recovered.
+#[cfg(test)]
 pub(crate) fn verified_idle_counter(
     hits: &[crate::memory::AccessHit],
     changes: &[(u32, u32, u32)],
     opcode_at: impl Fn(u32) -> u16,
     old_and_new_byte: impl Fn(u32) -> (u8, u8),
 ) -> Option<IdleCounter> {
+    verified_idle_counter_in_watch(hits, changes, None, opcode_at, old_and_new_byte)
+}
+
+/// Same as [`verified_idle_counter`], additionally requiring the inferred
+/// counter `[address, address + width)` to lie completely inside `watch` so
+/// every byte of the counter (including unchanged high bytes of a 2-byte-
+/// aligned 32-bit counter) is guaranteed to have been observed.
+pub(crate) fn verified_idle_counter_in_watch(
+    hits: &[crate::memory::AccessHit],
+    changes: &[(u32, u32, u32)],
+    watch: Option<(u32, u32)>,
+    opcode_at: impl Fn(u32) -> u16,
+    old_and_new_byte: impl Fn(u32) -> (u8, u8),
+) -> Option<IdleCounter> {
     use crate::memory::AccessSource;
-    let [read, writes @ ..] = hits else {
-        return None;
+    let overlaps = |hit: &crate::memory::AccessHit, start: u32, end: u64| {
+        hit.len > 0 && u64::from(hit.address) < end && u64::from(hit.address) + u64::from(hit.len) > u64::from(start)
     };
-    let AccessSource::Instruction(pc) = read.source else {
-        return None;
+    let covers_changes = |address: u32, width: u32| {
+        changes.iter().all(|&(word, old, new)| {
+            (0..4).all(|i| {
+                let shift = 24 - 8 * i;
+                (old >> shift) & 0xFF == (new >> shift) & 0xFF
+                    || (address..address.saturating_add(width)).contains(&(word + i))
+            })
+        })
     };
-    if read.write || add_immediate_to_memory_width(opcode_at(pc)) != Some(read.len) {
-        return None;
+    let mut candidate_read: Option<(usize, &crate::memory::AccessHit)> = None;
+    for (idx, hit) in hits.iter().enumerate() {
+        if hit.write {
+            continue;
+        }
+        let AccessSource::Instruction(pc) = hit.source else {
+            continue;
+        };
+        if add_immediate_to_memory_width(opcode_at(pc)) != Some(hit.len) {
+            continue;
+        }
+        let Some(end_u32) = hit.address.checked_add(hit.len) else {
+            continue;
+        };
+        if let Some((watch_start, watch_end)) = watch {
+            if hit.address < watch_start || end_u32 > watch_end {
+                continue;
+            }
+        }
+        if !covers_changes(hit.address, hit.len) {
+            continue;
+        }
+        if candidate_read.is_some() {
+            return None;
+        }
+        candidate_read = Some((idx, hit));
     }
+    let (read_idx, read) = candidate_read?;
     let (address, width) = (read.address, read.len);
-    let inside = |hit: &crate::memory::AccessHit| {
-        hit.write
+    let end = u64::from(address) + u64::from(width);
+    let mut saw_write = false;
+    for (idx, hit) in hits.iter().enumerate() {
+        if idx == read_idx {
+            continue;
+        }
+        if !overlaps(hit, address, end) {
+            if hit.write && hit.source == read.source {
+                return None;
+            }
+            continue;
+        }
+        let inside_write = idx > read_idx
+            && hit.write
             && hit.source == read.source
             && hit.address >= address
-            && u64::from(hit.address) + u64::from(hit.len) <= u64::from(address) + u64::from(width)
-    };
-    if writes.is_empty() || !writes.iter().all(inside) {
-        return None;
+            && u64::from(hit.address) + u64::from(hit.len) <= end;
+        if !inside_write {
+            return None;
+        }
+        saw_write = true;
     }
-    let covered = changes.iter().all(|&(word, old, new)| {
-        (0..4).all(|i| {
-            let shift = 24 - 8 * i;
-            (old >> shift) & 0xFF == (new >> shift) & 0xFF
-                || (address..address + width).contains(&(word + i))
-        })
-    });
-    if !covered {
+    if !saw_write {
         return None;
     }
     let (mut old, mut new) = (0u32, 0u32);
