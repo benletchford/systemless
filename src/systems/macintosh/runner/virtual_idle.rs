@@ -783,7 +783,7 @@ impl FixtureRunner {
                 .run_batch(&mut self.bus, steps.min(u64::from(u32::MAX)) as u32, &[0]);
             self.sync_guest_mouse_position(previous_mouse);
             self.dispatcher
-                .retire_returned_native_trap_call(&mut self.m68k.cpu);
+                .retire_returned_native_trap_call(&mut self.m68k.cpu, &self.bus);
             let executed = u64::from(batch.instructions)
                 + u64::from(matches!(
                     batch.exit,

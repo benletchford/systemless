@@ -4021,7 +4021,7 @@ impl FixtureRunner {
         let result = self.m68k.cpu.step(&mut self.bus);
         self.sync_guest_mouse_position(previous_mouse);
         self.dispatcher
-            .retire_returned_native_trap_call(&mut self.m68k.cpu);
+            .retire_returned_native_trap_call(&mut self.m68k.cpu, &self.bus);
         result
     }
 
@@ -8609,7 +8609,7 @@ impl FixtureRunner {
             // trap, even when the cursor task was called inside this batch.
             self.sync_guest_mouse_position(previous_mouse);
             self.dispatcher
-                .retire_returned_native_trap_call(&mut self.m68k.cpu);
+                .retire_returned_native_trap_call(&mut self.m68k.cpu, &self.bus);
             // Trap exits consumed their opcode word too; count it like the
             // old per-step path did.
             let executed = batch.instructions as usize
@@ -10017,7 +10017,7 @@ impl FixtureRunner {
             );
             let batch = self.m68k.cpu.run_batch(&mut self.bus, batch_max, &watch_buf);
             self.dispatcher
-                .retire_returned_native_trap_call(&mut self.m68k.cpu);
+                .retire_returned_native_trap_call(&mut self.m68k.cpu, &self.bus);
             let retired = batch.instructions as usize
                 + usize::from(matches!(
                     batch.exit,
@@ -10114,7 +10114,7 @@ impl FixtureRunner {
         // Mixed Mode resumes at the synthesized JSR continuation directly,
         // so retire that Trap Manager frame before the next 68k instruction.
         self.dispatcher
-            .retire_returned_native_trap_call(&mut self.m68k.cpu);
+            .retire_returned_native_trap_call(&mut self.m68k.cpu, &self.bus);
         true
     }
 
@@ -14659,7 +14659,7 @@ impl FixtureRunner {
 
             let step_result = self.m68k.cpu.step(&mut self.bus);
             self.dispatcher
-                .retire_returned_native_trap_call(&mut self.m68k.cpu);
+                .retire_returned_native_trap_call(&mut self.m68k.cpu, &self.bus);
             match step_result {
                 StepResult::Blocked => return Ok(()),
                 StepResult::Ok => {}
