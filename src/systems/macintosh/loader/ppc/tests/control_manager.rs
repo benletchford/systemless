@@ -544,6 +544,82 @@ fn use_window_font_variants_draw_and_hit_as_standard_controls() {
 }
 
 #[test]
+fn checkbox_title_follows_low_memory_system_font() {
+    // The Quake demo's Options dialog sets SysFontFam/SysFontSize to Geneva
+    // 10 so its checkbox titles ("Invert Mouse") fit 90-pixel controls.
+    let mut loaded = load_pef_application(&synthetic_pef()).unwrap();
+    let mut last_mem_error = loaded.last_mem_error();
+    let handle = with_test_controls!(
+        loaded,
+        |controls| ppc_new_control_record_values(
+            None,
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            &mut last_mem_error,
+            test_handles!(loaded),
+            controls,
+            PPC_MAIN_GWORLD,
+            (10, 20, 30, 220),
+            b"Invert Mouse",
+            true,
+            0,
+            0,
+            1,
+            1,
+            0,
+        )
+    );
+    let surface =
+        ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, PPC_MAIN_GWORLD)
+            .unwrap();
+    let title_ink_right = |loaded: &mut PpcLoadedApp| -> i32 {
+        assert!(ppc_paint_rect_bounds(
+            &mut loaded.memory,
+            &loaded.gworlds,
+            PPC_MAIN_GWORLD,
+            (0, 0, 40, 240),
+            PPC_RGB_WHITE,
+            None,
+        ));
+        assert!(ppc_draw_control(
+            &mut loaded.memory,
+            &test_handle_records!(loaded),
+            &loaded.controls.records(),
+            &loaded.gworlds,
+            &loaded.process_file_system.vfs_resources,
+            *loaded.process_file_system.current_resource_file,
+            handle,
+        ));
+        let white =
+            ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_WHITE)
+                .unwrap();
+        let mut right = 0;
+        for y in 10..30 {
+            for x in 40..220 {
+                if ppc_quickdraw_read_pixel(&mut loaded.memory, surface.front_buffer, (x, y))
+                    != Some(white)
+                {
+                    right = right.max(x);
+                }
+            }
+        }
+        right
+    };
+    let system_right = title_ink_right(&mut loaded);
+    loaded.memory.write_u16_be(crate::memory::globals::addr::SYS_FONT_FAM, 3).unwrap();
+    loaded.memory.write_u16_be(crate::memory::globals::addr::SYS_FONT_SIZE, 10).unwrap();
+    let geneva_right = title_ink_right(&mut loaded);
+    let chicago = ppc_text_width_bytes(0, 0, 0, b"Invert Mouse") as i32;
+    let geneva = ppc_text_width_bytes(3, 10, 0, b"Invert Mouse") as i32;
+    assert!(geneva < chicago);
+    assert!(
+        (system_right - geneva_right - (chicago - geneva)).abs() <= 2,
+        "title ink ended at {geneva_right} with Geneva 10 vs {system_right} with Chicago 12"
+    );
+}
+
+#[test]
 fn checkbox_title_stops_at_control_right_edge() {
     let mut loaded = load_pef_application(&synthetic_pef()).unwrap();
     let mut last_mem_error = loaded.last_mem_error();
