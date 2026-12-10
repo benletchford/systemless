@@ -15,6 +15,43 @@ mod parallel;
 
 const INDEXED_8_GUARD_BYTES: usize = 4;
 const INDEXED_8_MAP_ENTRIES: usize = 256;
+const ROW_COPY_SCRATCH_MAX_RETAINED: usize = 4 * 1024 * 1024;
+
+thread_local! {
+    static ROW_COPY_PIXELS: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+struct RowCopyScratch(Vec<u8>);
+
+impl RowCopyScratch {
+    fn take(len: usize) -> Self {
+        let mut buf = ROW_COPY_PIXELS.with(|cell| cell.take());
+        if buf.len() < len {
+            buf.resize(len, 0);
+        } else {
+            buf.truncate(len);
+        }
+        Self(buf)
+    }
+
+    fn into_vec(mut self) -> Vec<u8> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl Drop for RowCopyScratch {
+    fn drop(&mut self) {
+        if self.0.capacity() <= ROW_COPY_SCRATCH_MAX_RETAINED && !self.0.is_empty() {
+            let buf = std::mem::take(&mut self.0);
+            ROW_COPY_PIXELS.with(|cell| {
+                let mut slot = cell.borrow_mut();
+                if buf.capacity() > slot.capacity() {
+                    *slot = buf;
+                }
+            });
+        }
+    }
+}
 
 /// Pure horizontal plan for the indexed 8-bit identity-palette shrink path.
 /// Destination indices are relative to the complete, unclipped destination
@@ -1431,8 +1468,8 @@ impl RowCopy<'_> {
         let Some(pixel_count) = count.checked_mul(row_len) else {
             return RowCopyOutcome::ReadOrGeometryFailure;
         };
-        let mut pixels = vec![0; pixel_count];
-        for ((source, _), row) in addresses.iter().zip(pixels.chunks_exact_mut(row_len)) {
+        let mut pixels = RowCopyScratch::take(pixel_count);
+        for ((source, _), row) in addresses.iter().zip(pixels.0.chunks_exact_mut(row_len)) {
             if memory.read_copy_row(*source, row).is_none() {
                 return RowCopyOutcome::ReadOrGeometryFailure;
             }
@@ -1442,14 +1479,14 @@ impl RowCopy<'_> {
             let groups = (0..count as u32).map(|y| [y, y + 1]).collect();
             if let Some(output) = gpu_blit_bytes(
                 memory,
-                &pixels,
+                &pixels.0,
                 depth,
                 pixel_width as u32,
                 columns,
                 groups,
                 self.palette,
             ) {
-                let mut source: SavedPixels = pixels.into();
+                let mut source: SavedPixels = pixels.into_vec().into();
                 if matches!(depth, 8 | 16 | 32) {
                     for (row, (address, _)) in addresses.iter().enumerate() {
                         memory.capture_copy_detail(*address, &mut source, row * row_len, row_len);
@@ -1477,11 +1514,11 @@ impl RowCopy<'_> {
             }
         }
         if matches!(depth, 8 | 16 | 32)
-            && memory.copy_rows_with_detail(&addresses, &pixels, row_len, self.palette)
+            && memory.copy_rows_with_detail(&addresses, &pixels.0, row_len, self.palette)
         {
             return RowCopyOutcome::Completed;
         }
-        let mut pixels: SavedPixels = pixels.into();
+        let mut pixels: SavedPixels = pixels.into_vec().into();
         if matches!(depth, 8 | 16 | 32) {
             for (row, (source, _)) in addresses.iter().enumerate() {
                 memory.capture_copy_detail(*source, &mut pixels, row * row_len, row_len);

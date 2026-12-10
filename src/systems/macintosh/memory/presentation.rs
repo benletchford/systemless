@@ -80,6 +80,45 @@ fn first_plain_store(held: &[u16], text: &[bool], values: &[u8]) -> Option<usize
     None
 }
 
+/// Offset of the first cell whose value differs on a row known to hold no text.
+fn first_plain_diff(held: &[u16], values: &[u8]) -> Option<usize> {
+    const CHUNK: usize = 16;
+    let differs = |(&held, &value): (&u16, &u8)| held != u16::from(value);
+    for (index, (held, values)) in held.chunks(CHUNK).zip(values.chunks(CHUNK)).enumerate() {
+        if held
+            .iter()
+            .zip(values)
+            .fold(false, |any, cell| any | differs(cell))
+        {
+            return held
+                .iter()
+                .zip(values)
+                .position(differs)
+                .map(|offset| index * CHUNK + offset);
+        }
+    }
+    None
+}
+
+/// Offset of the last cell whose value differs; `values[0]` is known to differ.
+fn last_plain_diff(held: &[u16], values: &[u8]) -> usize {
+    const CHUNK: usize = 16;
+    let differs = |(&held, &value): (&u16, &u8)| held != u16::from(value);
+    let mut offset = values.len();
+    for (held, values) in held.rchunks(CHUNK).zip(values.rchunks(CHUNK)) {
+        offset -= values.len();
+        if held
+            .iter()
+            .zip(values)
+            .fold(false, |any, cell| any | differs(cell))
+        {
+            let rev_pos = held.iter().zip(values).rev().position(differs).unwrap_or(0);
+            return offset + values.len() - 1 - rev_pos;
+        }
+    }
+    0
+}
+
 fn next_presentation_identity() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -2878,21 +2917,34 @@ impl Presentation {
     /// a screen destination receives only full-size cells, and no glyph
     /// capture, CPU drawing or recolor tracking, text erasing or text run is
     /// in progress (each gives stores per-byte behaviour).
+    fn can_bulk_copy_detail(&self) -> bool {
+        !self.cpu_drawing
+            && self.cpu_recolor.is_none()
+            && self.glyph.is_none()
+            && !self.erasing_text
+            && self.run_ink.is_empty()
+    }
+
     pub(crate) fn can_copy_detail_row(&self, source: u32, destination: u32, len: usize) -> bool {
-        if !self.can_paste_copied_row(destination, len) {
+        if !self.can_bulk_copy_detail() {
             return false;
         }
+        let Some(destination_side) = self.detail_row_side(destination, len) else {
+            return false;
+        };
         let Some(source_side) = self.detail_row_side(source, len) else {
             return false;
         };
-        match (self.detail_row_side(destination, len), source_side) {
-            (Some(DetailRowSide::Screen(_)), DetailRowSide::Offscreen) => {
+        match (destination_side, source_side) {
+            (DetailRowSide::Screen(_), DetailRowSide::Offscreen) => {
+                let end = u64::from(source) + len as u64;
+                if !self.may_have_offscreen_detail(source, end) {
+                    return true;
+                }
                 let samples = (self.scale * self.scale) as usize;
-                self.offscreen
-                    .all_cells_have_len(source, u64::from(source) + len as u64, samples)
+                self.offscreen.all_cells_have_len(source, end, samples)
             }
-            (Some(_), _) => true,
-            (None, _) => false,
+            _ => true,
         }
     }
 
@@ -2902,12 +2954,7 @@ impl Presentation {
     /// or recolor tracking, text erasing or text run is in progress. A
     /// screen destination also needs full-size cells.
     fn can_paste_copied_row(&self, destination: u32, len: usize) -> bool {
-        !self.cpu_drawing
-            && self.cpu_recolor.is_none()
-            && self.glyph.is_none()
-            && !self.erasing_text
-            && self.run_ink.is_empty()
-            && self.detail_row_side(destination, len).is_some()
+        self.can_bulk_copy_detail() && self.detail_row_side(destination, len).is_some()
     }
 
     /// Whether every copied cell for a span of `len` bytes to `destination`
@@ -2937,6 +2984,9 @@ impl Presentation {
     ) {
         copied.cells.clear();
         copied.inks.clear();
+        if self.text_cell_count == 0 && self.offscreen_bounds.is_none() {
+            return;
+        }
         let map = |index: u8| table.map_or(index, |table| table[index as usize]);
         let push =
             |copied: &mut CopiedDetail, offset: usize, indices: &[u8], ink: ink::InkView<'_>| {
@@ -2980,27 +3030,31 @@ impl Presentation {
         for (source, row_len) in sources {
             match self.detail_row_side(source, row_len) {
                 Some(DetailRowSide::Screen(first)) => {
-                    for i in 0..row_len {
-                        let cell = first + i;
-                        if self.text_cells[cell] {
-                            push(
-                                copied,
-                                base + i,
-                                &self.samples.get(cell).indices[..samples],
-                                self.samples.ink(cell),
-                            );
-                            if self.shows_dimmed_text(cell) {
-                                if let Some(pushed) = copied.cells.last_mut() {
-                                    pushed.dimmed = true;
+                    if self.text_row_counts[first / self.width as usize] != 0 {
+                        for i in 0..row_len {
+                            let cell = first + i;
+                            if self.text_cells[cell] {
+                                push(
+                                    copied,
+                                    base + i,
+                                    &self.samples.get(cell).indices[..samples],
+                                    self.samples.ink(cell),
+                                );
+                                if self.shows_dimmed_text(cell) {
+                                    if let Some(pushed) = copied.cells.last_mut() {
+                                        pushed.dimmed = true;
+                                    }
                                 }
                             }
                         }
                     }
                 }
                 Some(DetailRowSide::Offscreen) => {
-                    self.offscreen.visit_cells(source, row_len, |i, cell| {
-                        push(copied, base + i, cell.indices(), cell.ink());
-                    });
+                    if self.may_have_offscreen_detail(source, u64::from(source) + row_len as u64) {
+                        self.offscreen.visit_cells(source, row_len, |i, cell| {
+                            push(copied, base + i, cell.indices(), cell.ink());
+                        });
+                    }
                 }
                 None => {}
             }
@@ -3026,33 +3080,46 @@ impl Presentation {
         copied: &mut CopiedDetail,
         store: &mut impl FnMut(u32, &[u8]),
     ) {
+        let palette = palette.filter(|table| {
+            table
+                .iter()
+                .enumerate()
+                .any(|(index, &mapped)| usize::from(mapped) != index)
+        });
         let mut row = Vec::new();
         let (mut first, mut next_cell, mut next_ink) = (0, 0, 0);
+        let has_copied_cells = !copied.cells.is_empty();
         for (destination, len) in spans {
-            row.clear();
-            row.extend_from_slice(&pixels[first..first + len]);
-            if let Some(palette) = palette {
-                for pixel in &mut row {
-                    *pixel = palette[*pixel as usize];
-                }
+            let slice = &pixels[first..first + len];
+            let bytes: &[u8] = if let Some(palette) = palette {
+                row.clear();
+                row.extend(slice.iter().map(|&pixel| palette[pixel as usize]));
+                &row
+            } else {
+                slice
+            };
+            store(destination, bytes);
+            if has_copied_cells {
+                let end = (first + len) as u32;
+                let cell_end = next_cell
+                    + copied.cells[next_cell..].partition_point(|cell| cell.offset < end);
+                let ink_end = next_ink
+                    + copied.cells[next_cell..cell_end]
+                        .iter()
+                        .map(|cell| usize::from(cell.inks))
+                        .sum::<usize>();
+                self.paste_copied_row(
+                    destination,
+                    bytes,
+                    first,
+                    &copied.cells[next_cell..cell_end],
+                    &mut copied.inks[next_ink..ink_end],
+                );
+                (next_cell, next_ink) = (cell_end, ink_end);
+            } else {
+                self.paste_copied_row(destination, bytes, first, &[], &mut []);
             }
-            store(destination, &row);
-            let end = (first + len) as u32;
-            let cell_end =
-                next_cell + copied.cells[next_cell..].partition_point(|cell| cell.offset < end);
-            let ink_end = next_ink
-                + copied.cells[next_cell..cell_end]
-                    .iter()
-                    .map(|cell| usize::from(cell.inks))
-                    .sum::<usize>();
-            self.paste_copied_row(
-                destination,
-                &row,
-                first,
-                &copied.cells[next_cell..cell_end],
-                &mut copied.inks[next_ink..ink_end],
-            );
-            (first, next_cell, next_ink) = (first + len, cell_end, ink_end);
+            first += len;
         }
         copied.cells.clear();
         copied.inks.clear();
@@ -3191,30 +3258,39 @@ impl Presentation {
     fn paste_plain_screen_run(&mut self, x0: u32, y: u32, values: &[u8]) {
         let start = (y * self.width + x0) as usize;
         let end = start + values.len();
+        let row_has_text = self.text_row_counts[y as usize] != 0;
         // Short runs (the gaps between glyph cells in a line of text) cost
         // less a byte at a time than the run setup below.
         let first = if values.len() < PLAIN_RUN_MIN {
             0
         } else {
             let held = &self.guest_values[start..end];
-            let Some(first) = first_plain_store(held, &self.text_cells[start..end], values) else {
+            let first = if row_has_text {
+                first_plain_store(held, &self.text_cells[start..end], values)
+            } else {
+                first_plain_diff(held, values)
+            };
+            let Some(first) = first else {
                 return;
             };
             first
         };
         let values = &values[first..];
         let (x0, start) = (x0 + first as u32, start + first);
-        if values.len() < PLAIN_RUN_MIN || self.text_cells[start..end].iter().any(|&text| text) {
+        if values.len() < PLAIN_RUN_MIN
+            || (row_has_text && self.text_cells[start..end].iter().any(|&text| text))
+        {
             for (i, &value) in values.iter().enumerate() {
                 let cell = start + i;
-                if self.guest_values[cell] == u16::from(value) && !self.text_cells[cell] {
+                let has_text = row_has_text && self.text_cells[cell];
+                if self.guest_values[cell] == u16::from(value) && !has_text {
                     continue;
                 }
                 let x = x0 + i as u32;
                 self.touch_screen(x, y);
                 self.changed(true);
                 self.guest_values[cell] = u16::from(value);
-                if self.text_cells[cell] {
+                if has_text {
                     self.clear_text_cell(cell, x, value);
                 }
             }
@@ -3222,8 +3298,7 @@ impl Presentation {
         }
         // No text from here on, and the first byte differs.
         let held = &self.guest_values[start..end];
-        let differs = |(&held, &value): (&u16, &u8)| held != u16::from(value);
-        let last = values.len() - 1 - held.iter().zip(values).rev().position(differs).unwrap_or(0);
+        let last = last_plain_diff(held, values);
         self.changed(true);
         self.touch_screen_span(x0, x0 + last as u32, y);
         for (held, &value) in self.guest_values[start..=start + last]
@@ -8791,5 +8866,57 @@ mod tests {
         assert!(styled.top + styled.height >= 4);
         assert!(styled.pixels.iter().any(|&a| a > 0 && a < 255));
         assert_eq!(get_glyph(FONT_GENEVA, 9, 'a').unwrap().0.advance, advance);
+    }
+
+    #[test]
+    fn first_and_last_plain_diff_match_scalar_across_chunk_boundaries() {
+        for len in 1..=40usize {
+            let held = vec![0x2Au16; len];
+            let same = vec![0x2Au8; len];
+            assert_eq!(first_plain_diff(&held, &same), None);
+            for first in 0..len {
+                for last in first..len {
+                    let mut values = same.clone();
+                    values[first] = 0x7F;
+                    values[last] = 0x80;
+                    assert_eq!(first_plain_diff(&held, &values), Some(first));
+                    let tail_held = &held[first..];
+                    let tail_vals = &values[first..];
+                    assert_eq!(last_plain_diff(tail_held, tail_vals), last - first);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn copy_detail_spans_identity_and_remap_palettes_match_pixel_writes() {
+        let mut bus = MacMemoryBus::new(0x10000);
+        let mut palette = [[0u8; 3]; 256];
+        for (i, rgb) in palette.iter_mut().enumerate() {
+            *rgb = [i as u8, i as u8, i as u8];
+        }
+        bus.enable_outline_presentation((0x1000, 48, 48, 4, 8), palette, 2);
+        let initial: Vec<u8> = (0..48u8).collect();
+        for y in 0..4u32 {
+            bus.write_bytes(0x1000 + y * 48, &initial);
+        }
+        let mark_before = bus.screen_mark().unwrap();
+
+        // Identity palette over identical bytes must leave screen unchanged.
+        let identity: [u8; 256] = std::array::from_fn(|i| i as u8);
+        let spans = [(0x4000, 0x1000, 48), (0x4030, 0x1030, 48)];
+        let mut pixels = Vec::with_capacity(96);
+        pixels.extend_from_slice(&initial);
+        pixels.extend_from_slice(&initial);
+        assert!(bus.copy_detail_spans(&spans, &pixels, Some(&identity)));
+        assert!(bus.screen_rect_unchanged_since(mark_before, (0, 0, 48, 2)));
+
+        // Non-identity palette remaps bytes and updates only the changed span.
+        let remap: [u8; 256] = std::array::from_fn(|i| (i as u8) ^ 0x55);
+        assert!(bus.copy_detail_spans(&[(0x4000, 0x1000, 48)], &initial, Some(&remap)));
+        assert!(!bus.screen_rect_unchanged_since(mark_before, (0, 0, 48, 1)));
+        assert!(bus.screen_rect_unchanged_since(mark_before, (1, 0, 48, 1)));
+        let expected: Vec<u8> = initial.iter().map(|&b| b ^ 0x55).collect();
+        assert_eq!(bus.read_bytes(0x1000, 48), expected);
     }
 }
