@@ -95,11 +95,11 @@ pub(crate) fn virtual_idle_trap_is_journal_complete(
         || (!ui_tracking
         && matches!(
             canonical_trap_number(opcode),
-            // AddPt, SubPt, SetPt, EqualPt; EqualRect .. Pt2Rect, EmptyRect
-            // (quickdraw.rs): operands from the stack and the records it
-            // points to, results on the stack or in VAR records.
-            (true, 0x007E..=0x0081)
-                | (true, 0x00A6..=0x00AC)
+            // EqualRect .. Pt2Rect, EmptyRect (quickdraw.rs): operands from
+            // the stack and the records it points to, results on the stack or
+            // in VAR records. (AddPt..=EqualPt are already admitted by
+            // `idle_cycle_trap_is_journal_complete`.)
+            (true, 0x00A6..=0x00AC)
                 | (true, 0x00AE)
                 // BitAnd .. BitClr (toolbox.rs): pure bit arithmetic.
                 | (true, 0x0058..=0x005F)
