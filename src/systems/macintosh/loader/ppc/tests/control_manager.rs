@@ -6384,3 +6384,78 @@ fn popup_title_follows_creation_justification_and_clips_to_title_area() {
     let (_, long_max) = ink_span(0, b"Loadout: Expedition");
     assert!(long_max < 76, "long titles are clipped inside the title area: {long_max}");
 }
+
+#[test]
+fn popup_title_area_is_erased_to_port_background() {
+    // Mac OS 8.1 erases the popup's title area (title width, one text line
+    // high) to the port background before drawing the label: the showcase
+    // shows white strips behind "Loadout" and "Theme:" on its grey group box
+    // (reference/sheepshaver-ppc/34-popup-lists.png). The PPC CDEF drew the
+    // label straight over whatever was behind it.
+    let mut loaded = load_pef_application(&synthetic_pef()).unwrap();
+    install_test_popup_menu(&mut loaded, PPC_DATA_BASE + 0x1000, 304, b"Popup", b"One;Two");
+    let mut last_mem_error = loaded.last_mem_error();
+    let scratch = ppc_heap_alloc(
+        &mut loaded.memory,
+        test_heap_cursor!(loaded),
+        test_heap_limit!(loaded),
+        64,
+        true,
+    );
+    ppc_write_rect(&mut loaded.memory, scratch, 10, 20, 30, 220).unwrap();
+    write_ppc_pstring(&mut loaded.memory, scratch + 8, b"Lo");
+    let handle = with_test_controls!(
+        loaded,
+        |controls| ppc_new_control_values(
+            None,
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            &mut last_mem_error,
+            test_handles!(loaded),
+            controls,
+            PPC_MAIN_GWORLD,
+            scratch,
+            scratch + 8,
+            true,
+            0,
+            304,
+            60,
+            1008,
+            0,
+        )
+    );
+    assert_ne!(handle, 0);
+    let surface =
+        ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    let white =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_WHITE).unwrap();
+    let black =
+        ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_BLACK).unwrap();
+    assert!(ppc_paint_rect_bounds(
+        &mut loaded.memory,
+        &loaded.gworlds,
+        PPC_MAIN_GWORLD,
+        (0, 0, 40, 240),
+        PPC_RGB_BLACK,
+        None,
+    ));
+    assert!(ppc_draw_control(
+        &mut loaded.memory,
+        &test_handle_records!(loaded),
+        &loaded.controls.records(),
+        &loaded.gworlds,
+        &loaded.process_file_system.vfs_resources,
+        *loaded.process_file_system.current_resource_file,
+        handle,
+    ));
+    let pixel = |loaded: &mut PpcLoadedApp, p| {
+        ppc_quickdraw_read_pixel(&mut loaded.memory, surface.front_buffer, p)
+    };
+    // Title area left edge and past the short label are erased...
+    assert_eq!(pixel(&mut loaded, (20, 20)), Some(white));
+    assert_eq!(pixel(&mut loaded, (70, 20)), Some(white));
+    // ...but nothing outside the control or above the text line.
+    assert_eq!(pixel(&mut loaded, (19, 20)), Some(black));
+    assert_eq!(pixel(&mut loaded, (40, 10)), Some(black));
+}

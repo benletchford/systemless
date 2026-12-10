@@ -4841,6 +4841,31 @@ fn ppc_draw_control_with_pen_normal(
                 .saturating_sub(PPC_POPUP_TITLE_INSET)
                 .max(text_left);
             title_clip_right = text_right;
+            // The CDEF erases the whole title area (one text line high,
+            // centred like the title) to the port background before drawing
+            // the label: Mac OS 8.1 shows a white strip behind "Loadout" and
+            // "Theme:" on the grey group box (sheepshaver-ppc/34-popup-lists.png).
+            if title_width > 0 {
+                let color_port = memory
+                    .read_u16_be(owner.wrapping_add(6))
+                    .is_some_and(|version| version & 0xc000 == 0xc000);
+                let back = color_port
+                    .then(|| ppc_read_rgb_color(memory, owner + PPC_CGRAF_PORT_RGB_BK_COLOR_OFFSET))
+                    .flatten()
+                    .unwrap_or(PPC_RGB_WHITE);
+                let erase_top = centered_v.saturating_sub(metrics.ascent).max(top);
+                let erase_bottom = centered_v.saturating_add(metrics.descent).min(bottom);
+                if erase_top < erase_bottom {
+                    let _ = ppc_paint_rect_bounds(
+                        memory,
+                        gworlds,
+                        owner,
+                        (erase_top, left, erase_bottom, popup_left.min(right)),
+                        back,
+                        None,
+                    );
+                }
+            }
             let slack = text_right.saturating_sub(text_left).saturating_sub(advance).max(0);
             let title_h = match ppc_popup_control_title_justification(memory, control) {
                 0 => text_left,
