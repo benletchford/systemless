@@ -1342,6 +1342,13 @@ impl super::TrapDispatcher {
         self.control_aux_records.get(&ctrl_handle).copied()
     }
 
+    /// Appearance Manager 1.0, ControlDefinitions.h: kControlStaticTextProc,
+    /// kControlEditTextProc and their shared 'text' data tag
+    /// (kControlStaticTextTextTag / kControlEditTextTextTag).
+    pub(crate) const CONTROL_STATIC_TEXT_PROC: i16 = 288;
+    pub(crate) const CONTROL_EDIT_TEXT_PROC: i16 = 272;
+    pub(crate) const CONTROL_STATIC_TEXT_TEXT_TAG: u32 = u32::from_be_bytes(*b"text");
+
     pub(crate) fn initialize_control_record(
         &mut self,
         bus: &mut MacMemoryBus,
@@ -3099,12 +3106,28 @@ impl super::TrapDispatcher {
                     && (buffer_size as u32) <= bus.ram_size() - buffer_ptr;
                 let valid_size_ptr = actual_size_ptr == 0
                     || actual_size_ptr <= bus.ram_size().saturating_sub(4);
+                // A dialog text item's control reports the item's current
+                // text, so SetDialogItemText (or the DITL) reads back.
+                let live_text = (tag == Self::CONTROL_STATIC_TEXT_TEXT_TAG)
+                    .then(|| self.text_item_control_item_handle(bus, handle))
+                    .flatten()
+                    .map(|item_handle| {
+                        let ptr = bus.read_long(item_handle);
+                        let len = if ptr == 0 {
+                            0
+                        } else {
+                            bus.get_alloc_size(ptr).unwrap_or(0)
+                        };
+                        bus.read_bytes(ptr, len as usize)
+                    });
                 let status = if !self.control_manager.contains_pointer(pointer)
                     || !valid_buffer
                     || !valid_size_ptr
                 {
                     -50i16 // paramErr
-                } else if let Some(data) = self.control_manager.get_control_data(handle, part, tag) {
+                } else if let Some(data) = live_text
+                    .or_else(|| self.control_manager.get_control_data(handle, part, tag))
+                {
                     if actual_size_ptr != 0 {
                         bus.write_long(actual_size_ptr, data.len() as u32);
                     }
@@ -3169,10 +3192,28 @@ impl super::TrapDispatcher {
                 let status = if !self.control_manager.contains_pointer(pointer) || !valid_data {
                     -50i16 // paramErr
                 } else {
-                    let data = (0..size as u32)
+                    let data: Vec<u8> = (0..size as u32)
                         .map(|offset| bus.read_byte(data_ptr + offset))
                         .collect();
+                    // The 'text' tag replaces a static/edit text control's
+                    // text and redraws it; for a dialog text item's control
+                    // that text is the item's handle, as with
+                    // SetDialogItemText. Appearance Manager ControlDefinitions.h.
+                    let item_text = (tag == Self::CONTROL_STATIC_TEXT_TEXT_TAG)
+                        .then(|| self.text_item_control_item_handle(bus, handle))
+                        .flatten()
+                        .and_then(|item_handle| {
+                            crate::dialog_manager::evaluate_set_dialog_item_text(
+                                item_handle,
+                                data_ptr.max(1),
+                                &data,
+                            )
+                        });
                     self.control_manager.set_control_data(handle, part, tag, data);
+                    if let Some(eval) = item_text {
+                        let pc = cpu.read_reg(Register::PC);
+                        self.apply_dialog_item_text(bus, pc, &eval);
+                    }
                     0
                 };
                 bus.write_word(sp + 18, status as u16);

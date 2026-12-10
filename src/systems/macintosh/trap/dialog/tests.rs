@@ -1825,6 +1825,142 @@
     }
 
     #[test]
+    fn control_hierarchy_dialog_returns_static_text_items_as_controls() {
+        // Klondike 7.7.1's About dialog has a 'dlgx' requesting
+        // kDialogFlagsUseControlHierarchy and calls GetDialogItemAsControl
+        // on statText item 6, then sets its text through the control. The
+        // 68K path returned paramErr and the game showed an error alert.
+        // Appearance Manager 1.0, "Dialog items as controls".
+        let (mut disp, mut cpu, mut bus) = setup();
+        let screen_base = bus.alloc((640 * 480) as u32);
+        bus.write_long(0x0824, screen_base);
+        disp.screen_mode = (screen_base, 640, 640, 480, 8);
+        let ditl = build_test_ditl_items(&[
+            (8 | 0x80, (10, 10, 30, 200), b"v7.0"),
+            (16 | 0x80, (40, 10, 60, 200), b"0"),
+        ]);
+        disp.install_test_resource(&mut bus, *b"DITL", 1931, &ditl);
+        disp.install_test_resource(
+            &mut bus,
+            *b"DLOG",
+            1930,
+            &build_test_dlog((40, 50, 120, 240), 1931, 0),
+        );
+        disp.install_test_resource(
+            &mut bus,
+            *b"DLOG",
+            1940,
+            &build_test_dlog((40, 50, 120, 240), 1931, 0),
+        );
+        disp.install_test_resource(&mut bus, *b"dlgx", 1930, &[0, 0, 0, 0, 0, 0x0B]);
+
+        let new_dialog = |disp: &mut TrapDispatcher,
+                          cpu: &mut MockCpu,
+                          bus: &mut MacMemoryBus,
+                          id: u16| {
+            bus.write_long(TEST_SP, 0xFFFF_FFFF);
+            bus.write_long(TEST_SP + 4, 0);
+            bus.write_word(TEST_SP + 8, id);
+            cpu.write_reg(Register::A7, TEST_SP);
+            disp.dispatch_dialog(true, 0x17C, cpu, bus).unwrap().unwrap();
+            bus.read_long(TEST_SP + 10)
+        };
+        let as_control = |disp: &mut TrapDispatcher,
+                          cpu: &mut MockCpu,
+                          bus: &mut MacMemoryBus,
+                          dialog: u32,
+                          item: u16| {
+            let out = bus.alloc(4);
+            bus.write_long(TEST_SP, out);
+            bus.write_word(TEST_SP + 4, item);
+            bus.write_long(TEST_SP + 6, dialog);
+            bus.write_word(TEST_SP + 10, 0xBEEF);
+            cpu.write_reg(Register::A7, TEST_SP);
+            cpu.write_reg(Register::D0, 0x050F);
+            disp.dispatch_dialog(true, 0x268, cpu, bus).unwrap().unwrap();
+            (bus.read_word(TEST_SP + 10) as i16, bus.read_long(out))
+        };
+
+        // Without the hierarchy flag statText is not a control.
+        let plain = new_dialog(&mut disp, &mut cpu, &mut bus, 1940);
+        assert_eq!(
+            as_control(&mut disp, &mut cpu, &mut bus, plain, 1),
+            (crate::dialog_manager::DIALOG_PARAM_ERR, 0)
+        );
+
+        let dialog = new_dialog(&mut disp, &mut cpu, &mut bus, 1930);
+        let (err, control) = as_control(&mut disp, &mut cpu, &mut bus, dialog, 1);
+        assert_eq!(err, 0);
+        assert_ne!(control, 0);
+        assert_eq!(
+            as_control(&mut disp, &mut cpu, &mut bus, dialog, 1),
+            (0, control)
+        );
+        let ctrl_ptr = bus.read_long(control);
+        assert_eq!(bus.read_long(ctrl_ptr + 4), dialog);
+        assert_eq!(bus.read_word(ctrl_ptr + 8) as i16, 10);
+        assert_eq!(bus.read_word(ctrl_ptr + 14) as i16, 200);
+
+        // GetControlData('text') reads the item's live text.
+        let buffer = bus.alloc(64);
+        let actual = bus.alloc(4);
+        let get_text = |disp: &mut TrapDispatcher,
+                        cpu: &mut MockCpu,
+                        bus: &mut MacMemoryBus| {
+            bus.write_long(TEST_SP, actual);
+            bus.write_long(TEST_SP + 4, buffer);
+            bus.write_long(TEST_SP + 8, 64);
+            bus.write_long(TEST_SP + 12, u32::from_be_bytes(*b"text"));
+            bus.write_word(TEST_SP + 16, 0);
+            bus.write_long(TEST_SP + 18, control);
+            cpu.write_reg(Register::A7, TEST_SP);
+            cpu.write_reg(Register::D0, 0x0013);
+            disp.dispatch_control(true, 0x273, cpu, bus).unwrap().unwrap();
+            assert_eq!(bus.read_word(TEST_SP + 22), 0);
+            let len = bus.read_long(actual);
+            bus.read_bytes(buffer, len as usize)
+        };
+        assert_eq!(get_text(&mut disp, &mut cpu, &mut bus), b"v7.0");
+
+        // SetControlData('text') replaces the dialog item's text.
+        let text = bus.alloc(8);
+        bus.write_bytes(text, b"v7.7.1");
+        bus.write_long(TEST_SP, text);
+        bus.write_long(TEST_SP + 4, 6);
+        bus.write_long(TEST_SP + 8, u32::from_be_bytes(*b"text"));
+        bus.write_word(TEST_SP + 12, 0);
+        bus.write_long(TEST_SP + 14, control);
+        cpu.write_reg(Register::A7, TEST_SP);
+        cpu.write_reg(Register::D0, 0x0012);
+        disp.dispatch_control(true, 0x273, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bus.read_word(TEST_SP + 18), 0);
+        assert_eq!(disp.dialog_items[&dialog][0].text, "v7.7.1");
+        assert_eq!(get_text(&mut disp, &mut cpu, &mut bus), b"v7.7.1");
+
+        // editText items are controls too (Klondike's Scores dialog), and
+        // SetDialogItemText accepts the control handle in place of the
+        // item handle.
+        let (err, edit_control) = as_control(&mut disp, &mut cpu, &mut bus, dialog, 2);
+        assert_eq!(err, 0);
+        assert_ne!(edit_control, 0);
+        assert_ne!(edit_control, control);
+        let pstr = bus.alloc(8);
+        bus.write_bytes(pstr, b"\x03123");
+        bus.write_long(TEST_SP, pstr);
+        bus.write_long(TEST_SP + 4, edit_control);
+        cpu.write_reg(Register::A7, TEST_SP);
+        disp.dispatch_dialog(true, 0x18F, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(disp.dialog_items[&dialog][1].text, "123");
+        let item_handle = TrapDispatcher::dialog_item_handle(&bus, dialog, 2);
+        let item_ptr = bus.read_long(item_handle);
+        assert_eq!(bus.read_bytes(item_ptr, 3), b"123");
+    }
+
+    #[test]
     fn get_new_dialog_keeps_dlog_go_away_flag_and_ref_con() {
         // GetNewDialog passes the DLOG's goAwayFlag and refCon to NewDialog
         // (Inside Macintosh Volume I, I-413 and I-425). TacOps closes its

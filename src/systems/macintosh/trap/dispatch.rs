@@ -2445,6 +2445,14 @@ pub struct TrapDispatcher {
     pub(crate) dialog_control_values: HashMap<(u32, i16), i16>,
     /// Maps guest ControlHandle address → (dialog_ptr, 1-based item_no) for Get/SetControlValue
     pub(crate) dialog_control_handles: FastHashMap<u32, (u32, i16)>,
+    /// Dialogs whose 'dlgx' (or NewFeaturesDialog flags) request
+    /// kDialogFlagsUseControlHierarchy: every item is a control there, so
+    /// GetDialogItemAsControl succeeds for text items too.
+    /// Appearance Manager 1.0, "Dialog items as controls".
+    pub(crate) dialog_control_hierarchy: FastHashSet<u32>,
+    /// (dialog_ptr, 1-based item_no) → static/edit text control made for a
+    /// statText or editText item of a control-hierarchy dialog.
+    pub(crate) dialog_text_item_controls: FastHashMap<(u32, i16), u32>,
     /// Guest-resident shim returned by DialogDispatch selector $03
     /// GetStdFilterProc. Lazily allocated on first use; 0 = not yet
     /// allocated.
@@ -4453,6 +4461,8 @@ impl TrapDispatcher {
             dialog_text_state: std::cell::Cell::new(None),
             dialog_control_values: HashMap::default(),
             dialog_control_handles: HashMap::default(),
+            dialog_control_hierarchy: HashSet::default(),
+            dialog_text_item_controls: HashMap::default(),
             dialog_std_filter_proc: 0,
             dialog_cancel_items: HashMap::default(),
             dialog_filter_result_addr: 0,

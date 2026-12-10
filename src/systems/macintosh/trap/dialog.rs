@@ -4899,6 +4899,9 @@ impl super::TrapDispatcher {
             .retain(|_, (dlg, _)| *dlg != dialog_ptr);
         self.dialog_control_handles
             .retain(|_, (dlg, _)| *dlg != dialog_ptr);
+        self.dialog_control_hierarchy.remove(&dialog_ptr);
+        self.dialog_text_item_controls
+            .retain(|(dlg, _), _| *dlg != dialog_ptr);
         self.dialog_control_values
             .retain(|(dlg, _), _| *dlg != dialog_ptr);
         self.dialog_edit_text_modified_items
@@ -5307,6 +5310,143 @@ impl super::TrapDispatcher {
             (end, start)
         };
         (start < end).then_some((start, end))
+    }
+
+    /// SetDialogItemText's effect: replace the item handle's text, keep the
+    /// cached dialog item and any active TERecord in step, and redraw the
+    /// item. Macintosh Toolbox Essentials (1992), p. 6-131.
+    pub(crate) fn apply_dialog_item_text(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        pc: u32,
+        eval: &crate::dialog_manager::SetDialogItemTextEvaluation,
+    ) {
+        let mut redraw_text_item = None;
+        if eval.item_handle != 0 {
+            let data_ptr = Self::ensure_text_handle_size(bus, eval.item_handle, eval.byte_len());
+            if data_ptr != 0 {
+                bus.write_bytes(data_ptr, eval.bytes());
+            }
+        }
+
+        // Also update the item in dialog_items so ModalDialog picks it up
+        if let Some((dlg_ptr, idx)) =
+            self.dialog_item_handles.get(&eval.item_handle).copied()
+        {
+            let item_no = (idx + 1) as i16;
+            if trace_dialog_items_enabled() {
+                eprintln!(
+                    "[DIALOG-ITEM] SetDialogItemText pc=${:08X} dialog=${:08X} item={} handle=${:08X} text={:?}",
+                    pc,
+                    dlg_ptr,
+                    item_no,
+                    eval.item_handle,
+                    eval.text
+                );
+            }
+            if let Some(items) = self.dialog_items.get_mut(&dlg_ptr) {
+                if let Some(item) =
+                    crate::dialog_manager::get_item_at_1_indexed_mut(items, idx + 1)
+                {
+                    item.set_text(eval.text());
+                }
+            }
+            if bus.read_word(dlg_ptr + crate::dialog_manager::DIALOG_EDIT_FIELD_OFFSET)
+                == idx as u16
+            {
+                let te_handle = bus.read_long(
+                    dlg_ptr + crate::dialog_manager::DIALOG_TEXT_HANDLE_OFFSET,
+                );
+                let te_ptr = Self::te_record_ptr(bus, te_handle);
+                if te_ptr != 0 {
+                    bus.write_word(te_ptr + Self::TE_LENGTH_OFFSET, eval.byte_len() as u16);
+                    self.te_recalculate_layout(bus, te_handle);
+                }
+            }
+            let mut refresh_tracking = false;
+            if let Some(tracking) = self.dialog_tracking.as_mut() {
+                if tracking.dialog_ptr == dlg_ptr && idx < tracking.items.len() {
+                    tracking.items[idx].set_text(eval.text());
+                    if tracking.edit_item == item_no {
+                        tracking.edit_text = eval.text.clone();
+                        tracking.edit_text_modified = false;
+                    }
+                    refresh_tracking = !tracking.game_managed;
+                }
+            }
+            if refresh_tracking {
+                self.refresh_dialog_tracking_snapshot(bus, Some(item_no));
+            } else {
+                redraw_text_item = Some((dlg_ptr, item_no));
+            }
+        } else if trace_dialog_items_enabled() {
+            eprintln!(
+                "[DIALOG-ITEM] SetDialogItemText pc=${:08X} dialog=<unknown> handle=${:08X} text={:?}",
+                pc,
+                eval.item_handle,
+                eval.text
+            );
+        }
+
+        if let Some((dlg_ptr, item_no)) = redraw_text_item {
+            self.redraw_dialog_text_item(bus, dlg_ptr, item_no);
+        }
+    }
+
+    /// Appearance 'dlgx' / NewFeaturesDialog kDialogFlagsUseControlHierarchy.
+    pub(crate) const DIALOG_FLAGS_USE_CONTROL_HIERARCHY: u32 = 1 << 1;
+
+    /// The kControlStaticTextProc / kControlEditTextProc control standing
+    /// for statText or editText `item_no` of a control-hierarchy dialog,
+    /// created on first request. The Dialog Manager keeps drawing and
+    /// editing the item from its text handle, so the control is created
+    /// hidden; the 'text' data tag (kControlStaticTextTextTag,
+    /// kControlEditTextTextTag) on it goes to that handle (Appearance
+    /// Manager 1.0, "Dialog items as controls"; ControlDefinitions.h).
+    fn dialog_text_item_control(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        dialog_ptr: u32,
+        item_no: i16,
+        rect: (i16, i16, i16, i16),
+        proc_id: i16,
+    ) -> Option<u32> {
+        if let Some(handle) = self.dialog_text_item_controls.get(&(dialog_ptr, item_no)) {
+            return Some(*handle);
+        }
+        let (handle, _) = self.create_control_record(
+            bus,
+            dialog_ptr,
+            rect,
+            &[],
+            false,
+            0,
+            0,
+            0,
+            proc_id,
+            0,
+        );
+        if handle == 0 {
+            return None;
+        }
+        self.dialog_text_item_controls
+            .insert((dialog_ptr, item_no), handle);
+        Some(handle)
+    }
+
+    /// The text item handle behind a control made by
+    /// [`Self::dialog_text_item_control`].
+    pub(crate) fn text_item_control_item_handle(
+        &self,
+        bus: &MacMemoryBus,
+        control: u32,
+    ) -> Option<u32> {
+        let (&(dialog_ptr, item_no), _) = self
+            .dialog_text_item_controls
+            .iter()
+            .find(|(_, handle)| **handle == control)?;
+        let item_handle = Self::dialog_item_handle(bus, dialog_ptr, item_no);
+        (item_handle != 0).then_some(item_handle)
     }
 
     fn redraw_dialog_text_item(&mut self, bus: &mut MacMemoryBus, dialog_ptr: u32, item_no: i16) {
@@ -11794,6 +11934,16 @@ impl super::TrapDispatcher {
                     // noise.  Inside Macintosh Volume VI, 20-12 to
                     // 20-13 (palette association and activation).
                     if dlg_ptr != 0 {
+                        // A 'dlgx' with the DLOG's ID carries the dialog's
+                        // Appearance feature flags (Dialogs.r 'dlgx').
+                        let flags = self
+                            .find_or_load_resource_any(bus, *b"dlgx", params.dialog_id())
+                            .map(|(_, ptr)| ptr)
+                            .filter(|ptr| bus.get_alloc_size(*ptr).unwrap_or(0) >= 6)
+                            .map_or(0, |ptr| bus.read_long(ptr + 2));
+                        if flags & Self::DIALOG_FLAGS_USE_CONTROL_HIERARCHY != 0 {
+                            self.dialog_control_hierarchy.insert(dlg_ptr);
+                        }
                         let palette = self.copy_palette_resource(bus, params.dialog_id());
                         if palette != 0 {
                             self.set_window_palette_association(dlg_ptr, palette, -0x2000);
@@ -17526,6 +17676,13 @@ impl super::TrapDispatcher {
                 let text_str_ptr = bus.read_long(sp);
                 let item_handle = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
+                // In a control-hierarchy dialog GetDialogItem and
+                // GetDialogItemAsControl hand out a text item's control;
+                // the text calls accept it and act on the item's text.
+                // Appearance Manager 1.0, "Dialog items as controls".
+                let item_handle = self
+                    .text_item_control_item_handle(bus, item_handle)
+                    .unwrap_or(item_handle);
 
                 let Some(params) = evaluate_set_dialog_item_text_parameters(
                     item_handle,
@@ -17543,77 +17700,7 @@ impl super::TrapDispatcher {
                     return Some(Ok(()));
                 };
 
-                let mut redraw_text_item = None;
-                if eval.item_handle != 0 {
-                    let data_ptr = Self::ensure_text_handle_size(bus, eval.item_handle, eval.byte_len());
-                    if data_ptr != 0 {
-                        bus.write_bytes(data_ptr, eval.bytes());
-                    }
-                }
-
-                // Also update the item in dialog_items so ModalDialog picks it up
-                if let Some((dlg_ptr, idx)) =
-                    self.dialog_item_handles.get(&eval.item_handle).copied()
-                {
-                    let item_no = (idx + 1) as i16;
-                    if trace_dialog_items_enabled() {
-                        eprintln!(
-                            "[DIALOG-ITEM] SetDialogItemText pc=${:08X} dialog=${:08X} item={} handle=${:08X} text={:?}",
-                            pc,
-                            dlg_ptr,
-                            item_no,
-                            eval.item_handle,
-                            eval.text
-                        );
-                    }
-                    if let Some(items) = self.dialog_items.get_mut(&dlg_ptr) {
-                        if let Some(item) =
-                            crate::dialog_manager::get_item_at_1_indexed_mut(items, idx + 1)
-                        {
-                            item.set_text(eval.text());
-                        }
-                    }
-                    if bus.read_word(dlg_ptr + crate::dialog_manager::DIALOG_EDIT_FIELD_OFFSET)
-                        == idx as u16
-                    {
-                        let te_handle = bus.read_long(
-                            dlg_ptr + crate::dialog_manager::DIALOG_TEXT_HANDLE_OFFSET,
-                        );
-                        let te_ptr = Self::te_record_ptr(bus, te_handle);
-                        if te_ptr != 0 {
-                            bus.write_word(te_ptr + Self::TE_LENGTH_OFFSET, eval.byte_len() as u16);
-                            self.te_recalculate_layout(bus, te_handle);
-                        }
-                    }
-                    let mut refresh_tracking = false;
-                    if let Some(tracking) = self.dialog_tracking.as_mut() {
-                        if tracking.dialog_ptr == dlg_ptr && idx < tracking.items.len() {
-                            tracking.items[idx].set_text(eval.text());
-                            if tracking.edit_item == item_no {
-                                tracking.edit_text = eval.text.clone();
-                                tracking.edit_text_modified = false;
-                            }
-                            refresh_tracking = !tracking.game_managed;
-                        }
-                    }
-                    if refresh_tracking {
-                        self.refresh_dialog_tracking_snapshot(bus, Some(item_no));
-                    } else {
-                        redraw_text_item = Some((dlg_ptr, item_no));
-                    }
-                } else if trace_dialog_items_enabled() {
-                    eprintln!(
-                        "[DIALOG-ITEM] SetDialogItemText pc=${:08X} dialog=<unknown> handle=${:08X} text={:?}",
-                        pc,
-                        eval.item_handle,
-                        eval.text
-                    );
-                }
-
-                if let Some((dlg_ptr, item_no)) = redraw_text_item {
-                    self.redraw_dialog_text_item(bus, dlg_ptr, item_no);
-                }
-
+                self.apply_dialog_item_text(bus, pc, &eval);
                 Ok(())
             }
 
@@ -17626,6 +17713,10 @@ impl super::TrapDispatcher {
                 let text_ptr = bus.read_long(sp);
                 let item_handle = bus.read_long(sp + 4);
                 cpu.write_reg(Register::A7, sp + 8);
+                // A control-hierarchy text item's control reads its item's text.
+                let item_handle = self
+                    .text_item_control_item_handle(bus, item_handle)
+                    .unwrap_or(item_handle);
 
                 let Some(params) = evaluate_get_dialog_item_text_parameters(
                     item_handle,
@@ -17732,7 +17823,7 @@ impl super::TrapDispatcher {
                         //   SP+26: inBoundsRect(4)
                         //   SP+30: inStorage(4)
                         //   SP+34: result DialogPtr(4)
-                        let _features = bus.read_long(sp);
+                        let features = bus.read_long(sp);
                         let items_handle = bus.read_long(sp + 4);
                         let ref_con = bus.read_long(sp + 8);
                         let go_away_flag = bus.read_byte(sp + 12) != 0;
@@ -17804,6 +17895,11 @@ impl super::TrapDispatcher {
                             true,
                             false,
                         );
+                        if dlg_ptr != 0
+                            && features & Self::DIALOG_FLAGS_USE_CONTROL_HIERARCHY != 0
+                        {
+                            self.dialog_control_hierarchy.insert(dlg_ptr);
+                        }
                         self.apply_behind_parameter(bus, dlg_ptr, params.behind());
                         bus.write_long(sp + param_bytes, dlg_ptr);
                         cpu.write_reg(Register::A7, sp + param_bytes);
@@ -18059,16 +18155,55 @@ impl super::TrapDispatcher {
                                             params.item_number(),
                                         )
                                     })
-                                    .map(|item| {
+                                    .map(|item| (item.item_type, item.rect))
+                                    .map(|(item_type, rect)| {
                                         let handle = Self::dialog_item_handle(
                                             bus,
                                             params.dialog_ptr(),
                                             params.item_no(),
                                         );
-                                        evaluate_get_dialog_item_as_control(item.item_type, handle)
+                                        let text_proc = match dialog_item_base_type(item_type) {
+                                            DIALOG_ITEM_STATIC_TEXT => {
+                                                Some(Self::CONTROL_STATIC_TEXT_PROC)
+                                            }
+                                            DIALOG_ITEM_EDIT_TEXT => {
+                                                Some(Self::CONTROL_EDIT_TEXT_PROC)
+                                            }
+                                            _ => None,
+                                        };
+                                        if let Some(proc_id) = text_proc.filter(|_| {
+                                            self.dialog_control_hierarchy
+                                                .contains(&params.dialog_ptr())
+                                        }) {
+                                            self.dialog_text_item_control(
+                                                bus,
+                                                params.dialog_ptr(),
+                                                params.item_no(),
+                                                rect,
+                                                proc_id,
+                                            )
+                                            .ok_or(crate::dialog_manager::DIALOG_PARAM_ERR)
+                                        } else {
+                                            evaluate_get_dialog_item_as_control(item_type, handle)
+                                        }
                                     })
                                     .unwrap_or(Err(crate::dialog_manager::DIALOG_PARAM_ERR));
                                 let handle = item_info.unwrap_or(0);
+                                if trace_dialog_items_enabled() {
+                                    let item_type = self
+                                        .dialog_items
+                                        .get(&params.dialog_ptr())
+                                        .and_then(|items| items.get(params.item_number() - 1))
+                                        .map(|item| item.item_type);
+                                    eprintln!(
+                                        "[DIALOG-ITEM] GetDialogItemAsControl dialog=${:08X} item={} type={:?} hierarchy={} -> {:?}",
+                                        params.dialog_ptr(),
+                                        params.item_number(),
+                                        item_type,
+                                        self.dialog_control_hierarchy.contains(&params.dialog_ptr()),
+                                        item_info
+                                    );
+                                }
                                 bus.write_long(params.control_out(), handle);
                                 match item_info {
                                     Ok(_) => crate::dialog_manager::DIALOG_NO_ERR,
