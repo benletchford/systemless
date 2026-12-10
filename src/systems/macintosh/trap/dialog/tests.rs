@@ -1961,6 +1961,65 @@
     }
 
     #[test]
+    fn push_button_default_tag_makes_the_dialog_default_item() {
+        // Klondike 7.7.1 marks its About dialog's "Later" button default
+        // with SetControlData(kControlPushButtonDefaultTag) instead of
+        // SetDialogDefaultItem; the ring was missing on 68K.
+        // Appearance Manager ControlDefinitions.h.
+        let (mut disp, mut cpu, mut bus) = setup();
+        let screen_base = bus.alloc((640 * 480) as u32);
+        bus.write_long(0x0824, screen_base);
+        disp.screen_mode = (screen_base, 640, 640, 480, 8);
+        let ditl = build_test_ditl_items(&[
+            (4, (50, 20, 70, 100), b"Register"),
+            (4, (50, 120, 70, 200), b"Later"),
+        ]);
+        disp.install_test_resource(&mut bus, *b"DITL", 1951, &ditl);
+        disp.install_test_resource(
+            &mut bus,
+            *b"DLOG",
+            1950,
+            &build_test_dlog((40, 50, 120, 260), 1951, 0),
+        );
+        bus.write_long(TEST_SP, 0xFFFF_FFFF);
+        bus.write_long(TEST_SP + 4, 0);
+        bus.write_word(TEST_SP + 8, 1950);
+        cpu.write_reg(Register::A7, TEST_SP);
+        disp.dispatch_dialog(true, 0x17C, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        let dialog = bus.read_long(TEST_SP + 10);
+        assert!(!disp.dialog_default_outlines.contains(&dialog));
+
+        let button = TrapDispatcher::dialog_item_handle(&bus, dialog, 2);
+        assert_eq!(disp.dialog_control_handles.get(&button), Some(&(dialog, 2)));
+        let flag = bus.alloc(2);
+        let set_default = |disp: &mut TrapDispatcher,
+                           cpu: &mut MockCpu,
+                           bus: &mut MacMemoryBus,
+                           value: u8| {
+            bus.write_byte(flag, value);
+            bus.write_long(TEST_SP, flag);
+            bus.write_long(TEST_SP + 4, 1);
+            bus.write_long(TEST_SP + 8, u32::from_be_bytes(*b"dflt"));
+            bus.write_word(TEST_SP + 12, 0);
+            bus.write_long(TEST_SP + 14, button);
+            cpu.write_reg(Register::A7, TEST_SP);
+            cpu.write_reg(Register::D0, 0x0012);
+            disp.dispatch_control(true, 0x273, cpu, bus).unwrap().unwrap();
+            assert_eq!(bus.read_word(TEST_SP + 18), 0);
+        };
+        set_default(&mut disp, &mut cpu, &mut bus, 1);
+        assert!(disp.dialog_default_outlines.contains(&dialog));
+        assert_eq!(
+            bus.read_word(dialog + crate::dialog_manager::DIALOG_DEFAULT_ITEM_OFFSET),
+            2
+        );
+        set_default(&mut disp, &mut cpu, &mut bus, 0);
+        assert!(!disp.dialog_default_outlines.contains(&dialog));
+    }
+
+    #[test]
     fn get_new_dialog_keeps_dlog_go_away_flag_and_ref_con() {
         // GetNewDialog passes the DLOG's goAwayFlag and refCon to NewDialog
         // (Inside Macintosh Volume I, I-413 and I-425). TacOps closes its
