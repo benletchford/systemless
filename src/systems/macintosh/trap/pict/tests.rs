@@ -1,7 +1,7 @@
 use super::{
     blit_row, build_device_itable, build_pict_indexed_transfer_table, build_src_to_dst_table,
     clear_src_to_dst_table_cache_for_tests, closest_grayscale_luminance_index, draw_picture,
-    dst_clip_row_spans, peek_initial_packbits_clut, picture_stream_len, read_color_table,
+    dst_clip_row_spans, parse_bits_rect, peek_initial_packbits_clut, picture_stream_len, read_color_table,
     try_blit_packbits_8bpp_src_copy_fast, try_blit_row_8bpp_src_copy_fast, DstClip, DstClipRegion,
     PictIndexedTransfer, PictureRegion, PixMapInfo,
 };
@@ -3505,4 +3505,150 @@ fn directbitsrect_fills_every_enlarged_destination_pixel() {
             );
         }
     }
+}
+
+fn blit_low_depth_row_enlarged(
+    bus: &mut MacMemoryBus,
+    screen_base: u32,
+    pixel_size: u16,
+    row: u32,
+    row_data: &[u8],
+    src_to_dst: &[u8; 256],
+) {
+    let pm = PixMapInfo {
+        row_bytes: 1,
+        bounds_top: 0,
+        bounds_left: 0,
+        bounds_bottom: 2,
+        bounds_right: 2,
+        pixel_size,
+        cmp_count: 1,
+        pack_type: 0,
+    };
+    let device_clut = [[0u16; 3]; 256];
+    let transfer = build_pict_indexed_transfer_table(0, &[], src_to_dst, &device_clut, 0, 0);
+    let mut scratch = Vec::new();
+    blit_row(
+        bus,
+        row_data,
+        0,
+        &pm,
+        &device_clut,
+        &device_clut,
+        src_to_dst,
+        false,
+        &transfer,
+        row,
+        0,
+        0,
+        2,
+        2,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        2,
+        2,
+        2.0,
+        2.0,
+        screen_base,
+        4,
+        4,
+        4,
+        8,
+        30,
+        40,
+        None,
+        None,
+        &mut scratch,
+    );
+}
+
+#[test]
+fn one_bit_indexed_rows_fill_enlarged_destination_pixels() {
+    let mut bus = MacMemoryBus::new(2 * 1024 * 1024);
+    let screen_base = 0x08_0000u32;
+    bus.write_bytes(screen_base, &[0xEE; 16]);
+    let src_to_dst = [0u8; 256];
+
+    blit_low_depth_row_enlarged(&mut bus, screen_base, 1, 0, &[0b1000_0000], &src_to_dst);
+    blit_low_depth_row_enlarged(&mut bus, screen_base, 1, 1, &[0b0100_0000], &src_to_dst);
+
+    assert_eq!(
+        bus.read_bytes(screen_base, 16),
+        vec![
+            30, 30, 40, 40, //
+            30, 30, 40, 40, //
+            40, 40, 30, 30, //
+            40, 40, 30, 30,
+        ]
+    );
+}
+
+#[test]
+fn two_bit_indexed_rows_fill_enlarged_destination_pixels() {
+    let mut bus = MacMemoryBus::new(2 * 1024 * 1024);
+    let screen_base = 0x08_0000u32;
+    bus.write_bytes(screen_base, &[0xEE; 16]);
+    let mut src_to_dst = [0u8; 256];
+    src_to_dst[1] = 10;
+    src_to_dst[2] = 20;
+
+    blit_low_depth_row_enlarged(&mut bus, screen_base, 2, 0, &[0b0110_0000], &src_to_dst);
+    blit_low_depth_row_enlarged(&mut bus, screen_base, 2, 1, &[0b1001_0000], &src_to_dst);
+
+    assert_eq!(
+        bus.read_bytes(screen_base, 16),
+        vec![
+            10, 10, 20, 20, //
+            10, 10, 20, 20, //
+            20, 20, 10, 10, //
+            20, 20, 10, 10,
+        ]
+    );
+}
+
+#[test]
+fn bits_rect_fills_every_column_of_a_slightly_enlarged_bitmap() {
+    // Nubb draws its 23-pixel-wide 1-bit tile pictures into 24-pixel cells;
+    // mapping only each source pixel's origin left the last column unpainted.
+    let mut bus = MacMemoryBus::new(2 * 1024 * 1024);
+    let screen_base = 0x08_0000u32;
+    bus.write_bytes(screen_base, &[0xEE; 4]);
+    let pos = 0x04_0000u32;
+    let mut opcode = Vec::new();
+    for word in [
+        2u16, // rowBytes
+        0, 0, 1, 3, // bounds
+        0, 0, 1, 3, // srcRect
+        0, 0, 1, 3, // dstRect
+        0, // srcCopy
+    ] {
+        opcode.extend_from_slice(&word.to_be_bytes());
+    }
+    opcode.extend_from_slice(&[0b1110_0000, 0]);
+    bus.write_bytes(pos, &opcode);
+
+    let end = parse_bits_rect(
+        &mut bus,
+        pos,
+        false,
+        0,
+        0,
+        0,
+        0,
+        4.0 / 3.0,
+        1.0,
+        (screen_base, 4, 4, 1, 8),
+        &[[0u16; 3]; 256],
+        255,
+        0,
+        None,
+        None,
+    );
+
+    assert_eq!(end, pos + opcode.len() as u32);
+    assert_eq!(bus.read_bytes(screen_base, 4), vec![255; 4]);
 }
