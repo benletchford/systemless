@@ -1982,6 +1982,10 @@ pub(super) fn ppc_new_control_record_values(
         let menu = ppc_get_menu_handle(memory, menu_list, min);
         let _ = memory.write_u32_be(data, menu);
         let _ = memory.write_u16_be(data + 4, min as u16);
+        // The CDEF keeps the creation value (title justification in the low
+        // byte, title style in the high byte) in mPrivate; contrlValue is
+        // free for the selected item (Inside Macintosh VI, pp. 3-17--3-18).
+        let _ = memory.write_u16_be(data + 6, value as u16);
         data_handle
     } else {
         0
@@ -3259,6 +3263,18 @@ pub(super) fn ppc_popup_control_selected_text(
     .and_then(|(_, _, items)| selected.checked_sub(1).and_then(|i| items.get(i).cloned()))
     .map(|item| item.text)
     .unwrap_or_default()
+}
+
+const PPC_POPUP_TITLE_INSET: i16 = 4;
+
+/// Low byte of the popup creation value kept in popupPrivateData.mPrivate:
+/// 0 left, 1 centre, anything else (popupTitleRightJust = $FF) right.
+fn ppc_popup_control_title_justification(memory: &mut PpcSectionMem, control: u32) -> u8 {
+    let data = memory
+        .read_u32_be(control + PPC_CONTROL_DATA_OFFSET)
+        .and_then(|handle| ppc_control_ptr(memory, handle));
+    data.and_then(|data| memory.read_u16_be(data + 6))
+        .map_or(0, |value| (value & 0xff) as u8)
 }
 
 pub(super) fn ppc_popup_control_display_title(
@@ -4805,29 +4821,33 @@ fn ppc_draw_control_with_pen_normal(
             metrics.descent,
         );
         let popup = crate::control_manager::is_popup_button_proc(proc_id);
+        let mut title_clip_right = right;
         let (title_h, title) = if compact_custom {
             (centered_h, title)
         } else if popup {
-            // Popup CDEF labels are right-aligned immediately before the
-            // button's reserved title-width region, matching the 68K
-            // draw_popup_control_label path. Keep the label out of the
-            // selected-item content area.
+            // The popup CDEF draws its label inside the reserved title-width
+            // region, justified by the creation value (popupTitleLeftJust 0,
+            // CenterJust 1, RightJust -1) and clipped to that region with no
+            // ellipsis: Mac OS 8.1 draws "Loadout:" in a 60-pixel title area
+            // as "Loadout" (sheepshaver-ppc/34-popup-lists.png), cutting the
+            // text at the title area's inset right edge.
             let title_width = record
                 .and_then(|record| record.popup_title_width)
                 .unwrap_or(0)
                 .max(0);
             let popup_left = left.saturating_add(title_width);
-            let text_right = popup_left.saturating_sub(6);
-            let available_width = text_right.saturating_sub(left);
-            (
-                text_right.saturating_sub(advance).max(left),
-                ppc_popup_control_display_title(
-                    &title,
-                    available_width,
-                    title_style.font,
-                    title_style.size,
-                ),
-            )
+            let text_left = left.saturating_add(PPC_POPUP_TITLE_INSET);
+            let text_right = popup_left
+                .saturating_sub(PPC_POPUP_TITLE_INSET)
+                .max(text_left);
+            title_clip_right = text_right;
+            let slack = text_right.saturating_sub(text_left).saturating_sub(advance).max(0);
+            let title_h = match ppc_popup_control_title_justification(memory, control) {
+                0 => text_left,
+                1 => text_left.saturating_add(slack / 2),
+                _ => text_left.saturating_add(slack),
+            };
+            (title_h, title)
         } else {
             let title_h = match proc_id {
                 0 => centered_h,
@@ -4861,7 +4881,7 @@ fn ppc_draw_control_with_pen_normal(
         // Control titles are confined to the control rectangle. This matters
         // for compact custom CDEFs whose title is metadata rather than text
         // intended to be painted beside the control.
-        let title_clip = Some((top, left, bottom, right));
+        let title_clip = Some((top, left, bottom, title_clip_right));
         if matches!(proc_id, 0 | 1 | 2) && title.contains(&b'\r') {
             let lines: Vec<_> = title.split(|byte| *byte == b'\r').collect();
             let widths: Vec<_> = lines

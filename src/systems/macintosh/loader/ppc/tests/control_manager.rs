@@ -6297,3 +6297,90 @@ fn popup_use_window_font_variant_uses_owning_port_font() {
     let (window_top, window_bottom) = ppc_popup_box_vertical_bounds(0, 20, (1, 9));
     assert!(window_bottom - window_top < system_bottom - system_top);
 }
+
+#[test]
+fn popup_title_follows_creation_justification_and_clips_to_title_area() {
+    // Mac OS 8.1 draws the showcase's "Loadout:" popup (popupTitleLeftJust,
+    // 60-pixel title width) left-justified and clipped as "Loadout"
+    // (reference/sheepshaver-ppc/34-popup-lists.png). The PPC CDEF always
+    // right-aligned the title and shortened it with an ellipsis.
+    let ink_span = |justification: i16, title: &[u8]| {
+        let mut loaded = load_pef_application(&synthetic_pef()).unwrap();
+        install_test_popup_menu(&mut loaded, PPC_DATA_BASE + 0x1000, 304, b"Popup", b"One;Two");
+        let mut last_mem_error = loaded.last_mem_error();
+        let scratch = ppc_heap_alloc(
+            &mut loaded.memory,
+            test_heap_cursor!(loaded),
+            test_heap_limit!(loaded),
+            64,
+            true,
+        );
+        ppc_write_rect(&mut loaded.memory, scratch, 10, 20, 30, 220).unwrap();
+        write_ppc_pstring(&mut loaded.memory, scratch + 8, title);
+        let handle = with_test_controls!(
+            loaded,
+            |controls| ppc_new_control_values(
+                None,
+                &mut loaded.memory,
+                test_heap_cursor!(loaded),
+                test_heap_limit!(loaded),
+                &mut last_mem_error,
+                test_handles!(loaded),
+                controls,
+                PPC_MAIN_GWORLD,
+                scratch,
+                scratch + 8,
+                true,
+                justification,
+                304,
+                60,
+                1008,
+                0,
+            )
+        );
+        assert_ne!(handle, 0);
+        let surface =
+            ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, PPC_MAIN_GWORLD)
+                .unwrap();
+        let white =
+            ppc_quickdraw_surface_color_pixel(&mut loaded.memory, surface, PPC_RGB_WHITE).unwrap();
+        assert!(ppc_paint_rect_bounds(
+            &mut loaded.memory,
+            &loaded.gworlds,
+            PPC_MAIN_GWORLD,
+            (0, 0, 40, 240),
+            PPC_RGB_WHITE,
+            None,
+        ));
+        assert!(ppc_draw_control(
+            &mut loaded.memory,
+            &test_handle_records!(loaded),
+            &loaded.controls.records(),
+            &loaded.gworlds,
+            &loaded.process_file_system.vfs_resources,
+            *loaded.process_file_system.current_resource_file,
+            handle,
+        ));
+        let mut span: Option<(i32, i32)> = None;
+        for y in 10..30 {
+            // Title area: control left .. left + title width.
+            for x in 20..80 {
+                if ppc_quickdraw_read_pixel(&mut loaded.memory, surface.front_buffer, (x, y))
+                    != Some(white)
+                {
+                    span = Some(span.map_or((x, x), |(a, b)| (a.min(x), b.max(x))));
+                }
+            }
+        }
+        span.expect("popup title ink")
+    };
+
+    let (left_min, left_max) = ink_span(0, b"Lo");
+    let (right_min, right_max) = ink_span(-1, b"Lo");
+    assert!((24..=26).contains(&left_min), "left-justified title starts at the inset: {left_min}");
+    assert!(right_min > left_min + 20, "right-justified title sits at the far end");
+    assert!(right_max <= 76 && left_max < right_max);
+
+    let (_, long_max) = ink_span(0, b"Loadout: Expedition");
+    assert!(long_max < 76, "long titles are clipped inside the title area: {long_max}");
+}
