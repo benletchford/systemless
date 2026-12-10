@@ -1305,3 +1305,122 @@ fn tick_count_poll_through_another_import_keeps_running() {
         probe.handled_import_count
     );
 }
+
+/// Runs a `TickCount` + `EventAvail` / `OSEventAvail` loop:
+/// `do { EventAvail(mask, &event); } while (TickCount() < deadline);`
+fn run_tick_count_wait_through_event_avail(
+    target: PpcImportDispatcherTarget,
+    configure: impl FnOnce(&mut PpcLoadedApp),
+) -> (PpcHleRunProbe, u32, u64) {
+    let pef = synthetic_pef_with_loader(synthetic_loader_with_repeated_imports(2));
+    let mut loaded = load_pef_application(&pef).unwrap();
+    loaded.imports[1].dispatcher_target = target;
+    let event_ptr = PPC_DATA_BASE + 0x1800;
+    loaded.memory.add_region(event_ptr, vec![0xaa; 16]);
+    configure(&mut loaded);
+    let loop_pc = PPC_DATA_BASE + 0x1100;
+    let tick_trap = loaded.imports[0].trap_pc;
+    let avail_trap = loaded.imports[1].trap_pc;
+    let mut loop_code = Vec::new();
+    for word in [
+        // Call EventAvail(0xffff, event_ptr)
+        d_form_u(24, 3, 0, 0xffff),
+        d_form_u(15, 4, 0, (event_ptr >> 16) as u16),
+        d_form_u(24, 4, 4, (event_ptr & 0xffff) as u16),
+        d_form_u(15, 12, 0, (avail_trap >> 16) as u16),
+        d_form_u(24, 12, 12, (avail_trap & 0xffff) as u16),
+        xfx_form(31, 12, 9, 467),
+        xl_form(19, 20, 0, 528, true),
+        // Call TickCount()
+        d_form_u(15, 12, 0, (tick_trap >> 16) as u16),
+        d_form_u(24, 12, 12, (tick_trap & 0xffff) as u16),
+        xfx_form(31, 12, 9, 467),
+        xl_form(19, 20, 0, 528, true),
+        // b -44 (back to loop_pc)
+        0x4bff_ffd4u32,
+    ] {
+        loop_code.extend_from_slice(&word.to_be_bytes());
+    }
+    loaded.memory.add_region(loop_pc, loop_code);
+    loaded.cpu.pc = loop_pc;
+    loaded.set_tick_count(42);
+    loaded.set_clock_cycle_timing(1_000, 250);
+    let probe = loaded.run_with_hle_imports(750);
+    let written_when = loaded.memory.read_u32_be(event_ptr + 6).unwrap();
+    let work_epoch = loaded.toolbox_startup.event_avail_work_epoch;
+    (probe, written_when, work_epoch)
+}
+
+#[test]
+fn tick_count_poll_through_empty_event_avail_waits_for_the_tick_boundary() {
+    for target in [
+        PpcImportDispatcherTarget::EventAvail,
+        PpcImportDispatcherTarget::OSEventAvail,
+    ] {
+        let (probe, written_when, work_epoch) =
+            run_tick_count_wait_through_event_avail(target, |_| {});
+        assert_eq!(ppc_run_result_cycles(probe.result), 750);
+        assert_eq!(
+            written_when, 42,
+            "{target:?} should still write the null EventRecord with the current tick"
+        );
+        assert_eq!(work_epoch, 0, "idle {target:?} must not bump work epoch");
+        assert!(
+            probe.handled_import_count
+                <= 2 * PPC_TICK_COUNT_IDLE_POLL_FAST_FORWARD_THRESHOLD.saturating_add(1),
+            "{target:?} wait executed {} imports instead of returning at the tick boundary",
+            probe.handled_import_count
+        );
+    }
+}
+
+#[test]
+fn tick_count_poll_through_nonempty_event_avail_keeps_running() {
+    let (probe, _, work_epoch) =
+        run_tick_count_wait_through_event_avail(PpcImportDispatcherTarget::EventAvail, |loaded| {
+            loaded.event_queue.with_mut(|queue| {
+                queue.push_front(PpcQueuedEvent {
+                    what: 1, // mouseDown
+                    message: 0,
+                    when: 42,
+                    where_v: 10,
+                    where_h: 20,
+                    modifiers: 0,
+                });
+            });
+        });
+    assert!(
+        work_epoch > 0,
+        "non-empty EventAvail must bump event_avail_work_epoch"
+    );
+    assert!(
+        probe.handled_import_count
+            > 2 * PPC_TICK_COUNT_IDLE_POLL_FAST_FORWARD_THRESHOLD.saturating_add(1),
+        "wait with a pending event must not be cut short ({} imports)",
+        probe.handled_import_count
+    );
+}
+
+#[test]
+fn tick_count_poll_through_event_avail_menu_bar_service_resets_before_parking() {
+    let (probe, written_when, work_epoch) =
+        run_tick_count_wait_through_event_avail(PpcImportDispatcherTarget::EventAvail, |loaded| {
+            loaded.event_queue.with_mut(|queue| {
+                queue.invalidate_menu_bar();
+            });
+        });
+    assert_eq!(ppc_run_result_cycles(probe.result), 750);
+    assert_eq!(written_when, 42);
+    assert_eq!(
+        work_epoch, 1,
+        "menu-bar invalidation service should bump work epoch once"
+    );
+    // First EventAvail services the invalid menu bar (resetting the poll run),
+    // then the subsequent idle iterations still park at the tick boundary.
+    assert!(
+        probe.handled_import_count
+            <= 2 * PPC_TICK_COUNT_IDLE_POLL_FAST_FORWARD_THRESHOLD.saturating_add(2),
+        "wait after one-shot menu-bar service should still park ({} imports)",
+        probe.handled_import_count
+    );
+}

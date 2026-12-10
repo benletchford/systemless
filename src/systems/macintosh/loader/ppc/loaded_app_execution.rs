@@ -749,8 +749,11 @@ impl PpcLoadedApp {
                 // dispatcher actually needs them.
                 let mut binding_loaded = trace_recent_on_halt
                     && import_run_state.copy_binding_into(index, &mut scratch_binding);
-                tick_count_idle_poll
-                    .note_import(dispatcher_target.as_ref(), quicktime.movies_task_work_epoch);
+                tick_count_idle_poll.note_import(
+                    dispatcher_target.as_ref(),
+                    quicktime.movies_task_work_epoch,
+                    toolbox_startup.event_avail_work_epoch,
+                );
                 if !trace_imports && !trace_ppc && !trace_qd3d {
                     if matches!(
                         dispatcher_target,

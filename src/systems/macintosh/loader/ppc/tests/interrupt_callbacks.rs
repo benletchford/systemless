@@ -990,7 +990,7 @@ fn tick_count_poll_run_survives_input_polls_and_idle_movie_service_only() {
     let mut cpu = PpcCpu::new();
     cpu.lr = 0x0103_4560;
     let polled = |idle_poll: &mut PpcTickCountIdlePollState| {
-        idle_poll.note_import(Some(&PpcImportDispatcherTarget::TickCount), 7);
+        idle_poll.note_import(Some(&PpcImportDispatcherTarget::TickCount), 7, 3);
         dispatch_tick_count_import(&cpu, 42, 500, Some(idle_poll));
         idle_poll.repeat_count
     };
@@ -1002,30 +1002,42 @@ fn tick_count_poll_run_survives_input_polls_and_idle_movie_service_only() {
         PpcImportDispatcherTarget::StillDown,
         PpcImportDispatcherTarget::MpYield,
         PpcImportDispatcherTarget::QtMoviesTask,
+        PpcImportDispatcherTarget::EventAvail,
+        PpcImportDispatcherTarget::OSEventAvail,
     ] {
         let mut idle_poll = PpcTickCountIdlePollState::default();
-        idle_poll.note_import(None, 7);
+        idle_poll.note_import(None, 7, 3);
         assert_eq!(polled(&mut idle_poll), 1);
-        idle_poll.note_import(Some(&target), 7);
+        idle_poll.note_import(Some(&target), 7, 3);
         assert_eq!(polled(&mut idle_poll), 2, "{target:?} keeps the run");
     }
 
     let mut idle_poll = PpcTickCountIdlePollState::default();
-    idle_poll.note_import(None, 7);
+    idle_poll.note_import(None, 7, 3);
     assert_eq!(polled(&mut idle_poll), 1);
-    idle_poll.note_import(Some(&PpcImportDispatcherTarget::Random), 7);
+    idle_poll.note_import(Some(&PpcImportDispatcherTarget::Random), 7, 3);
     assert_eq!(polled(&mut idle_poll), 1, "any other import restarts detection");
 
     // A MoviesTask that drew or entered a callback has moved the epoch by
     // the time the next import is noted.
     assert_eq!(polled(&mut idle_poll), 2);
-    idle_poll.note_import(Some(&PpcImportDispatcherTarget::QtMoviesTask), 7);
-    idle_poll.note_import(Some(&PpcImportDispatcherTarget::TickCount), 8);
+    idle_poll.note_import(Some(&PpcImportDispatcherTarget::QtMoviesTask), 7, 3);
+    idle_poll.note_import(Some(&PpcImportDispatcherTarget::TickCount), 8, 3);
     assert_eq!(idle_poll.repeat_count, 0, "movie work restarts detection");
     dispatch_tick_count_import(&cpu, 42, 500, Some(&mut idle_poll));
-    idle_poll.note_import(Some(&PpcImportDispatcherTarget::TickCount), 8);
+    idle_poll.note_import(Some(&PpcImportDispatcherTarget::TickCount), 8, 3);
     dispatch_tick_count_import(&cpu, 42, 500, Some(&mut idle_poll));
     assert_eq!(idle_poll.repeat_count, 2, "and the new epoch is the baseline");
+
+    // An EventAvail / OSEventAvail that returned an event or serviced work has
+    // moved the event-avail work epoch by the time the next import is noted.
+    idle_poll.note_import(Some(&PpcImportDispatcherTarget::EventAvail), 8, 3);
+    idle_poll.note_import(Some(&PpcImportDispatcherTarget::TickCount), 8, 4);
+    assert_eq!(idle_poll.repeat_count, 0, "event-avail work restarts detection");
+    dispatch_tick_count_import(&cpu, 42, 500, Some(&mut idle_poll));
+    idle_poll.note_import(Some(&PpcImportDispatcherTarget::TickCount), 8, 4);
+    dispatch_tick_count_import(&cpu, 42, 500, Some(&mut idle_poll));
+    assert_eq!(idle_poll.repeat_count, 2, "and the new event-avail epoch is the baseline");
 }
 
 #[test]
