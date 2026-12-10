@@ -12446,9 +12446,22 @@ impl super::TrapDispatcher {
                                     "bounds=({},{},{},{}) edit_item={} item_type=${:02X} disabled=false outcome=enabled_edittext",
                                     bounds.0, bounds.1, bounds.2, bounds.3, edit_item, item_type
                                 );
-                                self.apply_dialog_select_key_to_edit_item(
+                                if self.apply_dialog_select_key_to_edit_item(
                                     bus, dialog_ptr, &mut items, edit_item, character,
-                                );
+                                ) {
+                                    // DialogSelect passes the key to TEKey,
+                                    // which redraws the text and insertion
+                                    // point before returning (IM:I I-417,
+                                    // I-385). Without this the typed text
+                                    // stays invisible until the next update.
+                                    let text_handle = bus.read_long(
+                                        dialog_ptr
+                                            + crate::dialog_manager::DIALOG_TEXT_HANDLE_OFFSET,
+                                    );
+                                    if Self::te_record_ptr(bus, text_handle) != 0 {
+                                        self.draw_te_contents(cpu, bus, text_handle, true);
+                                    }
+                                }
                                 result = true;
                             }
                             crate::dialog_manager::DialogSelectAction::NoAction => {
