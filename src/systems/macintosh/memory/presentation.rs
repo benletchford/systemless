@@ -427,6 +427,8 @@ impl PresentationSlot {
                 if removed || consumed_kept {
                     p.forget_emptied_offscreen_pages(address, end);
                 }
+            } else if p.write_plain_screen_bytes(address, bytes) {
+                return;
             } else if p.observes_range(address, bytes.len()) {
                 for (i, &value) in bytes.iter().enumerate() {
                     p.write(address + i as u32, value);
@@ -2555,6 +2557,49 @@ impl Presentation {
             return;
         }
         self.clear_text_cell(cell, x, value);
+    }
+
+    /// Bulk-store plain on-screen bytes through `paste_plain_screen_run` when
+    /// no per-byte mode (glyph rasterization, CPU recolor observation, text
+    /// dimming, or a superseded byte) is active. Returns `false` so callers
+    /// fall back to byte-at-a-time `write` for any range that crosses offscreen
+    /// or row-padding addresses.
+    fn write_plain_screen_bytes(&mut self, address: u32, bytes: &[u8]) -> bool {
+        if bytes.is_empty()
+            || self.superseded_write.is_some()
+            || self.glyph.is_some()
+            || self.erasing_text
+            || self.cpu_drawing
+            || self.dimming_text.is_some()
+        {
+            return false;
+        }
+        let end = u64::from(address).saturating_add(bytes.len() as u64);
+        if end > u64::from(u32::MAX) + 1 {
+            return false;
+        }
+        let Some(offset) = address.checked_sub(self.base) else {
+            return false;
+        };
+        let screen_bytes = u64::from(self.row_bytes) * u64::from(self.height);
+        if u64::from(offset) + bytes.len() as u64 > screen_bytes {
+            return false;
+        }
+        let (mut x, mut y) = divide_row(offset, self.row_bytes, self.row_reciprocal);
+        let single_row_visible = x < self.width && bytes.len() <= (self.width - x) as usize;
+        if !single_row_visible && self.row_bytes != self.width {
+            return false;
+        }
+        self.finish_cpu_recolor();
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let take = rest.len().min((self.width - x) as usize);
+            self.paste_plain_screen_run(x, y, &rest[..take]);
+            rest = &rest[take..];
+            x = 0;
+            y += 1;
+        }
+        true
     }
 
     /// New text or a plain pixel in `cell` starts with no dimming paints
@@ -5093,6 +5138,212 @@ mod tests {
         bus.outline_glyph_pixel(address, 0, 0, 0);
         bus.write_byte(address, 0);
         bus.end_outline_glyph();
+    }
+
+    #[test]
+    fn write_bytes_on_screen_matches_per_byte_write_across_plain_text_and_padding() {
+        let palette = std::array::from_fn(|i| [i as u8; 3]);
+        // 1. Wide single-row (>= PLAIN_RUN_MIN) and multi-row contiguous writes (row_bytes == width).
+        let (base, width, height) = (0x2000u32, 64u32, 4u32);
+        let mut fast = MacMemoryBus::new(1024 * 1024);
+        let mut ref_bus = MacMemoryBus::new(1024 * 1024);
+        for b in [&mut fast, &mut ref_bus] {
+            b.fill_bytes(base, width * height, 0x11);
+            b.enable_outline_presentation((base, width, width as u16, height as u16, 8), palette, 2);
+            paint_detail(b, base + 10);
+            paint_detail(b, base + width + 30);
+        }
+
+        // Unchanged plain row (row 2) must not bump revision on either path.
+        let rev_before = fast.presentation.as_ref().unwrap().revision;
+        let unchanged = vec![0x11u8; width as usize];
+        fast.presentation.write_bytes(base + width * 2, &unchanged);
+        {
+            let mut p = ref_bus.presentation.as_mut().unwrap();
+            for (i, &v) in unchanged.iter().enumerate() {
+                p.write(base + width * 2 + i as u32, v);
+            }
+        }
+        assert_eq!(fast.presentation.as_ref().unwrap().revision, rev_before);
+        assert_eq!(
+            fast.presentation.as_ref().unwrap().revision,
+            ref_bus.presentation.as_ref().unwrap().revision
+        );
+
+        // Single-row write on row 0 clears text cell at col 10 and updates plain pixels.
+        let row0: Vec<u8> = (0..width as usize)
+            .map(|i| {
+                if i < 6 || i > 58 {
+                    0x11
+                } else {
+                    (i as u8).wrapping_mul(3)
+                }
+            })
+            .collect();
+        fast.presentation.write_bytes(base, &row0);
+        {
+            let mut p = ref_bus.presentation.as_mut().unwrap();
+            for (i, &v) in row0.iter().enumerate() {
+                p.write(base + i as u32, v);
+            }
+        }
+
+        // Multi-row contiguous write across rows 1..3 (starting mid-row 1).
+        let multi: Vec<u8> = (0..(width as usize * 2 - 12))
+            .map(|i| (i as u8).wrapping_add(0x40))
+            .collect();
+        fast.presentation.write_bytes(base + width + 12, &multi);
+        {
+            let mut p = ref_bus.presentation.as_mut().unwrap();
+            for (i, &v) in multi.iter().enumerate() {
+                p.write(base + width + 12 + i as u32, v);
+            }
+        }
+
+        let pf = fast.presentation.as_ref().unwrap();
+        let pr = ref_bus.presentation.as_ref().unwrap();
+        assert_eq!(pf.guest_values, pr.guest_values);
+        assert_eq!(pf.text_cells, pr.text_cells);
+        assert_eq!(pf.text_cell_count, pr.text_cell_count);
+        assert_eq!(pf.text_row_counts, pr.text_row_counts);
+        assert_eq!(pf.text_cell_count, 0);
+
+        // 2. Multi-row write with row padding (row_bytes > width) must fall back cleanly
+        //    so offscreen detail stored in padding bytes is still invalidated.
+        let (pbase, prow, pwidth, pheight) = (0x4000u32, 16u32, 8u16, 3u16);
+        let mut padded_fast = MacMemoryBus::new(1024 * 1024);
+        let mut padded_ref = MacMemoryBus::new(1024 * 1024);
+        for b in [&mut padded_fast, &mut padded_ref] {
+            b.fill_bytes(pbase, prow * u32::from(pheight), 0x22);
+            b.enable_outline_presentation((pbase, prow, pwidth, pheight, 8), palette, 2);
+            paint_detail(b, pbase + 10); // inside row 0 padding (offscreen)
+            paint_detail(b, pbase + prow + 2); // inside row 1 visible screen
+        }
+        let span = vec![0x77u8; (prow * 2) as usize];
+        padded_fast.presentation.write_bytes(pbase, &span);
+        {
+            let mut p = padded_ref.presentation.as_mut().unwrap();
+            for (i, &v) in span.iter().enumerate() {
+                p.write(pbase + i as u32, v);
+            }
+        }
+        let pf = padded_fast.presentation.as_ref().unwrap();
+        let pr = padded_ref.presentation.as_ref().unwrap();
+        assert_eq!(pf.guest_values, pr.guest_values);
+        assert_eq!(pf.text_cells, pr.text_cells);
+        assert_eq!(pf.offscreen.get(pbase + 10), pr.offscreen.get(pbase + 10));
+        assert!(pf.offscreen.get(pbase + 10).is_none());
+    }
+
+    #[test]
+    fn write_bytes_preserves_cpu_recolor_and_superseded_write_semantics() {
+        let palette = std::array::from_fn(|i| [i as u8; 3]);
+        let base = 0x1000u32;
+
+        // Pending cpu_recolor must be flushed once before bulk on-screen write.
+        let mut fast = bus();
+        let mut ref_bus = bus();
+        for b in [&mut fast, &mut ref_bus] {
+            paint_detail(b, base + 2);
+            b.begin_cpu_drawing();
+            // Recolor both background (255 -> 250) and foreground (0 -> 5) so
+            // the recolor map is complete when `finish_cpu_recolor` runs.
+            b.write_byte(base + 1, 250);
+            b.write_byte(base + 2, 5);
+            // Leave `cpu_recolor` pending while exiting cpu_drawing so the next
+            // non-CPU write must flush it.
+            b.presentation.as_mut().unwrap().cpu_drawing = false;
+        }
+        // Writing row 1 (unrelated to base + 2) flushes the pending recolor on row 0.
+        let row1 = [0x33u8; 8];
+        fast.presentation.write_bytes(base + 8, &row1);
+        {
+            let mut p = ref_bus.presentation.as_mut().unwrap();
+            for (i, &v) in row1.iter().enumerate() {
+                p.write(base + 8 + i as u32, v);
+            }
+        }
+        assert!(fast.has_visible_outline_detail());
+        assert_eq!(
+            fast.presentation.as_ref().unwrap().guest_values,
+            ref_bus.presentation.as_ref().unwrap().guest_values
+        );
+        assert_eq!(
+            fast.presentation.as_ref().unwrap().text_cells,
+            ref_bus.presentation.as_ref().unwrap().text_cells
+        );
+
+        // Superseded write must still be honored by falling back to byte-by-byte write.
+        let mut sup_fast = MacMemoryBus::new(1024 * 1024);
+        let mut sup_ref = MacMemoryBus::new(1024 * 1024);
+        for b in [&mut sup_fast, &mut sup_ref] {
+            b.fill_bytes(base, 64, 0xaa);
+            b.enable_outline_presentation((base, 8, 8, 8, 8), palette, 2);
+            b.presentation.as_mut().unwrap().superseded_write = Some(base);
+        }
+        let row0 = [0x55u8; 8];
+        sup_fast.presentation.write_bytes(base, &row0);
+        {
+            let mut p = sup_ref.presentation.as_mut().unwrap();
+            for (i, &v) in row0.iter().enumerate() {
+                p.write(base + i as u32, v);
+            }
+        }
+        assert_eq!(
+            sup_fast.presentation.as_ref().unwrap().guest_values,
+            sup_ref.presentation.as_ref().unwrap().guest_values
+        );
+        assert_eq!(sup_fast.presentation.as_ref().unwrap().guest_values[0], 0xaa);
+        assert_eq!(sup_fast.presentation.as_ref().unwrap().guest_values[1], 0x55);
+    }
+
+    #[test]
+    fn guest_address_space_write_bytes_uses_screen_span_path_and_clears_text() {
+        let palette = std::array::from_fn(|i| [i as u8; 3]);
+        let (base, width_px, height) = (0x1000u32, 32u16, 4u16);
+        let row_bytes = u32::from(width_px) * 2;
+        let mut host_bus = MacMemoryBus::new(1024 * 1024);
+        host_bus.fill_bytes(base, row_bytes * u32::from(height), 0);
+        host_bus.enable_outline_presentation((base, row_bytes, width_px, height, 16), palette, 2);
+        // Mark one text cell on guest row 1 so we verify write_bytes clears it.
+        paint_detail(&mut host_bus, base + row_bytes + 4);
+        assert!(host_bus.has_visible_outline_detail());
+
+        let mut memory = crate::memory::GuestAddressSpace::new();
+        memory.add_region(base, vec![0u8; (row_bytes * u32::from(height)) as usize]);
+        memory
+            .shared_view()
+            .set_presentation(host_bus.presentation.clone());
+
+        // Write row 0 (64 plain changed bytes, no text cells) through GuestAddressSpace::write_bytes,
+        // matching ClassicGlFramebuffer::present_rgb555's row-by-row call pattern.
+        // The bulk screen-span path must revise Presentation once (not 64 times).
+        let red_row: Vec<u8> = (0..width_px).flat_map(|_| 0x7c00u16.to_be_bytes()).collect();
+        let rev_before_row0 = host_bus.presentation.as_ref().unwrap().revision;
+        assert!(memory.write_bytes(base, &red_row).is_some());
+        assert_eq!(
+            host_bus.presentation.as_ref().unwrap().revision,
+            rev_before_row0 + 1,
+            "plain on-screen write_bytes row must update Presentation in a single bulk revision"
+        );
+        for y in 1..u32::from(height) {
+            assert!(memory.write_bytes(base + y * row_bytes, &red_row).is_some());
+        }
+        {
+            let p = host_bus.presentation.as_ref().unwrap();
+            assert_eq!(p.text_cell_count, 0);
+            assert_eq!(p.guest_values[0], 0x7c);
+            assert_eq!(p.guest_values[1], 0x00);
+        }
+        let rev_after_first = host_bus.presentation.as_ref().unwrap().revision;
+        // Re-writing identical rows must leave Presentation revision untouched.
+        for y in 0..u32::from(height) {
+            assert!(memory.write_bytes(base + y * row_bytes, &red_row).is_some());
+        }
+        assert_eq!(
+            host_bus.presentation.as_ref().unwrap().revision,
+            rev_after_first
+        );
     }
 
     #[test]
