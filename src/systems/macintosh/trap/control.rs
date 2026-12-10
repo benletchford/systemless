@@ -3569,13 +3569,29 @@ impl super::TrapDispatcher {
             // Macintosh Toolbox Essentials 1992, p. 5-98
             // HiliteControl ($A95D): Updates ControlRecord `contrlHilite`
             // and redraws through the control definition path.
+            //
+            // The ROM compares the requested state with `contrlHilite` first
+            // and returns without calling the control definition when they
+            // match (ControlMgr.a HiliteControl: "if that's the state the
+            // control is already in, we have nothing to do"). Applications
+            // such as Sigma Chess re-assert a button's state on every pass
+            // of a WaitNextEvent(sleep 0) dialog loop; redrawing each time
+            // made those dialogs crawl.
             (true, 0x15D) => {
                 let sp = cpu.read_reg(Register::A7);
                 let hilite_state = bus.read_word(sp) as u8;
                 let ctrl_handle = bus.read_long(sp + 2);
                 let ctrl_ptr = Self::control_record_ptr(bus, ctrl_handle);
                 cpu.write_reg(Register::A7, sp + 6);
-                if ctrl_ptr != 0 {
+                if ctrl_ptr != 0 && bus.read_byte(ctrl_ptr + 17) == hilite_state {
+                    if trace_controls_enabled() {
+                        eprintln!(
+                            "[CONTROL] HiliteControl state={} unchanged {}",
+                            hilite_state,
+                            self.control_trace_control_fields(bus, ctrl_handle),
+                        );
+                    }
+                } else if ctrl_ptr != 0 {
                     bus.write_byte(ctrl_ptr + 17, hilite_state);
                     if trace_controls_enabled() {
                         let dialog_item = self

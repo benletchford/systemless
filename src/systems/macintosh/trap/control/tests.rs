@@ -1450,6 +1450,59 @@ fn hilite_control_writes_contrlhilite_and_pops_stack() {
     assert_eq!(cpu.read_reg(Register::A7), sp + 6);
 }
 
+// ControlMgr.a HiliteControl compares the requested state with contrlHilite
+// and returns without calling the control definition when they match.
+#[test]
+fn hilite_control_skips_cdef_draw_when_state_is_unchanged() {
+    let (mut disp, mut cpu, mut bus) = setup_with_port();
+    let sp = 0x300000u32;
+    let return_pc = 0x1234_5678;
+    let owner = bus.read_long(bus.read_long(cpu.read_reg(Register::A5)));
+    let (ctrl_handle, ctrl_ptr) = alloc_control_handle(&mut bus, (10, 20, 30, 60), 255, 255);
+    let cdef_proc = bus.alloc(4);
+    let cdef_handle = bus.alloc(4);
+    bus.write_word(cdef_proc, 0x4E56); // LINK.W A6,#imm
+    bus.write_long(cdef_handle, cdef_proc);
+    bus.write_long(ctrl_ptr + 4, owner);
+    bus.write_long(ctrl_ptr + 24, cdef_handle);
+    disp.control_manager.set_proc_id(ctrl_ptr, 160 << 4);
+
+    cpu.write_reg(Register::A7, sp);
+    cpu.write_reg(Register::PC, return_pc);
+    bus.write_word(sp, 255);
+    bus.write_long(sp + 2, ctrl_handle);
+    disp.dispatch_control(true, 0x15D, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(cpu.read_reg(Register::A7), sp + 6);
+    assert_eq!(bus.read_byte(ctrl_ptr + 17), 255);
+    assert_eq!(
+        cpu.read_reg(Register::PC),
+        return_pc,
+        "HiliteControl must not redraw a control already in the requested state"
+    );
+
+    cpu.write_reg(Register::A7, sp);
+    cpu.write_reg(Register::PC, return_pc);
+    bus.write_word(sp, 0);
+    bus.write_long(sp + 2, ctrl_handle);
+    disp.dispatch_control(true, 0x15D, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    let trampoline = disp.control_def_trampoline;
+    assert_eq!(bus.read_byte(ctrl_ptr + 17), 0);
+    assert_ne!(trampoline, 0);
+    assert_eq!(
+        cpu.read_reg(Register::PC),
+        trampoline,
+        "HiliteControl must redraw through the CDEF when the state changes"
+    );
+    assert_eq!(
+        bus.read_word(trampoline + 22),
+        super::super::TrapDispatcher::CDEF_DRAW_CNTL_MSG as u16
+    );
+}
+
 #[test]
 fn hilite_control_255_marks_control_inactive() {
     let (mut disp, mut cpu, mut bus) = setup();
