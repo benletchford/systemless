@@ -226,6 +226,7 @@ pub(super) struct PpcTickCountIdlePollState {
     pub(super) context: Option<(u32, u32, PpcTickCountPollFingerprint)>,
     pub(super) repeat_count: u32,
     movies_task_work_epoch: u64,
+    event_avail_work_epoch: u64,
 }
 
 impl PpcTickCountIdlePollState {
@@ -236,16 +237,19 @@ impl PpcTickCountIdlePollState {
     /// Record the import about to be dispatched, ending the run of identical
     /// TickCount polls unless the import leaves such a wait as it was.
     ///
-    /// A wait may poll input and service movies between its clock reads.
-    /// MPYield without other preemptive tasks is such an import too.
-    /// Input polls return the slice's one input snapshot whether or not a
-    /// key or button is held. A MoviesTask that neither drew nor entered a
-    /// callback changed nothing; `movies_task_work_epoch` counts the calls
-    /// that did, and a change since the last import ends the run.
+    /// A wait may poll input, peek the event queue, and service movies between
+    /// its clock reads. MPYield without other preemptive tasks is such an
+    /// import too. Input polls return the slice's one input snapshot whether
+    /// or not a key or button is held. A MoviesTask that neither drew nor
+    /// entered a callback, or an EventAvail / OSEventAvail that returned no
+    /// event without servicing the menu bar or changing the queue, changed
+    /// nothing; `movies_task_work_epoch` and `event_avail_work_epoch` count
+    /// the calls that did, and a change since the last import ends the run.
     pub(super) fn note_import(
         &mut self,
         target: Option<&PpcImportDispatcherTarget>,
         movies_task_work_epoch: u64,
+        event_avail_work_epoch: u64,
     ) {
         let keeps_poll = matches!(
             target,
@@ -257,11 +261,17 @@ impl PpcTickCountIdlePollState {
                     | PpcImportDispatcherTarget::Button
                     | PpcImportDispatcherTarget::StillDown
                     | PpcImportDispatcherTarget::QtMoviesTask
+                    | PpcImportDispatcherTarget::EventAvail
+                    | PpcImportDispatcherTarget::OSEventAvail
             )
         );
-        if !keeps_poll || self.movies_task_work_epoch != movies_task_work_epoch {
+        if !keeps_poll
+            || self.movies_task_work_epoch != movies_task_work_epoch
+            || self.event_avail_work_epoch != event_avail_work_epoch
+        {
             self.reset();
             self.movies_task_work_epoch = movies_task_work_epoch;
+            self.event_avail_work_epoch = event_avail_work_epoch;
         }
     }
 }
@@ -1608,9 +1618,10 @@ pub(super) fn dispatch_event_import(
                 binding.dispatcher_target,
                 PpcImportDispatcherTarget::OSEventAvail
             );
+            let mut did_work = false;
             if !os_only {
                 toolbox_startup.event_loop_poll_until_tick = Some(tick_count.wrapping_add(1));
-                ppc_service_invalid_menu_bar(
+                if ppc_service_invalid_menu_bar(
                     event_queue,
                     memory,
                     handles,
@@ -1618,17 +1629,31 @@ pub(super) fn dispatch_event_import(
                     current_menu_list,
                     screen_clut,
                     toolbox_startup,
-                );
+                ) {
+                    did_work = true;
+                }
+                let queue_before = event_queue.len();
                 ppc_enqueue_open_application_event_if_needed(
                     apple_events,
                     event_queue,
                     event_mask,
                     tick_count,
                 );
+                if event_queue.len() != queue_before {
+                    did_work = true;
+                }
             }
+            let queue_before_suppress = event_queue.len();
             ppc_suppress_window_updates(event_queue, &toolbox_startup.windows_without_updates);
+            if event_queue.len() != queue_before_suppress {
+                did_work = true;
+            }
             let (what, message, when, where_v, where_h, modifiers, has_event) =
                 ppc_peek_event(event_queue, event_mask, input, os_only, tick_count);
+            if has_event || did_work {
+                toolbox_startup.event_avail_work_epoch =
+                    toolbox_startup.event_avail_work_epoch.wrapping_add(1);
+            }
             if event_ptr != 0
                 && ppc_write_event_record(
                     memory, event_ptr, what, message, when, where_v, where_h, modifiers,
