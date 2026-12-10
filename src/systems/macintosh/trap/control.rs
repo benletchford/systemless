@@ -1347,6 +1347,33 @@ impl super::TrapDispatcher {
     /// (kControlStaticTextTextTag / kControlEditTextTextTag).
     pub(crate) const CONTROL_STATIC_TEXT_PROC: i16 = 288;
     pub(crate) const CONTROL_EDIT_TEXT_PROC: i16 = 272;
+    /// kControlPushButtonDefaultTag ('dflt'), a Boolean.
+    pub(crate) const CONTROL_PUSH_BUTTON_DEFAULT_TAG: u32 = u32::from_be_bytes(*b"dflt");
+
+    /// Make (or unmake) a dialog button control the dialog's default item.
+    fn set_dialog_button_default(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        handle: u32,
+        is_default: bool,
+    ) {
+        let Some((dialog_ptr, item_no)) = self.dialog_control_handles.get(&handle).copied()
+        else {
+            return;
+        };
+        let offset = dialog_ptr + crate::dialog_manager::DIALOG_DEFAULT_ITEM_OFFSET;
+        if is_default {
+            self.dialog_default_outlines.insert(dialog_ptr);
+            bus.write_word(offset, item_no as u16);
+            if let Some(tracking) = self.dialog_tracking.as_mut() {
+                if tracking.dialog_ptr == dialog_ptr {
+                    tracking.default_item = item_no;
+                }
+            }
+        } else if bus.read_word(offset) as i16 == item_no {
+            self.dialog_default_outlines.remove(&dialog_ptr);
+        }
+    }
     pub(crate) const CONTROL_STATIC_TEXT_TEXT_TAG: u32 = u32::from_be_bytes(*b"text");
 
     pub(crate) fn initialize_control_record(
@@ -3209,7 +3236,19 @@ impl super::TrapDispatcher {
                                 &data,
                             )
                         });
+                    // kControlPushButtonDefaultTag makes a push button the
+                    // default button with its ring. For a dialog's button
+                    // this is the dialog's default item, the state
+                    // SetDialogDefaultItem sets under Appearance (aDefItem
+                    // drives the outline and Return/Enter). Appearance
+                    // Manager ControlDefinitions.h.
+                    let default_flag = (tag == Self::CONTROL_PUSH_BUTTON_DEFAULT_TAG)
+                        .then(|| data.first().map(|flag| *flag != 0))
+                        .flatten();
                     self.control_manager.set_control_data(handle, part, tag, data);
+                    if let Some(is_default) = default_flag {
+                        self.set_dialog_button_default(bus, handle, is_default);
+                    }
                     if let Some(eval) = item_text {
                         let pc = cpu.read_reg(Register::PC);
                         self.apply_dialog_item_text(bus, pc, &eval);
