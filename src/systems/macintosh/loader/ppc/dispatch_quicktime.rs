@@ -23,6 +23,31 @@ pub(super) struct PpcQuickTimeDispatchContext<'a> {
     pub(super) sound: &'a mut PpcSoundState,
 }
 
+pub(super) fn resume_quicktime_delivery_continuation(
+    cpu: &mut PpcCpu,
+    memory: &mut PpcSectionMem,
+    quicktime: &mut PpcQuickTimeState,
+    sound: &mut PpcSoundState,
+) -> Option<PpcImportAction> {
+    // Native continuations return to the import with LR equal to its PC.
+    // A nested guest import has its ordinary caller LR and starts a new frame.
+    if quicktime.callback_frames.last().is_some_and(|frame| {
+        matches!(frame,
+            quicktime::callbacks::ContinuationFrame::Delivery(frame)
+                if frame.import_pc == cpu.pc && cpu.lr == cpu.pc)
+    }) {
+        let Some(quicktime::callbacks::ContinuationFrame::Delivery(frame)) =
+            quicktime.callback_frames.pop()
+        else {
+            unreachable!("checked movie callback continuation");
+        };
+        return Some(deliver_quicktime_callbacks(
+            cpu, memory, quicktime, sound, frame,
+        ));
+    }
+    None
+}
+
 pub(super) fn dispatch_quicktime_import(
     context: PpcQuickTimeDispatchContext<'_>,
 ) -> Option<PpcImportAction> {
@@ -47,21 +72,8 @@ pub(super) fn dispatch_quicktime_import(
         sound,
     } = context;
 
-    // Native continuations return to the import with LR equal to its PC.
-    // A nested guest import has its ordinary caller LR and starts a new frame.
-    if quicktime.callback_frames.last().is_some_and(|frame| {
-        matches!(frame,
-            quicktime::callbacks::ContinuationFrame::Delivery(frame)
-                if frame.import_pc == cpu.pc && cpu.lr == cpu.pc)
-    }) {
-        let Some(quicktime::callbacks::ContinuationFrame::Delivery(frame)) =
-            quicktime.callback_frames.pop()
-        else {
-            unreachable!("checked movie callback continuation");
-        };
-        return Some(deliver_quicktime_callbacks(
-            cpu, memory, quicktime, sound, frame,
-        ));
+    if let Some(action) = resume_quicktime_delivery_continuation(cpu, memory, quicktime, sound) {
+        return Some(action);
     }
 
     match binding.dispatcher_target {
