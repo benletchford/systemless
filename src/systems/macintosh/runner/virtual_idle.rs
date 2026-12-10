@@ -220,6 +220,7 @@ pub(crate) struct PassRecorder {
     /// further up the guest's call stack) cannot retire during a skipped
     /// pass, because that takes executing its return PC.
     pub(crate) native_returns: Vec<u32>,
+    pub(crate) native_call_count: usize,
 }
 
 /// A proven cycle whose passes are being skipped: the CPU is held at the
@@ -238,6 +239,7 @@ pub(crate) struct PassStart {
     pub(crate) cpu: CpuArchitecturalSnapshot,
     pub(crate) prover: IdleProverState,
     pub(crate) native_returns: Vec<u32>,
+    pub(crate) native_call_count: usize,
 }
 
 /// A recording carried across a slice boundary, with a write journal armed
@@ -298,6 +300,7 @@ impl FixtureRunner {
             reads_event_queue: false,
             browser_bounded: true,
             native_returns: self.native_trap_return_pcs(),
+            native_call_count: self.native_trap_call_count(),
         }));
     }
 
@@ -343,10 +346,10 @@ impl FixtureRunner {
         input_selector: u32,
         extra_units: i32,
     ) {
-        let Some((start_instructions, native_return_count)) = self
+        let Some((start_instructions, native_call_count)) = self
             .pass_recorder
             .as_ref()
-            .map(|r| (r.start_instructions, r.native_returns.len()))
+            .map(|r| (r.start_instructions, r.native_call_count))
         else {
             return;
         };
@@ -354,7 +357,7 @@ impl FixtureRunner {
         let reads_event_queue = virtual_idle_trap_reads_event_queue(opcode);
         let browser_bounded = self.dispatcher.last_trap_is_bounded_query(&self.bus);
         let plain = offset <= VIRTUAL_IDLE_MAX_PASS_STEPS
-            && self.native_trap_call_count() == native_return_count
+            && self.native_trap_call_count() == native_call_count
             && self.virtual_pass_trap_is_plain(opcode, null_event, input_selector);
         if !plain {
             self.cancel_pass_recording();
@@ -531,6 +534,7 @@ impl FixtureRunner {
             || restored.as_ref().is_none_or(|changes| !changes.is_empty())
             || recorder.prover != self.idle_prover_state()
             || recorder.host != IdleCycleHostSnapshot::capture(&self.dispatcher)
+            || recorder.native_call_count != self.native_trap_call_count()
             || recorder.native_returns != self.native_trap_return_pcs()
             || steps == 0
             || steps > VIRTUAL_IDLE_MAX_PASS_STEPS
@@ -567,6 +571,7 @@ impl FixtureRunner {
                 cpu: recorder.cpu,
                 prover: recorder.prover,
                 native_returns: recorder.native_returns,
+                native_call_count: recorder.native_call_count,
             },
         });
     }
@@ -730,6 +735,7 @@ impl FixtureRunner {
             || tick != kept.tick
             || *cpu != kept.start.cpu
             || self.idle_prover_state() != kept.start.prover
+            || self.native_trap_call_count() != kept.start.native_call_count
             || self.native_trap_return_pcs() != kept.start.native_returns
             || IdleCycleHostSnapshot::capture(&self.dispatcher) != kept.host
         {
@@ -831,6 +837,7 @@ mod tests {
                 cpu: CpuArchitecturalSnapshot::capture(&runner.m68k.cpu.core),
                 prover: runner.idle_prover_state(),
                 native_returns: runner.native_trap_return_pcs(),
+                native_call_count: runner.native_trap_call_count(),
             },
         });
         assert!(runner.virtual_idle_cycle_is_quiet(false), "a cycle that never reads events can proceed");
@@ -868,6 +875,7 @@ mod tests {
                 cpu: CpuArchitecturalSnapshot::capture(&runner.m68k.cpu.core),
                 prover: runner.idle_prover_state(),
                 native_returns: runner.native_trap_return_pcs(),
+                native_call_count: runner.native_trap_call_count(),
             },
         });
         assert!(
@@ -1048,5 +1056,51 @@ mod tests {
             );
             runner.cancel_pass_recording();
         }
+    }
+
+    #[test]
+    fn virtual_idle_pass_succeeds_with_duplicate_pending_native_return_pcs() {
+        let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+        let dev_anchor = 0x0002_0000u32;
+        let shared_return = 0x0003_0000u32;
+        let handler = 0x0004_0000u32;
+        runner.bus.write_long(0x016A, 100);
+        runner.set_guest_tick_for_test(100);
+        runner
+            .dispatcher
+            .install_trap_address(&mut runner.bus, 0xA975, handler)
+            .unwrap();
+
+        // Dispatch two nested native calls sharing the same return PC so
+        // pending_native_trap_call_count() (2) != native_trap_return_pcs().len() (1).
+        runner.m68k.cpu.write_reg(Register::PC, shared_return);
+        runner.m68k.cpu.write_reg(Register::A7, 0x007F_FF00);
+        runner
+            .dispatcher
+            .dispatch(0xA975, &mut runner.m68k.cpu, &mut runner.bus)
+            .unwrap();
+        runner.m68k.cpu.write_reg(Register::PC, shared_return);
+        runner.m68k.cpu.write_reg(Register::A7, 0x007F_FE00);
+        runner
+            .dispatcher
+            .dispatch(0xA975, &mut runner.m68k.cpu, &mut runner.bus)
+            .unwrap();
+        assert_eq!(runner.native_trap_call_count(), 2);
+        assert_eq!(runner.native_trap_return_pcs(), vec![shared_return]);
+
+        runner.note_virtual_device_anchor_arrival(dev_anchor);
+        assert!(runner.pass_recorder.is_some());
+        runner.total_instructions += 1;
+        runner.tick_budget -= 1;
+        runner.pass_recorder.as_mut().unwrap().executed = 1;
+        // Dispatching a plain admitted trap during the pass must not cancel
+        // solely because duplicate pending calls collapse to 1 distinct return PC.
+        runner.record_pass_trap(0xA881, false, 0, 0);
+        assert!(
+            runner.pass_recorder.is_some(),
+            "PassRecorder must compare total native_call_count, not distinct native_returns.len()"
+        );
+        runner.note_virtual_device_anchor_arrival(dev_anchor);
+        assert!(runner.virtual_idle_cycle.is_some());
     }
 }
