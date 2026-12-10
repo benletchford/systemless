@@ -10622,3 +10622,48 @@ fn ppc_open_menu_panes_are_retained_host_overlays_during_tracking() {
     startup.execution.set_menu_state(None);
     assert!(startup.retained_host_overlay_rects().is_empty());
 }
+
+#[test]
+fn popup_use_window_font_menu_rows_follow_the_window_font() {
+    // A popupUseWFont control opens its menu in the window font: Mac OS 8.1
+    // draws the showcase's Geneva 9 Theme popup with 12-pixel rows
+    // (reference/sheepshaver-ppc/36-popup-lists-scrolled.png). PPC kept
+    // Chicago 12 and 16-pixel rows for every open menu.
+    let pef = synthetic_pef_with_import(b"NewMenu");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let menu = install_test_menu(
+        &mut loaded,
+        PPC_DATA_BASE + 0x1000,
+        128,
+        b"Theme",
+        b"Classic;Deep Field Archive;-;Night",
+    );
+    let menu_ptr = loaded.memory.read_u32_be(menu).unwrap();
+
+    ppc_calc_menu_size(&mut loaded.memory, menu);
+    let system_height = loaded.memory.read_u16_be(menu_ptr + 4).unwrap();
+    let system_width = loaded.memory.read_u16_be(menu_ptr + 2).unwrap();
+    assert_eq!(system_height, 16 * 3 + STANDARD_MENU_SEPARATOR_HEIGHT as u16);
+    assert_eq!(ppc_menu_item_font(), (PPC_QD_TEXT_FONT_DEFAULT, PPC_QD_TEXT_SIZE_SYSTEM));
+
+    let geneva = (3, 9);
+    let metrics = get_font_metrics(geneva.0, geneva.1);
+    let row = metrics.ascent + metrics.descent + metrics.leading;
+    assert!(row < 16);
+    with_ppc_popup_menu_font(Some(geneva), || {
+        assert_eq!(ppc_menu_item_font(), geneva);
+        ppc_calc_menu_size(&mut loaded.memory, menu);
+    });
+    assert_eq!(
+        loaded.memory.read_u16_be(menu_ptr + 4),
+        Some((row * 3 + STANDARD_MENU_SEPARATOR_HEIGHT) as u16),
+    );
+    let geneva_width = ppc_text_bytes_advance_for_font(b"Deep Field Archive", 3, 9) + 32;
+    assert_eq!(loaded.memory.read_u16_be(menu_ptr + 2), Some(geneva_width as u16));
+    assert!((geneva_width as u16) < system_width);
+    assert_eq!(
+        ppc_menu_item_font(),
+        (PPC_QD_TEXT_FONT_DEFAULT, PPC_QD_TEXT_SIZE_SYSTEM),
+        "the substitution ends with the popup call"
+    );
+}
