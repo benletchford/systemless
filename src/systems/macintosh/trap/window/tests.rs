@@ -1125,10 +1125,10 @@ fn getnewcwindow_visible_custom_wdef_arms_wnew_wcalcrgns_then_wdraw_trampoline()
     // Then the port current before the definition returns (WindowMgr.a
     // SetWPort/RestorePort).
     assert_eq!(bus.read_word(draw_tramp + 66), 0x2F3C);
-    // NewWindow opened the window's port, so that is the port to return
-    // to, not the one current before the call.
+    // NewWindowCommon ends with SetPort(savePort), so once the creation
+    // callbacks finish the caller's port is current again, not the window.
     assert_ne!(caller_port, window_ptr);
-    assert_eq!(bus.read_long(draw_tramp + 68), window_ptr);
+    assert_eq!(bus.read_long(draw_tramp + 68), caller_port);
     assert_eq!(bus.read_word(draw_tramp + 72), 0xA873);
     assert_eq!(bus.read_word(draw_tramp + 74), 0x4E75);
     assert_eq!(
@@ -1481,7 +1481,8 @@ fn hidden_new_window_preserves_current_port() {
     };
 
     let base = create_window(&mut disp, &mut cpu, &mut bus, true);
-    assert_eq!(*disp.current_port, base);
+    let gdevice = *disp.current_gdevice;
+    disp.set_current_port_state(&mut bus, &mut cpu, base, Some(gdevice));
 
     let hidden = create_window(&mut disp, &mut cpu, &mut bus, false);
     assert_ne!(hidden, 0);
@@ -1526,7 +1527,8 @@ fn backmost_visible_new_window_preserves_current_port() {
     };
 
     let base = create_window(&mut disp, &mut cpu, &mut bus, 0xFFFF_FFFF);
-    assert_eq!(*disp.current_port, base);
+    let gdevice = *disp.current_gdevice;
+    disp.set_current_port_state(&mut bus, &mut cpu, base, Some(gdevice));
 
     let back = create_window(&mut disp, &mut cpu, &mut bus, 0);
     assert_ne!(back, 0);
@@ -1540,6 +1542,76 @@ fn backmost_visible_new_window_preserves_current_port() {
         base,
         "backmost NewWindow must preserve qd.thePort"
     );
+}
+
+// Dome Wars saves the port straight after GetNewCWindow and restores it after
+// disposing that window, so a creation trap that leaves the new window current
+// sends the game's later drawing into a disposed port. NewWindowCommon
+// (System 7 LayerMgr.c) brackets creation with GetPort/SetPort.
+#[test]
+fn frontmost_visible_window_creation_preserves_current_port() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    install_wind_resource(&mut disp, &mut bus, 128, (60, 60, 200, 300), 0, true, false, 0, b"W");
+    let bounds_rect_ptr: u32 = 0x300000;
+    bus.write_word(bounds_rect_ptr, 40);
+    bus.write_word(bounds_rect_ptr + 2, 0);
+    bus.write_word(bounds_rect_ptr + 4, 342);
+    bus.write_word(bounds_rect_ptr + 6, 512);
+
+    let new_window = |disp: &mut super::super::TrapDispatcher,
+                      cpu: &mut super::super::test_helpers::MockCpu,
+                      bus: &mut crate::memory::MacMemoryBus,
+                      selector: u16| {
+        let sp = TEST_SP - 26;
+        cpu.write_reg(Register::A7, sp);
+        for i in 0..30u32 {
+            bus.write_byte(sp + i, 0);
+        }
+        bus.write_long(sp + 18, bounds_rect_ptr);
+        bus.write_byte(sp + 12, 1); // visible
+        bus.write_long(sp + 6, 0xFFFF_FFFF); // behind = frontmost
+        assert!(dispatch(disp, selector, cpu, bus).unwrap().is_ok());
+        bus.read_long(cpu.read_reg(Register::A7))
+    };
+    let get_new_window = |disp: &mut super::super::TrapDispatcher,
+                          cpu: &mut super::super::test_helpers::MockCpu,
+                          bus: &mut crate::memory::MacMemoryBus,
+                          selector: u16| {
+        let sp = TEST_SP - 10;
+        cpu.write_reg(Register::A7, sp);
+        for i in 0..14u32 {
+            bus.write_byte(sp + i, 0);
+        }
+        bus.write_word(sp + 8, 128); // windowID
+        bus.write_long(sp, 0xFFFF_FFFF); // behind = frontmost
+        assert!(dispatch(disp, selector, cpu, bus).unwrap().is_ok());
+        bus.read_long(cpu.read_reg(Register::A7))
+    };
+
+    let caller = new_window(&mut disp, &mut cpu, &mut bus, 0x245);
+    let gdevice = *disp.current_gdevice;
+    disp.set_current_port_state(&mut bus, &mut cpu, caller, Some(gdevice));
+
+    for (name, selector, from_template) in [
+        ("NewWindow", 0x113, false),
+        ("NewCWindow", 0x245, false),
+        ("GetNewWindow", 0x1BD, true),
+        ("GetNewCWindow", 0x246, true),
+    ] {
+        let window = if from_template {
+            get_new_window(&mut disp, &mut cpu, &mut bus, selector)
+        } else {
+            new_window(&mut disp, &mut cpu, &mut bus, selector)
+        };
+        assert_ne!(window, 0, "{name} should create a window");
+        assert_eq!(disp.front_window, window, "{name} window should be frontmost");
+        assert_eq!(
+            *disp.current_port, caller,
+            "{name} must restore the caller's current port"
+        );
+        let qd_globals = bus.read_long(cpu.read_reg(Register::A5));
+        assert_eq!(bus.read_long(qd_globals), caller, "{name} must restore qd.thePort");
+    }
 }
 
 // NewWindow must honor the `behind` parameter at SP+6 per IM:I I-299:
