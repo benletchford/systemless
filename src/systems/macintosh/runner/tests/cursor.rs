@@ -156,6 +156,80 @@ fn cursor_task_direct_call_adopts_guest_warp() {
     assert_eq!(runner.bus.read_long(addr::MOUSE_LOC2), (150 << 16) | 310);
 }
 
+/// Run guest code that stores `Mouse` ($0830) directly, the way games that
+/// read relative motion recentre the cursor every frame.
+fn guest_recentres_mouse(runner: &mut FixtureRunner, v: i16, h: i16) {
+    let pc = runner.m68k.cpu.read_reg(Register::PC);
+    runner.bus.write_word(pc, 0x21FC); // MOVE.L #imm,Mouse.W
+    runner
+        .bus
+        .write_long(pc + 2, ((v as u16 as u32) << 16) | h as u16 as u32);
+    runner.bus.write_word(pc + 6, addr::MOUSE_LOC2 as u16);
+    runner.bus.write_word(pc + 8, 0x60FE); // BRA.S *
+    runner.run_steps(4, None);
+    assert_eq!(runner.dispatcher.mouse_position(), (v, h));
+}
+
+fn queued_mouse_event_where(runner: &FixtureRunner, what: u16) -> Option<(i16, i16)> {
+    runner
+        .process_context
+        .event_queue()
+        .iter()
+        .rev()
+        .find(|event| event.what == what)
+        .map(|event| (event.where_v, event.where_h))
+}
+
+#[test]
+fn stationary_click_keeps_guest_recentred_mouse() {
+    let mut runner = cursor_warp_runner();
+    guest_recentres_mouse(&mut runner, 256, 256);
+
+    // The pointer has not moved since its last report at (352, 380): a
+    // button transition without motion must not write that stale host
+    // position over the guest's recentred Mouse.
+    runner.push_mouse_down(352, 380);
+    assert_eq!(
+        runner.bus.read_byte(0x0172),
+        0x00,
+        "MBState shows the press"
+    );
+    assert_eq!(runner.bus.read_long(addr::MOUSE_LOC2), (256 << 16) | 256);
+    assert_eq!(runner.bus.read_long(addr::MOUSE_LOC), (256 << 16) | 256);
+    assert_eq!(runner.dispatcher.mouse_position(), (256, 256));
+    assert_eq!(queued_mouse_event_where(&runner, 1), Some((256, 256)));
+
+    runner.set_mouse_position(352, 380);
+    assert_eq!(runner.bus.read_long(addr::MOUSE_LOC2), (256 << 16) | 256);
+
+    runner.push_mouse_up(352, 380);
+    assert_eq!(
+        runner.bus.read_byte(0x0172),
+        0x80,
+        "MBState shows the release"
+    );
+    assert_eq!(runner.bus.read_long(addr::MOUSE_LOC2), (256 << 16) | 256);
+    assert_eq!(queued_mouse_event_where(&runner, 2), Some((256, 256)));
+}
+
+#[test]
+fn moved_click_still_reports_host_position_after_guest_recentre() {
+    let mut runner = cursor_warp_runner();
+    guest_recentres_mouse(&mut runner, 256, 256);
+
+    runner.push_mouse_down(360, 390);
+    assert_eq!(runner.bus.read_long(addr::MOUSE_LOC2), (360 << 16) | 390);
+    assert_eq!(runner.dispatcher.mouse_position(), (360, 390));
+    assert_eq!(queued_mouse_event_where(&runner, 1), Some((360, 390)));
+
+    // Later motion reports keep absolute host coordinates.
+    guest_recentres_mouse(&mut runner, 256, 256);
+    runner.set_mouse_position(300, 200);
+    assert_eq!(runner.bus.read_long(addr::MOUSE_LOC2), (300 << 16) | 200);
+    runner.push_mouse_up(300, 200);
+    assert_eq!(queued_mouse_event_where(&runner, 2), Some((300, 200)));
+}
+
 #[test]
 fn cursor_task_vbl_adopts_pending_guest_warp() {
     let mut runner = cursor_warp_runner();
