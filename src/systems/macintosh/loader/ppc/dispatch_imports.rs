@@ -628,1222 +628,248 @@ pub(crate) fn dispatch_supported_import(
         return Some(action);
     }
 
-    let mut current_menu_list = ppc_current_menu_list(memory);
-    if let Some(action) = dispatch_cfm::dispatch_cfm_import(dispatch_cfm::PpcCfmDispatchContext {
-        binding,
-        cpu,
-        guest_calls: &toolbox_startup.execution.calls(),
-        process_memory_manager,
-        memory,
-        heap_cursor,
-        heap_limit,
-        stack_base,
-        cfm_connections,
-        cfm_library_fragments,
-        vfs_files,
-        vfs_resource_files,
-        vfs_directories,
-        next_cfm_connection_id,
-        import_run_state,
-    }) {
-        return Some(action);
-    }
-    if let Some(action) =
-        dispatch_files::dispatch_file_import(dispatch_files::PpcFileDispatchContext {
-            binding,
-            cpu,
-            memory,
-            process_memory_manager,
-            heap_cursor,
-            last_mem_error,
-            handles,
-            aliases,
-            files,
-            writable_refnums,
-            vfs_files,
-            vfs_metadata,
-            vfs_directories,
-            next_vfs_dir_id,
-            deleted_vfs_file_paths,
-            vfs_resource_files,
-            resource_files,
-            vfs_resources,
-            next_file_ref_num,
-            current_resource_refnum,
-            last_resource_error,
-            default_dir_id,
-            launched_app_path,
-            vfs_volumes,
-            working_directories,
-            next_working_directory_ref_num,
-            application_working_directory_ref_num,
-        })
-    {
-        return Some(action);
-    }
-    if let Some(action) = dispatch_resources::dispatch_resource_import(
-        dispatch_resources::PpcResourceDispatchContext {
-            binding,
-            cpu,
-            memory,
-            process_memory_manager,
-            heap_cursor,
-            heap_limit,
-            last_mem_error,
-            handles,
-            files,
-            writable_refnums,
-            vfs_files,
-            resource_files,
-            vfs_resource_files,
-            vfs_resources,
-            current_resource_refnum,
-            resource_policy,
-            last_resource_error,
-        },
-    ) {
-        return Some(action);
-    }
-
-    if let Some(action) = dispatch_icon_services::dispatch_icon_services_import(
-        binding,
-        cpu,
-        memory,
-        process_memory_manager,
-        heap_cursor,
-        last_mem_error,
-        &mut toolbox_startup.icon_refs,
-        vfs_directories,
-        vfs_files,
-        vfs_resource_files,
-        vfs_resources,
-        gworlds,
-        *current_gworld,
-        vfs_volumes,
-    ) {
-        return Some(action);
-    }
-
-    if let Some(action) =
-        dispatch_stdc::dispatch_stdc_import(dispatch_stdc::PpcStdCDispatchContext {
-            binding,
-            cpu,
-            memory,
-            process_memory_manager,
-            heap_cursor,
-            last_mem_error,
-            stdc_qsort_stack,
-            stdc_bsearch_stack,
-            stdc_signal_state: &mut toolbox_startup.stdc_signal_state,
-            stdc_jmpbufs: &mut toolbox_startup.stdc_jmpbufs,
-        })
-    {
-        return Some(action);
-    }
-    if let Some(action) = dispatch_core_foundation::dispatch_core_foundation_import(
-        binding,
-        cpu,
-        memory,
-        process_memory_manager,
-        heap_cursor,
-        last_mem_error,
-        toolbox_startup,
-        vfs_files,
-        vfs_directories,
-        launched_app_path,
-    ) {
-        return Some(action);
-    }
-    if let Some(action) =
-        dispatch_regions::dispatch_region_import(dispatch_regions::PpcRegionDispatchContext {
-            binding,
-            cpu,
-            memory,
-            process_memory_manager,
-            heap_cursor,
-            heap_limit,
-            last_mem_error,
-            handles,
-            current_gworld: *current_gworld,
-            toolbox_startup,
-        })
-    {
-        return Some(action);
-    }
-    if let Some(action) =
-        dispatch_polygons::dispatch_polygon_import(dispatch_polygons::PpcPolygonDispatchContext {
-            binding,
-            cpu,
-            memory,
-            process_memory_manager,
-            heap_cursor,
-            heap_limit,
-            last_mem_error,
-            handles,
-            gworlds,
-            current_gworld: *current_gworld,
-            quickdraw_fore_color,
-            quickdraw_back_color,
-            quickdraw_fore_indices,
-            toolbox_startup,
-        })
-    {
-        return Some(action);
-    }
-    if let Some(action) = dispatch_bit_transfers::dispatch_bit_transfer_import(
-        dispatch_bit_transfers::PpcBitTransferDispatchContext {
-            binding,
-            cpu,
-            memory,
-            gworlds,
-            window_list,
-            current_gworld: *current_gworld,
-            current_gdevice: *current_gdevice,
-            quickdraw_op_colors,
-            color_manager_clut,
-            quickdraw_fore_color: *quickdraw_fore_color,
-            quickdraw_fore_index: quickdraw_fore_indices.get(current_gworld).copied(),
-            quickdraw_back_color: *quickdraw_back_color,
-            toolbox_startup,
-        },
-    ) {
-        return Some(action);
-    }
-    let redraws_after_mode_change = matches!(
-        binding.dispatcher_target,
-        PpcImportDispatcherTarget::SetDepth | PpcImportDispatcherTarget::DMSetDisplayMode
-    );
-    if let Some(action) = dispatch_graphics_devices::dispatch_graphics_device_import(
-        dispatch_graphics_devices::PpcGraphicsDeviceDispatchContext {
-            binding,
-            cpu,
-            memory,
-            process_memory_manager,
-            heap_cursor,
-            heap_limit,
-            last_mem_error,
-            handles,
-            gworlds,
-            current_gdevice,
-            toolbox_startup,
-            screen_clut,
-            color_manager_clut,
-        },
-    ) {
-        if redraws_after_mode_change && matches!(action, PpcImportAction::Return(0)) {
-            ppc_redraw_screen_after_mode_change_in_dispatch(
-                memory,
-                gworlds,
-                window_list,
-                handles,
-                *current_gdevice,
-                screen_clut,
-                color_manager_clut,
-                toolbox_startup,
-                event_queue,
-                *tick_count,
-                input,
-            );
-        }
-        return Some(action);
-    }
-    if let Some(action) = dispatch_color_tables::dispatch_color_table_import(
-        dispatch_color_tables::PpcColorTableDispatchContext {
-            binding,
-            cpu,
-            process_memory_manager,
-            memory,
-            heap_cursor,
-            heap_limit,
-            last_mem_error,
-            handles,
-            vfs_resources,
-            current_resource_refnum,
-            current_gworld,
-            quickdraw_hilite_colors,
-            tick_count,
-            current_gdevice,
-            screen_clut,
-            color_manager_clut,
-            toolbox_startup,
-        },
-    ) {
-        return Some(action);
-    }
-    if let Some(action) =
-        dispatch_palettes::dispatch_palette_import(dispatch_palettes::PpcPaletteDispatchContext {
-            binding,
-            cpu,
-            memory,
-            process_memory_manager,
-            heap_cursor,
-            heap_limit,
-            last_mem_error,
-            handles,
-            vfs_resources,
-            current_resource_refnum,
-            gworlds,
-            window_list,
-            current_gdevice: *current_gdevice,
-            screen_clut,
-            color_manager_clut,
-            toolbox_startup,
-            event_queue,
-            tick_count: *tick_count,
-            input,
-        })
-    {
-        return Some(action);
-    }
-    if let Some(action) =
-        dispatch_gworlds::dispatch_gworld_import(dispatch_gworlds::PpcGWorldDispatchContext {
-            binding,
-            cpu,
-            memory,
-            process_memory_manager,
-            heap_cursor,
-            heap_limit,
-            last_mem_error,
-            handles,
-            gworlds,
-            gworld_pixel_states,
-            current_gworld,
-            current_gdevice,
-            quickdraw_op_colors,
-            quickdraw_hilite_colors,
-            quickdraw_fore_color,
-            quickdraw_fore_indices,
-            quickdraw_back_color,
-            quickdraw_pen_h,
-            quickdraw_pen_v,
-            toolbox_startup,
-        })
-    {
-        return Some(action);
-    }
-    if let Some(action) = dispatch_quickdraw::dispatch_quickdraw_import(
-        dispatch_quickdraw::PpcQuickDrawDispatchContext {
-            binding,
-            cpu,
-            memory,
-            process_memory_manager,
-            heap_cursor,
-            last_mem_error,
-            handles,
-            gworlds,
-            tick_count: *tick_count,
-            current_gworld: *current_gworld,
-            current_gdevice: *current_gdevice,
-            quickdraw_op_colors,
-            quickdraw_hilite_colors,
-            screen_clut,
-            color_manager_clut,
-            quickdraw_fore_color,
-            quickdraw_fore_indices,
-            quickdraw_back_color,
-            quickdraw_pen_h,
-            quickdraw_pen_v,
-            toolbox_startup,
-        },
-    ) {
-        return Some(action);
-    }
-
-    if let Some(action) =
-        dispatch_picture::dispatch_picture_import(dispatch_picture::PpcPictureDispatchContext {
-            binding,
-            cpu,
-            memory,
-            process_memory_manager,
-            heap_cursor,
-            heap_limit,
-            last_mem_error,
-            handles,
-            vfs_resources,
-            gworlds,
-            current_gworld: *current_gworld,
-            screen_clut,
-            color_manager_clut,
-            callback_stack: picture_callback_stack,
-        })
-    {
-        return Some(action);
-    }
-
-    if let Some(action) =
-        dispatch_fonts::dispatch_font_import(dispatch_fonts::PpcFontDispatchContext {
-            binding,
-            cpu,
-            memory,
-            toolbox_startup,
-            gworlds,
-            current_gworld: *current_gworld,
-            quickdraw_text_mode,
-            quickdraw_text_size,
-            quickdraw_fore_color,
-            quickdraw_fore_indices,
-            quickdraw_pen_h,
-            quickdraw_pen_v,
-            vfs_resources,
-            process_memory_manager,
-            heap_cursor,
-            heap_limit,
-            last_mem_error,
-            handles,
-            current_resource_refnum: *current_resource_refnum,
-            last_resource_error,
-        })
-    {
-        return Some(action);
-    }
-
-    if let Some(action) =
-        dispatch_sound::dispatch_sound_import(dispatch_sound::PpcSoundDispatchContext {
-            toolbox_startup,
-            binding,
-            cpu,
-            memory,
-            process_memory_manager,
-            heap_cursor,
-            last_mem_error,
-            current_resource_refnum: *current_resource_refnum,
-            handles,
-            files,
-            vfs_files,
-            vfs_resources,
-            sound,
-        })
-    {
-        return Some(action);
-    }
-    if let Some(action) =
-        dispatch_event::dispatch_time_import(dispatch_event::PpcTimeDispatchContext {
-            target: &binding.dispatcher_target,
-            cpu,
-            memory,
-            tick_count: *tick_count,
-            cycles_per_tick,
-            toolbox_startup,
-        })
-    {
-        return Some(action);
-    }
-    if let Some(action) =
-        dispatch_event::dispatch_event_import(dispatch_event::PpcEventDispatchContext {
-            binding,
-            cpu,
-            memory,
-            handles,
-            gworlds,
-            current_gworld: *current_gworld,
-            current_menu_list,
-            screen_clut,
-            toolbox_startup,
-            apple_events,
-            event_queue,
-            input,
-            tick_count: *tick_count,
-        })
-    {
-        return Some(action);
-    }
-    if let Some(action) = dispatch_low_memory::dispatch_low_memory_import(
-        dispatch_low_memory::PpcLowMemoryDispatchContext {
-            target: &binding.dispatcher_target,
-            cpu,
-            memory,
-            current_menu_list,
-            default_dir_id,
-        },
-    ) {
-        return Some(action);
-    }
-    if let Some(action) =
-        dispatch_math::dispatch_math_import(&binding.dispatcher_target, cpu, memory)
-    {
-        return Some(action);
-    }
-    if let Some(action) =
-        dispatch_toolbox::dispatch_toolbox_import(dispatch_toolbox::PpcToolboxDispatchContext {
-            binding,
-            cpu,
-            memory,
-            init_graf_global_ptr: toolbox_startup.init_graf_global_ptr,
-        })
-    {
-        return Some(action);
-    }
-    if let Some(action) =
-        dispatch_memory::dispatch_memory_import(dispatch_memory::PpcMemoryDispatchContext {
-            binding,
-            cpu,
-            memory,
-            process_memory_manager,
-            heap_cursor,
-            heap_limit,
-            native_heap_ceiling,
-            last_mem_error,
-            handles,
-            aliases,
-            vfs_resources,
-            toolbox_startup,
-        })
-    {
-        return Some(action);
-    }
-    if let Some(action) =
-        dispatch_menu::dispatch_menu_import(dispatch_menu::PpcMenuDispatchContext {
-            binding,
-            cpu,
-            memory,
-            process_memory_manager,
-            heap_cursor,
-            heap_limit,
-            last_mem_error,
-            last_resource_error,
-            handles,
-            vfs_resources,
-            current_resource_refnum: *current_resource_refnum,
-            resource_policy,
-            toolbox_startup,
-            current_menu_list: &mut current_menu_list,
-            gworlds,
-            screen_clut,
-            current_gworld,
-            current_gdevice,
-            event_queue,
-            input,
-        })
-    {
-        return Some(action);
-    }
-    if let Some(action) =
-        dispatch_threads::dispatch_thread_import(dispatch_threads::PpcThreadDispatchContext {
-            binding,
-            cpu,
-            memory,
-            process_memory_manager,
-            heap_cursor,
-            heap_limit,
-            last_mem_error,
-            toolbox_startup,
-        })
-    {
-        return Some(action);
-    }
-    if let Some(action) =
-        dispatch_textedit::dispatch_textedit_import(dispatch_textedit::PpcTextEditDispatchContext {
-            binding,
-            cpu,
-            memory,
-            process_memory_manager,
-            heap_cursor,
-            heap_limit,
-            last_mem_error,
-            handles,
-            toolbox_startup,
-            current_gworld: *current_gworld,
-            tick_count: *tick_count,
-            quickdraw_text_mode: *quickdraw_text_mode,
-            quickdraw_text_size: *quickdraw_text_size,
-            quickdraw_fore_color,
-            quickdraw_back_color,
-            quickdraw_fore_indices,
-            scrap,
-            gworlds,
-            input,
-            event_queue,
-        })
-    {
-        return Some(action);
-    }
-    let screen_bits = ppc_screen_bits_addr(toolbox_startup.init_graf_global_ptr)
-        .filter(|ptr| *ptr != 0 && ppc_memory_can_write_bytes(memory, *ptr, 14));
-    if let Some(action) = dispatch_drawsprocket::dispatch_drawsprocket_import(
-        dispatch_drawsprocket::PpcDrawSprocketDispatchContext {
-            binding,
-            cpu,
-            memory,
-            process_memory_manager,
-            heap_cursor,
-            heap_limit,
-            last_mem_error,
-            handles,
-            controls,
-            gworlds,
-            window_list,
-            event_queue,
-            gworld_allocations: &mut toolbox_startup.gworld_allocations,
-            current_gworld,
-            current_gdevice,
-            draw_sprocket,
-            input,
-            screen_clut,
-            color_manager_clut,
-            next_ct_seed: &mut toolbox_startup.next_ct_seed,
-            screen_bits,
-        },
-    ) {
-        if ppc_dsp_sync_menu_bar_visibility(
-            memory,
-            draw_sprocket,
-            &mut toolbox_startup.host_menu_bar_hidden,
-        ) {
-            // A bar the application hid itself stays hidden.
-            if toolbox_startup.hidden_menu_bar_height.is_some() {
-                toolbox_startup.host_menu_bar_hidden = true;
-            } else {
-                event_queue.invalidate_menu_bar();
-            }
-        }
-        return Some(action);
-    }
-    if let Some(action) = inputsprocket_drivers::dispatch_driver_import(
-        binding, cpu, memory, process_memory_manager, heap_cursor,
-        &mut toolbox_startup.input_sprocket_drivers,
-        input_sprocket,
-        input,
-        input_sprocket_virtual_elements,
-    ) {
-        return Some(action);
-    }
-    if let Some(action) = dispatch_inputsprocket::dispatch_inputsprocket_import(
-        dispatch_inputsprocket::PpcInputSprocketDispatchContext {
-            drivers: &mut toolbox_startup.input_sprocket_drivers,
-            binding,
-            cpu,
-            memory,
-            process_memory_manager,
-            heap_cursor,
-            heap_limit,
-            input_sprocket,
-            input_sprocket_virtual_elements,
-            input,
-            tick_count: *tick_count,
-            vfs_resources,
-            current_resource_refnum: *current_resource_refnum,
-        },
-    ) {
-        return Some(action);
-    }
-    ppc_qt_service_clock(
-        quicktime,
-        sound,
-        callback_scheduling
-            .current_subtick()
-            .max(u64::from(*tick_count) * crate::time_manager::SUBTICKS_PER_TICK),
-    );
-    if let Some(action) = dispatch_quicktime::dispatch_quicktime_import(
-        dispatch_quicktime::PpcQuickTimeDispatchContext {
-            binding,
-            cpu,
-            memory,
-            process_memory_manager,
-            heap_cursor,
-            last_mem_error,
-            handles,
-            vfs_volumes,
-            vfs_directories,
-            vfs_files,
-            vfs_resource_files,
-            vfs_resources,
-            current_resource_refnum: *current_resource_refnum,
-            gworlds,
-            current_gworld: *current_gworld,
-            current_gdevice: *current_gdevice,
-            quicktime,
-            sound,
-        },
-    ) {
-        return Some(action);
-    }
-
-    if let Some(action) =
-        dispatch_time::dispatch_time_import(dispatch_time::PpcTimeDispatchContext {
-            binding,
-            cpu,
-            memory,
-            timer_tasks,
-            vbl_tasks,
-            callback_scheduling,
-            tick_count: *tick_count,
-        })
-    {
-        return Some(action);
-    }
-
-    let standard_file_was_active = toolbox_startup.standard_file_active();
-    let standard_file_action = dispatch_standard_file::dispatch_standard_file_import(
-        dispatch_standard_file::PpcStandardFileDispatchContext {
-            binding,
-            cpu,
-            memory,
-            startup: toolbox_startup,
-            process_memory_manager,
-            heap_cursor,
-            last_mem_error,
-            gworlds,
-            vfs_directories,
-            vfs_files,
-            vfs_resource_files,
-            vfs_volumes,
-            default_dir_id,
-            working_directories,
-            next_working_directory_ref_num,
-            event_queue,
-            heap_limit,
-            handles,
-            apple_event_descriptors: &apple_events.descriptors,
-        },
-    );
-    let standard_file_active = toolbox_startup.standard_file_active();
-    if standard_file_active != standard_file_was_active {
-        // Mac OS 8 dims the application's menu titles while a Standard File
-        // dialog is up and restores them when it closes (Mac OS 8.1
-        // reference captures; the 68k menu bar does the same).
-        set_ppc_modal_menu_bar_dimmed(standard_file_active);
-        if !toolbox_startup.host_menu_bar_hidden {
-            let current_menu_list = ppc_current_menu_list(memory);
-            let menu_color_bytes = ppc_menu_color_table_bytes(memory, handles);
-            let _ = ppc_draw_menu_bar_with_colors(
-                memory,
-                gworlds,
-                current_menu_list,
-                screen_clut,
-                MenuColorTable::new(&menu_color_bytes),
-            );
-        }
-    }
-    if let Some(action) = standard_file_action {
-        return Some(action);
-    }
-
-    if let Some(action) =
-        dispatch_control::dispatch_control_import(dispatch_control::PpcControlDispatchContext {
-            binding,
-            cpu,
-            memory,
-            window_list,
-            param_text,
-            process_memory_manager,
-            heap_cursor,
-            heap_limit,
-            last_mem_error,
-            handles,
-            controls,
-            gworlds,
-            screen_clut,
-            current_gworld: *current_gworld,
-            toolbox_startup,
-            input,
-            vfs_resources,
-            current_resource_refnum: *current_resource_refnum,
-            last_resource_error,
-        })
-    {
-        return Some(action);
-    }
-
-    if let Some(action) =
-        dispatch_list::dispatch_list_import(dispatch_list::PpcListDispatchContext {
-            binding,
-            cpu,
-            memory,
-            process_memory_manager,
-            heap_cursor,
-            heap_limit,
-            last_mem_error,
-            handles,
-            controls,
-            list_manager,
-            gworlds,
-            vfs_resources,
-            current_resource_refnum: *current_resource_refnum,
-            tick_count: *tick_count,
-        })
-    {
-        return Some(action);
-    }
-
-    if let PpcImportDispatcherTarget::Drag(operation @ (PpcDragOperation::ShowHilite | PpcDragOperation::HideHilite)) = binding.dispatcher_target {
-        let reference = cpu.gpr[3];
-        let result = drag_manager.with_ref(|manager| manager.get(reference).map(|_| ()));
-        let result = result.and_then(|_| {
-            if operation == PpcDragOperation::ShowHilite {
-                dispatch_drag::show_drag_hilite(memory, gworlds, *current_gworld,
-                    quickdraw_hilite_colors, toolbox_startup, reference, cpu.gpr[4], cpu.gpr[5] as u8 != 0)
-            } else {
-                if toolbox_startup.drag_hilite.as_ref().is_some_and(|hilite| hilite.reference == reference) {
-                    dispatch_drag::hide_drag_hilite(memory, toolbox_startup);
-                }
-                Ok(())
-            }
-        });
-        return Some(PpcImportAction::Return(ppc_i16_result(result.err().unwrap_or(0))));
-    }
-    if binding.dispatcher_target == PpcImportDispatcherTarget::Drag(PpcDragOperation::Dispose)
-        && toolbox_startup.drag_hilite.as_ref().is_some_and(|hilite| hilite.reference == cpu.gpr[3]) {
-        dispatch_drag::hide_drag_hilite(memory, toolbox_startup);
-    }
-    if binding.dispatcher_target == PpcImportDispatcherTarget::Drag(PpcDragOperation::WaitMouseMoved) {
-        let initial = ((cpu.gpr[3] >> 16) as u16 as i16, cpu.gpr[3] as u16 as i16);
-        return Some(match crate::drag_manager::wait_mouse_moved(initial, (input.mouse_v, input.mouse_h), input.mouse_button) {
-            crate::drag_manager::MouseMoveWaitResult::Moved => PpcImportAction::Return(1),
-            crate::drag_manager::MouseMoveWaitResult::Released => PpcImportAction::Return(0),
-            crate::drag_manager::MouseMoveWaitResult::Waiting => PpcImportAction::Yield(u64::MAX),
-        });
-    }
-    if binding.dispatcher_target == PpcImportDispatcherTarget::Drag(PpcDragOperation::SetImage) {
-        let result = dispatch_drag::set_drag_image(cpu, memory, drag_manager, gworlds, screen_clut);
-        return Some(PpcImportAction::Return(ppc_i16_result(
-            result.err().unwrap_or(0),
-        )));
-    }
-    if binding.dispatcher_target == PpcImportDispatcherTarget::Drag(PpcDragOperation::Track) {
-        return Some(dispatch_drag::track_drag(cpu, memory, drag_manager, drag_tracking_stack,
-            gworlds, window_list, input, event_queue, screen_clut));
-    }
-
-    if let Some(action) = dispatch_drag::dispatch_drag_import(binding, cpu, memory, drag_manager) {
-        return Some(action);
-    }
-
-    if let Some(action) = dispatch_collection::dispatch_collection_import(
-        dispatch_collection::PpcCollectionDispatchContext {
-            binding,
-            cpu,
-            memory,
-            heap_cursor,
-            heap_limit,
-            last_mem_error,
-            handles,
-            collections,
-            callback_stack: collection_callback_stack,
-        },
-    ) {
-        return Some(action);
-    }
-
-    if let Some(action) =
-        dispatch_theme_button::dispatch_theme_button(dispatch_theme_button::ThemeButtonContext {
-            binding,
-            cpu,
-            memory,
-            manager: process_memory_manager,
-            heap_cursor,
-            last_mem_error,
-            state: &mut toolbox_startup.theme_buttons,
-            gworlds,
-            port: current_gworld,
-            device: current_gdevice,
-            fore_color: quickdraw_fore_color,
-            back_color: quickdraw_back_color,
-            pen_h: quickdraw_pen_h,
-            pen_v: quickdraw_pen_v,
-            text_mode: quickdraw_text_mode,
-            text_size: quickdraw_text_size,
-        })
-    {
-        return Some(action);
-    }
-
-    if let Some(action) = dispatch_appearance::dispatch_appearance_import(
-        binding,
-        cpu,
-        memory,
-        handles,
-        controls,
-        gworlds,
-        vfs_resources,
-        *current_resource_refnum,
-    ) {
-        return Some(action);
-    }
-
-    if let Some(action) =
-        dispatch_dialog::dispatch_dialog_import(dispatch_dialog::PpcDialogDispatchContext {
-            binding,
-            cpu,
-            memory,
-            process_memory_manager,
-            heap_cursor,
-            heap_limit,
-            last_mem_error,
-            handles,
-            controls,
-            gworlds,
-            screen_clut,
-            color_manager_clut,
-            current_gworld,
-            current_gdevice,
-            window_list,
-            blanking_window: draw_sprocket.blanking_window,
-            toolbox_startup,
-            event_queue,
-            dialog_callback_stack,
-            vfs_resources,
-            current_resource_refnum: *current_resource_refnum,
-            last_resource_error,
-            param_text,
-            tick_count: *tick_count,
-            input,
-            quickdraw_text_mode: *quickdraw_text_mode,
-            quickdraw_text_size: *quickdraw_text_size,
-            quickdraw_fore_color,
-            quickdraw_back_color,
-            quickdraw_fore_indices,
-        })
-    {
-        return Some(action);
-    }
-
-    if let Some(action) =
-        dispatch_window::dispatch_window_import(dispatch_window::PpcWindowDispatchContext {
-            cursor_state,
-            binding,
-            cpu,
-            memory,
-            process_memory_manager,
-            heap_cursor,
-            heap_limit,
-            last_mem_error,
-            handles,
-            controls,
-            gworlds,
-            window_list,
-            draw_sprocket,
-            current_gworld,
-            current_gdevice,
-            quickdraw_fore_color,
-            quickdraw_fore_indices,
-            quickdraw_back_color,
-            screen_clut,
-            color_manager_clut,
-            toolbox_startup,
-            input,
-            tick_count: *tick_count,
-            event_queue,
-            vfs_resources,
-            current_resource_refnum: *current_resource_refnum,
-            last_resource_error,
-        })
-    {
-        return Some(action);
-    }
-
-    if let Some(action) =
-        dispatch_display::dispatch_display_import(dispatch_display::PpcDisplayDispatchContext {
-            binding,
-            cpu,
-            memory,
-            process_memory_manager,
-            heap_cursor,
-            heap_limit,
-            last_mem_error,
-            handles,
-            gworlds,
-            toolbox_startup,
-            screen_clut,
-            color_manager_clut,
-        })
-    {
-        if redraws_after_mode_change && matches!(action, PpcImportAction::Return(0)) {
-            ppc_redraw_screen_after_mode_change_in_dispatch(
-                memory,
-                gworlds,
-                window_list,
-                handles,
-                *current_gdevice,
-                screen_clut,
-                color_manager_clut,
-                toolbox_startup,
-                event_queue,
-                *tick_count,
-                input,
-            );
-        }
-        return Some(action);
-    }
-
-    if let Some(action) =
-        dispatch_devices::dispatch_device_import(dispatch_devices::PpcDeviceDispatchContext {
-            binding,
-            cpu,
-            memory,
-            current_gdevice: *current_gdevice,
-            screen_clut,
-            display_gamma,
-            toolbox_startup,
-            sound,
-        })
-    {
-        return Some(action);
-    }
-
-    if let Some(action) =
-        dispatch_desk::dispatch_desk_import(dispatch_desk::PpcDeskDispatchContext { binding, cpu })
-    {
-        return Some(action);
-    }
-
-    if let Some(action) =
-        dispatch_gestalt::dispatch_gestalt_import(dispatch_gestalt::PpcGestaltDispatchContext {
-            binding,
-            cpu,
-            memory,
-            toolbox_startup,
-        })
-    {
-        return Some(action);
-    }
-
-    if let Some(action) =
-        dispatch_cursor::dispatch_cursor_import(dispatch_cursor::PpcCursorDispatchContext {
-            binding,
-            cpu,
-            memory,
-            process_memory_manager,
-            heap_cursor,
-            heap_limit,
-            last_mem_error,
-            handles,
-            vfs_resources,
-            current_resource_refnum: *current_resource_refnum,
-            last_resource_error,
-            cursor_state,
-            gworlds,
-            current_gworld: *current_gworld,
-            screen_clut,
-            process_input,
-        })
-    {
-        return Some(action);
-    }
-
-    if let Some(action) = dispatch_apple_events::dispatch_apple_event_import(
-        dispatch_apple_events::PpcAppleEventDispatchContext {
-            binding,
-            cpu,
-            memory,
-            process_memory_manager,
-            heap_cursor,
-            heap_limit,
-            last_mem_error,
-            handles,
-            apple_events,
-            toolbox_startup,
-        },
-    ) {
-        return Some(action);
-    }
-
-    if let Some(action) =
-        dispatch_process::dispatch_process_import(dispatch_process::PpcProcessDispatchContext {
-            binding,
-            cpu,
-            memory,
-            stack_top,
-            vfs_volumes,
-            vfs_directories,
-            vfs_files,
-            vfs_resource_files,
-            launched_app_path,
-            suspended_for_finder: toolbox_startup.suspended_for_finder,
-        })
-    {
-        return Some(action);
-    }
-
-    if let Some(action) =
-        dispatch_scrap::dispatch_scrap_import(dispatch_scrap::PpcScrapDispatchContext {
-            binding,
-            cpu,
-            memory,
-            process_memory_manager,
-            heap_cursor,
-            heap_limit,
-            last_mem_error,
-            handles,
-            scrap,
-        })
-    {
-        return Some(action);
-    }
-
-    if let Some(action) = dispatch_mixed_mode::dispatch_mixed_mode_import(
-        dispatch_mixed_mode::PpcMixedModeDispatchContext {
-            binding,
-            cpu,
-            memory,
-            process_memory_manager,
-            heap_cursor,
-            heap_limit,
-            last_mem_error,
-            toolbox_startup,
-            cfm_connections,
-            next_cfm_connection_id,
-            import_run_state,
-        },
-    ) {
-        return action;
-    }
-
-    if let Some(action) = dispatch_native_exceptions::dispatch_native_exception_import(
-        dispatch_native_exceptions::PpcNativeExceptionDispatchContext {
-            binding,
-            cpu,
-            native_exception_handler,
-        },
-    ) {
-        return Some(action);
-    }
-
     match binding.dispatcher_target {
         PpcImportDispatcherTarget::DrawThemeButton => {
-            unreachable!("theme button imports return through dispatch_theme_button")
+            dispatch_theme_button::dispatch_theme_button(dispatch_theme_button::ThemeButtonContext {
+                binding,
+                cpu,
+                memory,
+                manager: process_memory_manager,
+                heap_cursor,
+                last_mem_error,
+                state: &mut toolbox_startup.theme_buttons,
+                gworlds,
+                port: current_gworld,
+                device: current_gdevice,
+                fore_color: quickdraw_fore_color,
+                back_color: quickdraw_back_color,
+                pen_h: quickdraw_pen_h,
+                pen_v: quickdraw_pen_v,
+                text_mode: quickdraw_text_mode,
+                text_size: quickdraw_text_size,
+            })
         }
-        PpcImportDispatcherTarget::NSpInitialize => {
-            // Apple MacErrors.h: kNSpOTNotPresentErr. NetSprocket cannot
-            // initialize without Open Transport; do not advertise networking
-            // or allocate an initialized instance when no transport exists.
-            Some(PpcImportAction::Return((-30370i32) as u32))
-        }
-        PpcImportDispatcherTarget::Drag(_) => {
-            unreachable!("drag imports return through dispatch_drag_import")
+        PpcImportDispatcherTarget::Drag(operation) => {
+            match operation {
+                PpcDragOperation::ShowHilite | PpcDragOperation::HideHilite => {
+                    let reference = cpu.gpr[3];
+                    let result = drag_manager.with_ref(|manager| manager.get(reference).map(|_| ()));
+                    let result = result.and_then(|_| {
+                        if operation == PpcDragOperation::ShowHilite {
+                            dispatch_drag::show_drag_hilite(
+                                memory,
+                                gworlds,
+                                *current_gworld,
+                                quickdraw_hilite_colors,
+                                toolbox_startup,
+                                reference,
+                                cpu.gpr[4],
+                                cpu.gpr[5] as u8 != 0,
+                            )
+                        } else {
+                            if toolbox_startup
+                                .drag_hilite
+                                .as_ref()
+                                .is_some_and(|hilite| hilite.reference == reference)
+                            {
+                                dispatch_drag::hide_drag_hilite(memory, toolbox_startup);
+                            }
+                            Ok(())
+                        }
+                    });
+                    Some(PpcImportAction::Return(ppc_i16_result(
+                        result.err().unwrap_or(0),
+                    )))
+                }
+                PpcDragOperation::WaitMouseMoved => {
+                    let initial = ((cpu.gpr[3] >> 16) as u16 as i16, cpu.gpr[3] as u16 as i16);
+                    Some(match crate::drag_manager::wait_mouse_moved(
+                        initial,
+                        (input.mouse_v, input.mouse_h),
+                        input.mouse_button,
+                    ) {
+                        crate::drag_manager::MouseMoveWaitResult::Moved => {
+                            PpcImportAction::Return(1)
+                        }
+                        crate::drag_manager::MouseMoveWaitResult::Released => {
+                            PpcImportAction::Return(0)
+                        }
+                        crate::drag_manager::MouseMoveWaitResult::Waiting => {
+                            PpcImportAction::Yield(u64::MAX)
+                        }
+                    })
+                }
+                PpcDragOperation::SetImage => {
+                    let result =
+                        dispatch_drag::set_drag_image(cpu, memory, drag_manager, gworlds, screen_clut);
+                    Some(PpcImportAction::Return(ppc_i16_result(
+                        result.err().unwrap_or(0),
+                    )))
+                }
+                PpcDragOperation::Track => Some(dispatch_drag::track_drag(
+                    cpu,
+                    memory,
+                    drag_manager,
+                    drag_tracking_stack,
+                    gworlds,
+                    window_list,
+                    input,
+                    event_queue,
+                    screen_clut,
+                )),
+                _ => {
+                    if operation == PpcDragOperation::Dispose
+                        && toolbox_startup
+                            .drag_hilite
+                            .as_ref()
+                            .is_some_and(|hilite| hilite.reference == cpu.gpr[3])
+                    {
+                        dispatch_drag::hide_drag_hilite(memory, toolbox_startup);
+                    }
+                    dispatch_drag::dispatch_drag_import(binding, cpu, memory, drag_manager)
+                }
+            }
         }
         PpcImportDispatcherTarget::Collection(_) => {
-            unreachable!("collection imports return through dispatch_collection_import")
+            dispatch_collection::dispatch_collection_import(
+                dispatch_collection::PpcCollectionDispatchContext {
+                    binding,
+                    cpu,
+                    memory,
+                    heap_cursor,
+                    heap_limit,
+                    last_mem_error,
+                    handles,
+                    collections,
+                    callback_stack: collection_callback_stack,
+                },
+            )
         }
         PpcImportDispatcherTarget::InstallExceptionHandler => {
-            unreachable!("native exception imports return through dispatch_native_exception_import")
+            dispatch_native_exceptions::dispatch_native_exception_import(
+                dispatch_native_exceptions::PpcNativeExceptionDispatchContext {
+                    binding,
+                    cpu,
+                    native_exception_handler,
+                },
+            )
         }
         PpcImportDispatcherTarget::RegisterAppearanceClient
-        | PpcImportDispatcherTarget::IsThemeInColor
-        | PpcImportDispatcherTarget::ActivateControl
+        | PpcImportDispatcherTarget::IsThemeInColor | PpcImportDispatcherTarget::ActivateControl
         | PpcImportDispatcherTarget::DeactivateControl
-        | PpcImportDispatcherTarget::IsControlActive
-        | PpcImportDispatcherTarget::CollapseWindow
+        | PpcImportDispatcherTarget::IsControlActive | PpcImportDispatcherTarget::CollapseWindow
         | PpcImportDispatcherTarget::IsWindowCollapsable
         | PpcImportDispatcherTarget::IsWindowCollapsed
         | PpcImportDispatcherTarget::UnregisterAppearanceClient
         | PpcImportDispatcherTarget::SetControlFontStyle => {
-            unreachable!("appearance imports return through dispatch_appearance_import")
+            dispatch_appearance::dispatch_appearance_import(
+                binding,
+                cpu,
+                memory,
+                handles,
+                controls,
+                gworlds,
+                vfs_resources,
+                *current_resource_refnum,
+            )
         }
-        PpcImportDispatcherTarget::NewPtr { .. }
-        | PpcImportDispatcherTarget::DisposePtr
-        | PpcImportDispatcherTarget::GetPtrSize
-        | PpcImportDispatcherTarget::SetPtrSize
-        | PpcImportDispatcherTarget::RecoverHandle
-        | PpcImportDispatcherTarget::BlockMove
-        | PpcImportDispatcherTarget::BlockZero
-        | PpcImportDispatcherTarget::PtrToHand
-        | PpcImportDispatcherTarget::PtrToXHand
-        | PpcImportDispatcherTarget::HandToHand
-        | PpcImportDispatcherTarget::HandAndHand
-        | PpcImportDispatcherTarget::PtrAndHand
-        | PpcImportDispatcherTarget::NewHandle { .. }
-        | PpcImportDispatcherTarget::NewString
-        | PpcImportDispatcherTarget::SetString
-        | PpcImportDispatcherTarget::NewHandleSys { .. }
-        | PpcImportDispatcherTarget::TempNewHandle
-        | PpcImportDispatcherTarget::TempDisposeHandle
-        | PpcImportDispatcherTarget::TempHLock
-        | PpcImportDispatcherTarget::TempHUnlock
-        | PpcImportDispatcherTarget::HoldMemory
-        | PpcImportDispatcherTarget::UnholdMemory
-        | PpcImportDispatcherTarget::DisposeHandle
-        | PpcImportDispatcherTarget::NewEmptyHandle
-        | PpcImportDispatcherTarget::EmptyHandle
-        | PpcImportDispatcherTarget::ReallocateHandle
-        | PpcImportDispatcherTarget::GetHandleSize
-        | PpcImportDispatcherTarget::SetHandleSize
-        | PpcImportDispatcherTarget::HLock
-        | PpcImportDispatcherTarget::HLockHi
-        | PpcImportDispatcherTarget::HGetState
-        | PpcImportDispatcherTarget::HSetState
-        | PpcImportDispatcherTarget::HUnlock
-        | PpcImportDispatcherTarget::MoveHHi
-        | PpcImportDispatcherTarget::HNoPurge
-        | PpcImportDispatcherTarget::HPurge
-        | PpcImportDispatcherTarget::GetZone
-        | PpcImportDispatcherTarget::SetZone
-        | PpcImportDispatcherTarget::InitZone
-        | PpcImportDispatcherTarget::SystemZone
-        | PpcImportDispatcherTarget::ApplicationZone
-        | PpcImportDispatcherTarget::GetApplZone
-        | PpcImportDispatcherTarget::SetApplZone
-        | PpcImportDispatcherTarget::MaxApplZone
-        | PpcImportDispatcherTarget::MoreMasters
-        | PpcImportDispatcherTarget::FlushCodeCache
-        | PpcImportDispatcherTarget::GetApplLimit
-        | PpcImportDispatcherTarget::SetApplLimit
-        | PpcImportDispatcherTarget::HeapFreeBytes
-        | PpcImportDispatcherTarget::MaxMem
-        | PpcImportDispatcherTarget::TempMaxMem
-        | PpcImportDispatcherTarget::TempTopMem
-        | PpcImportDispatcherTarget::PurgeMem
-        | PpcImportDispatcherTarget::PurgeMemSys
-        | PpcImportDispatcherTarget::LMSetMemErr
-        | PpcImportDispatcherTarget::MemError => {
-            unreachable!("memory imports return through dispatch_memory_import")
+        PpcImportDispatcherTarget::NewPtr { .. } | PpcImportDispatcherTarget::DisposePtr
+        | PpcImportDispatcherTarget::GetPtrSize | PpcImportDispatcherTarget::SetPtrSize
+        | PpcImportDispatcherTarget::RecoverHandle | PpcImportDispatcherTarget::BlockMove
+        | PpcImportDispatcherTarget::BlockZero | PpcImportDispatcherTarget::PtrToHand
+        | PpcImportDispatcherTarget::PtrToXHand | PpcImportDispatcherTarget::HandToHand
+        | PpcImportDispatcherTarget::HandAndHand | PpcImportDispatcherTarget::PtrAndHand
+        | PpcImportDispatcherTarget::NewHandle { .. } | PpcImportDispatcherTarget::NewString
+        | PpcImportDispatcherTarget::SetString | PpcImportDispatcherTarget::NewHandleSys { .. }
+        | PpcImportDispatcherTarget::TempNewHandle | PpcImportDispatcherTarget::TempDisposeHandle
+        | PpcImportDispatcherTarget::TempHLock | PpcImportDispatcherTarget::TempHUnlock
+        | PpcImportDispatcherTarget::HoldMemory | PpcImportDispatcherTarget::UnholdMemory
+        | PpcImportDispatcherTarget::DisposeHandle | PpcImportDispatcherTarget::NewEmptyHandle
+        | PpcImportDispatcherTarget::EmptyHandle | PpcImportDispatcherTarget::ReallocateHandle
+        | PpcImportDispatcherTarget::GetHandleSize | PpcImportDispatcherTarget::SetHandleSize
+        | PpcImportDispatcherTarget::HLock | PpcImportDispatcherTarget::HLockHi
+        | PpcImportDispatcherTarget::HGetState | PpcImportDispatcherTarget::HSetState
+        | PpcImportDispatcherTarget::HUnlock | PpcImportDispatcherTarget::MoveHHi
+        | PpcImportDispatcherTarget::HNoPurge | PpcImportDispatcherTarget::HPurge
+        | PpcImportDispatcherTarget::GetZone | PpcImportDispatcherTarget::SetZone
+        | PpcImportDispatcherTarget::InitZone | PpcImportDispatcherTarget::SystemZone
+        | PpcImportDispatcherTarget::ApplicationZone | PpcImportDispatcherTarget::GetApplZone
+        | PpcImportDispatcherTarget::SetApplZone | PpcImportDispatcherTarget::MaxApplZone
+        | PpcImportDispatcherTarget::MoreMasters | PpcImportDispatcherTarget::FlushCodeCache
+        | PpcImportDispatcherTarget::GetApplLimit | PpcImportDispatcherTarget::SetApplLimit
+        | PpcImportDispatcherTarget::HeapFreeBytes | PpcImportDispatcherTarget::MaxMem
+        | PpcImportDispatcherTarget::TempMaxMem | PpcImportDispatcherTarget::TempTopMem
+        | PpcImportDispatcherTarget::PurgeMem | PpcImportDispatcherTarget::PurgeMemSys
+        | PpcImportDispatcherTarget::LMSetMemErr | PpcImportDispatcherTarget::MemError => {
+            dispatch_memory::dispatch_memory_import(dispatch_memory::PpcMemoryDispatchContext {
+                binding,
+                cpu,
+                memory,
+                process_memory_manager,
+                heap_cursor,
+                heap_limit,
+                native_heap_ceiling,
+                last_mem_error,
+                handles,
+                aliases,
+                vfs_resources,
+                toolbox_startup,
+            })
         }
-        PpcImportDispatcherTarget::InitMenus
-        | PpcImportDispatcherTarget::NewMenu
-        | PpcImportDispatcherTarget::DisposeMenu
-        | PpcImportDispatcherTarget::GetMenu
-        | PpcImportDispatcherTarget::GetItemCmd
-        | PpcImportDispatcherTarget::SetItemCmd
-        | PpcImportDispatcherTarget::GetItemMark
-        | PpcImportDispatcherTarget::CountMItems
-        | PpcImportDispatcherTarget::GetMenuItemText
-        | PpcImportDispatcherTarget::SetMenuItemText
+        PpcImportDispatcherTarget::InitMenus | PpcImportDispatcherTarget::NewMenu
+        | PpcImportDispatcherTarget::DisposeMenu | PpcImportDispatcherTarget::GetMenu
+        | PpcImportDispatcherTarget::GetItemCmd | PpcImportDispatcherTarget::SetItemCmd
+        | PpcImportDispatcherTarget::GetItemMark | PpcImportDispatcherTarget::CountMItems
+        | PpcImportDispatcherTarget::GetMenuItemText | PpcImportDispatcherTarget::SetMenuItemText
         | PpcImportDispatcherTarget::SetMenuItemCommandID
         | PpcImportDispatcherTarget::GetMenuItemCommandID
         | PpcImportDispatcherTarget::SetMenuItemRefCon
-        | PpcImportDispatcherTarget::GetMenuItemRefCon
-        | PpcImportDispatcherTarget::DeleteMenuItem
-        | PpcImportDispatcherTarget::CalcMenuSize
-        | PpcImportDispatcherTarget::PopUpMenuSelect
-        | PpcImportDispatcherTarget::InsertMenu
-        | PpcImportDispatcherTarget::DeleteMenu
-        | PpcImportDispatcherTarget::AppendMenu
-        | PpcImportDispatcherTarget::InsertMenuItem
-        | PpcImportDispatcherTarget::AppendResMenu
-        | PpcImportDispatcherTarget::InsertResMenu
-        | PpcImportDispatcherTarget::EnableMenuItem
-        | PpcImportDispatcherTarget::DisableMenuItem
-        | PpcImportDispatcherTarget::IsMenuItemEnabled
-        | PpcImportDispatcherTarget::SetItemMark
-        | PpcImportDispatcherTarget::CheckItem
-        | PpcImportDispatcherTarget::GetMenuBar
-        | PpcImportDispatcherTarget::GetNewMBar
-        | PpcImportDispatcherTarget::ClearMenuBar
-        | PpcImportDispatcherTarget::SetMenuBar
-        | PpcImportDispatcherTarget::GetMenuHandle
-        | PpcImportDispatcherTarget::SetMenuID
-        | PpcImportDispatcherTarget::DrawMenuBar
-        | PpcImportDispatcherTarget::InvalMenuBar
-        | PpcImportDispatcherTarget::FlashMenuBar
+        | PpcImportDispatcherTarget::GetMenuItemRefCon | PpcImportDispatcherTarget::DeleteMenuItem
+        | PpcImportDispatcherTarget::CalcMenuSize | PpcImportDispatcherTarget::PopUpMenuSelect
+        | PpcImportDispatcherTarget::InsertMenu | PpcImportDispatcherTarget::DeleteMenu
+        | PpcImportDispatcherTarget::AppendMenu | PpcImportDispatcherTarget::InsertMenuItem
+        | PpcImportDispatcherTarget::AppendResMenu | PpcImportDispatcherTarget::InsertResMenu
+        | PpcImportDispatcherTarget::EnableMenuItem | PpcImportDispatcherTarget::DisableMenuItem
+        | PpcImportDispatcherTarget::IsMenuItemEnabled | PpcImportDispatcherTarget::SetItemMark
+        | PpcImportDispatcherTarget::CheckItem | PpcImportDispatcherTarget::GetMenuBar
+        | PpcImportDispatcherTarget::GetNewMBar | PpcImportDispatcherTarget::ClearMenuBar
+        | PpcImportDispatcherTarget::SetMenuBar | PpcImportDispatcherTarget::GetMenuHandle
+        | PpcImportDispatcherTarget::SetMenuID | PpcImportDispatcherTarget::DrawMenuBar
+        | PpcImportDispatcherTarget::InvalMenuBar | PpcImportDispatcherTarget::FlashMenuBar
         | PpcImportDispatcherTarget::HMGetHelpMenuHandle
-        | PpcImportDispatcherTarget::HMGetBalloons
-        | PpcImportDispatcherTarget::HMShowBalloon
-        | PpcImportDispatcherTarget::SetMCEntries
-        | PpcImportDispatcherTarget::HMIsBalloon
-        | PpcImportDispatcherTarget::HMSetBalloons
-        | PpcImportDispatcherTarget::HiliteMenu
-        | PpcImportDispatcherTarget::MenuNoop
-        | PpcImportDispatcherTarget::MenuKey
-        | PpcImportDispatcherTarget::MenuEvent
-        | PpcImportDispatcherTarget::MenuChoice
-        | PpcImportDispatcherTarget::GetMBarHeight
-        | PpcImportDispatcherTarget::HideMenuBar
-        | PpcImportDispatcherTarget::ShowMenuBar
-        | PpcImportDispatcherTarget::SetMBarHeight
+        | PpcImportDispatcherTarget::HMGetBalloons | PpcImportDispatcherTarget::HMShowBalloon
+        | PpcImportDispatcherTarget::SetMCEntries | PpcImportDispatcherTarget::HMIsBalloon
+        | PpcImportDispatcherTarget::HMSetBalloons | PpcImportDispatcherTarget::HiliteMenu
+        | PpcImportDispatcherTarget::MenuNoop | PpcImportDispatcherTarget::MenuKey
+        | PpcImportDispatcherTarget::MenuEvent | PpcImportDispatcherTarget::MenuChoice
+        | PpcImportDispatcherTarget::GetMBarHeight | PpcImportDispatcherTarget::HideMenuBar
+        | PpcImportDispatcherTarget::ShowMenuBar | PpcImportDispatcherTarget::SetMBarHeight
         | PpcImportDispatcherTarget::MenuSelect => {
-            unreachable!("menu imports return through dispatch_menu_import")
+            let mut current_menu_list = ppc_current_menu_list(memory);
+            dispatch_menu::dispatch_menu_import(dispatch_menu::PpcMenuDispatchContext {
+                binding,
+                cpu,
+                memory,
+                process_memory_manager,
+                heap_cursor,
+                heap_limit,
+                last_mem_error,
+                last_resource_error,
+                handles,
+                vfs_resources,
+                current_resource_refnum: *current_resource_refnum,
+                resource_policy,
+                toolbox_startup,
+                current_menu_list: &mut current_menu_list,
+                gworlds,
+                screen_clut,
+                current_gworld,
+                current_gdevice,
+                event_queue,
+                input,
+            })
         }
-        PpcImportDispatcherTarget::GetCurrentThread
-        | PpcImportDispatcherTarget::MpCreateSemaphore
+        PpcImportDispatcherTarget::GetCurrentThread | PpcImportDispatcherTarget::MpCreateSemaphore
         | PpcImportDispatcherTarget::MpDeleteSemaphore
         | PpcImportDispatcherTarget::MpSignalSemaphore
         | PpcImportDispatcherTarget::MpWaitOnSemaphore
@@ -1854,8 +880,7 @@ pub(crate) fn dispatch_supported_import(
         | PpcImportDispatcherTarget::NewThreadSwitchUPP
         | PpcImportDispatcherTarget::DisposeThreadSwitchUPP
         | PpcImportDispatcherTarget::SetThreadTerminator
-        | PpcImportDispatcherTarget::SetThreadSwitcher
-        | PpcImportDispatcherTarget::GetThreadState
+        | PpcImportDispatcherTarget::SetThreadSwitcher | PpcImportDispatcherTarget::GetThreadState
         | PpcImportDispatcherTarget::GetThreadCurrentTaskRef
         | PpcImportDispatcherTarget::GetThreadStateGivenTaskRef
         | PpcImportDispatcherTarget::SetThreadReadyGivenTaskRef
@@ -1866,64 +891,72 @@ pub(crate) fn dispatch_supported_import(
         | PpcImportDispatcherTarget::GetSpecificFreeThreadCount
         | PpcImportDispatcherTarget::GetDefaultThreadStackSize
         | PpcImportDispatcherTarget::ThreadCurrentStackSpace
-        | PpcImportDispatcherTarget::NewThread
-        | PpcImportDispatcherTarget::YieldToThread
-        | PpcImportDispatcherTarget::MpYield
-        | PpcImportDispatcherTarget::YieldToAnyThread
+        | PpcImportDispatcherTarget::NewThread | PpcImportDispatcherTarget::YieldToThread
+        | PpcImportDispatcherTarget::MpYield | PpcImportDispatcherTarget::YieldToAnyThread
         | PpcImportDispatcherTarget::DisposeThread
         | PpcImportDispatcherTarget::ThreadBeginCritical
         | PpcImportDispatcherTarget::ThreadEndCritical => {
-            unreachable!("thread imports return through dispatch_thread_import")
+            dispatch_threads::dispatch_thread_import(dispatch_threads::PpcThreadDispatchContext {
+                binding,
+                cpu,
+                memory,
+                process_memory_manager,
+                heap_cursor,
+                heap_limit,
+                last_mem_error,
+                toolbox_startup,
+            })
         }
-        PpcImportDispatcherTarget::TEInit
-        | PpcImportDispatcherTarget::TENew
-        | PpcImportDispatcherTarget::TEStyleNew
-        | PpcImportDispatcherTarget::TESetStyle
+        PpcImportDispatcherTarget::TEInit | PpcImportDispatcherTarget::TENew
+        | PpcImportDispatcherTarget::TEStyleNew | PpcImportDispatcherTarget::TESetStyle
         | PpcImportDispatcherTarget::TEUseStyleScrap
-        | PpcImportDispatcherTarget::TEContinuousStyle
-        | PpcImportDispatcherTarget::TEGetText
-        | PpcImportDispatcherTarget::TEDispose
-        | PpcImportDispatcherTarget::TEActivate { .. }
-        | PpcImportDispatcherTarget::TESetSelect
-        | PpcImportDispatcherTarget::TESetClickLoop
-        | PpcImportDispatcherTarget::TESetText
-        | PpcImportDispatcherTarget::TECalText
-        | PpcImportDispatcherTarget::TEInsert { .. }
-        | PpcImportDispatcherTarget::TEDelete { .. }
-        | PpcImportDispatcherTarget::TEKey
-        | PpcImportDispatcherTarget::TEClick
-        | PpcImportDispatcherTarget::TEIdle
-        | PpcImportDispatcherTarget::TEUpdate
-        | PpcImportDispatcherTarget::TETextBox
-        | PpcImportDispatcherTarget::TESetAlignment
-        | PpcImportDispatcherTarget::TEGetHeight
-        | PpcImportDispatcherTarget::TEGetPoint
-        | PpcImportDispatcherTarget::TEScroll { .. }
-        | PpcImportDispatcherTarget::TESelView
-        | PpcImportDispatcherTarget::TEGetOffset
-        | PpcImportDispatcherTarget::TEGetStyle
-        | PpcImportDispatcherTarget::TEAutoView
-        | PpcImportDispatcherTarget::TEFeatureFlag
-        | PpcImportDispatcherTarget::TECopy { .. }
-        | PpcImportDispatcherTarget::TEPaste { .. }
+        | PpcImportDispatcherTarget::TEContinuousStyle | PpcImportDispatcherTarget::TEGetText
+        | PpcImportDispatcherTarget::TEDispose | PpcImportDispatcherTarget::TEActivate { .. }
+        | PpcImportDispatcherTarget::TESetSelect | PpcImportDispatcherTarget::TESetClickLoop
+        | PpcImportDispatcherTarget::TESetText | PpcImportDispatcherTarget::TECalText
+        | PpcImportDispatcherTarget::TEInsert { .. } | PpcImportDispatcherTarget::TEDelete { .. }
+        | PpcImportDispatcherTarget::TEKey | PpcImportDispatcherTarget::TEClick
+        | PpcImportDispatcherTarget::TEIdle | PpcImportDispatcherTarget::TEUpdate
+        | PpcImportDispatcherTarget::TETextBox | PpcImportDispatcherTarget::TESetAlignment
+        | PpcImportDispatcherTarget::TEGetHeight | PpcImportDispatcherTarget::TEGetPoint
+        | PpcImportDispatcherTarget::TEScroll { .. } | PpcImportDispatcherTarget::TESelView
+        | PpcImportDispatcherTarget::TEGetOffset | PpcImportDispatcherTarget::TEGetStyle
+        | PpcImportDispatcherTarget::TEAutoView | PpcImportDispatcherTarget::TEFeatureFlag
+        | PpcImportDispatcherTarget::TECopy { .. } | PpcImportDispatcherTarget::TEPaste { .. }
         | PpcImportDispatcherTarget::TETransferScrap { .. }
         | PpcImportDispatcherTarget::TEScrapHandle
         | PpcImportDispatcherTarget::TEGetStyleScrapHandle
-        | PpcImportDispatcherTarget::TEGetStyleHandle
-        | PpcImportDispatcherTarget::TENumStyles
-        | PpcImportDispatcherTarget::TESetStyleHandle
-        | PpcImportDispatcherTarget::TEReplaceStyle
+        | PpcImportDispatcherTarget::TEGetStyleHandle | PpcImportDispatcherTarget::TENumStyles
+        | PpcImportDispatcherTarget::TESetStyleHandle | PpcImportDispatcherTarget::TEReplaceStyle
         | PpcImportDispatcherTarget::TEScrapLength { .. } => {
-            unreachable!("textedit imports return through dispatch_textedit_import")
+            dispatch_textedit::dispatch_textedit_import(dispatch_textedit::PpcTextEditDispatchContext {
+                binding,
+                cpu,
+                memory,
+                process_memory_manager,
+                heap_cursor,
+                heap_limit,
+                last_mem_error,
+                handles,
+                toolbox_startup,
+                current_gworld: *current_gworld,
+                tick_count: *tick_count,
+                quickdraw_text_mode: *quickdraw_text_mode,
+                quickdraw_text_size: *quickdraw_text_size,
+                quickdraw_fore_color,
+                quickdraw_back_color,
+                quickdraw_fore_indices,
+                scrap,
+                gworlds,
+                input,
+                event_queue,
+            })
         }
-        PpcImportDispatcherTarget::DSpStartup
-        | PpcImportDispatcherTarget::DSpSetDebugMode
-        | PpcImportDispatcherTarget::DSpGetVersion
-        | PpcImportDispatcherTarget::DSpShutdown
+        PpcImportDispatcherTarget::DSpStartup | PpcImportDispatcherTarget::DSpSetDebugMode
+        | PpcImportDispatcherTarget::DSpGetVersion | PpcImportDispatcherTarget::DSpShutdown
         | PpcImportDispatcherTarget::DSpGetFirstContext
         | PpcImportDispatcherTarget::DSpGetNextContext
-        | PpcImportDispatcherTarget::DSpProcessEvent
-        | PpcImportDispatcherTarget::DSpBlitFastest
+        | PpcImportDispatcherTarget::DSpProcessEvent | PpcImportDispatcherTarget::DSpBlitFastest
         | PpcImportDispatcherTarget::DSpCanUserSelectContext
         | PpcImportDispatcherTarget::DSpGetMouse
         | PpcImportDispatcherTarget::DSpFindContextFromPoint
@@ -1958,13 +991,53 @@ pub(crate) fn dispatch_supported_import(
         | PpcImportDispatcherTarget::DSpContextFlatten
         | PpcImportDispatcherTarget::DSpContextRestore
         | PpcImportDispatcherTarget::DSpContextSetVblProc
-        | PpcImportDispatcherTarget::DSpContextIsBusy
-        | PpcImportDispatcherTarget::DSpContextQueue
+        | PpcImportDispatcherTarget::DSpContextIsBusy | PpcImportDispatcherTarget::DSpContextQueue
         | PpcImportDispatcherTarget::DSpContextSwitch
         | PpcImportDispatcherTarget::DSpAltBufferDispose
         | PpcImportDispatcherTarget::DSpContextInvalBackBufferRect
         | PpcImportDispatcherTarget::DSpContextSetUnderlayAltBuffer => {
-            unreachable!("drawsprocket imports return through dispatch_drawsprocket_import")
+            let screen_bits = ppc_screen_bits_addr(toolbox_startup.init_graf_global_ptr)
+                .filter(|ptr| *ptr != 0 && ppc_memory_can_write_bytes(memory, *ptr, 14));
+            let action = dispatch_drawsprocket::dispatch_drawsprocket_import(
+                dispatch_drawsprocket::PpcDrawSprocketDispatchContext {
+                    binding,
+                    cpu,
+                    memory,
+                    process_memory_manager,
+                    heap_cursor,
+                    heap_limit,
+                    last_mem_error,
+                    handles,
+                    controls,
+                    gworlds,
+                    window_list,
+                    event_queue,
+                    gworld_allocations: &mut toolbox_startup.gworld_allocations,
+                    current_gworld,
+                    current_gdevice,
+                    draw_sprocket,
+                    input,
+                    screen_clut,
+                    color_manager_clut,
+                    next_ct_seed: &mut toolbox_startup.next_ct_seed,
+                    screen_bits,
+                },
+            );
+            if action.is_some()
+                && ppc_dsp_sync_menu_bar_visibility(
+                    memory,
+                    draw_sprocket,
+                    &mut toolbox_startup.host_menu_bar_hidden,
+                )
+            {
+                // A bar the application hid itself stays hidden.
+                if toolbox_startup.hidden_menu_bar_height.is_some() {
+                    toolbox_startup.host_menu_bar_hidden = true;
+                } else {
+                    event_queue.invalidate_menu_bar();
+                }
+            }
+            action
         }
         PpcImportDispatcherTarget::ISpElementNewVirtualFromNeeds
         | PpcImportDispatcherTarget::ISpElementListNew
@@ -1982,22 +1055,42 @@ pub(crate) fn dispatch_supported_import(
         | PpcImportDispatcherTarget::ISpElementGetConfigurationInfo
         | PpcImportDispatcherTarget::ISpElementGetSimpleState
         | PpcImportDispatcherTarget::ISpGetVersion
-        | PpcImportDispatcherTarget::ISpTimeToMicroseconds
-        | PpcImportDispatcherTarget::ISpStartup
-        | PpcImportDispatcherTarget::ISpShutdown
-        | PpcImportDispatcherTarget::ISpInit
-        | PpcImportDispatcherTarget::ISpStop
-        | PpcImportDispatcherTarget::ISpSuspend
-        | PpcImportDispatcherTarget::ISpResume
-        | PpcImportDispatcherTarget::ISpDevicesActivate
+        | PpcImportDispatcherTarget::ISpTimeToMicroseconds | PpcImportDispatcherTarget::ISpStartup
+        | PpcImportDispatcherTarget::ISpShutdown | PpcImportDispatcherTarget::ISpInit
+        | PpcImportDispatcherTarget::ISpStop | PpcImportDispatcherTarget::ISpSuspend
+        | PpcImportDispatcherTarget::ISpResume | PpcImportDispatcherTarget::ISpDevicesActivate
         | PpcImportDispatcherTarget::ISpDevicesDeactivate
-        | PpcImportDispatcherTarget::ISpConfigure => {
-            unreachable!("inputsprocket imports return through dispatch_inputsprocket_import")
+        | PpcImportDispatcherTarget::ISpConfigure
+        | PpcImportDispatcherTarget::InputSprocketDriver(_)
+        | PpcImportDispatcherTarget::InputSprocketCompatibility(_) => {
+            inputsprocket_drivers::dispatch_driver_import(
+                binding, cpu, memory, process_memory_manager, heap_cursor,
+                &mut toolbox_startup.input_sprocket_drivers,
+                input_sprocket,
+                input,
+                input_sprocket_virtual_elements,
+            ).or_else(|| {
+                dispatch_inputsprocket::dispatch_inputsprocket_import(
+                    dispatch_inputsprocket::PpcInputSprocketDispatchContext {
+                        drivers: &mut toolbox_startup.input_sprocket_drivers,
+                        binding,
+                        cpu,
+                        memory,
+                        process_memory_manager,
+                        heap_cursor,
+                        heap_limit,
+                        input_sprocket,
+                        input_sprocket_virtual_elements,
+                        input,
+                        tick_count: *tick_count,
+                        vfs_resources,
+                        current_resource_refnum: *current_resource_refnum,
+                    },
+                )
+            })
         }
-        PpcImportDispatcherTarget::QtEnterMovies
-        | PpcImportDispatcherTarget::QtAlignScreenRect
-        | PpcImportDispatcherTarget::QtExitMovies
-        | PpcImportDispatcherTarget::QtGetMoviesError
+        PpcImportDispatcherTarget::QtEnterMovies | PpcImportDispatcherTarget::QtAlignScreenRect
+        | PpcImportDispatcherTarget::QtExitMovies | PpcImportDispatcherTarget::QtGetMoviesError
         | PpcImportDispatcherTarget::QtGetMoviesStickyError
         | PpcImportDispatcherTarget::QtClearMoviesStickyError
         | PpcImportDispatcherTarget::QtGetGraphicsImporterForFile
@@ -2013,215 +1106,321 @@ pub(crate) fn dispatch_supported_import(
         | PpcImportDispatcherTarget::QtGraphicsImportSetGWorld
         | PpcImportDispatcherTarget::QtGraphicsImportDraw
         | PpcImportDispatcherTarget::QtOpenMovieFile
-        | PpcImportDispatcherTarget::QtNewMovieFromFile
-        | PpcImportDispatcherTarget::QtGetMovieBox
-        | PpcImportDispatcherTarget::QtSetMovieBox
-        | PpcImportDispatcherTarget::QtSetMovieGWorld
-        | PpcImportDispatcherTarget::QtStartMovie
-        | PpcImportDispatcherTarget::QtStopMovie
-        | PpcImportDispatcherTarget::QtMoviesTask
-        | PpcImportDispatcherTarget::QtDisposeMovie
+        | PpcImportDispatcherTarget::QtNewMovieFromFile | PpcImportDispatcherTarget::QtGetMovieBox
+        | PpcImportDispatcherTarget::QtSetMovieBox | PpcImportDispatcherTarget::QtSetMovieGWorld
+        | PpcImportDispatcherTarget::QtStartMovie | PpcImportDispatcherTarget::QtStopMovie
+        | PpcImportDispatcherTarget::QtMoviesTask | PpcImportDispatcherTarget::QtDisposeMovie
         | PpcImportDispatcherTarget::QtIsMovieDone
         | PpcImportDispatcherTarget::QtGoToBeginningOfMovie
         | PpcImportDispatcherTarget::QtGoToEndOfMovie
         | PpcImportDispatcherTarget::QtGetMovieDuration
         | PpcImportDispatcherTarget::QtLoadMovieIntoRam
         | PpcImportDispatcherTarget::QtCloseMovieFile => {
-            unreachable!("quicktime imports return through dispatch_quicktime_import")
+            ppc_qt_service_clock(
+                quicktime,
+                sound,
+                callback_scheduling
+                    .current_subtick()
+                    .max(u64::from(*tick_count) * crate::time_manager::SUBTICKS_PER_TICK),
+            );
+            dispatch_quicktime::dispatch_quicktime_import(
+                dispatch_quicktime::PpcQuickTimeDispatchContext {
+                    binding,
+                    cpu,
+                    memory,
+                    process_memory_manager,
+                    heap_cursor,
+                    last_mem_error,
+                    handles,
+                    vfs_volumes,
+                    vfs_directories,
+                    vfs_files,
+                    vfs_resource_files,
+                    vfs_resources,
+                    current_resource_refnum: *current_resource_refnum,
+                    gworlds,
+                    current_gworld: *current_gworld,
+                    current_gdevice: *current_gdevice,
+                    quicktime,
+                    sound,
+                },
+            )
         }
-        PpcImportDispatcherTarget::InsTime
-        | PpcImportDispatcherTarget::InsXTime
-        | PpcImportDispatcherTarget::PrimeTime
-        | PpcImportDispatcherTarget::RmvTime
-        | PpcImportDispatcherTarget::VInstall
-        | PpcImportDispatcherTarget::VRemove
-        | PpcImportDispatcherTarget::SlotVInstall
-        | PpcImportDispatcherTarget::DTInstall
-        | PpcImportDispatcherTarget::DeferUserFn
-        | PpcImportDispatcherTarget::SlotVRemove => {
-            unreachable!("time and vbl imports return through dispatch_time_import")
+        PpcImportDispatcherTarget::InsTime | PpcImportDispatcherTarget::InsXTime
+        | PpcImportDispatcherTarget::PrimeTime | PpcImportDispatcherTarget::RmvTime
+        | PpcImportDispatcherTarget::VInstall | PpcImportDispatcherTarget::VRemove
+        | PpcImportDispatcherTarget::SlotVInstall | PpcImportDispatcherTarget::DTInstall
+        | PpcImportDispatcherTarget::DeferUserFn | PpcImportDispatcherTarget::SlotVRemove => {
+            dispatch_time::dispatch_time_import(dispatch_time::PpcTimeDispatchContext {
+                binding,
+                cpu,
+                memory,
+                timer_tasks,
+                vbl_tasks,
+                callback_scheduling,
+                tick_count: *tick_count,
+            })
         }
-        PpcImportDispatcherTarget::QtAlignWindow | PpcImportDispatcherTarget::DrawGrowIcon => {
-            unreachable!("window imports return through dispatch_window_import")
+        PpcImportDispatcherTarget::QtAlignWindow | PpcImportDispatcherTarget::DrawGrowIcon
+        | PpcImportDispatcherTarget::InvalRect | PpcImportDispatcherTarget::InvalRgn
+        | PpcImportDispatcherTarget::ValidRect | PpcImportDispatcherTarget::ValidRgn
+        | PpcImportDispatcherTarget::BeginUpdate | PpcImportDispatcherTarget::EndUpdate
+        | PpcImportDispatcherTarget::QtBeginFullScreen
+        | PpcImportDispatcherTarget::QtEndFullScreen | PpcImportDispatcherTarget::NewCWindow
+        | PpcImportDispatcherTarget::GetNewCWindow | PpcImportDispatcherTarget::GetWRefCon
+        | PpcImportDispatcherTarget::SetWRefCon | PpcImportDispatcherTarget::GetWindowPic
+        | PpcImportDispatcherTarget::SetWindowPic | PpcImportDispatcherTarget::GetAuxWin
+        | PpcImportDispatcherTarget::LMGetWindowList | PpcImportDispatcherTarget::LMSetWindowList
+        | PpcImportDispatcherTarget::LMGetAuxWinHead | PpcImportDispatcherTarget::LMSetAuxWinHead
+        | PpcImportDispatcherTarget::SizeWindow | PpcImportDispatcherTarget::MoveWindow
+        | PpcImportDispatcherTarget::ShowWindow | PpcImportDispatcherTarget::HideWindow
+        | PpcImportDispatcherTarget::ShowHide | PpcImportDispatcherTarget::CloseWindow
+        | PpcImportDispatcherTarget::FrontWindow | PpcImportDispatcherTarget::SetWinColor
+        | PpcImportDispatcherTarget::PaintOne | PpcImportDispatcherTarget::PaintBehind
+        | PpcImportDispatcherTarget::CalcVisBehind | PpcImportDispatcherTarget::SelectWindow
+        | PpcImportDispatcherTarget::GetWMgrPort | PpcImportDispatcherTarget::FindWindow
+        | PpcImportDispatcherTarget::PinRect | PpcImportDispatcherTarget::GetWVariant
+        | PpcImportDispatcherTarget::ClipAbove | PpcImportDispatcherTarget::SaveOld
+        | PpcImportDispatcherTarget::DrawNew | PpcImportDispatcherTarget::DragGrayRgn
+        | PpcImportDispatcherTarget::InitWindows | PpcImportDispatcherTarget::LegacyWindow(_) => {
+            if binding.dispatcher_target == PpcImportDispatcherTarget::InitWindows {
+                dispatch_palettes::ppc_initialize_application_palette(
+                    process_memory_manager,
+                    memory,
+                    heap_cursor,
+                    heap_limit,
+                    last_mem_error,
+                    handles,
+                    vfs_resources,
+                    *current_resource_refnum,
+                    toolbox_startup,
+                );
+            }
+            dispatch_window::dispatch_window_import(dispatch_window::PpcWindowDispatchContext {
+                cursor_state,
+                binding,
+                cpu,
+                memory,
+                process_memory_manager,
+                heap_cursor,
+                heap_limit,
+                last_mem_error,
+                handles,
+                controls,
+                gworlds,
+                window_list,
+                draw_sprocket,
+                current_gworld,
+                current_gdevice,
+                quickdraw_fore_color,
+                quickdraw_fore_indices,
+                quickdraw_back_color,
+                screen_clut,
+                color_manager_clut,
+                toolbox_startup,
+                input,
+                tick_count: *tick_count,
+                event_queue,
+                vfs_resources,
+                current_resource_refnum: *current_resource_refnum,
+                last_resource_error,
+            })
         }
-        PpcImportDispatcherTarget::GetPictInfo
-        | PpcImportDispatcherTarget::DrawPicture
+        PpcImportDispatcherTarget::GetPictInfo | PpcImportDispatcherTarget::DrawPicture
         | PpcImportDispatcherTarget::KillPicture => {
-            unreachable!("picture imports return through dispatch_picture_import")
+            dispatch_picture::dispatch_picture_import(dispatch_picture::PpcPictureDispatchContext {
+                binding,
+                cpu,
+                memory,
+                process_memory_manager,
+                heap_cursor,
+                heap_limit,
+                last_mem_error,
+                handles,
+                vfs_resources,
+                gworlds,
+                current_gworld: *current_gworld,
+                screen_clut,
+                color_manager_clut,
+                callback_stack: picture_callback_stack,
+            })
         }
-        PpcImportDispatcherTarget::InitCursor
-        | PpcImportDispatcherTarget::GetQDGlobalsArrow
-        | PpcImportDispatcherTarget::HideCursor
-        | PpcImportDispatcherTarget::ShowCursor
-        | PpcImportDispatcherTarget::ShieldCursor
-        | PpcImportDispatcherTarget::CrsrDevNextDevice
-        | PpcImportDispatcherTarget::CrsrDevMoveTo
-        | PpcImportDispatcherTarget::GetCursor
-        | PpcImportDispatcherTarget::SetCursor
-        | PpcImportDispatcherTarget::GetCCursor
-        | PpcImportDispatcherTarget::SetCCursor
-        | PpcImportDispatcherTarget::DisposeCCursor
-        | PpcImportDispatcherTarget::GetCIcon
-        | PpcImportDispatcherTarget::PlotCIcon
-        | PpcImportDispatcherTarget::PlotIconID
-        | PpcImportDispatcherTarget::PlotCIconHandle
-        | PpcImportDispatcherTarget::PlotIconSuite
-        | PpcImportDispatcherTarget::PtInIconSuite
+        PpcImportDispatcherTarget::InitCursor | PpcImportDispatcherTarget::GetQDGlobalsArrow
+        | PpcImportDispatcherTarget::HideCursor | PpcImportDispatcherTarget::ShowCursor
+        | PpcImportDispatcherTarget::ShieldCursor | PpcImportDispatcherTarget::CrsrDevNextDevice
+        | PpcImportDispatcherTarget::CrsrDevMoveTo | PpcImportDispatcherTarget::GetCursor
+        | PpcImportDispatcherTarget::SetCursor | PpcImportDispatcherTarget::GetCCursor
+        | PpcImportDispatcherTarget::SetCCursor | PpcImportDispatcherTarget::DisposeCCursor
+        | PpcImportDispatcherTarget::GetCIcon | PpcImportDispatcherTarget::PlotCIcon
+        | PpcImportDispatcherTarget::PlotIconID | PpcImportDispatcherTarget::PlotCIconHandle
+        | PpcImportDispatcherTarget::PlotIconSuite | PpcImportDispatcherTarget::PtInIconSuite
         | PpcImportDispatcherTarget::DisposeCIcon => {
-            unreachable!("cursor and cicon imports return through dispatch_cursor_import")
+            dispatch_cursor::dispatch_cursor_import(dispatch_cursor::PpcCursorDispatchContext {
+                binding,
+                cpu,
+                memory,
+                process_memory_manager,
+                heap_cursor,
+                heap_limit,
+                last_mem_error,
+                handles,
+                vfs_resources,
+                current_resource_refnum: *current_resource_refnum,
+                last_resource_error,
+                cursor_state,
+                gworlds,
+                current_gworld: *current_gworld,
+                screen_clut,
+                process_input,
+            })
         }
-        PpcImportDispatcherTarget::FSClose
-        | PpcImportDispatcherTarget::PBClose
-        | PpcImportDispatcherTarget::PBFlushFile
-        | PpcImportDispatcherTarget::FSRead
-        | PpcImportDispatcherTarget::PBRead
-        | PpcImportDispatcherTarget::FSWrite
-        | PpcImportDispatcherTarget::PBWrite
-        | PpcImportDispatcherTarget::GetEOF
-        | PpcImportDispatcherTarget::PBGetEOF
-        | PpcImportDispatcherTarget::SetEOF
-        | PpcImportDispatcherTarget::AllocContig
-        | PpcImportDispatcherTarget::PBSetEOF
-        | PpcImportDispatcherTarget::GetFPos
-        | PpcImportDispatcherTarget::SetFPos
-        | PpcImportDispatcherTarget::PBSetFPos
-        | PpcImportDispatcherTarget::PBCreate(_)
-        | PpcImportDispatcherTarget::FSpCreate
-        | PpcImportDispatcherTarget::HCreate
-        | PpcImportDispatcherTarget::HRename
-        | PpcImportDispatcherTarget::FSpRename
-        | PpcImportDispatcherTarget::Rename
-        | PpcImportDispatcherTarget::PBHRenameSync
-        | PpcImportDispatcherTarget::PBRenameSync
-        | PpcImportDispatcherTarget::Create
-        | PpcImportDispatcherTarget::FSpDelete
-        | PpcImportDispatcherTarget::DeleteByName(_)
-        | PpcImportDispatcherTarget::FSOpen
-        | PpcImportDispatcherTarget::FSpCreateResFile
-        | PpcImportDispatcherTarget::HCreateResFile
-        | PpcImportDispatcherTarget::FSpOpenResFile
-        | PpcImportDispatcherTarget::FSpOpenDF
-        | PpcImportDispatcherTarget::FSpOpenRF
-        | PpcImportDispatcherTarget::HOpen
-        | PpcImportDispatcherTarget::PBOpen
-        | PpcImportDispatcherTarget::PBHOpenDF
-        | PpcImportDispatcherTarget::PBHOpenDeny
-        | PpcImportDispatcherTarget::LMGetCurMap
-        | PpcImportDispatcherTarget::LMSetCurMap
-        | PpcImportDispatcherTarget::LMSetResErr
-        | PpcImportDispatcherTarget::CurResFile
-        | PpcImportDispatcherTarget::UseResFile
-        | PpcImportDispatcherTarget::OpenResFile
-        | PpcImportDispatcherTarget::OpenResFileCString
-        | PpcImportDispatcherTarget::OpenRFPerm
-        | PpcImportDispatcherTarget::HOpenResFile
-        | PpcImportDispatcherTarget::ResError
-        | PpcImportDispatcherTarget::GetVol
-        | PpcImportDispatcherTarget::GetWDInfo
-        | PpcImportDispatcherTarget::OpenWD
-        | PpcImportDispatcherTarget::SetVol
-        | PpcImportDispatcherTarget::HGetVol
-        | PpcImportDispatcherTarget::HSetVol
-        | PpcImportDispatcherTarget::FlushVol
-        | PpcImportDispatcherTarget::PBFlushVol
-        | PpcImportDispatcherTarget::PBGetVInfo
-        | PpcImportDispatcherTarget::PBHGetVInfo
-        | PpcImportDispatcherTarget::PBGetVolumeInfo
-        | PpcImportDispatcherTarget::FSGetVolumeInfo
-        | PpcImportDispatcherTarget::GetVInfo
-        | PpcImportDispatcherTarget::GetVRefNum
-        | PpcImportDispatcherTarget::PBDTGetPath
-        | PpcImportDispatcherTarget::PBDTGetAPPL
-        | PpcImportDispatcherTarget::PBDTGetCommentSync
-        | PpcImportDispatcherTarget::PBGetFInfo
-        | PpcImportDispatcherTarget::PBHGetFInfo
-        | PpcImportDispatcherTarget::PBSetFInfo
-        | PpcImportDispatcherTarget::PBHSetFInfo
-        | PpcImportDispatcherTarget::FSpGetFInfo
-        | PpcImportDispatcherTarget::GetFInfo
-        | PpcImportDispatcherTarget::GetFInfoCString
-        | PpcImportDispatcherTarget::SetFInfo { .. }
-        | PpcImportDispatcherTarget::HGetFInfo
-        | PpcImportDispatcherTarget::FSpSetFInfo
-        | PpcImportDispatcherTarget::HSetFInfo
-        | PpcImportDispatcherTarget::PBResolveFileIDRef
-        | PpcImportDispatcherTarget::PBGetCatInfo
-        | PpcImportDispatcherTarget::PBSetCatInfo
-        | PpcImportDispatcherTarget::DirCreate
-        | PpcImportDispatcherTarget::FSpDirCreate
-        | PpcImportDispatcherTarget::FSMakeFSSpec
-        | PpcImportDispatcherTarget::PBGetFCBInfo
-        | PpcImportDispatcherTarget::FindFolder
-        | PpcImportDispatcherTarget::GetAliasInfo
-        | PpcImportDispatcherTarget::ResolveAliasFile
+        PpcImportDispatcherTarget::FSClose | PpcImportDispatcherTarget::PBClose
+        | PpcImportDispatcherTarget::PBFlushFile | PpcImportDispatcherTarget::FSRead
+        | PpcImportDispatcherTarget::PBRead | PpcImportDispatcherTarget::FSWrite
+        | PpcImportDispatcherTarget::PBWrite | PpcImportDispatcherTarget::GetEOF
+        | PpcImportDispatcherTarget::PBGetEOF | PpcImportDispatcherTarget::SetEOF
+        | PpcImportDispatcherTarget::AllocContig | PpcImportDispatcherTarget::PBSetEOF
+        | PpcImportDispatcherTarget::GetFPos | PpcImportDispatcherTarget::SetFPos
+        | PpcImportDispatcherTarget::PBSetFPos | PpcImportDispatcherTarget::PBCreate(_)
+        | PpcImportDispatcherTarget::FSpCreate | PpcImportDispatcherTarget::HCreate
+        | PpcImportDispatcherTarget::HRename | PpcImportDispatcherTarget::FSpRename
+        | PpcImportDispatcherTarget::Rename | PpcImportDispatcherTarget::PBHRenameSync
+        | PpcImportDispatcherTarget::PBRenameSync | PpcImportDispatcherTarget::Create
+        | PpcImportDispatcherTarget::FSpDelete | PpcImportDispatcherTarget::DeleteByName(_)
+        | PpcImportDispatcherTarget::FSOpen | PpcImportDispatcherTarget::FSpCreateResFile
+        | PpcImportDispatcherTarget::HCreateResFile | PpcImportDispatcherTarget::FSpOpenResFile
+        | PpcImportDispatcherTarget::FSpOpenDF | PpcImportDispatcherTarget::FSpOpenRF
+        | PpcImportDispatcherTarget::HOpen | PpcImportDispatcherTarget::PBOpen
+        | PpcImportDispatcherTarget::PBHOpenDF | PpcImportDispatcherTarget::PBHOpenDeny
+        | PpcImportDispatcherTarget::LMGetCurMap | PpcImportDispatcherTarget::LMSetCurMap
+        | PpcImportDispatcherTarget::LMSetResErr | PpcImportDispatcherTarget::CurResFile
+        | PpcImportDispatcherTarget::UseResFile | PpcImportDispatcherTarget::OpenResFile
+        | PpcImportDispatcherTarget::OpenResFileCString | PpcImportDispatcherTarget::OpenRFPerm
+        | PpcImportDispatcherTarget::HOpenResFile | PpcImportDispatcherTarget::ResError
+        | PpcImportDispatcherTarget::GetVol | PpcImportDispatcherTarget::GetWDInfo
+        | PpcImportDispatcherTarget::OpenWD | PpcImportDispatcherTarget::SetVol
+        | PpcImportDispatcherTarget::HGetVol | PpcImportDispatcherTarget::HSetVol
+        | PpcImportDispatcherTarget::FlushVol | PpcImportDispatcherTarget::PBFlushVol
+        | PpcImportDispatcherTarget::PBGetVInfo | PpcImportDispatcherTarget::PBHGetVInfo
+        | PpcImportDispatcherTarget::PBGetVolumeInfo | PpcImportDispatcherTarget::FSGetVolumeInfo
+        | PpcImportDispatcherTarget::GetVInfo | PpcImportDispatcherTarget::GetVRefNum
+        | PpcImportDispatcherTarget::PBDTGetPath | PpcImportDispatcherTarget::PBDTGetAPPL
+        | PpcImportDispatcherTarget::PBDTGetCommentSync | PpcImportDispatcherTarget::PBGetFInfo
+        | PpcImportDispatcherTarget::PBHGetFInfo | PpcImportDispatcherTarget::PBSetFInfo
+        | PpcImportDispatcherTarget::PBHSetFInfo | PpcImportDispatcherTarget::FSpGetFInfo
+        | PpcImportDispatcherTarget::GetFInfo | PpcImportDispatcherTarget::GetFInfoCString
+        | PpcImportDispatcherTarget::SetFInfo { .. } | PpcImportDispatcherTarget::HGetFInfo
+        | PpcImportDispatcherTarget::FSpSetFInfo | PpcImportDispatcherTarget::HSetFInfo
+        | PpcImportDispatcherTarget::PBResolveFileIDRef | PpcImportDispatcherTarget::PBGetCatInfo
+        | PpcImportDispatcherTarget::PBSetCatInfo | PpcImportDispatcherTarget::DirCreate
+        | PpcImportDispatcherTarget::FSpDirCreate | PpcImportDispatcherTarget::FSMakeFSSpec
+        | PpcImportDispatcherTarget::PBGetFCBInfo | PpcImportDispatcherTarget::FindFolder
+        | PpcImportDispatcherTarget::GetAliasInfo | PpcImportDispatcherTarget::ResolveAliasFile
         | PpcImportDispatcherTarget::ResolveAliasFileWithMountFlags
-        | PpcImportDispatcherTarget::GetIconRefFromFile
-        | PpcImportDispatcherTarget::GetIconRef
-        | PpcImportDispatcherTarget::PlotIconRef
-        | PpcImportDispatcherTarget::ReleaseIconRef
-        | PpcImportDispatcherTarget::ResolveAlias
-        | PpcImportDispatcherTarget::FollowFinderAlias
-        | PpcImportDispatcherTarget::MatchAlias
-        | PpcImportDispatcherTarget::UpdateAlias
-        | PpcImportDispatcherTarget::NewAlias
-        | PpcImportDispatcherTarget::NewAliasMinimal
+        | PpcImportDispatcherTarget::ResolveAlias | PpcImportDispatcherTarget::FollowFinderAlias
+        | PpcImportDispatcherTarget::MatchAlias | PpcImportDispatcherTarget::UpdateAlias
+        | PpcImportDispatcherTarget::NewAlias | PpcImportDispatcherTarget::NewAliasMinimal
         | PpcImportDispatcherTarget::NewAliasMinimalFromFullPath
         | PpcImportDispatcherTarget::FileCompatibility(_)
-        | PpcImportDispatcherTarget::FileManager(_)
-        | PpcImportDispatcherTarget::FsRef(_) => {
-            unreachable!("file imports return through dispatch_file_import")
+        | PpcImportDispatcherTarget::FileManager(_) | PpcImportDispatcherTarget::FsRef(_) => {
+            dispatch_files::dispatch_file_import(dispatch_files::PpcFileDispatchContext {
+                binding,
+                cpu,
+                memory,
+                process_memory_manager,
+                heap_cursor,
+                last_mem_error,
+                handles,
+                aliases,
+                files,
+                writable_refnums,
+                vfs_files,
+                vfs_metadata,
+                vfs_directories,
+                next_vfs_dir_id,
+                deleted_vfs_file_paths,
+                vfs_resource_files,
+                resource_files,
+                vfs_resources,
+                next_file_ref_num,
+                current_resource_refnum,
+                last_resource_error,
+                default_dir_id,
+                launched_app_path,
+                vfs_volumes,
+                working_directories,
+                next_working_directory_ref_num,
+                application_working_directory_ref_num,
+            })
         }
-        PpcImportDispatcherTarget::SetResLoad
-        | PpcImportDispatcherTarget::LMGetResLoad
-        | PpcImportDispatcherTarget::LoadResource
-        | PpcImportDispatcherTarget::GetResource
-        | PpcImportDispatcherTarget::Get1Resource
-        | PpcImportDispatcherTarget::GetNamedResource
+        PpcImportDispatcherTarget::GetIconRefFromFile | PpcImportDispatcherTarget::GetIconRef
+        | PpcImportDispatcherTarget::PlotIconRef | PpcImportDispatcherTarget::ReleaseIconRef => {
+            dispatch_icon_services::dispatch_icon_services_import(
+                binding,
+                cpu,
+                memory,
+                process_memory_manager,
+                heap_cursor,
+                last_mem_error,
+                &mut toolbox_startup.icon_refs,
+                vfs_directories,
+                vfs_files,
+                vfs_resource_files,
+                vfs_resources,
+                gworlds,
+                *current_gworld,
+                vfs_volumes,
+            )
+        }
+        PpcImportDispatcherTarget::SetResLoad | PpcImportDispatcherTarget::LMGetResLoad
+        | PpcImportDispatcherTarget::LoadResource | PpcImportDispatcherTarget::GetResource
+        | PpcImportDispatcherTarget::Get1Resource | PpcImportDispatcherTarget::GetNamedResource
         | PpcImportDispatcherTarget::Get1NamedResource
         | PpcImportDispatcherTarget::GetNamedResourceCString
         | PpcImportDispatcherTarget::Get1NamedResourceCString
-        | PpcImportDispatcherTarget::GetIndResource
-        | PpcImportDispatcherTarget::Get1IndResource
-        | PpcImportDispatcherTarget::CountResources
-        | PpcImportDispatcherTarget::Count1Resources
-        | PpcImportDispatcherTarget::CountTypes
-        | PpcImportDispatcherTarget::Count1Types
-        | PpcImportDispatcherTarget::GetIndType
-        | PpcImportDispatcherTarget::Get1IndType
-        | PpcImportDispatcherTarget::UniqueID
-        | PpcImportDispatcherTarget::Unique1ID
-        | PpcImportDispatcherTarget::ReleaseResource
-        | PpcImportDispatcherTarget::DetachResource
-        | PpcImportDispatcherTarget::GetIndString
-        | PpcImportDispatcherTarget::GetString
-        | PpcImportDispatcherTarget::GetResAttrs
-        | PpcImportDispatcherTarget::SetResAttrs
-        | PpcImportDispatcherTarget::GetResInfo
-        | PpcImportDispatcherTarget::GetResInfoCString
-        | PpcImportDispatcherTarget::GetResourceSizeOnDisk
-        | PpcImportDispatcherTarget::SetResInfo
-        | PpcImportDispatcherTarget::HomeResFile
-        | PpcImportDispatcherTarget::UpdateResFile
-        | PpcImportDispatcherTarget::AddResource
-        | PpcImportDispatcherTarget::ChangedResource
-        | PpcImportDispatcherTarget::WriteResource
-        | PpcImportDispatcherTarget::RemoveResource
+        | PpcImportDispatcherTarget::GetIndResource | PpcImportDispatcherTarget::Get1IndResource
+        | PpcImportDispatcherTarget::CountResources | PpcImportDispatcherTarget::Count1Resources
+        | PpcImportDispatcherTarget::CountTypes | PpcImportDispatcherTarget::Count1Types
+        | PpcImportDispatcherTarget::GetIndType | PpcImportDispatcherTarget::Get1IndType
+        | PpcImportDispatcherTarget::UniqueID | PpcImportDispatcherTarget::Unique1ID
+        | PpcImportDispatcherTarget::ReleaseResource | PpcImportDispatcherTarget::DetachResource
+        | PpcImportDispatcherTarget::GetIndString | PpcImportDispatcherTarget::GetString
+        | PpcImportDispatcherTarget::GetResAttrs | PpcImportDispatcherTarget::SetResAttrs
+        | PpcImportDispatcherTarget::GetResInfo | PpcImportDispatcherTarget::GetResInfoCString
+        | PpcImportDispatcherTarget::GetResourceSizeOnDisk | PpcImportDispatcherTarget::SetResInfo
+        | PpcImportDispatcherTarget::HomeResFile | PpcImportDispatcherTarget::UpdateResFile
+        | PpcImportDispatcherTarget::AddResource | PpcImportDispatcherTarget::ChangedResource
+        | PpcImportDispatcherTarget::WriteResource | PpcImportDispatcherTarget::RemoveResource
         | PpcImportDispatcherTarget::ReadPartialResource
         | PpcImportDispatcherTarget::WritePartialResource
-        | PpcImportDispatcherTarget::SetResourceSize
-        | PpcImportDispatcherTarget::CloseResFile
-        | PpcImportDispatcherTarget::GetPicture
-        | PpcImportDispatcherTarget::GetIconSuite
-        | PpcImportDispatcherTarget::DisposeIconSuite
-        | PpcImportDispatcherTarget::GetIcon
-        | PpcImportDispatcherTarget::GetPattern
-        | PpcImportDispatcherTarget::GetIndPattern
-        | PpcImportDispatcherTarget::GetPixPat
-        | PpcImportDispatcherTarget::GetIntlResource => {
-            unreachable!("resource imports return through dispatch_resource_import")
+        | PpcImportDispatcherTarget::SetResourceSize | PpcImportDispatcherTarget::CloseResFile
+        | PpcImportDispatcherTarget::GetPicture | PpcImportDispatcherTarget::GetIconSuite
+        | PpcImportDispatcherTarget::DisposeIconSuite | PpcImportDispatcherTarget::GetIcon
+        | PpcImportDispatcherTarget::GetPattern | PpcImportDispatcherTarget::GetIndPattern
+        | PpcImportDispatcherTarget::GetPixPat | PpcImportDispatcherTarget::GetIntlResource => {
+            dispatch_resources::dispatch_resource_import(
+                dispatch_resources::PpcResourceDispatchContext {
+                    binding,
+                    cpu,
+                    memory,
+                    process_memory_manager,
+                    heap_cursor,
+                    heap_limit,
+                    last_mem_error,
+                    handles,
+                    files,
+                    writable_refnums,
+                    vfs_files,
+                    resource_files,
+                    vfs_resource_files,
+                    vfs_resources,
+                    current_resource_refnum,
+                    resource_policy,
+                    last_resource_error,
+                },
+            )
         }
-        PpcImportDispatcherTarget::InitGraf
-        | PpcImportDispatcherTarget::GetQDGlobalsScreenBits
+        PpcImportDispatcherTarget::InitGraf | PpcImportDispatcherTarget::GetQDGlobalsScreenBits
         | PpcImportDispatcherTarget::GetQDGlobalsBlack
         | PpcImportDispatcherTarget::GetQDGlobalsWhite
         | PpcImportDispatcherTarget::GetQDGlobalsGray
@@ -2229,388 +1428,390 @@ pub(crate) fn dispatch_supported_import(
         | PpcImportDispatcherTarget::DrawThemeEditTextFrame
         | PpcImportDispatcherTarget::DrawThemeFocusRect
         | PpcImportDispatcherTarget::GetThemeDrawingState
-        | PpcImportDispatcherTarget::GetForeColor
-        | PpcImportDispatcherTarget::GetBackColor
-        | PpcImportDispatcherTarget::GetGray
-        | PpcImportDispatcherTarget::ForeColor
-        | PpcImportDispatcherTarget::BackColor
-        | PpcImportDispatcherTarget::SetThemePen
-        | PpcImportDispatcherTarget::RGBForeColor
-        | PpcImportDispatcherTarget::SaveFore
-        | PpcImportDispatcherTarget::SaveBack
-        | PpcImportDispatcherTarget::RestoreFore
-        | PpcImportDispatcherTarget::RestoreBack
-        | PpcImportDispatcherTarget::RGBBackColor
-        | PpcImportDispatcherTarget::OpColor
-        | PpcImportDispatcherTarget::HiliteColor
-        | PpcImportDispatcherTarget::PmForeColor
-        | PpcImportDispatcherTarget::PmBackColor
-        | PpcImportDispatcherTarget::Color2Index
-        | PpcImportDispatcherTarget::Index2Color
-        | PpcImportDispatcherTarget::HSL2RGB
-        | PpcImportDispatcherTarget::RGB2HSL
-        | PpcImportDispatcherTarget::RGB2HSV
-        | PpcImportDispatcherTarget::HSV2RGB
-        | PpcImportDispatcherTarget::SetRect
-        | PpcImportDispatcherTarget::Pt2Rect
-        | PpcImportDispatcherTarget::SectRect
-        | PpcImportDispatcherTarget::UnionRect
-        | PpcImportDispatcherTarget::EqualRect
-        | PpcImportDispatcherTarget::EmptyRect
-        | PpcImportDispatcherTarget::SetPt
-        | PpcImportDispatcherTarget::EqualPt
-        | PpcImportDispatcherTarget::AddPt
-        | PpcImportDispatcherTarget::SubPt
-        | PpcImportDispatcherTarget::DeltaPoint
-        | PpcImportDispatcherTarget::LocalToGlobal
-        | PpcImportDispatcherTarget::GlobalToLocal
-        | PpcImportDispatcherTarget::PtInRect
-        | PpcImportDispatcherTarget::OffsetRect
-        | PpcImportDispatcherTarget::MapRect
-        | PpcImportDispatcherTarget::MapRgn
-        | PpcImportDispatcherTarget::MapPt
-        | PpcImportDispatcherTarget::InsetRect => {
-            unreachable!("QuickDraw imports return through dispatch_quickdraw_import")
+        | PpcImportDispatcherTarget::GetForeColor | PpcImportDispatcherTarget::GetBackColor
+        | PpcImportDispatcherTarget::GetGray | PpcImportDispatcherTarget::ForeColor
+        | PpcImportDispatcherTarget::BackColor | PpcImportDispatcherTarget::SetThemePen
+        | PpcImportDispatcherTarget::RGBForeColor | PpcImportDispatcherTarget::SaveFore
+        | PpcImportDispatcherTarget::SaveBack | PpcImportDispatcherTarget::RestoreFore
+        | PpcImportDispatcherTarget::RestoreBack | PpcImportDispatcherTarget::RGBBackColor
+        | PpcImportDispatcherTarget::OpColor | PpcImportDispatcherTarget::HiliteColor
+        | PpcImportDispatcherTarget::PmForeColor | PpcImportDispatcherTarget::PmBackColor
+        | PpcImportDispatcherTarget::Color2Index | PpcImportDispatcherTarget::Index2Color
+        | PpcImportDispatcherTarget::HSL2RGB | PpcImportDispatcherTarget::RGB2HSL
+        | PpcImportDispatcherTarget::RGB2HSV | PpcImportDispatcherTarget::HSV2RGB
+        | PpcImportDispatcherTarget::SetRect | PpcImportDispatcherTarget::Pt2Rect
+        | PpcImportDispatcherTarget::SectRect | PpcImportDispatcherTarget::UnionRect
+        | PpcImportDispatcherTarget::EqualRect | PpcImportDispatcherTarget::EmptyRect
+        | PpcImportDispatcherTarget::SetPt | PpcImportDispatcherTarget::EqualPt
+        | PpcImportDispatcherTarget::AddPt | PpcImportDispatcherTarget::SubPt
+        | PpcImportDispatcherTarget::DeltaPoint | PpcImportDispatcherTarget::LocalToGlobal
+        | PpcImportDispatcherTarget::GlobalToLocal | PpcImportDispatcherTarget::PtInRect
+        | PpcImportDispatcherTarget::OffsetRect | PpcImportDispatcherTarget::MapRect
+        | PpcImportDispatcherTarget::MapRgn | PpcImportDispatcherTarget::MapPt
+        | PpcImportDispatcherTarget::InsetRect | PpcImportDispatcherTarget::MoveTo
+        | PpcImportDispatcherTarget::MovePortTo | PpcImportDispatcherTarget::PortSize
+        | PpcImportDispatcherTarget::Move | PpcImportDispatcherTarget::LineTo
+        | PpcImportDispatcherTarget::Line | PpcImportDispatcherTarget::StdLine
+        | PpcImportDispatcherTarget::PaintRect | PpcImportDispatcherTarget::EraseRect
+        | PpcImportDispatcherTarget::InvertRect | PpcImportDispatcherTarget::FrameRect
+        | PpcImportDispatcherTarget::FillRect | PpcImportDispatcherTarget::FillCRect
+        | PpcImportDispatcherTarget::FrameOval | PpcImportDispatcherTarget::PaintOval
+        | PpcImportDispatcherTarget::EraseOval | PpcImportDispatcherTarget::PaintArc
+        | PpcImportDispatcherTarget::QuickDrawShape(_) | PpcImportDispatcherTarget::FrameRgn
+        | PpcImportDispatcherTarget::PaintRgn | PpcImportDispatcherTarget::EraseRgn
+        | PpcImportDispatcherTarget::FillRgn | PpcImportDispatcherTarget::FillCRgn
+        | PpcImportDispatcherTarget::InvertRgn | PpcImportDispatcherTarget::FrameRoundRect
+        | PpcImportDispatcherTarget::PaintRoundRect | PpcImportDispatcherTarget::EraseRoundRect
+        | PpcImportDispatcherTarget::InvertRoundRect | PpcImportDispatcherTarget::FillRoundRect
+        | PpcImportDispatcherTarget::GetPen | PpcImportDispatcherTarget::HidePen
+        | PpcImportDispatcherTarget::ShowPen | PpcImportDispatcherTarget::PenSize
+        | PpcImportDispatcherTarget::PenMode | PpcImportDispatcherTarget::PenNormal
+        | PpcImportDispatcherTarget::PenPixPat | PpcImportDispatcherTarget::GetPenState
+        | PpcImportDispatcherTarget::SetPenState => {
+            dispatch_quickdraw::dispatch_quickdraw_import(
+                dispatch_quickdraw::PpcQuickDrawDispatchContext {
+                    binding,
+                    cpu,
+                    memory,
+                    process_memory_manager,
+                    heap_cursor,
+                    last_mem_error,
+                    handles,
+                    gworlds,
+                    tick_count: *tick_count,
+                    current_gworld: *current_gworld,
+                    current_gdevice: *current_gdevice,
+                    quickdraw_op_colors,
+                    quickdraw_hilite_colors,
+                    screen_clut,
+                    color_manager_clut,
+                    quickdraw_fore_color,
+                    quickdraw_fore_indices,
+                    quickdraw_back_color,
+                    quickdraw_pen_h,
+                    quickdraw_pen_v,
+                    toolbox_startup,
+                },
+            )
         }
-        PpcImportDispatcherTarget::MathCeil
-        | PpcImportDispatcherTarget::MathSqrt
-        | PpcImportDispatcherTarget::MathHypot
-        | PpcImportDispatcherTarget::MathExp
-        | PpcImportDispatcherTarget::MathSin
-        | PpcImportDispatcherTarget::MathCos
-        | PpcImportDispatcherTarget::MathRound
-        | PpcImportDispatcherTarget::MathRint
-        | PpcImportDispatcherTarget::MathAsin
-        | PpcImportDispatcherTarget::MathAcos
-        | PpcImportDispatcherTarget::MathTan
-        | PpcImportDispatcherTarget::MathAtan
-        | PpcImportDispatcherTarget::MathAtan2
-        | PpcImportDispatcherTarget::MathPow
-        | PpcImportDispatcherTarget::MathFmod
-        | PpcImportDispatcherTarget::MathLog
-        | PpcImportDispatcherTarget::MathLog10
-        | PpcImportDispatcherTarget::MathDtox80
-        | PpcImportDispatcherTarget::X2Fix
-        | PpcImportDispatcherTarget::FixRatio
-        | PpcImportDispatcherTarget::FixMul
-        | PpcImportDispatcherTarget::FixDiv
-        | PpcImportDispatcherTarget::Long2Fix
-        | PpcImportDispatcherTarget::Fix2Long
-        | PpcImportDispatcherTarget::FixRound
-        | PpcImportDispatcherTarget::AngleFromSlope
-        | PpcImportDispatcherTarget::Fix2Frac
-        | PpcImportDispatcherTarget::Frac2Fix
-        | PpcImportDispatcherTarget::Frac2X
-        | PpcImportDispatcherTarget::X2Frac
-        | PpcImportDispatcherTarget::FracSin
-        | PpcImportDispatcherTarget::FracCos
-        | PpcImportDispatcherTarget::FracSqrt
-        | PpcImportDispatcherTarget::FracMul
-        | PpcImportDispatcherTarget::FracDiv
-        | PpcImportDispatcherTarget::FixATan2
-        | PpcImportDispatcherTarget::WideAdd
-        | PpcImportDispatcherTarget::WideSubtract
-        | PpcImportDispatcherTarget::WideNegate
-        | PpcImportDispatcherTarget::WideShift
-        | PpcImportDispatcherTarget::WideBitShift
-        | PpcImportDispatcherTarget::WideMultiply
-        | PpcImportDispatcherTarget::WideDivide
-        | PpcImportDispatcherTarget::WideWideDivide
-        | PpcImportDispatcherTarget::WideCompare
-        | PpcImportDispatcherTarget::WideSquareRoot => {
-            unreachable!("math imports return through dispatch_math_import")
+        PpcImportDispatcherTarget::MathCeil | PpcImportDispatcherTarget::MathSqrt
+        | PpcImportDispatcherTarget::MathHypot | PpcImportDispatcherTarget::MathExp
+        | PpcImportDispatcherTarget::MathSin | PpcImportDispatcherTarget::MathCos
+        | PpcImportDispatcherTarget::MathRound | PpcImportDispatcherTarget::MathRint
+        | PpcImportDispatcherTarget::MathAsin | PpcImportDispatcherTarget::MathAcos
+        | PpcImportDispatcherTarget::MathTan | PpcImportDispatcherTarget::MathAtan
+        | PpcImportDispatcherTarget::MathAtan2 | PpcImportDispatcherTarget::MathPow
+        | PpcImportDispatcherTarget::MathFmod | PpcImportDispatcherTarget::MathLog
+        | PpcImportDispatcherTarget::MathLog10 | PpcImportDispatcherTarget::MathDtox80
+        | PpcImportDispatcherTarget::X2Fix | PpcImportDispatcherTarget::FixRatio
+        | PpcImportDispatcherTarget::FixMul | PpcImportDispatcherTarget::FixDiv
+        | PpcImportDispatcherTarget::Long2Fix | PpcImportDispatcherTarget::Fix2Long
+        | PpcImportDispatcherTarget::FixRound | PpcImportDispatcherTarget::AngleFromSlope
+        | PpcImportDispatcherTarget::Fix2Frac | PpcImportDispatcherTarget::Frac2Fix
+        | PpcImportDispatcherTarget::Frac2X | PpcImportDispatcherTarget::X2Frac
+        | PpcImportDispatcherTarget::FracSin | PpcImportDispatcherTarget::FracCos
+        | PpcImportDispatcherTarget::FracSqrt | PpcImportDispatcherTarget::FracMul
+        | PpcImportDispatcherTarget::FracDiv | PpcImportDispatcherTarget::FixATan2
+        | PpcImportDispatcherTarget::WideAdd | PpcImportDispatcherTarget::WideSubtract
+        | PpcImportDispatcherTarget::WideNegate | PpcImportDispatcherTarget::WideShift
+        | PpcImportDispatcherTarget::WideBitShift | PpcImportDispatcherTarget::WideMultiply
+        | PpcImportDispatcherTarget::WideDivide | PpcImportDispatcherTarget::WideWideDivide
+        | PpcImportDispatcherTarget::WideCompare | PpcImportDispatcherTarget::WideSquareRoot => {
+            dispatch_math::dispatch_math_import(&binding.dispatcher_target, cpu, memory)
         }
-        PpcImportDispatcherTarget::MoveTo
-        | PpcImportDispatcherTarget::MovePortTo
-        | PpcImportDispatcherTarget::PortSize
-        | PpcImportDispatcherTarget::Move
-        | PpcImportDispatcherTarget::LineTo
-        | PpcImportDispatcherTarget::Line
-        | PpcImportDispatcherTarget::StdLine => {
-            unreachable!("QuickDraw imports return through dispatch_quickdraw_import")
+        PpcImportDispatcherTarget::DrawChar | PpcImportDispatcherTarget::DrawText
+        | PpcImportDispatcherTarget::DrawString | PpcImportDispatcherTarget::DrawCString
+        | PpcImportDispatcherTarget::TextFont | PpcImportDispatcherTarget::TextFace
+        | PpcImportDispatcherTarget::TextMode | PpcImportDispatcherTarget::TextSize
+        | PpcImportDispatcherTarget::CharExtra | PpcImportDispatcherTarget::GetSysFont
+        | PpcImportDispatcherTarget::GetAppFont | PpcImportDispatcherTarget::GetDefFontSize
+        | PpcImportDispatcherTarget::GetFontName | PpcImportDispatcherTarget::GetFontNameCString
+        | PpcImportDispatcherTarget::InitFonts | PpcImportDispatcherTarget::MeasureText
+        | PpcImportDispatcherTarget::RealFont | PpcImportDispatcherTarget::TextWidth
+        | PpcImportDispatcherTarget::TruncString | PpcImportDispatcherTarget::StringWidth
+        | PpcImportDispatcherTarget::StringWidthCString | PpcImportDispatcherTarget::CharWidth
+        | PpcImportDispatcherTarget::GetFontInfo | PpcImportDispatcherTarget::StdText
+        | PpcImportDispatcherTarget::StdTxMeas | PpcImportDispatcherTarget::IsOutline
+        | PpcImportDispatcherTarget::OutlineMetrics | PpcImportDispatcherTarget::FontMetrics
+        | PpcImportDispatcherTarget::FMSwapFont | PpcImportDispatcherTarget::GetFNum
+        | PpcImportDispatcherTarget::GetFNumCString | PpcImportDispatcherTarget::FontToScript
+        | PpcImportDispatcherTarget::SetPreserveGlyph
+        | PpcImportDispatcherTarget::GetPreserveGlyph
+        | PpcImportDispatcherTarget::SetOutlinePreferred
+        | PpcImportDispatcherTarget::GetOutlinePreferred | PpcImportDispatcherTarget::IsMetric
+        | PpcImportDispatcherTarget::VisibleLength => {
+            dispatch_fonts::dispatch_font_import(dispatch_fonts::PpcFontDispatchContext {
+                binding,
+                cpu,
+                memory,
+                toolbox_startup,
+                gworlds,
+                current_gworld: *current_gworld,
+                quickdraw_text_mode,
+                quickdraw_text_size,
+                quickdraw_fore_color,
+                quickdraw_fore_indices,
+                quickdraw_pen_h,
+                quickdraw_pen_v,
+                vfs_resources,
+                process_memory_manager,
+                heap_cursor,
+                heap_limit,
+                last_mem_error,
+                handles,
+                current_resource_refnum: *current_resource_refnum,
+                last_resource_error,
+            })
         }
-        PpcImportDispatcherTarget::DrawChar
-        | PpcImportDispatcherTarget::DrawText
-        | PpcImportDispatcherTarget::DrawString
-        | PpcImportDispatcherTarget::DrawCString
-        | PpcImportDispatcherTarget::TextFont
-        | PpcImportDispatcherTarget::TextFace
-        | PpcImportDispatcherTarget::TextMode
-        | PpcImportDispatcherTarget::TextSize
-        | PpcImportDispatcherTarget::CharExtra => {
-            unreachable!("font and text imports return through dispatch_font_import")
-        }
-        PpcImportDispatcherTarget::PaintRect
-        | PpcImportDispatcherTarget::EraseRect
-        | PpcImportDispatcherTarget::InvertRect
-        | PpcImportDispatcherTarget::FrameRect
-        | PpcImportDispatcherTarget::FillRect
-        | PpcImportDispatcherTarget::FillCRect => {
-            unreachable!("QuickDraw imports return through dispatch_quickdraw_import")
-        }
-        PpcImportDispatcherTarget::FrameOval
-        | PpcImportDispatcherTarget::PaintOval
-        | PpcImportDispatcherTarget::EraseOval
-        | PpcImportDispatcherTarget::PaintArc
-        | PpcImportDispatcherTarget::QuickDrawShape(_) => {
-            unreachable!("QuickDraw imports return through dispatch_quickdraw_import")
-        }
-        PpcImportDispatcherTarget::FrameRgn
-        | PpcImportDispatcherTarget::PaintRgn
-        | PpcImportDispatcherTarget::EraseRgn
-        | PpcImportDispatcherTarget::FillRgn
-        | PpcImportDispatcherTarget::FillCRgn
-        | PpcImportDispatcherTarget::InvertRgn => {
-            unreachable!("QuickDraw imports return through dispatch_quickdraw_import")
-        }
-        PpcImportDispatcherTarget::FrameRoundRect
-        | PpcImportDispatcherTarget::PaintRoundRect
-        | PpcImportDispatcherTarget::EraseRoundRect
-        | PpcImportDispatcherTarget::InvertRoundRect
-        | PpcImportDispatcherTarget::FillRoundRect => {
-            unreachable!("QuickDraw imports return through dispatch_quickdraw_import")
-        }
-        PpcImportDispatcherTarget::InvalRect
-        | PpcImportDispatcherTarget::InvalRgn
-        | PpcImportDispatcherTarget::ValidRect
-        | PpcImportDispatcherTarget::ValidRgn
-        | PpcImportDispatcherTarget::BeginUpdate
-        | PpcImportDispatcherTarget::EndUpdate => {
-            unreachable!("window imports return through dispatch_window_import")
-        }
-        PpcImportDispatcherTarget::ClipRect
-        | PpcImportDispatcherTarget::GetClip
+        PpcImportDispatcherTarget::ClipRect | PpcImportDispatcherTarget::GetClip
         | PpcImportDispatcherTarget::GetPortVisibleRegion
         | PpcImportDispatcherTarget::GetPortClipRegion
-        | PpcImportDispatcherTarget::SetPortClipRegion
-        | PpcImportDispatcherTarget::SetClip
-        | PpcImportDispatcherTarget::BitMapToRegion
-        | PpcImportDispatcherTarget::NewRgn
-        | PpcImportDispatcherTarget::DisposeRgn
-        | PpcImportDispatcherTarget::CopyRgn
-        | PpcImportDispatcherTarget::OpenRgn
-        | PpcImportDispatcherTarget::CloseRgn
-        | PpcImportDispatcherTarget::SectRgn
-        | PpcImportDispatcherTarget::UnionRgn
-        | PpcImportDispatcherTarget::DiffRgn
-        | PpcImportDispatcherTarget::XorRgn
-        | PpcImportDispatcherTarget::SetEmptyRgn
-        | PpcImportDispatcherTarget::SetRectRgn
-        | PpcImportDispatcherTarget::RectRgn
-        | PpcImportDispatcherTarget::OffsetRgn
-        | PpcImportDispatcherTarget::InsetRgn
-        | PpcImportDispatcherTarget::EmptyRgn
-        | PpcImportDispatcherTarget::EqualRgn
-        | PpcImportDispatcherTarget::PtInRgn
+        | PpcImportDispatcherTarget::SetPortClipRegion | PpcImportDispatcherTarget::SetClip
+        | PpcImportDispatcherTarget::BitMapToRegion | PpcImportDispatcherTarget::NewRgn
+        | PpcImportDispatcherTarget::DisposeRgn | PpcImportDispatcherTarget::CopyRgn
+        | PpcImportDispatcherTarget::OpenRgn | PpcImportDispatcherTarget::CloseRgn
+        | PpcImportDispatcherTarget::SectRgn | PpcImportDispatcherTarget::UnionRgn
+        | PpcImportDispatcherTarget::DiffRgn | PpcImportDispatcherTarget::XorRgn
+        | PpcImportDispatcherTarget::SetEmptyRgn | PpcImportDispatcherTarget::SetRectRgn
+        | PpcImportDispatcherTarget::RectRgn | PpcImportDispatcherTarget::OffsetRgn
+        | PpcImportDispatcherTarget::InsetRgn | PpcImportDispatcherTarget::EmptyRgn
+        | PpcImportDispatcherTarget::EqualRgn | PpcImportDispatcherTarget::PtInRgn
         | PpcImportDispatcherTarget::RectInRgn => {
-            unreachable!("Region Manager imports return through dispatch_region_import")
+            dispatch_regions::dispatch_region_import(dispatch_regions::PpcRegionDispatchContext {
+                binding,
+                cpu,
+                memory,
+                process_memory_manager,
+                heap_cursor,
+                heap_limit,
+                last_mem_error,
+                handles,
+                current_gworld: *current_gworld,
+                toolbox_startup,
+            })
         }
-        PpcImportDispatcherTarget::GetPen
-        | PpcImportDispatcherTarget::HidePen
-        | PpcImportDispatcherTarget::ShowPen
-        | PpcImportDispatcherTarget::PenSize
-        | PpcImportDispatcherTarget::PenMode
-        | PpcImportDispatcherTarget::PenNormal
-        | PpcImportDispatcherTarget::PenPixPat
-        | PpcImportDispatcherTarget::GetPenState
-        | PpcImportDispatcherTarget::SetPenState => {
-            unreachable!("QuickDraw imports return through dispatch_quickdraw_import")
+        PpcImportDispatcherTarget::CopyBits | PpcImportDispatcherTarget::StdBits
+        | PpcImportDispatcherTarget::UnpackBits
+        | PpcImportDispatcherTarget::QuickDrawCompatibility(
+            PpcQuickDrawCompatibilityOperation::CopyMask
+            | PpcQuickDrawCompatibilityOperation::CopyDeepMask,
+        ) => {
+            dispatch_bit_transfers::dispatch_bit_transfer_import(
+                dispatch_bit_transfers::PpcBitTransferDispatchContext {
+                    binding,
+                    cpu,
+                    memory,
+                    gworlds,
+                    window_list,
+                    current_gworld: *current_gworld,
+                    current_gdevice: *current_gdevice,
+                    quickdraw_op_colors,
+                    color_manager_clut,
+                    quickdraw_fore_color: *quickdraw_fore_color,
+                    quickdraw_fore_index: quickdraw_fore_indices.get(current_gworld).copied(),
+                    quickdraw_back_color: *quickdraw_back_color,
+                    toolbox_startup,
+                },
+            )
         }
-        PpcImportDispatcherTarget::CopyBits
-        | PpcImportDispatcherTarget::StdBits
-        | PpcImportDispatcherTarget::UnpackBits => {
-            unreachable!("bit-transfer imports return through dispatch_bit_transfer_import")
-        }
-        PpcImportDispatcherTarget::OpenPoly
-        | PpcImportDispatcherTarget::ClosePoly
-        | PpcImportDispatcherTarget::KillPoly
-        | PpcImportDispatcherTarget::FramePoly
-        | PpcImportDispatcherTarget::PaintPoly
-        | PpcImportDispatcherTarget::FillPoly
-        | PpcImportDispatcherTarget::ErasePoly
-        | PpcImportDispatcherTarget::InvertPoly
-        | PpcImportDispatcherTarget::FillCPoly
-        | PpcImportDispatcherTarget::OffsetPoly
+        PpcImportDispatcherTarget::OpenPoly | PpcImportDispatcherTarget::ClosePoly
+        | PpcImportDispatcherTarget::KillPoly | PpcImportDispatcherTarget::FramePoly
+        | PpcImportDispatcherTarget::PaintPoly | PpcImportDispatcherTarget::FillPoly
+        | PpcImportDispatcherTarget::ErasePoly | PpcImportDispatcherTarget::InvertPoly
+        | PpcImportDispatcherTarget::FillCPoly | PpcImportDispatcherTarget::OffsetPoly
         | PpcImportDispatcherTarget::MapPoly => {
-            unreachable!("Polygon Manager imports return through dispatch_polygon_import")
+            dispatch_polygons::dispatch_polygon_import(dispatch_polygons::PpcPolygonDispatchContext {
+                binding,
+                cpu,
+                memory,
+                process_memory_manager,
+                heap_cursor,
+                heap_limit,
+                last_mem_error,
+                handles,
+                gworlds,
+                current_gworld: *current_gworld,
+                quickdraw_fore_color,
+                quickdraw_back_color,
+                quickdraw_fore_indices,
+                toolbox_startup,
+            })
         }
-        PpcImportDispatcherTarget::QtBeginFullScreen
-        | PpcImportDispatcherTarget::QtEndFullScreen
-        | PpcImportDispatcherTarget::NewCWindow
-        | PpcImportDispatcherTarget::GetNewCWindow
-        | PpcImportDispatcherTarget::GetWRefCon
-        | PpcImportDispatcherTarget::SetWRefCon
-        | PpcImportDispatcherTarget::GetWindowPic
-        | PpcImportDispatcherTarget::SetWindowPic
-        | PpcImportDispatcherTarget::GetAuxWin
-        | PpcImportDispatcherTarget::LMGetWindowList
-        | PpcImportDispatcherTarget::LMSetWindowList
-        | PpcImportDispatcherTarget::LMGetAuxWinHead
-        | PpcImportDispatcherTarget::LMSetAuxWinHead
-        | PpcImportDispatcherTarget::SizeWindow
-        | PpcImportDispatcherTarget::MoveWindow => {
-            unreachable!("window imports return through dispatch_window_import")
+        PpcImportDispatcherTarget::CloseDialog | PpcImportDispatcherTarget::DisposeDialog
+        | PpcImportDispatcherTarget::GetNewDialog | PpcImportDispatcherTarget::NewDialog
+        | PpcImportDispatcherTarget::NewFeaturesDialog | PpcImportDispatcherTarget::GetDialogItem
+        | PpcImportDispatcherTarget::GetDialogItemAsControl
+        | PpcImportDispatcherTarget::SetDialogItem | PpcImportDispatcherTarget::GetDialogItemText
+        | PpcImportDispatcherTarget::SetDialogItemText
+        | PpcImportDispatcherTarget::SetDialogDefaultItem
+        | PpcImportDispatcherTarget::GetDialogDefaultItem
+        | PpcImportDispatcherTarget::SetDialogCancelItem
+        | PpcImportDispatcherTarget::GetDialogCancelItem
+        | PpcImportDispatcherTarget::SetDialogTracksCursor
+        | PpcImportDispatcherTarget::MoveDialogItem | PpcImportDispatcherTarget::SizeDialogItem
+        | PpcImportDispatcherTarget::AppendDialogItemList
+        | PpcImportDispatcherTarget::AutoSizeDialog | PpcImportDispatcherTarget::CouldDialog
+        | PpcImportDispatcherTarget::FreeDialog | PpcImportDispatcherTarget::CouldAlert
+        | PpcImportDispatcherTarget::FreeAlert | PpcImportDispatcherTarget::StdFilterProc
+        | PpcImportDispatcherTarget::GetStdFilterProc | PpcImportDispatcherTarget::GetAlertStage
+        | PpcImportDispatcherTarget::SetDialogFont | PpcImportDispatcherTarget::GetDialogPort
+        | PpcImportDispatcherTarget::GetDialogWindow
+        | PpcImportDispatcherTarget::GetDialogFromWindow | PpcImportDispatcherTarget::DrawDialog
+        | PpcImportDispatcherTarget::ModalDialog | PpcImportDispatcherTarget::SelectDialogItemText
+        | PpcImportDispatcherTarget::InitDialogs | PpcImportDispatcherTarget::ErrorSound
+        | PpcImportDispatcherTarget::ParamText | PpcImportDispatcherTarget::AlertReturnDefault(_)
+        | PpcImportDispatcherTarget::StandardAlert
+        | PpcImportDispatcherTarget::DialogCompatibility(_) => {
+            dispatch_dialog::dispatch_dialog_import(dispatch_dialog::PpcDialogDispatchContext {
+                binding,
+                cpu,
+                memory,
+                process_memory_manager,
+                heap_cursor,
+                heap_limit,
+                last_mem_error,
+                handles,
+                controls,
+                gworlds,
+                screen_clut,
+                color_manager_clut,
+                current_gworld,
+                current_gdevice,
+                window_list,
+                blanking_window: draw_sprocket.blanking_window,
+                toolbox_startup,
+                event_queue,
+                dialog_callback_stack,
+                vfs_resources,
+                current_resource_refnum: *current_resource_refnum,
+                last_resource_error,
+                param_text,
+                tick_count: *tick_count,
+                input,
+                quickdraw_text_mode: *quickdraw_text_mode,
+                quickdraw_text_size: *quickdraw_text_size,
+                quickdraw_fore_color,
+                quickdraw_back_color,
+                quickdraw_fore_indices,
+            })
         }
-        PpcImportDispatcherTarget::ShowWindow
-        | PpcImportDispatcherTarget::HideWindow
-        | PpcImportDispatcherTarget::ShowHide
-        | PpcImportDispatcherTarget::CloseWindow => {
-            unreachable!("window imports return through dispatch_window_import")
-        }
-        PpcImportDispatcherTarget::CloseDialog | PpcImportDispatcherTarget::DisposeDialog => {
-            unreachable!("dialog imports return through dispatch_dialog_import")
-        }
-        PpcImportDispatcherTarget::FrontWindow
-        | PpcImportDispatcherTarget::SetWinColor
-        | PpcImportDispatcherTarget::PaintOne
-        | PpcImportDispatcherTarget::PaintBehind
-        | PpcImportDispatcherTarget::CalcVisBehind => {
-            unreachable!("window imports return through dispatch_window_import")
-        }
-        PpcImportDispatcherTarget::SelectWindow => {
-            unreachable!("window imports return through dispatch_window_import")
-        }
-        PpcImportDispatcherTarget::InitPalettes
-        | PpcImportDispatcherTarget::ActivatePalette
-        | PpcImportDispatcherTarget::NSetPalette
-        | PpcImportDispatcherTarget::GetPalette
+        PpcImportDispatcherTarget::InitPalettes | PpcImportDispatcherTarget::ActivatePalette
+        | PpcImportDispatcherTarget::NSetPalette | PpcImportDispatcherTarget::GetPalette
         | PpcImportDispatcherTarget::SetPaletteUpdates
         | PpcImportDispatcherTarget::GetPaletteUpdates => {
-            unreachable!("palette imports return through dispatch_palette_import")
+            dispatch_palettes::dispatch_palette_import(dispatch_palettes::PpcPaletteDispatchContext {
+                binding,
+                cpu,
+                memory,
+                process_memory_manager,
+                heap_cursor,
+                heap_limit,
+                last_mem_error,
+                handles,
+                vfs_resources,
+                current_resource_refnum,
+                gworlds,
+                window_list,
+                current_gdevice: *current_gdevice,
+                screen_clut,
+                color_manager_clut,
+                toolbox_startup,
+                event_queue,
+                tick_count: *tick_count,
+                input,
+            })
         }
-        PpcImportDispatcherTarget::GetPort
-        | PpcImportDispatcherTarget::GetQDGlobalsThePort
-        | PpcImportDispatcherTarget::GetPortPixMap
-        | PpcImportDispatcherTarget::GetPortBounds
-        | PpcImportDispatcherTarget::GetPortBitMapForCopyBits
-        | PpcImportDispatcherTarget::SetPort
-        | PpcImportDispatcherTarget::GetWindowPort
-        | PpcImportDispatcherTarget::SetPortWindowPort
-        | PpcImportDispatcherTarget::SetPortDialogPort
-        | PpcImportDispatcherTarget::NewGWorld
-        | PpcImportDispatcherTarget::UpdateGWorld
-        | PpcImportDispatcherTarget::DisposeGWorld
-        | PpcImportDispatcherTarget::QDError
-        | PpcImportDispatcherTarget::QDDone
-        | PpcImportDispatcherTarget::GetGWorld
-        | PpcImportDispatcherTarget::SetGWorld
-        | PpcImportDispatcherTarget::GetGWorldDevice
-        | PpcImportDispatcherTarget::GetGWorldPixMap
-        | PpcImportDispatcherTarget::OpenPort
-        | PpcImportDispatcherTarget::OpenCPort
-        | PpcImportDispatcherTarget::CreateNewPort
-        | PpcImportDispatcherTarget::InitCPort
-        | PpcImportDispatcherTarget::CloseCPort
-        | PpcImportDispatcherTarget::SetPortBits { .. }
-        | PpcImportDispatcherTarget::PixMap32Bit
-        | PpcImportDispatcherTarget::GetPixBaseAddr
-        | PpcImportDispatcherTarget::GetPixRowBytes
-        | PpcImportDispatcherTarget::LockPixels
-        | PpcImportDispatcherTarget::UnlockPixels
-        | PpcImportDispatcherTarget::GetPixelsState
-        | PpcImportDispatcherTarget::SetPixelsState
-        | PpcImportDispatcherTarget::AllowPurgePixels
-        | PpcImportDispatcherTarget::NoPurgePixels
-        | PpcImportDispatcherTarget::SetOrigin => {
-            unreachable!("GWorld imports return through dispatch_gworld_import")
+        PpcImportDispatcherTarget::GetPort | PpcImportDispatcherTarget::GetQDGlobalsThePort
+        | PpcImportDispatcherTarget::GetPortPixMap | PpcImportDispatcherTarget::GetPortBounds
+        | PpcImportDispatcherTarget::GetPortBitMapForCopyBits | PpcImportDispatcherTarget::SetPort
+        | PpcImportDispatcherTarget::GetWindowPort | PpcImportDispatcherTarget::SetPortWindowPort
+        | PpcImportDispatcherTarget::SetPortDialogPort | PpcImportDispatcherTarget::NewGWorld
+        | PpcImportDispatcherTarget::UpdateGWorld | PpcImportDispatcherTarget::DisposeGWorld
+        | PpcImportDispatcherTarget::QDError | PpcImportDispatcherTarget::QDDone
+        | PpcImportDispatcherTarget::GetGWorld | PpcImportDispatcherTarget::SetGWorld
+        | PpcImportDispatcherTarget::GetGWorldDevice | PpcImportDispatcherTarget::GetGWorldPixMap
+        | PpcImportDispatcherTarget::OpenPort | PpcImportDispatcherTarget::OpenCPort
+        | PpcImportDispatcherTarget::CreateNewPort | PpcImportDispatcherTarget::InitCPort
+        | PpcImportDispatcherTarget::CloseCPort | PpcImportDispatcherTarget::SetPortBits { .. }
+        | PpcImportDispatcherTarget::PixMap32Bit | PpcImportDispatcherTarget::GetPixBaseAddr
+        | PpcImportDispatcherTarget::GetPixRowBytes | PpcImportDispatcherTarget::LockPixels
+        | PpcImportDispatcherTarget::UnlockPixels | PpcImportDispatcherTarget::GetPixelsState
+        | PpcImportDispatcherTarget::SetPixelsState | PpcImportDispatcherTarget::AllowPurgePixels
+        | PpcImportDispatcherTarget::NoPurgePixels | PpcImportDispatcherTarget::SetOrigin => {
+            dispatch_gworlds::dispatch_gworld_import(dispatch_gworlds::PpcGWorldDispatchContext {
+                binding,
+                cpu,
+                memory,
+                process_memory_manager,
+                heap_cursor,
+                heap_limit,
+                last_mem_error,
+                handles,
+                gworlds,
+                gworld_pixel_states,
+                current_gworld,
+                current_gdevice,
+                quickdraw_op_colors,
+                quickdraw_hilite_colors,
+                quickdraw_fore_color,
+                quickdraw_fore_indices,
+                quickdraw_back_color,
+                quickdraw_pen_h,
+                quickdraw_pen_v,
+                toolbox_startup,
+            })
         }
-        PpcImportDispatcherTarget::GetWMgrPort => {
-            unreachable!("window imports return through dispatch_window_import")
-        }
-        PpcImportDispatcherTarget::GetGDevice
-        | PpcImportDispatcherTarget::SetGDevice
-        | PpcImportDispatcherTarget::GDeviceChanged
-        | PpcImportDispatcherTarget::GetDeviceList
-        | PpcImportDispatcherTarget::GetMainDevice
-        | PpcImportDispatcherTarget::GetMaxDevice
-        | PpcImportDispatcherTarget::DeviceLoop
-        | PpcImportDispatcherTarget::GetNextDevice
+        PpcImportDispatcherTarget::GetGDevice | PpcImportDispatcherTarget::SetGDevice
+        | PpcImportDispatcherTarget::GDeviceChanged | PpcImportDispatcherTarget::GetDeviceList
+        | PpcImportDispatcherTarget::GetMainDevice | PpcImportDispatcherTarget::GetMaxDevice
+        | PpcImportDispatcherTarget::DeviceLoop | PpcImportDispatcherTarget::GetNextDevice
         | PpcImportDispatcherTarget::TestDeviceAttribute
-        | PpcImportDispatcherTarget::SetDeviceAttribute
-        | PpcImportDispatcherTarget::HasDepth
-        | PpcImportDispatcherTarget::SetDepth => {
-            unreachable!("graphics-device imports return through dispatch_graphics_device_import")
-        }
-        PpcImportDispatcherTarget::GetSysFont
-        | PpcImportDispatcherTarget::GetAppFont
-        | PpcImportDispatcherTarget::GetDefFontSize
-        | PpcImportDispatcherTarget::GetFontName
-        | PpcImportDispatcherTarget::GetFontNameCString => {
-            unreachable!("Font Manager imports return through dispatch_font_import")
+        | PpcImportDispatcherTarget::SetDeviceAttribute | PpcImportDispatcherTarget::HasDepth
+        | PpcImportDispatcherTarget::SetDepth
+        | PpcImportDispatcherTarget::QuickDrawCompatibility(
+            PpcQuickDrawCompatibilityOperation::NewGDevice
+            | PpcQuickDrawCompatibilityOperation::DisposeGDevice,
+        ) => {
+            let action = dispatch_graphics_devices::dispatch_graphics_device_import(
+                dispatch_graphics_devices::PpcGraphicsDeviceDispatchContext {
+                    binding,
+                    cpu,
+                    memory,
+                    process_memory_manager,
+                    heap_cursor,
+                    heap_limit,
+                    last_mem_error,
+                    handles,
+                    gworlds,
+                    current_gdevice,
+                    toolbox_startup,
+                    screen_clut,
+                    color_manager_clut,
+                },
+            );
+            if binding.dispatcher_target == PpcImportDispatcherTarget::SetDepth
+                && matches!(action, Some(PpcImportAction::Return(0)))
+            {
+                ppc_redraw_screen_after_mode_change_in_dispatch(
+                    memory,
+                    gworlds,
+                    window_list,
+                    handles,
+                    *current_gdevice,
+                    screen_clut,
+                    color_manager_clut,
+                    toolbox_startup,
+                    event_queue,
+                    *tick_count,
+                    input,
+                );
+            }
+            action
         }
         PpcImportDispatcherTarget::DMGetDisplayIDByGDevice
         | PpcImportDispatcherTarget::DMGetNameByAVID
-        | PpcImportDispatcherTarget::DMGetGDeviceByDisplayID => {
-            unreachable!("display manager imports return through dispatch_display_import")
-        }
-        PpcImportDispatcherTarget::GetCTable
-        | PpcImportDispatcherTarget::GetCTSeed
-        | PpcImportDispatcherTarget::MakeITable
-        | PpcImportDispatcherTarget::CTabChanged
-        | PpcImportDispatcherTarget::ProtectEntry
-        | PpcImportDispatcherTarget::ReserveEntry
-        | PpcImportDispatcherTarget::SaveEntries
-        | PpcImportDispatcherTarget::RestoreEntries
-        | PpcImportDispatcherTarget::SetEntries
-        | PpcImportDispatcherTarget::RestoreDeviceClut
-        | PpcImportDispatcherTarget::DisposeCTable
-        | PpcImportDispatcherTarget::NewPixMap
-        | PpcImportDispatcherTarget::CopyPixMap
-        | PpcImportDispatcherTarget::DisposePixMap => {
-            unreachable!("color-table imports return through dispatch_color_table_import")
-        }
-        PpcImportDispatcherTarget::FindWindow
-        | PpcImportDispatcherTarget::PinRect
-        | PpcImportDispatcherTarget::GetWVariant
-        | PpcImportDispatcherTarget::ClipAbove
-        | PpcImportDispatcherTarget::SaveOld
-        | PpcImportDispatcherTarget::DrawNew
-        | PpcImportDispatcherTarget::DragGrayRgn => {
-            unreachable!("window imports return through dispatch_window_import")
-        }
-        PpcImportDispatcherTarget::GetDCtlEntry
-        | PpcImportDispatcherTarget::GetADBInfo
-        | PpcImportDispatcherTarget::AutoSleepControl
-        | PpcImportDispatcherTarget::IsAutoSlpControlDisabled
-        | PpcImportDispatcherTarget::OpenDriver
-        | PpcImportDispatcherTarget::Status
-        | PpcImportDispatcherTarget::Control
-        | PpcImportDispatcherTarget::PBControl
-        | PpcImportDispatcherTarget::PBStatus => {
-            unreachable!("Device Manager imports return through dispatch_device_import")
-        }
-        PpcImportDispatcherTarget::Gestalt
-        | PpcImportDispatcherTarget::NewGestaltValue
-        | PpcImportDispatcherTarget::ReplaceGestaltValue => {
-            unreachable!("Gestalt imports return through dispatch_gestalt_import")
-        }
-        PpcImportDispatcherTarget::GetSharedLibrary
-        | PpcImportDispatcherTarget::FindSymbol
-        | PpcImportDispatcherTarget::FragGetConnectionInfo
-        | PpcImportDispatcherTarget::FragGetSectionInfo
-        | PpcImportDispatcherTarget::CountSymbols
-        | PpcImportDispatcherTarget::GetIndSymbol
-        | PpcImportDispatcherTarget::CloseConnection
-        | PpcImportDispatcherTarget::GetMemFragment
-        | PpcImportDispatcherTarget::GetDiskFragment => {
-            unreachable!("cfm imports return through dispatch_cfm_import")
-        }
-        PpcImportDispatcherTarget::StandardGetFile => {
-            unreachable!("standard file imports return through dispatch_standard_file_import")
-        }
-        PpcImportDispatcherTarget::GetScrap
-        | PpcImportDispatcherTarget::InfoScrap
-        | PpcImportDispatcherTarget::PutScrap
-        | PpcImportDispatcherTarget::ZeroScrap
-        | PpcImportDispatcherTarget::LoadScrap
-        | PpcImportDispatcherTarget::UnloadScrap
-        | PpcImportDispatcherTarget::GetCurrentScrap
-        | PpcImportDispatcherTarget::GetScrapFlavorSize
-        | PpcImportDispatcherTarget::GetScrapFlavorData
-        | PpcImportDispatcherTarget::PutScrapFlavor => {
-            unreachable!("Scrap Manager imports return through dispatch_scrap_import")
-        }
-        PpcImportDispatcherTarget::DMGetFirstScreenDevice
+        | PpcImportDispatcherTarget::DMGetGDeviceByDisplayID
+        | PpcImportDispatcherTarget::DMGetFirstScreenDevice
         | PpcImportDispatcherTarget::DMGetNextScreenDevice
         | PpcImportDispatcherTarget::DMGetDisplayMode
         | PpcImportDispatcherTarget::DMCheckDisplayMode
@@ -2620,238 +1821,334 @@ pub(crate) fn dispatch_supported_import(
         | PpcImportDispatcherTarget::DMDisposeList
         | PpcImportDispatcherTarget::DMBeginConfigureDisplays
         | PpcImportDispatcherTarget::DMEndConfigureDisplays => {
-            unreachable!("display manager imports return through dispatch_display_import")
+            let action = dispatch_display::dispatch_display_import(dispatch_display::PpcDisplayDispatchContext {
+                binding,
+                cpu,
+                memory,
+                process_memory_manager,
+                heap_cursor,
+                heap_limit,
+                last_mem_error,
+                handles,
+                gworlds,
+                toolbox_startup,
+                screen_clut,
+                color_manager_clut,
+            });
+            if binding.dispatcher_target == PpcImportDispatcherTarget::DMSetDisplayMode
+                && matches!(action, Some(PpcImportAction::Return(0)))
+            {
+                ppc_redraw_screen_after_mode_change_in_dispatch(
+                    memory,
+                    gworlds,
+                    window_list,
+                    handles,
+                    *current_gdevice,
+                    screen_clut,
+                    color_manager_clut,
+                    toolbox_startup,
+                    event_queue,
+                    *tick_count,
+                    input,
+                );
+            }
+            action
         }
-        PpcImportDispatcherTarget::GetNewDialog
-        | PpcImportDispatcherTarget::NewDialog
-        | PpcImportDispatcherTarget::NewFeaturesDialog
-        | PpcImportDispatcherTarget::GetDialogItem
-        | PpcImportDispatcherTarget::GetDialogItemAsControl
-        | PpcImportDispatcherTarget::SetDialogItem
-        | PpcImportDispatcherTarget::GetDialogItemText
-        | PpcImportDispatcherTarget::SetDialogItemText
-        | PpcImportDispatcherTarget::SetDialogDefaultItem
-        | PpcImportDispatcherTarget::GetDialogDefaultItem
-        | PpcImportDispatcherTarget::SetDialogCancelItem
-        | PpcImportDispatcherTarget::GetDialogCancelItem
-        | PpcImportDispatcherTarget::SetDialogTracksCursor
-        | PpcImportDispatcherTarget::MoveDialogItem
-        | PpcImportDispatcherTarget::SizeDialogItem
-        | PpcImportDispatcherTarget::AppendDialogItemList
-        | PpcImportDispatcherTarget::AutoSizeDialog
-        | PpcImportDispatcherTarget::CouldDialog
-        | PpcImportDispatcherTarget::FreeDialog
-        | PpcImportDispatcherTarget::CouldAlert
-        | PpcImportDispatcherTarget::FreeAlert
-        | PpcImportDispatcherTarget::StdFilterProc
-        | PpcImportDispatcherTarget::GetStdFilterProc
-        | PpcImportDispatcherTarget::GetAlertStage
-        | PpcImportDispatcherTarget::SetDialogFont
-        | PpcImportDispatcherTarget::GetDialogPort
-        | PpcImportDispatcherTarget::GetDialogWindow
-        | PpcImportDispatcherTarget::GetDialogFromWindow
-        | PpcImportDispatcherTarget::DrawDialog
-        | PpcImportDispatcherTarget::ModalDialog => {
-            unreachable!("dialog imports return through dispatch_dialog_import")
+        PpcImportDispatcherTarget::GetCTable | PpcImportDispatcherTarget::GetCTSeed
+        | PpcImportDispatcherTarget::MakeITable | PpcImportDispatcherTarget::CTabChanged
+        | PpcImportDispatcherTarget::ProtectEntry | PpcImportDispatcherTarget::ReserveEntry
+        | PpcImportDispatcherTarget::SaveEntries | PpcImportDispatcherTarget::RestoreEntries
+        | PpcImportDispatcherTarget::SetEntries | PpcImportDispatcherTarget::RestoreDeviceClut
+        | PpcImportDispatcherTarget::DisposeCTable | PpcImportDispatcherTarget::NewPixMap
+        | PpcImportDispatcherTarget::CopyPixMap | PpcImportDispatcherTarget::DisposePixMap => {
+            dispatch_color_tables::dispatch_color_table_import(
+                dispatch_color_tables::PpcColorTableDispatchContext {
+                    binding,
+                    cpu,
+                    process_memory_manager,
+                    memory,
+                    heap_cursor,
+                    heap_limit,
+                    last_mem_error,
+                    handles,
+                    vfs_resources,
+                    current_resource_refnum,
+                    current_gworld,
+                    quickdraw_hilite_colors,
+                    tick_count,
+                    current_gdevice,
+                    screen_clut,
+                    color_manager_clut,
+                    toolbox_startup,
+                },
+            )
         }
-        PpcImportDispatcherTarget::DrawControls | PpcImportDispatcherTarget::UpdateControls => {
-            unreachable!("control imports return through dispatch_control_import")
+        PpcImportDispatcherTarget::GetDCtlEntry | PpcImportDispatcherTarget::GetADBInfo
+        | PpcImportDispatcherTarget::AutoSleepControl
+        | PpcImportDispatcherTarget::IsAutoSlpControlDisabled
+        | PpcImportDispatcherTarget::OpenDriver | PpcImportDispatcherTarget::Status
+        | PpcImportDispatcherTarget::Control | PpcImportDispatcherTarget::PBControl
+        | PpcImportDispatcherTarget::PBStatus => {
+            dispatch_devices::dispatch_device_import(dispatch_devices::PpcDeviceDispatchContext {
+                binding,
+                cpu,
+                memory,
+                current_gdevice: *current_gdevice,
+                screen_clut,
+                display_gamma,
+                toolbox_startup,
+                sound,
+            })
         }
-        PpcImportDispatcherTarget::SetControlTitle
-        | PpcImportDispatcherTarget::SetControlValue
-        | PpcImportDispatcherTarget::HiliteControl => {
-            unreachable!("control imports return through dispatch_control_import")
+        PpcImportDispatcherTarget::Gestalt | PpcImportDispatcherTarget::NewGestaltValue
+        | PpcImportDispatcherTarget::ReplaceGestaltValue => {
+            dispatch_gestalt::dispatch_gestalt_import(dispatch_gestalt::PpcGestaltDispatchContext {
+                binding,
+                cpu,
+                memory,
+                toolbox_startup,
+            })
         }
-        PpcImportDispatcherTarget::InitFonts => {
-            unreachable!("Font Manager imports return through dispatch_font_import")
+        PpcImportDispatcherTarget::GetSharedLibrary | PpcImportDispatcherTarget::FindSymbol
+        | PpcImportDispatcherTarget::FragGetConnectionInfo
+        | PpcImportDispatcherTarget::FragGetSectionInfo | PpcImportDispatcherTarget::CountSymbols
+        | PpcImportDispatcherTarget::GetIndSymbol | PpcImportDispatcherTarget::CloseConnection
+        | PpcImportDispatcherTarget::GetMemFragment | PpcImportDispatcherTarget::GetDiskFragment => {
+            dispatch_cfm::dispatch_cfm_import(dispatch_cfm::PpcCfmDispatchContext {
+                binding,
+                cpu,
+                guest_calls: &toolbox_startup.execution.calls(),
+                process_memory_manager,
+                memory,
+                heap_cursor,
+                heap_limit,
+                stack_base,
+                cfm_connections,
+                cfm_library_fragments,
+                vfs_files,
+                vfs_resource_files,
+                vfs_directories,
+                next_cfm_connection_id,
+                import_run_state,
+            })
         }
-        PpcImportDispatcherTarget::InitWindows => {
-            unreachable!("window imports return through dispatch_window_import")
+        PpcImportDispatcherTarget::StandardGetFile
+        | PpcImportDispatcherTarget::StandardFileCompatibility(_) => {
+            let standard_file_was_active = toolbox_startup.standard_file_active();
+            let standard_file_action = dispatch_standard_file::dispatch_standard_file_import(
+                dispatch_standard_file::PpcStandardFileDispatchContext {
+                    binding,
+                    cpu,
+                    memory,
+                    startup: toolbox_startup,
+                    process_memory_manager,
+                    heap_cursor,
+                    last_mem_error,
+                    gworlds,
+                    vfs_directories,
+                    vfs_files,
+                    vfs_resource_files,
+                    vfs_volumes,
+                    default_dir_id,
+                    working_directories,
+                    next_working_directory_ref_num,
+                    event_queue,
+                    heap_limit,
+                    handles,
+                    apple_event_descriptors: &apple_events.descriptors,
+                },
+            );
+            let standard_file_active = toolbox_startup.standard_file_active();
+            if standard_file_active != standard_file_was_active {
+                // Mac OS 8 dims the application's menu titles while a Standard File
+                // dialog is up and restores them when it closes (Mac OS 8.1
+                // reference captures; the 68k menu bar does the same).
+                set_ppc_modal_menu_bar_dimmed(standard_file_active);
+                if !toolbox_startup.host_menu_bar_hidden {
+                    let current_menu_list = ppc_current_menu_list(memory);
+                    let menu_color_bytes = ppc_menu_color_table_bytes(memory, handles);
+                    let _ = ppc_draw_menu_bar_with_colors(
+                        memory,
+                        gworlds,
+                        current_menu_list,
+                        screen_clut,
+                        MenuColorTable::new(&menu_color_bytes),
+                    );
+                }
+            }
+            standard_file_action
         }
-        PpcImportDispatcherTarget::MeasureText | PpcImportDispatcherTarget::RealFont => {
-            unreachable!("Font Manager imports return through dispatch_font_import")
+        PpcImportDispatcherTarget::GetScrap | PpcImportDispatcherTarget::InfoScrap
+        | PpcImportDispatcherTarget::PutScrap | PpcImportDispatcherTarget::ZeroScrap
+        | PpcImportDispatcherTarget::LoadScrap | PpcImportDispatcherTarget::UnloadScrap
+        | PpcImportDispatcherTarget::GetCurrentScrap
+        | PpcImportDispatcherTarget::GetScrapFlavorSize
+        | PpcImportDispatcherTarget::GetScrapFlavorData
+        | PpcImportDispatcherTarget::PutScrapFlavor => {
+            dispatch_scrap::dispatch_scrap_import(dispatch_scrap::PpcScrapDispatchContext {
+                binding,
+                cpu,
+                memory,
+                process_memory_manager,
+                heap_cursor,
+                heap_limit,
+                last_mem_error,
+                handles,
+                scrap,
+            })
         }
-        PpcImportDispatcherTarget::SelectDialogItemText
-        | PpcImportDispatcherTarget::InitDialogs
-        | PpcImportDispatcherTarget::ErrorSound => {
-            unreachable!("dialog imports return through dispatch_dialog_import")
+        PpcImportDispatcherTarget::DrawControls | PpcImportDispatcherTarget::UpdateControls
+        | PpcImportDispatcherTarget::SetControlTitle | PpcImportDispatcherTarget::SetControlValue
+        | PpcImportDispatcherTarget::HiliteControl | PpcImportDispatcherTarget::LegacyControl(_) => {
+            dispatch_control::dispatch_control_import(dispatch_control::PpcControlDispatchContext {
+                binding,
+                cpu,
+                memory,
+                window_list,
+                param_text,
+                process_memory_manager,
+                heap_cursor,
+                heap_limit,
+                last_mem_error,
+                handles,
+                controls,
+                gworlds,
+                screen_clut,
+                current_gworld: *current_gworld,
+                toolbox_startup,
+                input,
+                vfs_resources,
+                current_resource_refnum: *current_resource_refnum,
+                last_resource_error,
+            })
         }
-        PpcImportDispatcherTarget::SystemTask
-        | PpcImportDispatcherTarget::SystemClick
-        | PpcImportDispatcherTarget::OpenDeskAcc
-        | PpcImportDispatcherTarget::CloseDeskAcc => {
-            unreachable!("Desk Manager imports return through dispatch_desk_import")
+        PpcImportDispatcherTarget::SystemTask | PpcImportDispatcherTarget::SystemClick
+        | PpcImportDispatcherTarget::OpenDeskAcc | PpcImportDispatcherTarget::CloseDeskAcc => {
+            dispatch_desk::dispatch_desk_import(dispatch_desk::PpcDeskDispatchContext { binding, cpu })
         }
         PpcImportDispatcherTarget::AEInstallEventHandler
         | PpcImportDispatcherTarget::AERemoveEventHandler
         | PpcImportDispatcherTarget::AEGetEventHandler
         | PpcImportDispatcherTarget::AEInstallSpecialHandler
-        | PpcImportDispatcherTarget::AEProcessAppleEvent => {
-            unreachable!("Apple Event imports return through dispatch_apple_event_import")
-        }
-        PpcImportDispatcherTarget::LNew
-        | PpcImportDispatcherTarget::LDispose
-        | PpcImportDispatcherTarget::LAddRow
-        | PpcImportDispatcherTarget::LDelRow
-        | PpcImportDispatcherTarget::LGetSelect
-        | PpcImportDispatcherTarget::LNextCell
-        | PpcImportDispatcherTarget::LSetSelect
-        | PpcImportDispatcherTarget::LSetCell
-        | PpcImportDispatcherTarget::LAddToCell
-        | PpcImportDispatcherTarget::LDraw
-        | PpcImportDispatcherTarget::LGetCell
-        | PpcImportDispatcherTarget::LClick
-        | PpcImportDispatcherTarget::LActivate
-        | PpcImportDispatcherTarget::LSetDrawingMode
-        | PpcImportDispatcherTarget::LScroll
-        | PpcImportDispatcherTarget::LSize
-        | PpcImportDispatcherTarget::LGetCellDataLocation
-        | PpcImportDispatcherTarget::LAddColumn
-        | PpcImportDispatcherTarget::LCellSize
-        | PpcImportDispatcherTarget::LRect
-        | PpcImportDispatcherTarget::LUpdate
-        | PpcImportDispatcherTarget::LAutoScroll
-        | PpcImportDispatcherTarget::LSearch
-        | PpcImportDispatcherTarget::LLastClick => {
-            unreachable!("list imports return through dispatch_list_import")
-        }
-        PpcImportDispatcherTarget::SysEnvirons
-        | PpcImportDispatcherTarget::SVersion
-        | PpcImportDispatcherTarget::EqualString
-        | PpcImportDispatcherTarget::EqualCString
-        | PpcImportDispatcherTarget::UpperCString
-        | PpcImportDispatcherTarget::RelCString
-        | PpcImportDispatcherTarget::ScreenRes
-        | PpcImportDispatcherTarget::RelString
-        | PpcImportDispatcherTarget::InitEditionPackVersion
-        | PpcImportDispatcherTarget::StuffHex
-        | PpcImportDispatcherTarget::GetIntlResourceTable
-        | PpcImportDispatcherTarget::NumToString
-        | PpcImportDispatcherTarget::NumToCString
-        | PpcImportDispatcherTarget::StringToNum
-        | PpcImportDispatcherTarget::CStringToNum
-        | PpcImportDispatcherTarget::Random
-        | PpcImportDispatcherTarget::SetQDGlobalsRandomSeed
-        | PpcImportDispatcherTarget::GetQDGlobalsRandomSeed
-        | PpcImportDispatcherTarget::BitAnd
-        | PpcImportDispatcherTarget::BitOr
-        | PpcImportDispatcherTarget::BitTst => {
-            unreachable!("Toolbox Utilities imports return through dispatch_toolbox_import")
-        }
-        PpcImportDispatcherTarget::IUEqualPString => None,
-        PpcImportDispatcherTarget::TextWidth
-        | PpcImportDispatcherTarget::TruncString
-        | PpcImportDispatcherTarget::StringWidth
-        | PpcImportDispatcherTarget::StringWidthCString
-        | PpcImportDispatcherTarget::CharWidth
-        | PpcImportDispatcherTarget::GetFontInfo
-        | PpcImportDispatcherTarget::StdText
-        | PpcImportDispatcherTarget::StdTxMeas
-        | PpcImportDispatcherTarget::IsOutline
-        | PpcImportDispatcherTarget::OutlineMetrics
-        | PpcImportDispatcherTarget::FontMetrics
-        | PpcImportDispatcherTarget::FMSwapFont
-        | PpcImportDispatcherTarget::GetFNum
-        | PpcImportDispatcherTarget::GetFNumCString
-        | PpcImportDispatcherTarget::FontToScript
-        | PpcImportDispatcherTarget::SetPreserveGlyph
-        | PpcImportDispatcherTarget::GetPreserveGlyph
-        | PpcImportDispatcherTarget::SetOutlinePreferred
-        | PpcImportDispatcherTarget::GetOutlinePreferred
-        | PpcImportDispatcherTarget::IsMetric
-        | PpcImportDispatcherTarget::VisibleLength => {
-            unreachable!("Font Manager imports return through dispatch_font_import")
-        }
-        PpcImportDispatcherTarget::AESetInteractionAllowed
+        | PpcImportDispatcherTarget::AEProcessAppleEvent
+        | PpcImportDispatcherTarget::AESetInteractionAllowed
         | PpcImportDispatcherTarget::AEGetInteractionAllowed
-        | PpcImportDispatcherTarget::AEInteractWithUser
-        | PpcImportDispatcherTarget::AEManagerInfo => {
-            unreachable!("Apple Event imports return through dispatch_apple_event_import")
+        | PpcImportDispatcherTarget::AEInteractWithUser | PpcImportDispatcherTarget::AEManagerInfo
+        | PpcImportDispatcherTarget::AppleEventCompatibility(_)
+        | PpcImportDispatcherTarget::ObjectSupportInit
+        | PpcImportDispatcherTarget::ObjectSupportInstallAccessor
+        | PpcImportDispatcherTarget::ObjectSupportGetAccessor
+        | PpcImportDispatcherTarget::ObjectSupportCallAccessor
+        | PpcImportDispatcherTarget::ObjectSupportDisposeToken
+        | PpcImportDispatcherTarget::ObjectSupportRemoveAccessor
+        | PpcImportDispatcherTarget::ObjectSupportSetCallbacks
+        | PpcImportDispatcherTarget::ObjectSupportResolve => {
+            dispatch_apple_events::dispatch_apple_event_import(
+                dispatch_apple_events::PpcAppleEventDispatchContext {
+                    binding,
+                    cpu,
+                    memory,
+                    process_memory_manager,
+                    heap_cursor,
+                    heap_limit,
+                    last_mem_error,
+                    handles,
+                    apple_events,
+                    toolbox_startup,
+                },
+            )
         }
-        PpcImportDispatcherTarget::StdMemset
-        | PpcImportDispatcherTarget::StdMemcmp
-        | PpcImportDispatcherTarget::StdMemcpy
-        | PpcImportDispatcherTarget::StdSetJmp
-        | PpcImportDispatcherTarget::StdLongJmp
-        | PpcImportDispatcherTarget::StdMemmove => {
-            unreachable!("stdc imports return through dispatch_stdc_import")
-        }
-        PpcImportDispatcherTarget::StdMalloc
-        | PpcImportDispatcherTarget::StdFree
-        | PpcImportDispatcherTarget::StdCalloc
-        | PpcImportDispatcherTarget::StdRealloc
-        | PpcImportDispatcherTarget::StdStrcpy
-        | PpcImportDispatcherTarget::StdStrncpy
-        | PpcImportDispatcherTarget::StdStrcat
-        | PpcImportDispatcherTarget::StdStrncat
-        | PpcImportDispatcherTarget::StdStrcmp
-        | PpcImportDispatcherTarget::StdStrncmp
-        | PpcImportDispatcherTarget::StdStrlen
-        | PpcImportDispatcherTarget::StdMemchr
-        | PpcImportDispatcherTarget::StdStrchr
-        | PpcImportDispatcherTarget::StdStrrchr
-        | PpcImportDispatcherTarget::StdStrspn
-        | PpcImportDispatcherTarget::StdStrcspn
-        | PpcImportDispatcherTarget::StdStrpbrk
-        | PpcImportDispatcherTarget::StdStrstr
-        | PpcImportDispatcherTarget::StdAtoi
-        | PpcImportDispatcherTarget::StdAtof
-        | PpcImportDispatcherTarget::StdGetenv
-        | PpcImportDispatcherTarget::StdSprintf => {
-            unreachable!("stdc imports return through dispatch_stdc_import")
-        }
-        PpcImportDispatcherTarget::StdDescriptor(_) => {
-            unreachable!("handled before context split")
-        }
-        PpcImportDispatcherTarget::StdIoCompatibility(operation) => {
-            Some(ppc_dispatch_process_stdio_compatibility(
-                operation,
+        PpcImportDispatcherTarget::LNew | PpcImportDispatcherTarget::LDispose
+        | PpcImportDispatcherTarget::LAddRow | PpcImportDispatcherTarget::LDelRow
+        | PpcImportDispatcherTarget::LGetSelect | PpcImportDispatcherTarget::LNextCell
+        | PpcImportDispatcherTarget::LSetSelect | PpcImportDispatcherTarget::LSetCell
+        | PpcImportDispatcherTarget::LAddToCell | PpcImportDispatcherTarget::LDraw
+        | PpcImportDispatcherTarget::LGetCell | PpcImportDispatcherTarget::LClick
+        | PpcImportDispatcherTarget::LActivate | PpcImportDispatcherTarget::LSetDrawingMode
+        | PpcImportDispatcherTarget::LScroll | PpcImportDispatcherTarget::LSize
+        | PpcImportDispatcherTarget::LGetCellDataLocation | PpcImportDispatcherTarget::LAddColumn
+        | PpcImportDispatcherTarget::LCellSize | PpcImportDispatcherTarget::LRect
+        | PpcImportDispatcherTarget::LUpdate | PpcImportDispatcherTarget::LAutoScroll
+        | PpcImportDispatcherTarget::LSearch | PpcImportDispatcherTarget::LLastClick => {
+            dispatch_list::dispatch_list_import(dispatch_list::PpcListDispatchContext {
+                binding,
                 cpu,
-                process_memory_manager,
                 memory,
+                process_memory_manager,
                 heap_cursor,
                 heap_limit,
-                files,
-                writable_refnums,
-                vfs_directories,
-                vfs_volumes,
-                vfs_files,
-                next_file_ref_num,
-                stdio_streams,
-                stdio_open_path,
-            ))
+                last_mem_error,
+                handles,
+                controls,
+                list_manager,
+                gworlds,
+                vfs_resources,
+                current_resource_refnum: *current_resource_refnum,
+                tick_count: *tick_count,
+            })
         }
-        PpcImportDispatcherTarget::StdAbs
-        | PpcImportDispatcherTarget::StdToupper
-        | PpcImportDispatcherTarget::StdTolower
-        | PpcImportDispatcherTarget::StdIsalnum
-        | PpcImportDispatcherTarget::StdIsalpha
-        | PpcImportDispatcherTarget::StdIsascii
-        | PpcImportDispatcherTarget::StdIscntrl
-        | PpcImportDispatcherTarget::StdIsdigit
-        | PpcImportDispatcherTarget::StdIsgraph
-        | PpcImportDispatcherTarget::StdIslower
-        | PpcImportDispatcherTarget::StdIsprint
-        | PpcImportDispatcherTarget::StdIspunct
-        | PpcImportDispatcherTarget::StdIsspace
-        | PpcImportDispatcherTarget::StdIsupper
-        | PpcImportDispatcherTarget::StdIsxdigit
-        | PpcImportDispatcherTarget::StdToascii
-        | PpcImportDispatcherTarget::StdSrand
-        | PpcImportDispatcherTarget::StdRand
-        | PpcImportDispatcherTarget::StdTime
-        | PpcImportDispatcherTarget::StdLocaltime
-        | PpcImportDispatcherTarget::P2CStr
-        | PpcImportDispatcherTarget::P2CStrCpy
-        | PpcImportDispatcherTarget::C2PStrCpy
-        | PpcImportDispatcherTarget::C2PStr
+        PpcImportDispatcherTarget::SysEnvirons | PpcImportDispatcherTarget::SVersion
+        | PpcImportDispatcherTarget::EqualString | PpcImportDispatcherTarget::EqualCString
+        | PpcImportDispatcherTarget::UpperCString | PpcImportDispatcherTarget::RelCString
+        | PpcImportDispatcherTarget::ScreenRes | PpcImportDispatcherTarget::RelString
+        | PpcImportDispatcherTarget::InitEditionPackVersion | PpcImportDispatcherTarget::StuffHex
+        | PpcImportDispatcherTarget::GetIntlResourceTable | PpcImportDispatcherTarget::NumToString
+        | PpcImportDispatcherTarget::NumToCString | PpcImportDispatcherTarget::StringToNum
+        | PpcImportDispatcherTarget::CStringToNum | PpcImportDispatcherTarget::Random
+        | PpcImportDispatcherTarget::SetQDGlobalsRandomSeed
+        | PpcImportDispatcherTarget::GetQDGlobalsRandomSeed | PpcImportDispatcherTarget::BitAnd
+        | PpcImportDispatcherTarget::BitOr | PpcImportDispatcherTarget::BitTst
+        | PpcImportDispatcherTarget::IUEqualPString => {
+            dispatch_toolbox::dispatch_toolbox_import(dispatch_toolbox::PpcToolboxDispatchContext {
+                binding,
+                cpu,
+                memory,
+                init_graf_global_ptr: toolbox_startup.init_graf_global_ptr,
+            })
+        }
+        PpcImportDispatcherTarget::StdMemset | PpcImportDispatcherTarget::StdMemcmp
+        | PpcImportDispatcherTarget::StdMemcpy | PpcImportDispatcherTarget::StdSetJmp
+        | PpcImportDispatcherTarget::StdLongJmp | PpcImportDispatcherTarget::StdMemmove
+        | PpcImportDispatcherTarget::StdMalloc | PpcImportDispatcherTarget::StdFree
+        | PpcImportDispatcherTarget::StdCalloc | PpcImportDispatcherTarget::StdRealloc
+        | PpcImportDispatcherTarget::StdStrcpy | PpcImportDispatcherTarget::StdStrncpy
+        | PpcImportDispatcherTarget::StdStrcat | PpcImportDispatcherTarget::StdStrncat
+        | PpcImportDispatcherTarget::StdStrcmp | PpcImportDispatcherTarget::StdStrncmp
+        | PpcImportDispatcherTarget::StdStrlen | PpcImportDispatcherTarget::StdMemchr
+        | PpcImportDispatcherTarget::StdStrchr | PpcImportDispatcherTarget::StdStrrchr
+        | PpcImportDispatcherTarget::StdStrspn | PpcImportDispatcherTarget::StdStrcspn
+        | PpcImportDispatcherTarget::StdStrpbrk | PpcImportDispatcherTarget::StdStrstr
+        | PpcImportDispatcherTarget::StdAtoi | PpcImportDispatcherTarget::StdAtof
+        | PpcImportDispatcherTarget::StdGetenv | PpcImportDispatcherTarget::StdSprintf
+        | PpcImportDispatcherTarget::StdAbs | PpcImportDispatcherTarget::StdToupper
+        | PpcImportDispatcherTarget::StdTolower | PpcImportDispatcherTarget::StdIsalnum
+        | PpcImportDispatcherTarget::StdIsalpha | PpcImportDispatcherTarget::StdIsascii
+        | PpcImportDispatcherTarget::StdIscntrl | PpcImportDispatcherTarget::StdIsdigit
+        | PpcImportDispatcherTarget::StdIsgraph | PpcImportDispatcherTarget::StdIslower
+        | PpcImportDispatcherTarget::StdIsprint | PpcImportDispatcherTarget::StdIspunct
+        | PpcImportDispatcherTarget::StdIsspace | PpcImportDispatcherTarget::StdIsupper
+        | PpcImportDispatcherTarget::StdIsxdigit | PpcImportDispatcherTarget::StdToascii
+        | PpcImportDispatcherTarget::StdSrand | PpcImportDispatcherTarget::StdRand
+        | PpcImportDispatcherTarget::StdTime | PpcImportDispatcherTarget::StdLocaltime
+        | PpcImportDispatcherTarget::P2CStr | PpcImportDispatcherTarget::P2CStrCpy
+        | PpcImportDispatcherTarget::C2PStrCpy | PpcImportDispatcherTarget::C2PStr
         | PpcImportDispatcherTarget::CopyCStringToPascal
-        | PpcImportDispatcherTarget::CopyPascalStringToC
-        | PpcImportDispatcherTarget::LowerText
-        | PpcImportDispatcherTarget::StripText
-        | PpcImportDispatcherTarget::UpperText
-        | PpcImportDispatcherTarget::StripUpperText => {
-            unreachable!("stdc imports return through dispatch_stdc_import")
+        | PpcImportDispatcherTarget::CopyPascalStringToC | PpcImportDispatcherTarget::LowerText
+        | PpcImportDispatcherTarget::StripText | PpcImportDispatcherTarget::UpperText
+        | PpcImportDispatcherTarget::StripUpperText
+        | PpcImportDispatcherTarget::StdCCompatibility(_) => {
+            dispatch_stdc::dispatch_stdc_import(dispatch_stdc::PpcStdCDispatchContext {
+                binding,
+                cpu,
+                memory,
+                process_memory_manager,
+                heap_cursor,
+                last_mem_error,
+                stdc_qsort_stack,
+                stdc_bsearch_stack,
+                stdc_signal_state: &mut toolbox_startup.stdc_signal_state,
+                stdc_jmpbufs: &mut toolbox_startup.stdc_jmpbufs,
+            })
         }
         PpcImportDispatcherTarget::CfStringMakeConstantString
         | PpcImportDispatcherTarget::CfStringCreateWithCString
@@ -2861,8 +2158,7 @@ pub(crate) fn dispatch_supported_import(
         | PpcImportDispatcherTarget::CfStringGetBytes
         | PpcImportDispatcherTarget::CfStringGetLength
         | PpcImportDispatcherTarget::CfStringGetSystemEncoding
-        | PpcImportDispatcherTarget::CfRetain
-        | PpcImportDispatcherTarget::CfRelease
+        | PpcImportDispatcherTarget::CfRetain | PpcImportDispatcherTarget::CfRelease
         | PpcImportDispatcherTarget::CfGetRetainCount
         | PpcImportDispatcherTarget::CfBundleGetBundleWithIdentifier
         | PpcImportDispatcherTarget::CfBundleGetMainBundle
@@ -2885,7 +2181,442 @@ pub(crate) fn dispatch_supported_import(
         | PpcImportDispatcherTarget::CfUrlCreateWithFileSystemPath
         | PpcImportDispatcherTarget::CfUrlCreateWithString
         | PpcImportDispatcherTarget::CfUrlCopyFileSystemPath => {
-            unreachable!("Core Foundation imports return through typed dispatch")
+            dispatch_core_foundation::dispatch_core_foundation_import(
+                binding,
+                cpu,
+                memory,
+                process_memory_manager,
+                heap_cursor,
+                last_mem_error,
+                toolbox_startup,
+                vfs_files,
+                vfs_directories,
+                launched_app_path,
+            )
+        }
+        PpcImportDispatcherTarget::GetCurrentProcess | PpcImportDispatcherTarget::GetFrontProcess
+        | PpcImportDispatcherTarget::WakeUpProcess | PpcImportDispatcherTarget::SameProcess
+        | PpcImportDispatcherTarget::GetProcessInformation
+        | PpcImportDispatcherTarget::GetProcessBundleLocation => {
+            dispatch_process::dispatch_process_import(dispatch_process::PpcProcessDispatchContext {
+                binding,
+                cpu,
+                memory,
+                stack_top,
+                vfs_volumes,
+                vfs_directories,
+                vfs_files,
+                vfs_resource_files,
+                launched_app_path,
+                suspended_for_finder: toolbox_startup.suspended_for_finder,
+            })
+        }
+        PpcImportDispatcherTarget::NewRoutineDescriptor
+        | PpcImportDispatcherTarget::NewIOCompletionUPP
+        | PpcImportDispatcherTarget::DisposeIOCompletionUPP
+        | PpcImportDispatcherTarget::NewControlUserPaneDrawUPP
+        | PpcImportDispatcherTarget::DisposeControlUserPaneDrawUPP
+        | PpcImportDispatcherTarget::NewAEEventHandlerUPP
+        | PpcImportDispatcherTarget::DisposeAEEventHandlerUPP
+        | PpcImportDispatcherTarget::NewEventHandlerUPP
+        | PpcImportDispatcherTarget::DisposeEventHandlerUPP
+        | PpcImportDispatcherTarget::NewDMDisplayModeListIteratorUPP
+        | PpcImportDispatcherTarget::DisposeDMDisplayModeListIteratorUPP
+        | PpcImportDispatcherTarget::NewQTCallBackUPP
+        | PpcImportDispatcherTarget::DisposeQTCallBackUPP
+        | PpcImportDispatcherTarget::NewEventLoopTimerUPP
+        | PpcImportDispatcherTarget::DisposeEventLoopTimerUPP
+        | PpcImportDispatcherTarget::NewGrowZoneUPP
+        | PpcImportDispatcherTarget::NewObjectSupportUPP { .. }
+        | PpcImportDispatcherTarget::DisposeGrowZoneUPP
+        | PpcImportDispatcherTarget::NewModalFilterUPP
+        | PpcImportDispatcherTarget::DisposeModalFilterUPP
+        | PpcImportDispatcherTarget::NewUserItemUPP
+        | PpcImportDispatcherTarget::DisposeUserItemUPP
+        | PpcImportDispatcherTarget::NewSndCallBackUPP
+        | PpcImportDispatcherTarget::NewThemeButtonDrawUPP
+        | PpcImportDispatcherTarget::NewThemeEraseUPP
+        | PpcImportDispatcherTarget::NewControlActionUPP
+        | PpcImportDispatcherTarget::NewTEClickLoopUPP | PpcImportDispatcherTarget::NewNavEventUPP
+        | PpcImportDispatcherTarget::DisposeControlActionUPP
+        | PpcImportDispatcherTarget::NewControlKeyFilterUPP
+        | PpcImportDispatcherTarget::DisposeControlKeyFilterUPP
+        | PpcImportDispatcherTarget::NewControlEditTextValidationUPP
+        | PpcImportDispatcherTarget::DisposeControlEditTextValidationUPP
+        | PpcImportDispatcherTarget::NewFatRoutineDescriptor
+        | PpcImportDispatcherTarget::DisposeRoutineDescriptor
+        | PpcImportDispatcherTarget::CallUniversalProc
+        | PpcImportDispatcherTarget::CallOSTrapUniversalProc => {
+            dispatch_mixed_mode::dispatch_mixed_mode_import(
+                dispatch_mixed_mode::PpcMixedModeDispatchContext {
+                    binding,
+                    cpu,
+                    memory,
+                    process_memory_manager,
+                    heap_cursor,
+                    heap_limit,
+                    last_mem_error,
+                    toolbox_startup,
+                    cfm_connections,
+                    next_cfm_connection_id,
+                    import_run_state,
+                },
+            )
+            .flatten()
+        }
+        PpcImportDispatcherTarget::SysBeep | PpcImportDispatcherTarget::SndSoundManagerVersion
+        | PpcImportDispatcherTarget::UnsignedFixedMulDiv
+        | PpcImportDispatcherTarget::GetSoundOutputInfo
+        | PpcImportDispatcherTarget::GetCompressionInfo | PpcImportDispatcherTarget::GetSoundVol
+        | PpcImportDispatcherTarget::SetSoundVol
+        | PpcImportDispatcherTarget::GetDefaultOutputVolume
+        | PpcImportDispatcherTarget::SetDefaultOutputVolume
+        | PpcImportDispatcherTarget::SndNewChannel | PpcImportDispatcherTarget::SndControl
+        | PpcImportDispatcherTarget::SetupSndHeader | PpcImportDispatcherTarget::SndDisposeChannel
+        | PpcImportDispatcherTarget::SndPlay | PpcImportDispatcherTarget::SndChannelStatus
+        | PpcImportDispatcherTarget::SndGetInfo | PpcImportDispatcherTarget::SndSetInfo
+        | PpcImportDispatcherTarget::ParseSndHeader | PpcImportDispatcherTarget::ParseAIFFHeader
+        | PpcImportDispatcherTarget::SndDoCommand | PpcImportDispatcherTarget::SndDoImmediate
+        | PpcImportDispatcherTarget::SndPlayDoubleBuffer
+        | PpcImportDispatcherTarget::SndStartFilePlay
+        | PpcImportDispatcherTarget::SndPauseFilePlay | PpcImportDispatcherTarget::SndStopFilePlay
+        | PpcImportDispatcherTarget::GetSoundHeaderOffset
+        | PpcImportDispatcherTarget::SoundInputCompatibility(_) => {
+            dispatch_sound::dispatch_sound_import(dispatch_sound::PpcSoundDispatchContext {
+                toolbox_startup,
+                binding,
+                cpu,
+                memory,
+                process_memory_manager,
+                heap_cursor,
+                last_mem_error,
+                current_resource_refnum: *current_resource_refnum,
+                handles,
+                files,
+                vfs_files,
+                vfs_resources,
+                sound,
+            })
+        }
+        PpcImportDispatcherTarget::FlushEvents | PpcImportDispatcherTarget::GetMainEventQueue
+        | PpcImportDispatcherTarget::GetMainEventLoop
+        | PpcImportDispatcherTarget::InstallEventLoopTimer
+        | PpcImportDispatcherTarget::RemoveEventLoopTimer
+        | PpcImportDispatcherTarget::GetApplicationEventTarget
+        | PpcImportDispatcherTarget::GetEventDispatcherTarget
+        | PpcImportDispatcherTarget::InstallEventHandler
+        | PpcImportDispatcherTarget::RemoveEventHandler | PpcImportDispatcherTarget::CreateEvent
+        | PpcImportDispatcherTarget::ReleaseEvent | PpcImportDispatcherTarget::RetainEvent
+        | PpcImportDispatcherTarget::GetEventClass | PpcImportDispatcherTarget::GetEventKind
+        | PpcImportDispatcherTarget::GetEventTime | PpcImportDispatcherTarget::SetEventParameter
+        | PpcImportDispatcherTarget::GetEventParameter
+        | PpcImportDispatcherTarget::PostEventToQueue
+        | PpcImportDispatcherTarget::ReceiveNextEvent
+        | PpcImportDispatcherTarget::SendEventToEventTarget
+        | PpcImportDispatcherTarget::CallNextEventHandler
+        | PpcImportDispatcherTarget::RunApplicationEventLoop
+        | PpcImportDispatcherTarget::QuitApplicationEventLoop
+        | PpcImportDispatcherTarget::InstallStandardEventHandler
+        | PpcImportDispatcherTarget::GetCurrentEventTime
+        | PpcImportDispatcherTarget::FlushEventQueue | PpcImportDispatcherTarget::SetEventMask
+        | PpcImportDispatcherTarget::GetNextEvent(_) | PpcImportDispatcherTarget::GetOSEvent
+        | PpcImportDispatcherTarget::EventAvail | PpcImportDispatcherTarget::OSEventAvail
+        | PpcImportDispatcherTarget::PostEvent | PpcImportDispatcherTarget::PPostEvent
+        | PpcImportDispatcherTarget::Button | PpcImportDispatcherTarget::StillDown
+        | PpcImportDispatcherTarget::WaitMouseUp | PpcImportDispatcherTarget::GetKeys
+        | PpcImportDispatcherTarget::GetMouse | PpcImportDispatcherTarget::GetCurrentKeyModifiers
+        | PpcImportDispatcherTarget::GetGlobalMouse => {
+            let current_menu_list = ppc_current_menu_list(memory);
+            dispatch_event::dispatch_event_import(dispatch_event::PpcEventDispatchContext {
+                binding,
+                cpu,
+                memory,
+                handles,
+                gworlds,
+                current_gworld: *current_gworld,
+                current_menu_list,
+                screen_clut,
+                toolbox_startup,
+                apple_events,
+                event_queue,
+                input,
+                tick_count: *tick_count,
+            })
+        }
+        PpcImportDispatcherTarget::LMGetMenuList | PpcImportDispatcherTarget::LMSetMenuHook
+        | PpcImportDispatcherTarget::LMSetCurActivate
+        | PpcImportDispatcherTarget::LMGetCurDeactive
+        | PpcImportDispatcherTarget::LMSetCurDeactive | PpcImportDispatcherTarget::LMGetMenuFlash
+        | PpcImportDispatcherTarget::LMGetKeyThresh
+        | PpcImportDispatcherTarget::LowMemoryAccessor(_)
+        | PpcImportDispatcherTarget::LMSetKeyThresh | PpcImportDispatcherTarget::LMGetKeyRepThresh
+        | PpcImportDispatcherTarget::LMSetKeyRepThresh | PpcImportDispatcherTarget::LMGetHiliteRGB
+        | PpcImportDispatcherTarget::LMSetHiliteRGB | PpcImportDispatcherTarget::LMGetPaintWhite
+        | PpcImportDispatcherTarget::LMGetHWCfgFlags
+        | PpcImportDispatcherTarget::LMSetROMMapInsert | PpcImportDispatcherTarget::LMGetSysMap
+        | PpcImportDispatcherTarget::LMGetBootDrive | PpcImportDispatcherTarget::LMSetBootDrive
+        | PpcImportDispatcherTarget::LMGetCurApRefNum | PpcImportDispatcherTarget::GetVCBQHdr
+        | PpcImportDispatcherTarget::GetDrvQHdr | PpcImportDispatcherTarget::LMGetSysEvtMask
+        | PpcImportDispatcherTarget::LMSetSysEvtMask | PpcImportDispatcherTarget::LMGetDefltStack
+        | PpcImportDispatcherTarget::LMGetCurStackBase
+        | PpcImportDispatcherTarget::LMSetPaintWhite | PpcImportDispatcherTarget::LMSetResumeProc
+        | PpcImportDispatcherTarget::LMGetResumeProc | PpcImportDispatcherTarget::LMSetACount
+        | PpcImportDispatcherTarget::LMGetACount | PpcImportDispatcherTarget::LMSetANumber
+        | PpcImportDispatcherTarget::LMGetANumber | PpcImportDispatcherTarget::LMSetDABeeper
+        | PpcImportDispatcherTarget::LMGetDABeeper | PpcImportDispatcherTarget::LMGetDAStrings
+        | PpcImportDispatcherTarget::LMSetDlgFont | PpcImportDispatcherTarget::LMGetDlgFont
+        | PpcImportDispatcherTarget::SetMenuFlash | PpcImportDispatcherTarget::GetGrayRgn
+        | PpcImportDispatcherTarget::LMSetGrayRgn | PpcImportDispatcherTarget::LMGetUTableBase
+        | PpcImportDispatcherTarget::LMGetCurDirStore
+        | PpcImportDispatcherTarget::LMSetCurDirStore | PpcImportDispatcherTarget::LMGetSFSaveDisk
+        | PpcImportDispatcherTarget::LMSetSFSaveDisk | PpcImportDispatcherTarget::LMGetHiliteMode
+        | PpcImportDispatcherTarget::LMSetHiliteMode | PpcImportDispatcherTarget::LMGetRndSeed
+        | PpcImportDispatcherTarget::LMGetGhostWindow | PpcImportDispatcherTarget::LMGetCrsrBusy
+        | PpcImportDispatcherTarget::LMSetRndSeed | PpcImportDispatcherTarget::SetCurrentA5
+        | PpcImportDispatcherTarget::SetA5 | PpcImportDispatcherTarget::LMGetCurrentA5 => {
+            let current_menu_list = ppc_current_menu_list(memory);
+            dispatch_low_memory::dispatch_low_memory_import(
+                dispatch_low_memory::PpcLowMemoryDispatchContext {
+                    target: &binding.dispatcher_target,
+                    cpu,
+                    memory,
+                    current_menu_list,
+                    default_dir_id,
+                },
+            )
+        }
+        PpcImportDispatcherTarget::TickCount | PpcImportDispatcherTarget::GetDateTime
+        | PpcImportDispatcherTarget::ReadDateTime | PpcImportDispatcherTarget::ReadLocation
+        | PpcImportDispatcherTarget::GetTime | PpcImportDispatcherTarget::Delay
+        | PpcImportDispatcherTarget::GetCaretTime | PpcImportDispatcherTarget::GetDblTime
+        | PpcImportDispatcherTarget::LMGetTime | PpcImportDispatcherTarget::SecondsToDate
+        | PpcImportDispatcherTarget::DateToSeconds | PpcImportDispatcherTarget::Microseconds
+        | PpcImportDispatcherTarget::OtElapsed { .. } | PpcImportDispatcherTarget::GetTimeBaseInfo => {
+            dispatch_event::dispatch_time_import(dispatch_event::PpcTimeDispatchContext {
+                target: &binding.dispatcher_target,
+                cpu,
+                memory,
+                tick_count: *tick_count,
+                cycles_per_tick,
+                toolbox_startup,
+            })
+        }
+        PpcImportDispatcherTarget::Q3Initialize | PpcImportDispatcherTarget::Q3Exit
+        | PpcImportDispatcherTarget::Q3GetVersion | PpcImportDispatcherTarget::Q3MemoryStorageNew
+        | PpcImportDispatcherTarget::Q3MemoryStorageNewBuffer
+        | PpcImportDispatcherTarget::Q3FSSpecStorageNew | PpcImportDispatcherTarget::Q3NewObject
+        | PpcImportDispatcherTarget::Q3FileNew | PpcImportDispatcherTarget::Q3ViewNew
+        | PpcImportDispatcherTarget::Q3DisplayGroupNew
+        | PpcImportDispatcherTarget::Q3OrderedDisplayGroupNew
+        | PpcImportDispatcherTarget::Q3ErrorGet | PpcImportDispatcherTarget::Q3ObjectDispose
+        | PpcImportDispatcherTarget::Q3ObjectDuplicate
+        | PpcImportDispatcherTarget::Q3SharedGetReference
+        | PpcImportDispatcherTarget::Q3SharedIsReferenced
+        | PpcImportDispatcherTarget::Q3SharedGetType | PpcImportDispatcherTarget::Q3ShapeGetType
+        | PpcImportDispatcherTarget::Q3ShapeGetLeafType
+        | PpcImportDispatcherTarget::Q3ObjectIsDrawable
+        | PpcImportDispatcherTarget::Q3ObjectIsType | PpcImportDispatcherTarget::Q3ObjectGetType
+        | PpcImportDispatcherTarget::Q3ObjectGetLeafType
+        | PpcImportDispatcherTarget::Q3GeometryGetType
+        | PpcImportDispatcherTarget::Q3ShaderGetType | PpcImportDispatcherTarget::Q3GroupGetType
+        | PpcImportDispatcherTarget::Q3RendererNewFromType
+        | PpcImportDispatcherTarget::Q3RendererGetType | PpcImportDispatcherTarget::Q3RendererSync
+        | PpcImportDispatcherTarget::Q3RendererFlush
+        | PpcImportDispatcherTarget::Q3InteractiveRendererSetDoubleBufferBypass
+        | PpcImportDispatcherTarget::Q3InteractiveRendererSetPreferences
+        | PpcImportDispatcherTarget::Q3InteractiveRendererSetRaveContextHints
+        | PpcImportDispatcherTarget::Q3InteractiveRendererGetRaveContextHints
+        | PpcImportDispatcherTarget::Q3InteractiveRendererGetRaveDrawContexts
+        | PpcImportDispatcherTarget::Q3InteractiveRendererSetRaveTextureFilter
+        | PpcImportDispatcherTarget::Q3TextureShaderNew
+        | PpcImportDispatcherTarget::Q3LambertIlluminationNew
+        | PpcImportDispatcherTarget::Q3NullIlluminationNew
+        | PpcImportDispatcherTarget::Q3PhongIlluminationNew
+        | PpcImportDispatcherTarget::Q3TextureShaderGetTexture
+        | PpcImportDispatcherTarget::Q3MipmapTextureNew
+        | PpcImportDispatcherTarget::Q3MipmapTextureGetMipmap
+        | PpcImportDispatcherTarget::Q3StorageGetType
+        | PpcImportDispatcherTarget::Q3MemoryStorageSet
+        | PpcImportDispatcherTarget::Q3MemoryStorageGetBuffer
+        | PpcImportDispatcherTarget::Q3MemoryStorageSetBuffer
+        | PpcImportDispatcherTarget::Q3MemoryStorageGetType
+        | PpcImportDispatcherTarget::Q3ViewAngleAspectCameraNew
+        | PpcImportDispatcherTarget::Q3OrthographicCameraNew
+        | PpcImportDispatcherTarget::Q3ViewPlaneCameraNew
+        | PpcImportDispatcherTarget::Q3CameraGetPlacement
+        | PpcImportDispatcherTarget::Q3CameraSetPlacement
+        | PpcImportDispatcherTarget::Q3CameraGetRange
+        | PpcImportDispatcherTarget::Q3CameraSetRange
+        | PpcImportDispatcherTarget::Q3CameraGetViewPort
+        | PpcImportDispatcherTarget::Q3CameraSetViewPort
+        | PpcImportDispatcherTarget::Q3CameraGetWorldToView
+        | PpcImportDispatcherTarget::Q3CameraGetViewToFrustum
+        | PpcImportDispatcherTarget::Q3LightGetType | PpcImportDispatcherTarget::Q3LightGetState
+        | PpcImportDispatcherTarget::Q3LightSetState
+        | PpcImportDispatcherTarget::Q3LightGetBrightness
+        | PpcImportDispatcherTarget::Q3LightSetBrightness
+        | PpcImportDispatcherTarget::Q3LightGetColor | PpcImportDispatcherTarget::Q3LightSetColor
+        | PpcImportDispatcherTarget::Q3LightGetData | PpcImportDispatcherTarget::Q3LightSetData
+        | PpcImportDispatcherTarget::Q3AmbientLightNew
+        | PpcImportDispatcherTarget::Q3AmbientLightGetData
+        | PpcImportDispatcherTarget::Q3AmbientLightSetData
+        | PpcImportDispatcherTarget::Q3DirectionalLightNew
+        | PpcImportDispatcherTarget::Q3DirectionalLightGetCastShadowsState
+        | PpcImportDispatcherTarget::Q3DirectionalLightSetCastShadowsState
+        | PpcImportDispatcherTarget::Q3DirectionalLightGetDirection
+        | PpcImportDispatcherTarget::Q3DirectionalLightSetDirection
+        | PpcImportDispatcherTarget::Q3DirectionalLightGetData
+        | PpcImportDispatcherTarget::Q3DirectionalLightSetData
+        | PpcImportDispatcherTarget::Q3PointLightNew
+        | PpcImportDispatcherTarget::Q3PointLightGetCastShadowsState
+        | PpcImportDispatcherTarget::Q3PointLightSetCastShadowsState
+        | PpcImportDispatcherTarget::Q3PointLightGetAttenuation
+        | PpcImportDispatcherTarget::Q3PointLightSetAttenuation
+        | PpcImportDispatcherTarget::Q3PointLightGetLocation
+        | PpcImportDispatcherTarget::Q3PointLightSetLocation
+        | PpcImportDispatcherTarget::Q3PointLightGetData
+        | PpcImportDispatcherTarget::Q3PointLightSetData
+        | PpcImportDispatcherTarget::Q3SpotLightNew
+        | PpcImportDispatcherTarget::Q3SpotLightGetCastShadowsState
+        | PpcImportDispatcherTarget::Q3SpotLightSetCastShadowsState
+        | PpcImportDispatcherTarget::Q3SpotLightGetAttenuation
+        | PpcImportDispatcherTarget::Q3SpotLightSetAttenuation
+        | PpcImportDispatcherTarget::Q3SpotLightGetLocation
+        | PpcImportDispatcherTarget::Q3SpotLightSetLocation
+        | PpcImportDispatcherTarget::Q3SpotLightGetDirection
+        | PpcImportDispatcherTarget::Q3SpotLightSetDirection
+        | PpcImportDispatcherTarget::Q3SpotLightGetHotAngle
+        | PpcImportDispatcherTarget::Q3SpotLightSetHotAngle
+        | PpcImportDispatcherTarget::Q3SpotLightGetOuterAngle
+        | PpcImportDispatcherTarget::Q3SpotLightSetOuterAngle
+        | PpcImportDispatcherTarget::Q3SpotLightGetFallOff
+        | PpcImportDispatcherTarget::Q3SpotLightSetFallOff
+        | PpcImportDispatcherTarget::Q3SpotLightGetData
+        | PpcImportDispatcherTarget::Q3SpotLightSetData
+        | PpcImportDispatcherTarget::Q3ShaderGetUVTransform
+        | PpcImportDispatcherTarget::Q3ShaderSetUVTransform
+        | PpcImportDispatcherTarget::Q3ShaderGetUBoundary
+        | PpcImportDispatcherTarget::Q3ShaderSetUBoundary
+        | PpcImportDispatcherTarget::Q3ShaderGetVBoundary
+        | PpcImportDispatcherTarget::Q3ShaderSetVBoundary
+        | PpcImportDispatcherTarget::Q3BackfacingStyleNew
+        | PpcImportDispatcherTarget::Q3BackfacingStyleGet
+        | PpcImportDispatcherTarget::Q3BackfacingStyleSet
+        | PpcImportDispatcherTarget::Q3InterpolationStyleNew
+        | PpcImportDispatcherTarget::Q3InterpolationStyleGet
+        | PpcImportDispatcherTarget::Q3InterpolationStyleSet
+        | PpcImportDispatcherTarget::Q3FillStyleNew | PpcImportDispatcherTarget::Q3FillStyleGet
+        | PpcImportDispatcherTarget::Q3FillStyleSet
+        | PpcImportDispatcherTarget::Q3OrientationStyleNew
+        | PpcImportDispatcherTarget::Q3OrientationStyleGet
+        | PpcImportDispatcherTarget::Q3OrientationStyleSet
+        | PpcImportDispatcherTarget::Q3TriMeshNew | PpcImportDispatcherTarget::Q3TriMeshGetData
+        | PpcImportDispatcherTarget::Q3TriMeshSetData
+        | PpcImportDispatcherTarget::Q3TriMeshEmptyData
+        | PpcImportDispatcherTarget::Q3AttributeSetNew
+        | PpcImportDispatcherTarget::Q3AttributeSetAdd
+        | PpcImportDispatcherTarget::Q3AttributeSetGet
+        | PpcImportDispatcherTarget::Q3AttributeSetClear
+        | PpcImportDispatcherTarget::Q3AttributeSetContains
+        | PpcImportDispatcherTarget::Q3AttributeSetGetNextAttributeType
+        | PpcImportDispatcherTarget::Q3StorageGetSize
+        | PpcImportDispatcherTarget::Q3StorageGetData
+        | PpcImportDispatcherTarget::Q3StorageSetData
+        | PpcImportDispatcherTarget::Q3PixmapDrawContextNew
+        | PpcImportDispatcherTarget::Q3MacDrawContextNew
+        | PpcImportDispatcherTarget::Q3DrawContextGetPane
+        | PpcImportDispatcherTarget::Q3Vector3DNormalize
+        | PpcImportDispatcherTarget::Q3Vector3DLength
+        | PpcImportDispatcherTarget::Q3Vector2DNormalize
+        | PpcImportDispatcherTarget::Q3Vector3DCross
+        | PpcImportDispatcherTarget::Q3Point2DDistance
+        | PpcImportDispatcherTarget::Q3Point3DDistance
+        | PpcImportDispatcherTarget::Q3Point3DCrossProductTri
+        | PpcImportDispatcherTarget::Q3BoundingBoxSetFromPoints3D
+        | PpcImportDispatcherTarget::Q3Matrix3x3SetTranslate
+        | PpcImportDispatcherTarget::Q3Matrix4x4SetIdentity
+        | PpcImportDispatcherTarget::Q3Matrix4x4SetTranslate
+        | PpcImportDispatcherTarget::Q3Matrix4x4SetScale
+        | PpcImportDispatcherTarget::Q3Matrix4x4SetRotateX
+        | PpcImportDispatcherTarget::Q3Matrix4x4SetRotateY
+        | PpcImportDispatcherTarget::Q3Matrix4x4SetRotateZ
+        | PpcImportDispatcherTarget::Q3Matrix4x4SetRotateXyz
+        | PpcImportDispatcherTarget::Q3Matrix4x4Multiply
+        | PpcImportDispatcherTarget::Q3Matrix4x4Transpose
+        | PpcImportDispatcherTarget::Q3Matrix4x4Invert
+        | PpcImportDispatcherTarget::Q3Point3DTransform
+        | PpcImportDispatcherTarget::Q3Point3DTo3DTransformArray
+        | PpcImportDispatcherTarget::Q3Point3DTo4DTransformArray
+        | PpcImportDispatcherTarget::Q3Vector3DTransform
+        | PpcImportDispatcherTarget::Q3MatrixTransformNew
+        | PpcImportDispatcherTarget::Q3MatrixTransformSet
+        | PpcImportDispatcherTarget::Q3TransformGetMatrix
+        | PpcImportDispatcherTarget::Q3FileSetStorage | PpcImportDispatcherTarget::Q3FileOpenRead
+        | PpcImportDispatcherTarget::Q3FileReadObject
+        | PpcImportDispatcherTarget::Q3FileIsEndOfFile | PpcImportDispatcherTarget::Q3FileClose
+        | PpcImportDispatcherTarget::Q3GroupAddObject
+        | PpcImportDispatcherTarget::Q3GroupAddObjectBefore
+        | PpcImportDispatcherTarget::Q3GroupCountObjects
+        | PpcImportDispatcherTarget::Q3GroupGetFirstPosition
+        | PpcImportDispatcherTarget::Q3GroupGetNextPosition
+        | PpcImportDispatcherTarget::Q3GroupGetFirstPositionOfType
+        | PpcImportDispatcherTarget::Q3GroupGetPositionObject
+        | PpcImportDispatcherTarget::Q3GroupRemovePosition
+        | PpcImportDispatcherTarget::Q3LightGroupNew
+        | PpcImportDispatcherTarget::Q3ViewSetRenderer
+        | PpcImportDispatcherTarget::Q3ViewGetRenderer
+        | PpcImportDispatcherTarget::Q3ViewSetLightGroup
+        | PpcImportDispatcherTarget::Q3ViewGetLightGroup
+        | PpcImportDispatcherTarget::Q3ViewSetDrawContext
+        | PpcImportDispatcherTarget::Q3ViewGetDrawContext
+        | PpcImportDispatcherTarget::Q3ViewSetCamera | PpcImportDispatcherTarget::Q3ViewGetCamera
+        | PpcImportDispatcherTarget::Q3ViewGetWorldToFrustumMatrixState
+        | PpcImportDispatcherTarget::Q3ViewGetFrustumToWindowMatrixState
+        | PpcImportDispatcherTarget::Q3ViewStartRendering
+        | PpcImportDispatcherTarget::Q3ViewEndRendering
+        | PpcImportDispatcherTarget::Q3ViewStartBoundingBox
+        | PpcImportDispatcherTarget::Q3ViewEndBoundingBox
+        | PpcImportDispatcherTarget::Q3ViewStartBoundingSphere
+        | PpcImportDispatcherTarget::Q3ViewEndBoundingSphere
+        | PpcImportDispatcherTarget::Q3ViewCancel | PpcImportDispatcherTarget::Q3ShaderSubmit
+        | PpcImportDispatcherTarget::Q3StyleSubmit
+        | PpcImportDispatcherTarget::Q3BackfacingStyleSubmit
+        | PpcImportDispatcherTarget::Q3InterpolationStyleSubmit
+        | PpcImportDispatcherTarget::Q3FillStyleSubmit
+        | PpcImportDispatcherTarget::Q3OrientationStyleSubmit
+        | PpcImportDispatcherTarget::Q3FogStyleSubmit | PpcImportDispatcherTarget::Q3TriMeshSubmit
+        | PpcImportDispatcherTarget::Q3MatrixTransformSubmit
+        | PpcImportDispatcherTarget::Q3ResetTransformSubmit
+        | PpcImportDispatcherTarget::Q3PushSubmit | PpcImportDispatcherTarget::Q3PopSubmit
+        | PpcImportDispatcherTarget::Q3ObjectSubmit => {
+            unreachable!("QuickDraw 3D imports return through dispatch_qd3d")
+        }
+        PpcImportDispatcherTarget::NSpInitialize => {
+            // Apple MacErrors.h: kNSpOTNotPresentErr. NetSprocket cannot
+            // initialize without Open Transport; do not advertise networking
+            // or allocate an initialized instance when no transport exists.
+            Some(PpcImportAction::Return((-30370i32) as u32))
+        }
+        PpcImportDispatcherTarget::StdDescriptor(_) => {
+            unreachable!("handled before context split")
+        }
+        PpcImportDispatcherTarget::StdIoCompatibility(operation) => {
+            Some(ppc_dispatch_process_stdio_compatibility(
+                operation,
+                cpu,
+                process_memory_manager,
+                memory,
+                heap_cursor,
+                heap_limit,
+                files,
+                writable_refnums,
+                vfs_directories,
+                vfs_volumes,
+                vfs_files,
+                next_file_ref_num,
+                stdio_streams,
+                stdio_open_path,
+            ))
         }
         PpcImportDispatcherTarget::ICStart
         | PpcImportDispatcherTarget::ICStop
@@ -2917,290 +2648,6 @@ pub(crate) fn dispatch_supported_import(
                 vfs_resources,
             )
         }
-        PpcImportDispatcherTarget::GetCurrentProcess
-        | PpcImportDispatcherTarget::GetFrontProcess
-        | PpcImportDispatcherTarget::WakeUpProcess
-        | PpcImportDispatcherTarget::SameProcess
-        | PpcImportDispatcherTarget::GetProcessInformation
-        | PpcImportDispatcherTarget::GetProcessBundleLocation => {
-            unreachable!("Process Manager imports return through dispatch_process_import")
-        }
-        PpcImportDispatcherTarget::ParamText
-        | PpcImportDispatcherTarget::AlertReturnDefault(_)
-        | PpcImportDispatcherTarget::StandardAlert => {
-            unreachable!("dialog imports return through dispatch_dialog_import")
-        }
-        PpcImportDispatcherTarget::Q3Initialize
-        | PpcImportDispatcherTarget::Q3Exit
-        | PpcImportDispatcherTarget::Q3GetVersion => {
-            unreachable!("QuickDraw 3D core imports return through typed dispatch")
-        }
-        PpcImportDispatcherTarget::Q3MemoryStorageNew
-        | PpcImportDispatcherTarget::Q3MemoryStorageNewBuffer
-        | PpcImportDispatcherTarget::Q3FSSpecStorageNew => {
-            unreachable!("QuickDraw 3D storage imports return through typed dispatch")
-        }
-        PpcImportDispatcherTarget::Q3NewObject => {
-            unreachable!("QuickDraw 3D core imports return through typed dispatch")
-        }
-        PpcImportDispatcherTarget::Q3FileNew => {
-            unreachable!("QuickDraw 3D file imports return through typed dispatch")
-        }
-        PpcImportDispatcherTarget::Q3ViewNew
-        | PpcImportDispatcherTarget::Q3DisplayGroupNew
-        | PpcImportDispatcherTarget::Q3OrderedDisplayGroupNew => {
-            unreachable!("QuickDraw 3D group/view imports return through typed dispatch")
-        }
-        PpcImportDispatcherTarget::Q3ErrorGet => {
-            unreachable!("QuickDraw 3D core imports return through typed dispatch")
-        }
-        PpcImportDispatcherTarget::Q3ObjectDispose
-        | PpcImportDispatcherTarget::Q3ObjectDuplicate
-        | PpcImportDispatcherTarget::Q3SharedGetReference
-        | PpcImportDispatcherTarget::Q3SharedIsReferenced
-        | PpcImportDispatcherTarget::Q3SharedGetType
-        | PpcImportDispatcherTarget::Q3ShapeGetType
-        | PpcImportDispatcherTarget::Q3ShapeGetLeafType
-        | PpcImportDispatcherTarget::Q3ObjectIsDrawable
-        | PpcImportDispatcherTarget::Q3ObjectIsType
-        | PpcImportDispatcherTarget::Q3ObjectGetType
-        | PpcImportDispatcherTarget::Q3ObjectGetLeafType
-        | PpcImportDispatcherTarget::Q3GeometryGetType => {
-            unreachable!("QuickDraw 3D object imports return through typed dispatch")
-        }
-        PpcImportDispatcherTarget::Q3ShaderGetType => {
-            unreachable!("QuickDraw 3D shader imports return through typed dispatch")
-        }
-        PpcImportDispatcherTarget::Q3GroupGetType
-        | PpcImportDispatcherTarget::Q3RendererNewFromType
-        | PpcImportDispatcherTarget::Q3RendererGetType
-        | PpcImportDispatcherTarget::Q3RendererSync
-        | PpcImportDispatcherTarget::Q3RendererFlush => {
-            unreachable!("QuickDraw 3D object/renderer imports return through typed dispatch")
-        }
-        PpcImportDispatcherTarget::Q3InteractiveRendererSetDoubleBufferBypass
-        | PpcImportDispatcherTarget::Q3InteractiveRendererSetPreferences
-        | PpcImportDispatcherTarget::Q3InteractiveRendererSetRaveContextHints
-        | PpcImportDispatcherTarget::Q3InteractiveRendererGetRaveContextHints
-        | PpcImportDispatcherTarget::Q3InteractiveRendererGetRaveDrawContexts
-        | PpcImportDispatcherTarget::Q3InteractiveRendererSetRaveTextureFilter => {
-            unreachable!("QuickDraw 3D object/renderer imports return through typed dispatch")
-        }
-        PpcImportDispatcherTarget::Q3TextureShaderNew
-        | PpcImportDispatcherTarget::Q3LambertIlluminationNew
-        | PpcImportDispatcherTarget::Q3NullIlluminationNew
-        | PpcImportDispatcherTarget::Q3PhongIlluminationNew
-        | PpcImportDispatcherTarget::Q3TextureShaderGetTexture
-        | PpcImportDispatcherTarget::Q3MipmapTextureNew
-        | PpcImportDispatcherTarget::Q3MipmapTextureGetMipmap => {
-            unreachable!(
-                "QuickDraw 3D shader imports return through dispatch_q3_shader_style_import_fast"
-            )
-        }
-        PpcImportDispatcherTarget::Q3StorageGetType
-        | PpcImportDispatcherTarget::Q3MemoryStorageSet
-        | PpcImportDispatcherTarget::Q3MemoryStorageGetBuffer
-        | PpcImportDispatcherTarget::Q3MemoryStorageSetBuffer
-        | PpcImportDispatcherTarget::Q3MemoryStorageGetType => {
-            unreachable!("QuickDraw 3D storage imports return through typed dispatch")
-        }
-        PpcImportDispatcherTarget::Q3ViewAngleAspectCameraNew
-        | PpcImportDispatcherTarget::Q3OrthographicCameraNew
-        | PpcImportDispatcherTarget::Q3ViewPlaneCameraNew
-        | PpcImportDispatcherTarget::Q3CameraGetPlacement
-        | PpcImportDispatcherTarget::Q3CameraSetPlacement
-        | PpcImportDispatcherTarget::Q3CameraGetRange
-        | PpcImportDispatcherTarget::Q3CameraSetRange
-        | PpcImportDispatcherTarget::Q3CameraGetViewPort
-        | PpcImportDispatcherTarget::Q3CameraSetViewPort
-        | PpcImportDispatcherTarget::Q3CameraGetWorldToView
-        | PpcImportDispatcherTarget::Q3CameraGetViewToFrustum => {
-            unreachable!("QuickDraw 3D scene imports return through dispatch_q3_scene_import_fast")
-        }
-        PpcImportDispatcherTarget::Q3LightGetType
-        | PpcImportDispatcherTarget::Q3LightGetState
-        | PpcImportDispatcherTarget::Q3LightSetState
-        | PpcImportDispatcherTarget::Q3LightGetBrightness
-        | PpcImportDispatcherTarget::Q3LightSetBrightness
-        | PpcImportDispatcherTarget::Q3LightGetColor
-        | PpcImportDispatcherTarget::Q3LightSetColor
-        | PpcImportDispatcherTarget::Q3LightGetData
-        | PpcImportDispatcherTarget::Q3LightSetData
-        | PpcImportDispatcherTarget::Q3AmbientLightNew
-        | PpcImportDispatcherTarget::Q3AmbientLightGetData
-        | PpcImportDispatcherTarget::Q3AmbientLightSetData
-        | PpcImportDispatcherTarget::Q3DirectionalLightNew
-        | PpcImportDispatcherTarget::Q3DirectionalLightGetCastShadowsState
-        | PpcImportDispatcherTarget::Q3DirectionalLightSetCastShadowsState
-        | PpcImportDispatcherTarget::Q3DirectionalLightGetDirection
-        | PpcImportDispatcherTarget::Q3DirectionalLightSetDirection
-        | PpcImportDispatcherTarget::Q3DirectionalLightGetData
-        | PpcImportDispatcherTarget::Q3DirectionalLightSetData => {
-            unreachable!("QuickDraw 3D scene imports return through dispatch_q3_scene_import_fast")
-        }
-        PpcImportDispatcherTarget::Q3PointLightNew
-        | PpcImportDispatcherTarget::Q3PointLightGetCastShadowsState
-        | PpcImportDispatcherTarget::Q3PointLightSetCastShadowsState
-        | PpcImportDispatcherTarget::Q3PointLightGetAttenuation
-        | PpcImportDispatcherTarget::Q3PointLightSetAttenuation
-        | PpcImportDispatcherTarget::Q3PointLightGetLocation
-        | PpcImportDispatcherTarget::Q3PointLightSetLocation
-        | PpcImportDispatcherTarget::Q3PointLightGetData
-        | PpcImportDispatcherTarget::Q3PointLightSetData
-        | PpcImportDispatcherTarget::Q3SpotLightNew
-        | PpcImportDispatcherTarget::Q3SpotLightGetCastShadowsState
-        | PpcImportDispatcherTarget::Q3SpotLightSetCastShadowsState
-        | PpcImportDispatcherTarget::Q3SpotLightGetAttenuation
-        | PpcImportDispatcherTarget::Q3SpotLightSetAttenuation
-        | PpcImportDispatcherTarget::Q3SpotLightGetLocation
-        | PpcImportDispatcherTarget::Q3SpotLightSetLocation
-        | PpcImportDispatcherTarget::Q3SpotLightGetDirection
-        | PpcImportDispatcherTarget::Q3SpotLightSetDirection
-        | PpcImportDispatcherTarget::Q3SpotLightGetHotAngle
-        | PpcImportDispatcherTarget::Q3SpotLightSetHotAngle
-        | PpcImportDispatcherTarget::Q3SpotLightGetOuterAngle
-        | PpcImportDispatcherTarget::Q3SpotLightSetOuterAngle
-        | PpcImportDispatcherTarget::Q3SpotLightGetFallOff
-        | PpcImportDispatcherTarget::Q3SpotLightSetFallOff
-        | PpcImportDispatcherTarget::Q3SpotLightGetData
-        | PpcImportDispatcherTarget::Q3SpotLightSetData => {
-            unreachable!("QuickDraw 3D scene imports return through dispatch_q3_scene_import_fast")
-        }
-        PpcImportDispatcherTarget::Q3ShaderGetUVTransform
-        | PpcImportDispatcherTarget::Q3ShaderSetUVTransform
-        | PpcImportDispatcherTarget::Q3ShaderGetUBoundary
-        | PpcImportDispatcherTarget::Q3ShaderSetUBoundary
-        | PpcImportDispatcherTarget::Q3ShaderGetVBoundary
-        | PpcImportDispatcherTarget::Q3ShaderSetVBoundary => {
-            unreachable!(
-                "QuickDraw 3D shader imports return through dispatch_q3_shader_style_import_fast"
-            )
-        }
-        PpcImportDispatcherTarget::Q3BackfacingStyleNew
-        | PpcImportDispatcherTarget::Q3BackfacingStyleGet
-        | PpcImportDispatcherTarget::Q3BackfacingStyleSet
-        | PpcImportDispatcherTarget::Q3InterpolationStyleNew
-        | PpcImportDispatcherTarget::Q3InterpolationStyleGet
-        | PpcImportDispatcherTarget::Q3InterpolationStyleSet
-        | PpcImportDispatcherTarget::Q3FillStyleNew
-        | PpcImportDispatcherTarget::Q3FillStyleGet
-        | PpcImportDispatcherTarget::Q3FillStyleSet
-        | PpcImportDispatcherTarget::Q3OrientationStyleNew
-        | PpcImportDispatcherTarget::Q3OrientationStyleGet
-        | PpcImportDispatcherTarget::Q3OrientationStyleSet => {
-            unreachable!(
-                "QuickDraw 3D style imports return through dispatch_q3_shader_style_import_fast"
-            )
-        }
-        PpcImportDispatcherTarget::Q3TriMeshNew
-        | PpcImportDispatcherTarget::Q3TriMeshGetData
-        | PpcImportDispatcherTarget::Q3TriMeshSetData
-        | PpcImportDispatcherTarget::Q3TriMeshEmptyData
-        | PpcImportDispatcherTarget::Q3AttributeSetNew
-        | PpcImportDispatcherTarget::Q3AttributeSetAdd
-        | PpcImportDispatcherTarget::Q3AttributeSetGet
-        | PpcImportDispatcherTarget::Q3AttributeSetClear
-        | PpcImportDispatcherTarget::Q3AttributeSetContains
-        | PpcImportDispatcherTarget::Q3AttributeSetGetNextAttributeType => {
-            unreachable!("QuickDraw 3D geometry imports return through typed dispatch")
-        }
-        PpcImportDispatcherTarget::Q3StorageGetSize
-        | PpcImportDispatcherTarget::Q3StorageGetData
-        | PpcImportDispatcherTarget::Q3StorageSetData => {
-            unreachable!("QuickDraw 3D storage imports return through typed dispatch")
-        }
-        PpcImportDispatcherTarget::Q3PixmapDrawContextNew
-        | PpcImportDispatcherTarget::Q3MacDrawContextNew
-        | PpcImportDispatcherTarget::Q3DrawContextGetPane => {
-            unreachable!("QuickDraw 3D geometry imports return through typed dispatch")
-        }
-        PpcImportDispatcherTarget::Q3Vector3DNormalize
-        | PpcImportDispatcherTarget::Q3Vector3DLength
-        | PpcImportDispatcherTarget::Q3Vector2DNormalize
-        | PpcImportDispatcherTarget::Q3Vector3DCross
-        | PpcImportDispatcherTarget::Q3Point2DDistance
-        | PpcImportDispatcherTarget::Q3Point3DDistance
-        | PpcImportDispatcherTarget::Q3Point3DCrossProductTri
-        | PpcImportDispatcherTarget::Q3BoundingBoxSetFromPoints3D
-        | PpcImportDispatcherTarget::Q3Matrix3x3SetTranslate
-        | PpcImportDispatcherTarget::Q3Matrix4x4SetIdentity
-        | PpcImportDispatcherTarget::Q3Matrix4x4SetTranslate
-        | PpcImportDispatcherTarget::Q3Matrix4x4SetScale
-        | PpcImportDispatcherTarget::Q3Matrix4x4SetRotateX
-        | PpcImportDispatcherTarget::Q3Matrix4x4SetRotateY
-        | PpcImportDispatcherTarget::Q3Matrix4x4SetRotateZ
-        | PpcImportDispatcherTarget::Q3Matrix4x4SetRotateXyz
-        | PpcImportDispatcherTarget::Q3Matrix4x4Multiply
-        | PpcImportDispatcherTarget::Q3Matrix4x4Transpose
-        | PpcImportDispatcherTarget::Q3Matrix4x4Invert
-        | PpcImportDispatcherTarget::Q3Point3DTransform
-        | PpcImportDispatcherTarget::Q3Point3DTo3DTransformArray
-        | PpcImportDispatcherTarget::Q3Point3DTo4DTransformArray
-        | PpcImportDispatcherTarget::Q3Vector3DTransform
-        | PpcImportDispatcherTarget::Q3MatrixTransformNew
-        | PpcImportDispatcherTarget::Q3MatrixTransformSet
-        | PpcImportDispatcherTarget::Q3TransformGetMatrix => {
-            unreachable!("QuickDraw 3D math imports return through dispatch_q3_math_import_fast")
-        }
-        PpcImportDispatcherTarget::Q3FileSetStorage
-        | PpcImportDispatcherTarget::Q3FileOpenRead
-        | PpcImportDispatcherTarget::Q3FileReadObject
-        | PpcImportDispatcherTarget::Q3FileIsEndOfFile
-        | PpcImportDispatcherTarget::Q3FileClose => {
-            unreachable!("QuickDraw 3D file imports return through typed dispatch")
-        }
-        PpcImportDispatcherTarget::Q3GroupAddObject
-        | PpcImportDispatcherTarget::Q3GroupAddObjectBefore
-        | PpcImportDispatcherTarget::Q3GroupCountObjects
-        | PpcImportDispatcherTarget::Q3GroupGetFirstPosition
-        | PpcImportDispatcherTarget::Q3GroupGetNextPosition
-        | PpcImportDispatcherTarget::Q3GroupGetFirstPositionOfType
-        | PpcImportDispatcherTarget::Q3GroupGetPositionObject
-        | PpcImportDispatcherTarget::Q3GroupRemovePosition
-        | PpcImportDispatcherTarget::Q3LightGroupNew => {
-            unreachable!("QuickDraw 3D group imports return through typed dispatch")
-        }
-        PpcImportDispatcherTarget::Q3ViewSetRenderer
-        | PpcImportDispatcherTarget::Q3ViewGetRenderer
-        | PpcImportDispatcherTarget::Q3ViewSetLightGroup
-        | PpcImportDispatcherTarget::Q3ViewGetLightGroup
-        | PpcImportDispatcherTarget::Q3ViewSetDrawContext
-        | PpcImportDispatcherTarget::Q3ViewGetDrawContext
-        | PpcImportDispatcherTarget::Q3ViewSetCamera
-        | PpcImportDispatcherTarget::Q3ViewGetCamera
-        | PpcImportDispatcherTarget::Q3ViewGetWorldToFrustumMatrixState
-        | PpcImportDispatcherTarget::Q3ViewGetFrustumToWindowMatrixState
-        | PpcImportDispatcherTarget::Q3ViewStartRendering
-        | PpcImportDispatcherTarget::Q3ViewEndRendering
-        | PpcImportDispatcherTarget::Q3ViewStartBoundingBox
-        | PpcImportDispatcherTarget::Q3ViewEndBoundingBox
-        | PpcImportDispatcherTarget::Q3ViewStartBoundingSphere
-        | PpcImportDispatcherTarget::Q3ViewEndBoundingSphere
-        | PpcImportDispatcherTarget::Q3ViewCancel => {
-            unreachable!("QuickDraw 3D view imports return through typed dispatch")
-        }
-        PpcImportDispatcherTarget::Q3ShaderSubmit | PpcImportDispatcherTarget::Q3StyleSubmit => {
-            unreachable!("QuickDraw 3D submissions return through typed dispatch")
-        }
-        PpcImportDispatcherTarget::Q3BackfacingStyleSubmit
-        | PpcImportDispatcherTarget::Q3InterpolationStyleSubmit
-        | PpcImportDispatcherTarget::Q3FillStyleSubmit
-        | PpcImportDispatcherTarget::Q3OrientationStyleSubmit => {
-            unreachable!("QuickDraw 3D submissions return through typed dispatch")
-        }
-        PpcImportDispatcherTarget::Q3FogStyleSubmit
-        | PpcImportDispatcherTarget::Q3TriMeshSubmit => {
-            unreachable!("QuickDraw 3D submissions return through typed dispatch")
-        }
-        PpcImportDispatcherTarget::Q3MatrixTransformSubmit
-        | PpcImportDispatcherTarget::Q3ResetTransformSubmit => {
-            unreachable!("QuickDraw 3D submissions return through typed dispatch")
-        }
-        PpcImportDispatcherTarget::Q3PushSubmit
-        | PpcImportDispatcherTarget::Q3PopSubmit
-        | PpcImportDispatcherTarget::Q3ObjectSubmit => {
-            unreachable!("QuickDraw 3D submissions return through typed dispatch")
-        }
         PpcImportDispatcherTarget::QADeviceGetFirstEngine => {
             Some(PpcImportAction::Return(PPC_QA_ENGINE))
         }
@@ -3214,45 +2661,6 @@ pub(crate) fn dispatch_supported_import(
         PpcImportDispatcherTarget::CloseComponent => Some(PpcImportAction::Return(ppc_i16_result(
             ppc_close_component(cpu, quicktime),
         ))),
-        PpcImportDispatcherTarget::NewRoutineDescriptor
-        | PpcImportDispatcherTarget::NewIOCompletionUPP
-        | PpcImportDispatcherTarget::DisposeIOCompletionUPP
-        | PpcImportDispatcherTarget::NewControlUserPaneDrawUPP
-        | PpcImportDispatcherTarget::DisposeControlUserPaneDrawUPP
-        | PpcImportDispatcherTarget::NewAEEventHandlerUPP
-        | PpcImportDispatcherTarget::DisposeAEEventHandlerUPP
-        | PpcImportDispatcherTarget::NewEventHandlerUPP
-        | PpcImportDispatcherTarget::DisposeEventHandlerUPP
-        | PpcImportDispatcherTarget::NewDMDisplayModeListIteratorUPP
-        | PpcImportDispatcherTarget::DisposeDMDisplayModeListIteratorUPP
-        | PpcImportDispatcherTarget::NewQTCallBackUPP
-        | PpcImportDispatcherTarget::DisposeQTCallBackUPP
-        | PpcImportDispatcherTarget::NewEventLoopTimerUPP
-        | PpcImportDispatcherTarget::DisposeEventLoopTimerUPP
-        | PpcImportDispatcherTarget::NewGrowZoneUPP
-        | PpcImportDispatcherTarget::NewObjectSupportUPP { .. }
-        | PpcImportDispatcherTarget::DisposeGrowZoneUPP
-        | PpcImportDispatcherTarget::NewModalFilterUPP
-        | PpcImportDispatcherTarget::DisposeModalFilterUPP
-        | PpcImportDispatcherTarget::NewUserItemUPP
-        | PpcImportDispatcherTarget::DisposeUserItemUPP
-        | PpcImportDispatcherTarget::NewSndCallBackUPP
-        | PpcImportDispatcherTarget::NewThemeButtonDrawUPP
-        | PpcImportDispatcherTarget::NewThemeEraseUPP
-        | PpcImportDispatcherTarget::NewControlActionUPP
-        | PpcImportDispatcherTarget::NewTEClickLoopUPP
-        | PpcImportDispatcherTarget::NewNavEventUPP
-        | PpcImportDispatcherTarget::DisposeControlActionUPP
-        | PpcImportDispatcherTarget::NewControlKeyFilterUPP
-        | PpcImportDispatcherTarget::DisposeControlKeyFilterUPP
-        | PpcImportDispatcherTarget::NewControlEditTextValidationUPP
-        | PpcImportDispatcherTarget::DisposeControlEditTextValidationUPP
-        | PpcImportDispatcherTarget::NewFatRoutineDescriptor
-        | PpcImportDispatcherTarget::DisposeRoutineDescriptor
-        | PpcImportDispatcherTarget::CallUniversalProc
-        | PpcImportDispatcherTarget::CallOSTrapUniversalProc => {
-            unreachable!("mixed mode imports return through dispatch_mixed_mode_import")
-        }
         PpcImportDispatcherTarget::TrapAvailable => {
             // MPW's one-argument query infers the table from the trap word.
             // Apple TN NW13 (GestaltAvailable), citing IM:VI 3-8; the
@@ -3309,18 +2717,6 @@ pub(crate) fn dispatch_supported_import(
                 last_mem_error,
                 handles,
             )
-        }
-        PpcImportDispatcherTarget::LegacyControl(_) => {
-            unreachable!("control imports return through dispatch_control_import")
-        }
-        PpcImportDispatcherTarget::LegacyWindow(_) => {
-            unreachable!("window imports return through dispatch_window_import")
-        }
-        PpcImportDispatcherTarget::AppleEventCompatibility(_) => {
-            unreachable!("Apple Event imports return through dispatch_apple_event_import")
-        }
-        PpcImportDispatcherTarget::DialogCompatibility(_) => {
-            unreachable!("dialog imports return through dispatch_dialog_import")
         }
         PpcImportDispatcherTarget::QuickDrawCompatibility(operation) => {
             Some(dispatch_quickdraw::ppc_dispatch_quickdraw_compatibility(
@@ -3468,38 +2864,6 @@ pub(crate) fn dispatch_supported_import(
         PpcImportDispatcherTarget::SlotCompatibility => {
             Some(ppc_dispatch_slot_compatibility(binding, cpu, memory))
         }
-        PpcImportDispatcherTarget::StandardFileCompatibility(_) => {
-            unreachable!("standard file imports return through dispatch_standard_file_import")
-        }
-        PpcImportDispatcherTarget::SysBeep
-        | PpcImportDispatcherTarget::SndSoundManagerVersion
-        | PpcImportDispatcherTarget::UnsignedFixedMulDiv
-        | PpcImportDispatcherTarget::GetSoundOutputInfo
-        | PpcImportDispatcherTarget::GetCompressionInfo
-        | PpcImportDispatcherTarget::GetSoundVol
-        | PpcImportDispatcherTarget::SetSoundVol
-        | PpcImportDispatcherTarget::GetDefaultOutputVolume
-        | PpcImportDispatcherTarget::SetDefaultOutputVolume
-        | PpcImportDispatcherTarget::SndNewChannel
-        | PpcImportDispatcherTarget::SndControl
-        | PpcImportDispatcherTarget::SetupSndHeader
-        | PpcImportDispatcherTarget::SndDisposeChannel
-        | PpcImportDispatcherTarget::SndPlay
-        | PpcImportDispatcherTarget::SndChannelStatus
-        | PpcImportDispatcherTarget::SndGetInfo
-        | PpcImportDispatcherTarget::SndSetInfo
-        | PpcImportDispatcherTarget::ParseSndHeader
-        | PpcImportDispatcherTarget::ParseAIFFHeader
-        | PpcImportDispatcherTarget::SndDoCommand
-        | PpcImportDispatcherTarget::SndDoImmediate
-        | PpcImportDispatcherTarget::SndPlayDoubleBuffer
-        | PpcImportDispatcherTarget::SndStartFilePlay
-        | PpcImportDispatcherTarget::SndPauseFilePlay
-        | PpcImportDispatcherTarget::SndStopFilePlay
-        | PpcImportDispatcherTarget::GetSoundHeaderOffset
-        | PpcImportDispatcherTarget::SoundInputCompatibility(_) => {
-            unreachable!("sound imports return through dispatch_sound_import")
-        }
         PpcImportDispatcherTarget::QtAtom(operation) => Some(dispatch_qt_atoms::dispatch(
             operation,
             cpu,
@@ -3524,6 +2888,18 @@ pub(crate) fn dispatch_supported_import(
             ))
         }
         PpcImportDispatcherTarget::QuickTimeCompatibility(operation) => {
+            ppc_qt_service_clock(
+                quicktime,
+                sound,
+                callback_scheduling
+                    .current_subtick()
+                    .max(u64::from(*tick_count) * crate::time_manager::SUBTICKS_PER_TICK),
+            );
+            if let Some(action) = dispatch_quicktime::resume_quicktime_delivery_continuation(
+                cpu, memory, quicktime, sound,
+            ) {
+                return Some(action);
+            }
             if let Some(action) = quicktime::controller::filter_controller_action(
                 operation,
                 cpu,
@@ -3636,12 +3012,6 @@ pub(crate) fn dispatch_supported_import(
                 action
             })
         }
-        PpcImportDispatcherTarget::InputSprocketDriver(_)
-        | PpcImportDispatcherTarget::InputSprocketCompatibility(_) => {
-            unreachable!(
-                "input sprocket compatibility imports return through dispatch_inputsprocket_import"
-            )
-        }
         PpcImportDispatcherTarget::MathFp(function) => {
             Some(math_fp::ppc_dispatch_fp(function, cpu, memory))
         }
@@ -3650,9 +3020,6 @@ pub(crate) fn dispatch_supported_import(
         }
         PpcImportDispatcherTarget::Math64(operation) => {
             Some(ppc_dispatch_math64(operation, cpu, memory))
-        }
-        PpcImportDispatcherTarget::StdCCompatibility(_) => {
-            unreachable!("stdc imports return through dispatch_stdc_import")
         }
         PpcImportDispatcherTarget::ObjectSupportCompatibility => {
             Some(ppc_dispatch_object_support_compatibility(
@@ -3690,16 +3057,6 @@ pub(crate) fn dispatch_supported_import(
             };
             Some(PpcImportAction::Return(ppc_i16_result(result)))
         }
-        PpcImportDispatcherTarget::ObjectSupportInit
-        | PpcImportDispatcherTarget::ObjectSupportInstallAccessor
-        | PpcImportDispatcherTarget::ObjectSupportGetAccessor
-        | PpcImportDispatcherTarget::ObjectSupportCallAccessor
-        | PpcImportDispatcherTarget::ObjectSupportDisposeToken
-        | PpcImportDispatcherTarget::ObjectSupportRemoveAccessor
-        | PpcImportDispatcherTarget::ObjectSupportSetCallbacks
-        | PpcImportDispatcherTarget::ObjectSupportResolve => {
-            unreachable!("object support imports return through Apple Event dispatch")
-        }
         PpcImportDispatcherTarget::Glide(operation) => {
             Some(dispatch_glide::dispatch(operation, cpu, memory))
         }
@@ -3710,125 +3067,12 @@ pub(crate) fn dispatch_supported_import(
             // not a fabricated 3Dfx board, so leave hwConfig untouched.
             Some(PpcImportAction::Return(0))
         }
-        PpcImportDispatcherTarget::FlushEvents
-        | PpcImportDispatcherTarget::GetMainEventQueue
-        | PpcImportDispatcherTarget::GetMainEventLoop
-        | PpcImportDispatcherTarget::InstallEventLoopTimer
-        | PpcImportDispatcherTarget::RemoveEventLoopTimer
-        | PpcImportDispatcherTarget::GetApplicationEventTarget
-        | PpcImportDispatcherTarget::GetEventDispatcherTarget
-        | PpcImportDispatcherTarget::InstallEventHandler
-        | PpcImportDispatcherTarget::RemoveEventHandler
-        | PpcImportDispatcherTarget::CreateEvent
-        | PpcImportDispatcherTarget::ReleaseEvent
-        | PpcImportDispatcherTarget::RetainEvent
-        | PpcImportDispatcherTarget::GetEventClass
-        | PpcImportDispatcherTarget::GetEventKind
-        | PpcImportDispatcherTarget::GetEventTime
-        | PpcImportDispatcherTarget::SetEventParameter
-        | PpcImportDispatcherTarget::GetEventParameter
-        | PpcImportDispatcherTarget::PostEventToQueue
-        | PpcImportDispatcherTarget::ReceiveNextEvent
-        | PpcImportDispatcherTarget::SendEventToEventTarget
-        | PpcImportDispatcherTarget::CallNextEventHandler
-        | PpcImportDispatcherTarget::RunApplicationEventLoop
-        | PpcImportDispatcherTarget::QuitApplicationEventLoop
-        | PpcImportDispatcherTarget::InstallStandardEventHandler
-        | PpcImportDispatcherTarget::GetCurrentEventTime
-        | PpcImportDispatcherTarget::FlushEventQueue
-        | PpcImportDispatcherTarget::SetEventMask
-        | PpcImportDispatcherTarget::GetNextEvent(_)
-        | PpcImportDispatcherTarget::GetOSEvent
-        | PpcImportDispatcherTarget::EventAvail
-        | PpcImportDispatcherTarget::OSEventAvail
-        | PpcImportDispatcherTarget::PostEvent
-        | PpcImportDispatcherTarget::PPostEvent
-        | PpcImportDispatcherTarget::Button
-        | PpcImportDispatcherTarget::StillDown
-        | PpcImportDispatcherTarget::WaitMouseUp
-        | PpcImportDispatcherTarget::GetKeys
-        | PpcImportDispatcherTarget::GetMouse
-        | PpcImportDispatcherTarget::GetCurrentKeyModifiers
-        | PpcImportDispatcherTarget::GetGlobalMouse => {
-            unreachable!("event imports return through dispatch_event_import")
-        }
-        PpcImportDispatcherTarget::LMGetMenuList
-        | PpcImportDispatcherTarget::LMSetMenuHook
-        | PpcImportDispatcherTarget::LMSetCurActivate
-        | PpcImportDispatcherTarget::LMGetCurDeactive
-        | PpcImportDispatcherTarget::LMSetCurDeactive
-        | PpcImportDispatcherTarget::LMGetMenuFlash
-        | PpcImportDispatcherTarget::LMGetKeyThresh
-        | PpcImportDispatcherTarget::LowMemoryAccessor(_)
-        | PpcImportDispatcherTarget::LMSetKeyThresh
-        | PpcImportDispatcherTarget::LMGetKeyRepThresh
-        | PpcImportDispatcherTarget::LMSetKeyRepThresh
-        | PpcImportDispatcherTarget::LMGetHiliteRGB
-        | PpcImportDispatcherTarget::LMSetHiliteRGB
-        | PpcImportDispatcherTarget::LMGetPaintWhite
-        | PpcImportDispatcherTarget::LMGetHWCfgFlags
-        | PpcImportDispatcherTarget::LMSetROMMapInsert
-        | PpcImportDispatcherTarget::LMGetSysMap
-        | PpcImportDispatcherTarget::LMGetBootDrive
-        | PpcImportDispatcherTarget::LMSetBootDrive
-        | PpcImportDispatcherTarget::LMGetCurApRefNum
-        | PpcImportDispatcherTarget::GetVCBQHdr
-        | PpcImportDispatcherTarget::GetDrvQHdr
-        | PpcImportDispatcherTarget::LMGetSysEvtMask
-        | PpcImportDispatcherTarget::LMSetSysEvtMask
-        | PpcImportDispatcherTarget::LMGetDefltStack
-        | PpcImportDispatcherTarget::LMGetCurStackBase
-        | PpcImportDispatcherTarget::LMSetPaintWhite
-        | PpcImportDispatcherTarget::LMSetResumeProc
-        | PpcImportDispatcherTarget::LMGetResumeProc
-        | PpcImportDispatcherTarget::LMSetACount
-        | PpcImportDispatcherTarget::LMGetACount
-        | PpcImportDispatcherTarget::LMSetANumber
-        | PpcImportDispatcherTarget::LMGetANumber
-        | PpcImportDispatcherTarget::LMSetDABeeper
-        | PpcImportDispatcherTarget::LMGetDABeeper
-        | PpcImportDispatcherTarget::LMGetDAStrings
-        | PpcImportDispatcherTarget::LMSetDlgFont
-        | PpcImportDispatcherTarget::LMGetDlgFont
-        | PpcImportDispatcherTarget::SetMenuFlash
-        | PpcImportDispatcherTarget::GetGrayRgn
-        | PpcImportDispatcherTarget::LMSetGrayRgn
-        | PpcImportDispatcherTarget::LMGetUTableBase
-        | PpcImportDispatcherTarget::LMGetCurDirStore
-        | PpcImportDispatcherTarget::LMSetCurDirStore
-        | PpcImportDispatcherTarget::LMGetSFSaveDisk
-        | PpcImportDispatcherTarget::LMSetSFSaveDisk
-        | PpcImportDispatcherTarget::LMGetHiliteMode
-        | PpcImportDispatcherTarget::LMSetHiliteMode
-        | PpcImportDispatcherTarget::LMGetRndSeed
-        | PpcImportDispatcherTarget::LMGetGhostWindow
-        | PpcImportDispatcherTarget::LMGetCrsrBusy
-        | PpcImportDispatcherTarget::LMSetRndSeed
-        | PpcImportDispatcherTarget::SetCurrentA5
-        | PpcImportDispatcherTarget::SetA5
-        | PpcImportDispatcherTarget::LMGetCurrentA5 => {
-            unreachable!("low-memory imports return through dispatch_low_memory_import")
-        }
-        PpcImportDispatcherTarget::TickCount
-        | PpcImportDispatcherTarget::GetDateTime
-        | PpcImportDispatcherTarget::ReadDateTime
-        | PpcImportDispatcherTarget::ReadLocation
-        | PpcImportDispatcherTarget::GetTime
-        | PpcImportDispatcherTarget::Delay
-        | PpcImportDispatcherTarget::GetCaretTime
-        | PpcImportDispatcherTarget::GetDblTime
-        | PpcImportDispatcherTarget::LMGetTime
-        | PpcImportDispatcherTarget::SecondsToDate
-        | PpcImportDispatcherTarget::DateToSeconds
-        | PpcImportDispatcherTarget::Microseconds
-        | PpcImportDispatcherTarget::OtElapsed { .. }
-        | PpcImportDispatcherTarget::GetTimeBaseInfo
-        | PpcImportDispatcherTarget::AbsoluteToNanoseconds
+        PpcImportDispatcherTarget::AbsoluteToNanoseconds
         | PpcImportDispatcherTarget::NanosecondsToAbsolute
         | PpcImportDispatcherTarget::AddAbsoluteToAbsolute
         | PpcImportDispatcherTarget::SubAbsoluteFromAbsolute
         | PpcImportDispatcherTarget::MPDelayUntil => {
-            unreachable!("time imports return through dispatch_time_import")
+            unreachable!("fast time imports return through dispatch_simple_hot_import_fast")
         }
         PpcImportDispatcherTarget::ReturnError(error) => {
             Some(PpcImportAction::Return(ppc_i16_result(error)))
