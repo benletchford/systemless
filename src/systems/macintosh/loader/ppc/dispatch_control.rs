@@ -3983,6 +3983,39 @@ pub(super) fn ppc_group_box_layout(
     }
 }
 
+/// Resolve QuickDraw's system-font placeholders through the SysFontFam and
+/// SysFontSize low-memory globals ($0BA6/$0BA8). Font 0 names the system
+/// font and size 0 its size; applications such as the Quake demo's Options
+/// dialog swap these globals so standard control titles draw in Geneva 10.
+/// Inside Macintosh: Text (1993), pp. 4-11 and 4-89; Apple PopupCDEF.c
+/// DoUseWFont stuffs the same globals before calling the Menu Manager.
+pub(super) fn ppc_resolve_system_font(
+    memory: &mut PpcSectionMem,
+    font: i16,
+    size: i16,
+) -> (i16, i16) {
+    use crate::memory::globals::{DEFAULT_SYS_FONT_SIZE, addr};
+    let mut resolved = (font, size);
+    if font == PPC_QD_TEXT_FONT_DEFAULT {
+        let family = memory.read_u16_be(addr::SYS_FONT_FAM).unwrap_or(0) as i16;
+        if family > 0 {
+            resolved.0 = family;
+            // A substituted family needs an explicit size: size 0 would
+            // otherwise mean the default size of that family's face table.
+            if size == PPC_QD_TEXT_SIZE_SYSTEM {
+                resolved.1 = DEFAULT_SYS_FONT_SIZE as i16;
+            }
+        }
+    }
+    if size == PPC_QD_TEXT_SIZE_SYSTEM {
+        let system_size = memory.read_u16_be(addr::SYS_FONT_SIZE).unwrap_or(0) as i16;
+        if system_size > 0 && system_size != DEFAULT_SYS_FONT_SIZE as i16 {
+            resolved.1 = system_size;
+        }
+    }
+    resolved
+}
+
 pub(super) fn ppc_control_title_style(
     proc_id: i16,
     style: Option<&crate::control_manager::ControlFontStyle>,
@@ -4694,6 +4727,10 @@ fn ppc_draw_control_with_pen_normal(
             if size > 0 {
                 title_style.size = size;
             }
+        }
+        if matches!(proc_id, 0..=2) {
+            (title_style.font, title_style.size) =
+                ppc_resolve_system_font(memory, title_style.font, title_style.size);
         }
         let advance =
             ppc_text_width_bytes(title_style.font, title_style.size, title_style.face, &title);
