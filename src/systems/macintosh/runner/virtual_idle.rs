@@ -135,6 +135,7 @@ pub(crate) struct IdleProverState {
     counter: bool,
     sleep: bool,
     last_seen: Option<(u32, u32)>,
+    other_site_arrivals: u8,
     sites: [IdleCycleSiteRecord; IDLE_CYCLE_SITE_SLOTS],
 }
 
@@ -272,6 +273,7 @@ impl FixtureRunner {
             counter: self.idle_counter.is_some(),
             sleep: self.idle_cycle_sleep.is_some(),
             last_seen: self.idle_cycle_last_seen,
+            other_site_arrivals: self.idle_cycle_other_site_arrivals,
             sites: self.idle_cycle_sites,
         }
     }

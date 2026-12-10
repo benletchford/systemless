@@ -744,14 +744,32 @@ impl GuiDriver {
                 // CPU batches share one presentation pass in render_frame.
                 // Keep audio callbacks serviced without repainting every window.
                 runner.mix_gui_audio_slice(batch_audio);
-                if let Some(steps) = service_pending_sound_work(
-                    runner,
-                    cpu_deadline,
-                    callback_budget(&mut host_now),
-                    total_steps,
-                    &mut reserved_sound_steps,
-                ) {
+                loop {
+                    let budget = callback_budget(&mut host_now);
+                    let Some(steps) = service_pending_sound_work(
+                        runner,
+                        cpu_deadline,
+                        budget,
+                        total_steps,
+                        &mut reserved_sound_steps,
+                    ) else {
+                        break;
+                    };
                     total_steps += steps;
+                    if !runner.has_active_sound_callback()
+                        || runner.is_halted()
+                        || total_steps >= budget
+                        || host_now() >= cpu_deadline
+                    {
+                        break;
+                    }
+                    if !safe_point(runner, &mut self.mouse_release_latch) {
+                        cancelled = true;
+                        break;
+                    }
+                }
+                if cancelled {
+                    break;
                 }
             }
             if !running || runner.is_ui_tracking_active() {
@@ -760,14 +778,29 @@ impl GuiDriver {
         }
 
         if !cancelled && audio_mixed < audio_samples {
-            if let Some(steps) = service_pending_sound_work(
-                runner,
-                cpu_deadline,
-                callback_budget(&mut host_now),
-                total_steps,
-                &mut reserved_sound_steps,
-            ) {
+            loop {
+                let budget = callback_budget(&mut host_now);
+                let Some(steps) = service_pending_sound_work(
+                    runner,
+                    cpu_deadline,
+                    budget,
+                    total_steps,
+                    &mut reserved_sound_steps,
+                ) else {
+                    break;
+                };
                 total_steps += steps;
+                if !runner.has_active_sound_callback()
+                    || runner.is_halted()
+                    || total_steps >= budget
+                    || host_now() >= cpu_deadline
+                {
+                    break;
+                }
+                if !safe_point(runner, &mut self.mouse_release_latch) {
+                    cancelled = true;
+                    break;
+                }
             }
         }
 
@@ -786,14 +819,32 @@ impl GuiDriver {
                 {
                     audio_mixed += chunk_audio;
                 }
-                if let Some(steps) = service_pending_sound_work(
-                    runner,
-                    cpu_deadline,
-                    callback_budget(&mut host_now),
-                    total_steps,
-                    &mut reserved_sound_steps,
-                ) {
+                loop {
+                    let budget = callback_budget(&mut host_now);
+                    let Some(steps) = service_pending_sound_work(
+                        runner,
+                        cpu_deadline,
+                        budget,
+                        total_steps,
+                        &mut reserved_sound_steps,
+                    ) else {
+                        break;
+                    };
                     total_steps += steps;
+                    if !runner.has_active_sound_callback()
+                        || runner.is_halted()
+                        || total_steps >= budget
+                        || host_now() >= cpu_deadline
+                    {
+                        break;
+                    }
+                    if !safe_point(runner, &mut self.mouse_release_latch) {
+                        cancelled = true;
+                        break;
+                    }
+                }
+                if cancelled {
+                    break;
                 }
             }
         }
