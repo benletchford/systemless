@@ -365,6 +365,13 @@ impl super::super::TrapDispatcher {
         let vis_rows = Self::build_region_membership_cache(bus, vis, rect.top, rect.bottom);
         let clip_rows = Self::build_region_membership_cache(bus, clip, rect.top, rect.bottom);
         let row = (w * depth as usize).div_ceil(8);
+        // A selected icon on a one-bit screen is drawn in reverse video:
+        // PlotShallowBlackAndWhite swaps the port's fore and back colours
+        // around the usual mask-bic/data-or render, so masked white pixels
+        // turn black and black pixels white. Darkening applies only to the
+        // colour paths (PlotDeep/PlotShallowColor). Apple IconUtils.c;
+        // Inside Macintosh: Human Interface Guidelines, "Icon Colors".
+        let reverse_video = transform & 0x4000 != 0 && dst.pixel_size == 1 && depth == 1;
         for y in i32::from(rect.top).max(i32::from(dst.bounds_top))
             ..i32::from(rect.bottom).min(i32::from(dst.bounds_bottom))
         {
@@ -402,15 +409,19 @@ impl super::super::TrapDispatcher {
                     continue;
                 }
                 let bit = sx as usize * depth as usize;
-                let value = (pixels[sy as usize * row + bit / 8] >> (8 - depth - (bit % 8) as u32))
+                let mut value = (pixels[sy as usize * row + bit / 8]
+                    >> (8 - depth - (bit % 8) as u32))
                     & (255 >> (8 - depth));
+                if reverse_video {
+                    value ^= 1;
+                }
                 let mut rgb = source_clut[value as usize];
                 if transform & 1 != 0 {
                     for c in &mut rgb {
                         *c = ((*c as u32 + 65535) / 2) as u16;
                     }
                 }
-                if transform & 0x4000 != 0 {
+                if transform & 0x4000 != 0 && !reverse_video {
                     for c in &mut rgb {
                         *c /= 2;
                     }
@@ -645,6 +656,40 @@ mod tests {
             -50
         );
         assert_eq!(bus.read_bytes(pixels, 4096), before);
+    }
+    #[test]
+    fn ploticonsuite_selected_on_one_bit_screen_is_reverse_video() {
+        // IconUtils.c PlotShallowBlackAndWhite swaps fore/back colours for a
+        // selected icon, so the glyph stays legible instead of going solid
+        // black; colour destinations keep the darkened rendering.
+        let mut icon = vec![0u8; 32];
+        icon[0] = 0x80; // pixel (0,0) black, rest white
+        let mut ics = icon.clone();
+        ics.extend_from_slice(&[0xFF; 32]);
+        for (transform, expected) in [(0, 0x80u8), (0x4000, 0x7F)] {
+            let (mut d, _, mut bus, pixels, port) = destination(1);
+            let suite = family(&mut bus, &[(*b"ics#", ics.clone())]);
+            assert_eq!(
+                d.plot_loaded_icon_suite(&mut bus, port, rect(16, 16), 0, transform, suite),
+                0
+            );
+            assert_eq!(bus.read_byte(pixels), expected);
+            assert_eq!(
+                bus.read_byte(pixels + 1),
+                if transform == 0 { 0 } else { 0xFF }
+            );
+            // Outside the 16-pixel mask the destination is untouched.
+            assert_eq!(bus.read_byte(pixels + 2), 0);
+        }
+        let (mut d, _, mut bus, pixels, port) = destination(8);
+        let suite = family(&mut bus, &[(*b"ics#", ics)]);
+        assert_eq!(
+            d.plot_loaded_icon_suite(&mut bus, port, rect(16, 16), 0, 0x4000, suite),
+            0
+        );
+        let (clut, _) = super::super::super::TrapDispatcher::standard_mac_indexed_clut(8).unwrap();
+        let grey = clut[bus.read_byte(pixels + 1) as usize];
+        assert!(grey.iter().all(|c| *c > 0x4000 && *c < 0xC000), "{grey:?}");
     }
     #[test]
     fn ploticonsuite_pascal_frame_returns_error_and_preserves_nonresult_registers() {
