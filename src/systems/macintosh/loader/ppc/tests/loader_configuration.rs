@@ -721,30 +721,30 @@ fn load_pef_application_seeds_ppc_cpu_and_reaches_import_trace() {
     assert_eq!(loaded.gworlds[1].base_addr, PPC_DSP_BACK_SCREEN_BASE);
     assert_eq!(loaded.draw_sprocket.front_buffer_gworld, PPC_MAIN_GWORLD);
     assert_eq!(loaded.draw_sprocket.back_buffer_gworld, PPC_DSP_BACK_GWORLD);
-    assert_eq!(loaded.q3_objects.len(), 0);
-    assert_eq!(loaded.next_q3_object, PPC_Q3_OBJECT_BASE);
-    assert_eq!(loaded.q3_error_state, PpcQ3ErrorState::default());
-    assert_eq!(loaded.q3_lifecycle, PpcQ3LifecycleState::default());
-    assert_eq!(loaded.q3_memory_storages.len(), 0);
-    assert_eq!(loaded.q3_files.len(), 0);
-    assert_eq!(loaded.q3_group_memberships.len(), 0);
-    assert_eq!(loaded.q3_file_groups.len(), 0);
-    assert_eq!(loaded.q3_views.len(), 0);
-    assert_eq!(loaded.q3_submissions.len(), 0);
-    assert_eq!(loaded.q3_view_transforms.len(), 0);
-    assert_eq!(loaded.q3_submission_transforms.len(), 0);
-    assert_eq!(loaded.q3_view_materials.len(), 0);
-    assert_eq!(loaded.q3_submission_materials.len(), 0);
-    assert_eq!(loaded.q3_submission_lights.len(), 0);
-    assert_eq!(loaded.q3_fog_styles.len(), 0);
-    assert_eq!(loaded.q3_attributes.len(), 0);
-    assert_eq!(loaded.q3_shader_uv_transforms.len(), 0);
-    assert_eq!(loaded.q3_mipmap_textures.len(), 0);
-    assert_eq!(loaded.q3_texture_shaders.len(), 0);
-    assert_eq!(loaded.q3_trimeshes.len(), 0);
-    assert_eq!(loaded.q3_styles.len(), 0);
-    assert_eq!(loaded.q3_cameras.len(), 0);
-    assert_eq!(loaded.q3_lights.len(), 0);
+    assert_eq!(loaded.q3.objects.len(), 0);
+    assert_eq!(loaded.q3.next_object, PPC_Q3_OBJECT_BASE);
+    assert_eq!(loaded.q3.error_state, PpcQ3ErrorState::default());
+    assert_eq!(loaded.q3.lifecycle, PpcQ3LifecycleState::default());
+    assert_eq!(loaded.q3.memory_storages.len(), 0);
+    assert_eq!(loaded.q3.files.len(), 0);
+    assert_eq!(loaded.q3.group_memberships.len(), 0);
+    assert_eq!(loaded.q3.file_groups.len(), 0);
+    assert_eq!(loaded.q3.views.len(), 0);
+    assert_eq!(loaded.q3.submissions.len(), 0);
+    assert_eq!(loaded.q3.view_transforms.len(), 0);
+    assert_eq!(loaded.q3.submission_transforms.len(), 0);
+    assert_eq!(loaded.q3.view_materials.len(), 0);
+    assert_eq!(loaded.q3.submission_materials.len(), 0);
+    assert_eq!(loaded.q3.submission_lights.len(), 0);
+    assert_eq!(loaded.q3.fog_styles.len(), 0);
+    assert_eq!(loaded.q3.attributes.len(), 0);
+    assert_eq!(loaded.q3.shader_uv_transforms.len(), 0);
+    assert_eq!(loaded.q3.mipmap_textures.len(), 0);
+    assert_eq!(loaded.q3.texture_shaders.len(), 0);
+    assert_eq!(loaded.q3.trimeshes.len(), 0);
+    assert_eq!(loaded.q3.styles.len(), 0);
+    assert_eq!(loaded.q3.cameras.len(), 0);
+    assert_eq!(loaded.q3.lights.len(), 0);
     assert_eq!(loaded.input_sprocket, PpcInputSprocketState::default());
     assert_eq!(loaded.quicktime, PpcQuickTimeState::default());
     assert_eq!(loaded.sound, PpcSoundState::default());
@@ -1437,21 +1437,21 @@ fn hle_import_runner_reports_unsupported_import_without_side_effects() {
 fn hle_import_runner_reuses_retained_state_allocations_between_slices() {
     let pef = synthetic_pef_with_import(b"TickCount");
     let mut loaded = load_pef_application(&pef).unwrap();
-    loaded.q3_objects.reserve(8);
-    loaded.q3_objects.push(test_q3_object(0x1000, 0x2000));
+    loaded.q3.objects.reserve(8);
+    loaded.q3.objects.push(test_q3_object(0x1000, 0x2000));
     let imports_ptr = loaded.imports.as_ptr();
     let imports_capacity = loaded.imports.capacity();
-    let q3_objects_ptr = loaded.q3_objects.as_ptr();
-    let q3_objects_capacity = loaded.q3_objects.capacity();
+    let q3_objects_ptr = loaded.q3.objects.as_ptr();
+    let q3_objects_capacity = loaded.q3.objects.capacity();
 
     let probe = loaded.run_with_hle_imports(64);
 
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(loaded.imports.as_ptr(), imports_ptr);
     assert_eq!(loaded.imports.capacity(), imports_capacity);
-    assert_eq!(loaded.q3_objects.as_ptr(), q3_objects_ptr);
-    assert_eq!(loaded.q3_objects.capacity(), q3_objects_capacity);
-    assert_eq!(loaded.q3_objects.len(), 1);
+    assert_eq!(loaded.q3.objects.as_ptr(), q3_objects_ptr);
+    assert_eq!(loaded.q3.objects.capacity(), q3_objects_capacity);
+    assert_eq!(loaded.q3.objects.len(), 1);
 }
 
 #[test]

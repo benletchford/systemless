@@ -140,41 +140,7 @@ fn ppc_loaded_app_runs_through_fixture_runner() {
         agl: Default::default(),
         gworlds: Vec::new(),
         gworld_pixel_states: Default::default(),
-        q3_objects: Vec::new(),
-        q3_object_refs: Vec::new(),
-        next_q3_object: 0,
-        q3_error_state: Default::default(),
-        q3_lifecycle: Default::default(),
-        q3_memory_storages: Vec::new(),
-        q3_gpu_texture_cache: Default::default(),
-        q3_files: Vec::new(),
-        q3_group_memberships: Vec::new(),
-        q3_file_groups: Vec::new(),
-        q3_views: Vec::new(),
-        q3_submissions: Vec::new(),
-        q3_view_transforms: Vec::new(),
-        q3_submission_transforms: Vec::new(),
-        q3_view_materials: Vec::new(),
-        q3_submission_materials: Vec::new(),
-        q3_submission_lights: Vec::new(),
-        q3_view_state_stack: Vec::new(),
-        q3_completed_frames: Vec::new(),
-        q3_retained_frames: Vec::new(),
-        q3_state_only_completed_frame_batches: Vec::new(),
-        q3_fog_styles: Vec::new(),
-        q3_immediate_trimeshes: Default::default(),
-        q3_attributes: Vec::new(),
-        q3_shader_uv_transforms: Vec::new(),
-        q3_shader_boundaries: Vec::new(),
-        q3_mipmap_textures: Vec::new(),
-        q3_texture_shaders: Vec::new(),
-        q3_renderer_preferences: Vec::new(),
-        q3_draw_contexts: Vec::new(),
-        q3_trimeshes: Vec::new(),
-        q3_styles: Vec::new(),
-        q3_cameras: Vec::new(),
-        q3_lights: Vec::new(),
-        q3_present_pacing: Default::default(),
+        q3: Default::default(),
         input_sprocket: Default::default(),
         input_sprocket_virtual_elements: Vec::new(),
         toolbox_startup: Default::default(),
@@ -509,16 +475,16 @@ fn q3_present_loop_runner(pacing: bool, audio_bytes: usize) -> FixtureRunner {
     data[state..state + 4].copy_from_slice(&1u32.to_be_bytes());
     let port = PPC_Q3_MAC_DRAW_CONTEXT_PORT_OFFSET as usize;
     data[port..port + 4].copy_from_slice(&PPC_MAIN_GWORLD.to_be_bytes());
-    native.q3_draw_contexts.push(PpcQ3DrawContextRecord {
+    native.q3.draw_contexts.push(PpcQ3DrawContextRecord {
         draw_context: CONTEXT,
         draw_context_type: PPC_Q3_DRAW_CONTEXT_TYPE_MACINTOSH,
         data,
     });
-    native.q3_views.push(PpcQ3ViewStateRecord {
+    native.q3.views.push(PpcQ3ViewStateRecord {
         draw_context: CONTEXT,
         ..PpcQ3ViewStateRecord::new(VIEW)
     });
-    native.q3_present_pacing.enabled = pacing;
+    native.q3.present_pacing.enabled = pacing;
 
     let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
     runner.init_app(&app);
@@ -532,7 +498,7 @@ fn q3_present_loop_frames(runner: &FixtureRunner) -> u32 {
 }
 
 fn q3_present_pacing_state(runner: &FixtureRunner) -> PpcQ3PresentPacingState {
-    runner.native.application().unwrap().q3_present_pacing.clone()
+    runner.native.application().unwrap().q3.present_pacing.clone()
 }
 
 /// Off by default, presents are not paced: the loop completes many frames

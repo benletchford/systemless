@@ -414,46 +414,31 @@ pub(crate) struct Qd3dTraceSnapshot {
     pub(crate) latest_frame_submissions: usize,
 }
 
-pub(crate) fn qd3d_trace_snapshot(
-    q3_objects: &[PpcQ3ObjectRecord],
-    q3_views: &[PpcQ3ViewStateRecord],
-    q3_submissions: &[PpcQ3SubmissionRecord],
-    q3_completed_frames: &[PpcQ3CompletedFrameRecord],
-    q3_state_only_completed_frame_batches: &[PpcQ3StateOnlyCompletedFrameBatch],
-    q3_memory_storages: &[PpcQ3MemoryStorageRecord],
-    q3_files: &[PpcQ3FileRecord],
-    q3_group_memberships: &[PpcQ3GroupMembershipRecord],
-    q3_trimeshes: &[PpcQ3TriMeshRecord],
-    q3_draw_contexts: &[PpcQ3DrawContextRecord],
-    q3_mipmap_textures: &[PpcQ3MipmapTextureRecord],
-    q3_texture_shaders: &[PpcQ3TextureShaderRecord],
-    q3_styles: &[PpcQ3StyleRecord],
-    q3_cameras: &[PpcQ3CameraRecord],
-    q3_lights: &[PpcQ3LightRecord],
-) -> Qd3dTraceSnapshot {
-    let (latest_frame_view, latest_frame_submissions) = q3_completed_frames
+pub(crate) fn qd3d_trace_snapshot(q3: &PpcQd3dState) -> Qd3dTraceSnapshot {
+    let (latest_frame_view, latest_frame_submissions) = q3
+        .completed_frames
         .last()
         .map(|frame| (Some(frame.view), frame.submissions.len()))
         .unwrap_or((None, 0));
     Qd3dTraceSnapshot {
-        objects: q3_objects.len(),
-        views: q3_views.len(),
-        submissions: q3_submissions.len(),
-        completed_frames: q3_completed_frames.len().saturating_add(
-            q3_state_only_completed_frame_total(q3_state_only_completed_frame_batches),
+        objects: q3.objects.len(),
+        views: q3.views.len(),
+        submissions: q3.submissions.len(),
+        completed_frames: q3.completed_frames.len().saturating_add(
+            q3_state_only_completed_frame_total(&q3.state_only_completed_frame_batches),
         ),
-        memory_storages: q3_memory_storages.len(),
-        files: q3_files.len(),
-        group_memberships: q3_group_memberships.len(),
-        trimeshes: q3_trimeshes.len(),
-        draw_contexts: q3_draw_contexts.len(),
-        textures: q3_mipmap_textures.len(),
-        shaders: q3_texture_shaders.len(),
-        styles: q3_styles.len(),
-        cameras: q3_cameras.len(),
-        lights: q3_lights.len(),
-        latest_object: q3_objects.last().copied(),
-        latest_submission: q3_submissions.last().copied(),
+        memory_storages: q3.memory_storages.len(),
+        files: q3.files.len(),
+        group_memberships: q3.group_memberships.len(),
+        trimeshes: q3.trimeshes.len(),
+        draw_contexts: q3.draw_contexts.len(),
+        textures: q3.mipmap_textures.len(),
+        shaders: q3.texture_shaders.len(),
+        styles: q3.styles.len(),
+        cameras: q3.cameras.len(),
+        lights: q3.lights.len(),
+        latest_object: q3.objects.last().copied(),
+        latest_submission: q3.submissions.last().copied(),
         latest_frame_view,
         latest_frame_submissions,
     }
