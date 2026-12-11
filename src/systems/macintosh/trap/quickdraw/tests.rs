@@ -2830,8 +2830,26 @@
             right: 1,
         };
         d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
-
         assert_eq!(bus.read_byte(screen_base), 7);
+
+        // Screen glyphs use the live palette without fetching the stale
+        // ColorSpec entries for each character drawn.
+        bus.write_byte(screen_base, 0);
+        bus.arm_access_watch(stale_ctab_ptr + 8, stale_ctab_ptr + 8 + 256 * 8);
+        d.draw_generic_shape(
+            &mut cpu,
+            &mut bus,
+            &rect,
+            ShapeOp::Glyph(0),
+            false,
+            |_, _| 255,
+        );
+        let hits = bus.take_access_watch().expect("armed ColorTable watch");
+        assert_eq!(bus.read_byte(screen_base), 7);
+        assert!(
+            hits.is_empty(),
+            "screen glyph accessed stale ColorTable: {hits:?}",
+        );
     }
 
     #[test]
