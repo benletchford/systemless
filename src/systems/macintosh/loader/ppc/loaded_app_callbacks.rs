@@ -133,18 +133,10 @@ impl PpcLoadedApp {
         let call_universal_proc = self.process_call_universal_proc_entry()?;
         self.assert_cfm_execution_owner(Some(&*cfm));
         let saved_context = self.cpu.capture_execution_context();
-        let default_rtoc = if saved_context.architectural().gpr[2] != 0 {
-            saved_context.architectural().gpr[2]
-        } else {
-            self.rtoc
-        };
+        let default_rtoc = self.default_callback_rtoc(saved_context.architectural().gpr[2]);
         let interrupt = self.interrupt_entry();
         let callback_sp = self.prepare_interrupt_callback_frame(default_rtoc)?;
-        self.cpu.invalidate_reservation();
-        self.cpu.pc = call_universal_proc;
-        self.cpu.lr = self.halt_pc;
-        self.cpu.gpr[1] = callback_sp;
-        self.cpu.gpr[2] = default_rtoc;
+        self.enter_interrupt_callback_frame(callback_sp, call_universal_proc, default_rtoc);
         self.cpu.gpr[3] = procedure;
         self.cpu.gpr[4] = DOUBLEBACK_PROC_INFO;
         self.cpu.gpr[5] = channel;
@@ -455,6 +447,104 @@ impl PpcLoadedApp {
         }
     }
 
+    fn default_callback_rtoc(&self, gpr2: u32) -> u32 {
+        if gpr2 != 0 { gpr2 } else { self.rtoc }
+    }
+
+    fn resolve_callback_target_or_direct(
+        &mut self,
+        callback: u32,
+        default_rtoc: u32,
+    ) -> PpcCallbackTarget {
+        ppc_resolve_callback_target(&mut self.memory, callback, default_rtoc, None).unwrap_or(
+            PpcCallbackTarget {
+                entry: callback,
+                rtoc: default_rtoc,
+                proc_info: 0,
+                routine_flags: 0,
+            },
+        )
+    }
+
+    fn enter_interrupt_callback_frame(&mut self, callback_sp: u32, entry: u32, rtoc: u32) {
+        self.cpu.invalidate_reservation();
+        self.cpu.pc = entry;
+        self.cpu.lr = self.halt_pc;
+        self.cpu.gpr[1] = callback_sp;
+        self.cpu.gpr[2] = rtoc;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_interrupt_callback_trampoline(
+        &mut self,
+        callback: u32,
+        level: PpcCallbackLevel,
+        preserve_resource_refnum: bool,
+        return_work: PpcInterruptReturnWork,
+        park_on_cycle_limit: bool,
+        max_cycles: u64,
+        trace_imports: bool,
+        trace_fetches: bool,
+        process_memory_manager: Option<&mut ProcessMemoryManager>,
+        mut process_cfm: Option<&mut PpcCfmState>,
+        setup_args: impl FnOnce(&mut PpcCpu, &mut PpcSectionMem),
+    ) -> PpcInterruptCallbackOutcome {
+        self.assert_cfm_execution_owner(process_cfm.as_deref());
+        let saved_context = self.cpu.capture_execution_context();
+        let saved_current_resource_refnum =
+            preserve_resource_refnum.then(|| self.current_resource_refnum());
+        let default_rtoc = self.default_callback_rtoc(saved_context.architectural().gpr[2]);
+        let target = self.resolve_callback_target_or_direct(callback, default_rtoc);
+        let interrupt = self.interrupt_entry();
+        let mut callback_frame = None;
+        let mut entered = false;
+        let probe = if let Some(callback_sp) = self.prepare_interrupt_callback_frame(default_rtoc) {
+            entered = true;
+            callback_frame = Some(callback_sp);
+            self.enter_interrupt_callback_frame(callback_sp, target.entry, target.rtoc);
+            setup_args(&mut self.cpu, &mut self.memory);
+            self.run_with_hle_imports_with_trace(
+                max_cycles,
+                trace_imports,
+                trace_fetches,
+                process_memory_manager,
+                process_cfm.as_deref_mut(),
+            )
+        } else {
+            self.interrupt_callback_stack_fault()
+        };
+        let end_pc = self.cpu.pc;
+        let end_sp = self.cpu.gpr[1];
+        let end_r3 = self.cpu.gpr[3];
+        let cycles = ppc_run_result_cycles(probe.result);
+        let parked = self.park_unfinished_interrupt_callback(
+            level,
+            interrupt,
+            callback_frame,
+            &probe,
+            &saved_context,
+            saved_current_resource_refnum,
+            return_work,
+            park_on_cycle_limit,
+        );
+        if !parked {
+            if entered {
+                self.cpu.install_execution_context(saved_context);
+            }
+            if let Some(refnum) = saved_current_resource_refnum {
+                self.set_current_resource_refnum(refnum);
+            }
+        }
+        PpcInterruptCallbackOutcome {
+            target,
+            cycles,
+            end_pc,
+            end_sp,
+            end_r3,
+            probe,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn run_file_completion_callback_with_process_services(
         &mut self,
@@ -469,18 +559,8 @@ impl PpcLoadedApp {
         self.assert_cfm_execution_owner(Some(cfm));
         let saved_context = self.cpu.capture_execution_context();
         let continuing = self.file_completion_context.take();
-        let default_rtoc = if saved_context.architectural().gpr[2] != 0 {
-            saved_context.architectural().gpr[2]
-        } else {
-            self.rtoc
-        };
-        let target = ppc_resolve_callback_target(&mut self.memory, completion, default_rtoc, None)
-            .unwrap_or(PpcCallbackTarget {
-                entry: completion,
-                rtoc: default_rtoc,
-                proc_info: 0,
-                routine_flags: 0,
-            });
+        let default_rtoc = self.default_callback_rtoc(saved_context.architectural().gpr[2]);
+        let target = self.resolve_callback_target_or_direct(completion, default_rtoc);
         if std::env::var_os("SYSTEMLESS_PPC_FILE_TRACE").is_some() {
             eprintln!(
                 "[PPC-FILE-TRACE] completion target ptr=${completion:08X} entry=${:08X} rtoc=${:08X} words={:?},{:?}",
@@ -504,11 +584,7 @@ impl PpcLoadedApp {
             )
         } else if let Some(callback_sp) = self.prepare_interrupt_callback_frame(default_rtoc) {
             callback_frame = Some(callback_sp);
-            self.cpu.invalidate_reservation();
-            self.cpu.pc = target.entry;
-            self.cpu.lr = self.halt_pc;
-            self.cpu.gpr[1] = callback_sp;
-            self.cpu.gpr[2] = target.rtoc;
+            self.enter_interrupt_callback_frame(callback_sp, target.entry, target.rtoc);
             let _ =
                 install_powerpc_call_arguments(&mut self.cpu, &mut self.memory, &[parameter_block]);
             self.run_with_hle_imports_with_trace(
@@ -562,18 +638,8 @@ impl PpcLoadedApp {
         if let Some(context) = thread_context {
             self.cpu.install_execution_context(context);
         }
-        let default_rtoc = if self.cpu.gpr[2] != 0 {
-            self.cpu.gpr[2]
-        } else {
-            self.rtoc
-        };
-        let target = ppc_resolve_callback_target(&mut self.memory, procedure, default_rtoc, None)
-            .unwrap_or(PpcCallbackTarget {
-                entry: procedure,
-                rtoc: default_rtoc,
-                proc_info: 0,
-                routine_flags: 0,
-            });
+        let default_rtoc = self.default_callback_rtoc(self.cpu.gpr[2]);
+        let target = self.resolve_callback_target_or_direct(procedure, default_rtoc);
         let callback_bounds = if outgoing_context {
             let task = crate::guest_call::ExecutionTaskId::from_thread_id(thread_id);
             if task == crate::guest_call::ExecutionTaskId::APPLICATION {
@@ -602,11 +668,7 @@ impl PpcLoadedApp {
             .then(|| self.toolbox_startup.execution.calls().top_call_id())
             .flatten();
         let probe = if let Some(callback_sp) = callback_sp {
-            self.cpu.invalidate_reservation();
-            self.cpu.pc = target.entry;
-            self.cpu.lr = self.halt_pc;
-            self.cpu.gpr[1] = callback_sp;
-            self.cpu.gpr[2] = target.rtoc;
+            self.enter_interrupt_callback_frame(callback_sp, target.entry, target.rtoc);
             let _ = install_powerpc_call_arguments(
                 &mut self.cpu,
                 &mut self.memory,
@@ -647,107 +709,62 @@ impl PpcLoadedApp {
         trace_imports: bool,
         trace_fetches: bool,
         process_memory_manager: Option<&mut ProcessMemoryManager>,
-        mut process_cfm: Option<&mut PpcCfmState>,
+        process_cfm: Option<&mut PpcCfmState>,
     ) -> PpcSoundCompletionCallProbe {
-        self.assert_cfm_execution_owner(process_cfm.as_deref());
-        let saved_context = self.cpu.capture_execution_context();
-        let default_rtoc = if saved_context.architectural().gpr[2] != 0 {
-            saved_context.architectural().gpr[2]
-        } else {
-            self.rtoc
-        };
-        let target = ppc_resolve_callback_target(
-            &mut self.memory,
+        let outcome = self.run_interrupt_callback_trampoline(
             completion.completion,
-            default_rtoc,
-            None,
-        )
-        .unwrap_or(PpcCallbackTarget {
-            entry: completion.completion,
-            rtoc: default_rtoc,
-            proc_info: 0,
-            routine_flags: 0,
-        });
-        let interrupt = self.interrupt_entry();
-        let mut callback_frame = None;
-        let mut entered = false;
-        let probe = if let Some(callback_sp) = self.prepare_interrupt_callback_frame(default_rtoc) {
-            self.cpu.invalidate_reservation();
-            entered = true;
-            callback_frame = Some(callback_sp);
-            self.cpu.pc = target.entry;
-            self.cpu.lr = self.halt_pc;
-            self.cpu.gpr[1] = callback_sp;
-            self.cpu.gpr[2] = target.rtoc;
-            let command_ptr = completion.command.and_then(|command| {
-                // The PowerPC SndCallBackProcPtr signature is
-                // (SndChannelPtr, SndCommand *). Keep the copied command in the
-                // final eight bytes of the 64-byte callback frame, after its
-                // linkage and eight-word parameter areas and before the
-                // interrupted routine's protected Red Zone.
-                let command_ptr = self.cpu.gpr[1].checked_add(
-                    PPC_PARAMETER_AREA_OFFSET + PPC_NATIVE_PARAMETER_GPR_COUNT as u32 * 4,
-                )?;
-                self.memory.write_u16_be(command_ptr, command.command)?;
-                self.memory
-                    .write_u16_be(command_ptr + 2, command.param1 as u16)?;
-                self.memory.write_u32_be(command_ptr + 4, command.param2)?;
-                Some(command_ptr)
-            });
-            let _ = install_powerpc_call_arguments(
-                &mut self.cpu,
-                &mut self.memory,
-                &[completion.channel, command_ptr.unwrap_or(0)],
-            );
-
-            self.run_with_hle_imports_with_trace(
-                max_cycles,
-                trace_imports,
-                trace_fetches,
-                process_memory_manager,
-                process_cfm.as_deref_mut(),
-            )
-        } else {
-            self.interrupt_callback_stack_fault()
-        };
-        let end_pc = self.cpu.pc;
-        let end_sp = self.cpu.gpr[1];
-        let end_r3 = self.cpu.gpr[3];
-        let cycles = ppc_run_result_cycles(probe.result);
-        let parked = self.park_unfinished_interrupt_callback(
             PpcCallbackLevel::Interrupt,
-            interrupt,
-            callback_frame,
-            &probe,
-            &saved_context,
-            None,
+            false,
             PpcInterruptReturnWork::None,
             true,
+            max_cycles,
+            trace_imports,
+            trace_fetches,
+            process_memory_manager,
+            process_cfm,
+            |cpu, memory| {
+                let command_ptr = completion.command.and_then(|command| {
+                    // The PowerPC SndCallBackProcPtr signature is
+                    // (SndChannelPtr, SndCommand *). Keep the copied command in the
+                    // final eight bytes of the 64-byte callback frame, after its
+                    // linkage and eight-word parameter areas and before the
+                    // interrupted routine's protected Red Zone.
+                    let command_ptr = cpu.gpr[1].checked_add(
+                        PPC_PARAMETER_AREA_OFFSET + PPC_NATIVE_PARAMETER_GPR_COUNT as u32 * 4,
+                    )?;
+                    memory.write_u16_be(command_ptr, command.command)?;
+                    memory.write_u16_be(command_ptr + 2, command.param1 as u16)?;
+                    memory.write_u32_be(command_ptr + 4, command.param2)?;
+                    Some(command_ptr)
+                });
+                let _ = install_powerpc_call_arguments(
+                    cpu,
+                    memory,
+                    &[completion.channel, command_ptr.unwrap_or(0)],
+                );
+            },
         );
-        if !parked && entered {
-            self.cpu.install_execution_context(saved_context);
-        }
 
         PpcSoundCompletionCallProbe {
             invocation: PpcSoundCompletionInvocationRecord {
                 file_playback_index: completion.file_playback_index,
                 channel: completion.channel,
                 completion: completion.completion,
-                callback_entry: target.entry,
-                callback_rtoc: target.rtoc,
+                callback_entry: outcome.target.entry,
+                callback_rtoc: outcome.target.rtoc,
                 tick: completion.tick,
                 instruction_count: completion.instruction_count,
                 scheduled_tick: completion.scheduled_tick,
                 scheduled_instruction_count: completion.scheduled_instruction_count,
-                cycles,
-                end_pc,
-                end_sp,
-                end_r3,
-                result: probe.result,
-                unsupported_import_index: probe.unsupported_import_index,
+                cycles: outcome.cycles,
+                end_pc: outcome.end_pc,
+                end_sp: outcome.end_sp,
+                end_r3: outcome.end_r3,
+                result: outcome.probe.result,
+                unsupported_import_index: outcome.probe.unsupported_import_index,
             },
-            import_trace: probe.import_trace,
-            fetch_histogram: probe.fetch_histogram,
+            import_trace: outcome.probe.import_trace,
+            fetch_histogram: outcome.probe.fetch_histogram,
         }
     }
 
@@ -1097,84 +1114,42 @@ impl PpcLoadedApp {
         trace_imports: bool,
         trace_fetches: bool,
         process_memory_manager: Option<&mut ProcessMemoryManager>,
-        mut process_cfm: Option<&mut PpcCfmState>,
+        process_cfm: Option<&mut PpcCfmState>,
     ) -> PpcTimerCallbackProbe {
-        self.assert_cfm_execution_owner(process_cfm.as_deref());
-        let saved_context = self.cpu.capture_execution_context();
-        let saved_current_resource_refnum = self.current_resource_refnum();
-        let default_rtoc = if saved_context.architectural().gpr[2] != 0 {
-            saved_context.architectural().gpr[2]
-        } else {
-            self.rtoc
-        };
-        let target = ppc_resolve_callback_target(&mut self.memory, callback, default_rtoc, None)
-            .unwrap_or(PpcCallbackTarget {
-                entry: callback,
-                rtoc: default_rtoc,
-                proc_info: 0,
-                routine_flags: 0,
-            });
-        let interrupt = self.interrupt_entry();
-        let mut callback_frame = None;
-        let mut entered = false;
-        let probe = if let Some(callback_sp) = self.prepare_interrupt_callback_frame(default_rtoc) {
-            self.cpu.invalidate_reservation();
-            entered = true;
-            callback_frame = Some(callback_sp);
-            self.cpu.pc = target.entry;
-            self.cpu.lr = self.halt_pc;
-            self.cpu.gpr[1] = callback_sp;
-            self.cpu.gpr[2] = target.rtoc;
-            // Mixed Mode marshals the documented callback parameters into
-            // the native PowerPC argument area.
-            let _ = install_powerpc_call_arguments(&mut self.cpu, &mut self.memory, arguments);
-            self.run_with_hle_imports_with_trace(
-                max_cycles,
-                trace_imports,
-                trace_fetches,
-                process_memory_manager,
-                process_cfm.as_deref_mut(),
-            )
-        } else {
-            self.interrupt_callback_stack_fault()
-        };
-        let end_pc = self.cpu.pc;
-        let end_sp = self.cpu.gpr[1];
-        let end_r3 = self.cpu.gpr[3];
-        let cycles = ppc_run_result_cycles(probe.result);
-        let parked = self.park_unfinished_interrupt_callback(
+        let outcome = self.run_interrupt_callback_trampoline(
+            callback,
             level,
-            interrupt,
-            callback_frame,
-            &probe,
-            &saved_context,
-            Some(saved_current_resource_refnum),
+            true,
             PpcInterruptReturnWork::None,
             false,
+            max_cycles,
+            trace_imports,
+            trace_fetches,
+            process_memory_manager,
+            process_cfm,
+            |cpu, memory| {
+                // Mixed Mode marshals the documented callback parameters into
+                // the native PowerPC argument area.
+                let _ = install_powerpc_call_arguments(cpu, memory, arguments);
+            },
         );
-        if !parked {
-            if entered {
-                self.cpu.install_execution_context(saved_context);
-            }
-            self.set_current_resource_refnum(saved_current_resource_refnum);
-        }
 
         PpcTimerCallbackProbe {
             invocation: PpcTimerCallbackInvocationRecord {
                 task_ptr,
                 callback,
-                callback_entry: target.entry,
-                callback_rtoc: target.rtoc,
+                callback_entry: outcome.target.entry,
+                callback_rtoc: outcome.target.rtoc,
                 tick: self.current_tick(),
-                cycles,
-                end_pc,
-                end_sp,
-                end_r3,
-                result: probe.result,
-                unsupported_import_index: probe.unsupported_import_index,
+                cycles: outcome.cycles,
+                end_pc: outcome.end_pc,
+                end_sp: outcome.end_sp,
+                end_r3: outcome.end_r3,
+                result: outcome.probe.result,
+                unsupported_import_index: outcome.probe.unsupported_import_index,
             },
-            import_trace: probe.import_trace,
-            fetch_histogram: probe.fetch_histogram,
+            import_trace: outcome.probe.import_trace,
+            fetch_histogram: outcome.probe.fetch_histogram,
         }
     }
 
@@ -1302,87 +1277,45 @@ impl PpcLoadedApp {
         trace_imports: bool,
         trace_fetches: bool,
         process_memory_manager: Option<&mut ProcessMemoryManager>,
-        mut process_cfm: Option<&mut PpcCfmState>,
+        process_cfm: Option<&mut PpcCfmState>,
     ) -> PpcVblCallbackProbe {
-        self.assert_cfm_execution_owner(process_cfm.as_deref());
-        let saved_context = self.cpu.capture_execution_context();
-        let saved_current_resource_refnum = self.current_resource_refnum();
-        let default_rtoc = if saved_context.architectural().gpr[2] != 0 {
-            saved_context.architectural().gpr[2]
-        } else {
-            self.rtoc
-        };
-        let target = ppc_resolve_callback_target(&mut self.memory, callback, default_rtoc, None)
-            .unwrap_or(PpcCallbackTarget {
-                entry: callback,
-                rtoc: default_rtoc,
-                proc_info: 0,
-                routine_flags: 0,
-            });
-        let interrupt = self.interrupt_entry();
-        let mut callback_frame = None;
-        let mut entered = false;
-        let probe = if let Some(callback_sp) = self.prepare_interrupt_callback_frame(default_rtoc) {
-            self.cpu.invalidate_reservation();
-            entered = true;
-            callback_frame = Some(callback_sp);
-            self.cpu.pc = target.entry;
-            self.cpu.lr = self.halt_pc;
-            self.cpu.gpr[1] = callback_sp;
-            self.cpu.gpr[2] = target.rtoc;
-            // Inside Macintosh: Processes (1994), p. 4-12: the Vertical Retrace
-            // Manager passes the VBL task record in A0 so a repetitive task can
-            // reset vblCount. Inside Macintosh: PowerPC System Software (1994),
-            // pp. 2-32–2-33 documents the register-based routine convention that
-            // Mixed Mode uses to marshal that four-byte A0 parameter to native PPC.
-            let _ = install_powerpc_call_arguments(&mut self.cpu, &mut self.memory, &[task_ptr]);
-            self.run_with_hle_imports_with_trace(
-                max_cycles,
-                trace_imports,
-                trace_fetches,
-                process_memory_manager,
-                process_cfm.as_deref_mut(),
-            )
-        } else {
-            self.interrupt_callback_stack_fault()
-        };
-        let end_pc = self.cpu.pc;
-        let end_sp = self.cpu.gpr[1];
-        let end_r3 = self.cpu.gpr[3];
-        let cycles = ppc_run_result_cycles(probe.result);
-        let parked = self.park_unfinished_interrupt_callback(
+        let outcome = self.run_interrupt_callback_trampoline(
+            callback,
             PpcCallbackLevel::Interrupt,
-            interrupt,
-            callback_frame,
-            &probe,
-            &saved_context,
-            Some(saved_current_resource_refnum),
+            true,
             PpcInterruptReturnWork::VblTask { task_ptr },
             false,
+            max_cycles,
+            trace_imports,
+            trace_fetches,
+            process_memory_manager,
+            process_cfm,
+            |cpu, memory| {
+                // Inside Macintosh: Processes (1994), p. 4-12: the Vertical Retrace
+                // Manager passes the VBL task record in A0 so a repetitive task can
+                // reset vblCount. Inside Macintosh: PowerPC System Software (1994),
+                // pp. 2-32–2-33 documents the register-based routine convention that
+                // Mixed Mode uses to marshal that four-byte A0 parameter to native PPC.
+                let _ = install_powerpc_call_arguments(cpu, memory, &[task_ptr]);
+            },
         );
-        if !parked {
-            if entered {
-                self.cpu.install_execution_context(saved_context);
-            }
-            self.set_current_resource_refnum(saved_current_resource_refnum);
-        }
 
         PpcVblCallbackProbe {
             invocation: PpcVblCallbackInvocationRecord {
                 task_ptr,
                 callback,
-                callback_entry: target.entry,
-                callback_rtoc: target.rtoc,
+                callback_entry: outcome.target.entry,
+                callback_rtoc: outcome.target.rtoc,
                 tick: self.current_tick(),
-                cycles,
-                end_pc,
-                end_sp,
-                end_r3,
-                result: probe.result,
-                unsupported_import_index: probe.unsupported_import_index,
+                cycles: outcome.cycles,
+                end_pc: outcome.end_pc,
+                end_sp: outcome.end_sp,
+                end_r3: outcome.end_r3,
+                result: outcome.probe.result,
+                unsupported_import_index: outcome.probe.unsupported_import_index,
             },
-            import_trace: probe.import_trace,
-            fetch_histogram: probe.fetch_histogram,
+            import_trace: outcome.probe.import_trace,
+            fetch_histogram: outcome.probe.fetch_histogram,
         }
     }
 
@@ -1395,83 +1328,40 @@ impl PpcLoadedApp {
         trace_imports: bool,
         trace_fetches: bool,
         process_memory_manager: Option<&mut ProcessMemoryManager>,
-        mut process_cfm: Option<&mut PpcCfmState>,
+        process_cfm: Option<&mut PpcCfmState>,
     ) -> PpcVblCallbackProbe {
-        self.assert_cfm_execution_owner(process_cfm.as_deref());
-        let saved_context = self.cpu.capture_execution_context();
-        let saved_current_resource_refnum = self.current_resource_refnum();
-        let default_rtoc = if saved_context.architectural().gpr[2] != 0 {
-            saved_context.architectural().gpr[2]
-        } else {
-            self.rtoc
-        };
-        let target = ppc_resolve_callback_target(&mut self.memory, callback, default_rtoc, None)
-            .unwrap_or(PpcCallbackTarget {
-                entry: callback,
-                rtoc: default_rtoc,
-                proc_info: 0,
-                routine_flags: 0,
-            });
-        let interrupt = self.interrupt_entry();
-        let mut callback_frame = None;
-        let mut entered = false;
-        let probe = if let Some(callback_sp) = self.prepare_interrupt_callback_frame(default_rtoc) {
-            self.cpu.invalidate_reservation();
-            entered = true;
-            callback_frame = Some(callback_sp);
-            self.cpu.pc = target.entry;
-            self.cpu.lr = self.halt_pc;
-            self.cpu.gpr[1] = callback_sp;
-            self.cpu.gpr[2] = target.rtoc;
-            let _ =
-                install_powerpc_call_arguments(&mut self.cpu, &mut self.memory, &[context, refcon]);
-            self.run_with_hle_imports_with_trace(
-                max_cycles,
-                trace_imports,
-                trace_fetches,
-                process_memory_manager,
-                process_cfm.as_deref_mut(),
-            )
-        } else {
-            self.interrupt_callback_stack_fault()
-        };
-        let end_pc = self.cpu.pc;
-        let end_sp = self.cpu.gpr[1];
-        let end_r3 = self.cpu.gpr[3];
-        let cycles = ppc_run_result_cycles(probe.result);
-        let parked = self.park_unfinished_interrupt_callback(
+        let outcome = self.run_interrupt_callback_trampoline(
+            callback,
             PpcCallbackLevel::Interrupt,
-            interrupt,
-            callback_frame,
-            &probe,
-            &saved_context,
-            Some(saved_current_resource_refnum),
+            true,
             PpcInterruptReturnWork::None,
             false,
+            max_cycles,
+            trace_imports,
+            trace_fetches,
+            process_memory_manager,
+            process_cfm,
+            |cpu, memory| {
+                let _ = install_powerpc_call_arguments(cpu, memory, &[context, refcon]);
+            },
         );
-        if !parked {
-            if entered {
-                self.cpu.install_execution_context(saved_context);
-            }
-            self.set_current_resource_refnum(saved_current_resource_refnum);
-        }
 
         PpcVblCallbackProbe {
             invocation: PpcVblCallbackInvocationRecord {
                 task_ptr: 0,
                 callback,
-                callback_entry: target.entry,
-                callback_rtoc: target.rtoc,
+                callback_entry: outcome.target.entry,
+                callback_rtoc: outcome.target.rtoc,
                 tick: self.current_tick(),
-                cycles,
-                end_pc,
-                end_sp,
-                end_r3,
-                result: probe.result,
-                unsupported_import_index: probe.unsupported_import_index,
+                cycles: outcome.cycles,
+                end_pc: outcome.end_pc,
+                end_sp: outcome.end_sp,
+                end_r3: outcome.end_r3,
+                result: outcome.probe.result,
+                unsupported_import_index: outcome.probe.unsupported_import_index,
             },
-            import_trace: probe.import_trace,
-            fetch_histogram: probe.fetch_histogram,
+            import_trace: outcome.probe.import_trace,
+            fetch_histogram: outcome.probe.fetch_histogram,
         }
     }
 
@@ -1499,90 +1389,59 @@ impl PpcLoadedApp {
         trace_imports: bool,
         trace_fetches: bool,
         process_memory_manager: Option<&mut ProcessMemoryManager>,
-        mut process_cfm: Option<&mut PpcCfmState>,
+        process_cfm: Option<&mut PpcCfmState>,
     ) -> PpcSoundCompletionCallProbe {
-        self.assert_cfm_execution_owner(process_cfm.as_deref());
-        let saved_context = self.cpu.capture_execution_context();
-        let default_rtoc = if saved_context.architectural().gpr[2] != 0 {
-            saved_context.architectural().gpr[2]
-        } else {
-            self.rtoc
-        };
-        let target =
-            ppc_resolve_callback_target(&mut self.memory, doubleback.callback, default_rtoc, None)
-                .unwrap_or(PpcCallbackTarget {
-                    entry: doubleback.callback,
-                    rtoc: default_rtoc,
-                    proc_info: 0,
-                    routine_flags: 0,
-                });
-        let interrupt = self.interrupt_entry();
-        let mut callback_frame = None;
-        let mut entered = false;
-        let probe = if let Some(callback_sp) = self.prepare_interrupt_callback_frame(default_rtoc) {
-            self.cpu.invalidate_reservation();
-            entered = true;
-            callback_frame = Some(callback_sp);
-            self.cpu.pc = target.entry;
-            self.cpu.lr = self.halt_pc;
-            self.cpu.gpr[1] = callback_sp;
-            self.cpu.gpr[2] = target.rtoc;
-            let _ = install_powerpc_call_arguments(
-                &mut self.cpu,
-                &mut self.memory,
-                &[doubleback.channel, doubleback.exhausted_buffer],
-            );
-
-            self.run_with_hle_imports_with_trace(
-                max_cycles,
-                trace_imports,
-                trace_fetches,
-                process_memory_manager,
-                process_cfm.as_deref_mut(),
-            )
-        } else {
-            self.interrupt_callback_stack_fault()
-        };
-        let end_pc = self.cpu.pc;
-        let end_sp = self.cpu.gpr[1];
-        let end_r3 = self.cpu.gpr[3];
-        let cycles = ppc_run_result_cycles(probe.result);
-        let parked = self.park_unfinished_interrupt_callback(
+        let outcome = self.run_interrupt_callback_trampoline(
+            doubleback.callback,
             PpcCallbackLevel::Interrupt,
-            interrupt,
-            callback_frame,
-            &probe,
-            &saved_context,
-            None,
+            false,
             PpcInterruptReturnWork::DoubleBack(doubleback),
             true,
+            max_cycles,
+            trace_imports,
+            trace_fetches,
+            process_memory_manager,
+            process_cfm,
+            |cpu, memory| {
+                let _ = install_powerpc_call_arguments(
+                    cpu,
+                    memory,
+                    &[doubleback.channel, doubleback.exhausted_buffer],
+                );
+            },
         );
-        if !parked && entered {
-            self.cpu.install_execution_context(saved_context);
-        }
 
         PpcSoundCompletionCallProbe {
             invocation: PpcSoundCompletionInvocationRecord {
                 file_playback_index: u32::MAX,
                 channel: doubleback.channel,
                 completion: doubleback.callback,
-                callback_entry: target.entry,
-                callback_rtoc: target.rtoc,
+                callback_entry: outcome.target.entry,
+                callback_rtoc: outcome.target.rtoc,
                 tick: doubleback.tick,
                 instruction_count: doubleback.instruction_count,
                 scheduled_tick: doubleback.tick,
                 scheduled_instruction_count: doubleback.instruction_count,
-                cycles,
-                end_pc,
-                end_sp,
-                end_r3,
-                result: probe.result,
-                unsupported_import_index: probe.unsupported_import_index,
+                cycles: outcome.cycles,
+                end_pc: outcome.end_pc,
+                end_sp: outcome.end_sp,
+                end_r3: outcome.end_r3,
+                result: outcome.probe.result,
+                unsupported_import_index: outcome.probe.unsupported_import_index,
             },
-            import_trace: probe.import_trace,
-            fetch_histogram: probe.fetch_histogram,
+            import_trace: outcome.probe.import_trace,
+            fetch_histogram: outcome.probe.fetch_histogram,
         }
     }
+}
+
+struct PpcInterruptCallbackOutcome {
+    target: PpcCallbackTarget,
+    cycles: u64,
+    end_pc: u32,
+    end_sp: u32,
+    end_r3: u32,
+    probe: PpcHleRunProbe,
 }
 
 /// The callback's task as found when an interrupt-level callback was entered.
