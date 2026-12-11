@@ -3652,3 +3652,98 @@ fn bits_rect_fills_every_column_of_a_slightly_enlarged_bitmap() {
     assert_eq!(end, pos + opcode.len() as u32);
     assert_eq!(bus.read_bytes(screen_base, 4), vec![255; 4]);
 }
+
+#[test]
+fn bits_rect_ors_pixels_of_a_shrunk_bitmap() {
+    // Achi draws its 1-bit notepad picture at about half size; QuickDraw ORs
+    // the source pixels that share a destination pixel (Stretch.a SHRINK and
+    // ONEDEEP), so the thin page edges must not be lost to white neighbours.
+    let mut bus = MacMemoryBus::new(2 * 1024 * 1024);
+    let screen_base = 0x08_0000u32;
+    bus.write_bytes(screen_base, &[0xEE; 2]);
+    let pos = 0x04_0000u32;
+    let mut opcode = Vec::new();
+    for word in [
+        2u16, // rowBytes
+        0, 0, 2, 4, // bounds
+        0, 0, 2, 4, // srcRect
+        0, 0, 2, 4, // dstRect
+        0, // srcCopy
+    ] {
+        opcode.extend_from_slice(&word.to_be_bytes());
+    }
+    // Row 0 has one black pixel in each destination column; row 1 is white.
+    opcode.extend_from_slice(&[0b0110_0000, 0, 0, 0]);
+    bus.write_bytes(pos, &opcode);
+
+    let end = parse_bits_rect(
+        &mut bus,
+        pos,
+        false,
+        0,
+        0,
+        0,
+        0,
+        0.5,
+        0.5,
+        (screen_base, 2, 2, 1, 8),
+        &[[0u16; 3]; 256],
+        255,
+        0,
+        None,
+        None,
+    );
+
+    assert_eq!(end, pos + opcode.len() as u32);
+    assert_eq!(bus.read_bytes(screen_base, 2), vec![255, 255]);
+}
+
+#[test]
+fn packed_one_bit_picture_ors_rows_and_columns_when_shrunk() {
+    // 64x2 bitmap (rowBytes 8, so rows are PackBits-compressed) drawn into a
+    // 32x1 destination: each destination pixel covers a 2x2 source block.
+    let mut picture = Vec::new();
+    picture.push(0x98); // PackBitsRect
+    for word in [
+        8u16, // rowBytes
+        0, 0, 2, 64, // bounds
+        0, 0, 2, 64, // srcRect
+        0, 0, 2, 64, // dstRect
+        0, // srcCopy
+    ] {
+        picture.extend_from_slice(&word.to_be_bytes());
+    }
+    // Row 0: pixel 1 black. Row 1: pixel 14 black. Both are followed by a
+    // white pixel (or row) that lands on the same destination pixel.
+    for row in [[0b0100_0000u8, 0, 0, 0, 0, 0, 0, 0], [0, 0b0000_0010, 0, 0, 0, 0, 0, 0]] {
+        picture.push(9);
+        picture.push(7);
+        picture.extend_from_slice(&row);
+    }
+    let picture = finish_v1_picture((0, 0, 2, 64), &picture);
+
+    let mut bus = MacMemoryBus::new(2 * 1024 * 1024);
+    let screen = 0x08_0000u32;
+    let pic = 0x10_0000u32;
+    bus.write_bytes(pic, &picture);
+    bus.write_bytes(screen, &[0xEE; 32]);
+    let clut = TrapDispatcher::standard_mac_8bpp_clut();
+    let (drawn, _) = draw_picture(
+        &mut bus,
+        pic,
+        0,
+        0,
+        1,
+        32,
+        (screen, 32, 32, 1, 8),
+        &clut,
+        0,
+        None,
+    );
+    assert!(drawn);
+
+    let mut expected = vec![0u8; 32];
+    expected[0] = 255;
+    expected[7] = 255;
+    assert_eq!(bus.read_bytes(screen, 32), expected);
+}
