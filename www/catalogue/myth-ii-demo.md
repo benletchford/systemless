@@ -14,6 +14,7 @@ compatibility:
   status: unknown
 runtime:
   executable_path: Myth II Demo/Myth II Demo
+  screen_size: [640, 480]
   show_menu_bar: true
 artifacts:
 - id: archive
