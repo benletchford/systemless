@@ -8692,7 +8692,11 @@
 
     #[test]
     fn scroll_rect_on_an_eight_bit_screen_moves_classic_port_pixels() {
-        for (port_stride, dh, dv) in [(16, 3i16, 0i16), (2, 0, -1)] {
+        // A classic window on the 8-bit screen carries the screen's stride
+        // in portBits (the Powerball Manual's window has rowBytes $330).
+        // ScrollRect's EraseRgn of the vacated strip draws through those
+        // portBits like every other shape, so the port keeps that stride.
+        for (port_stride, dh, dv) in [(16, 3i16, 0i16), (16, 0, -1)] {
             let (mut d, mut cpu, mut bus) = setup_with_port();
             let base = bus.alloc(256);
             let before: Vec<u8> = (1..=256).map(|index| (index % 254 + 1) as u8).collect();
@@ -8735,7 +8739,7 @@
     }
 
     #[test]
-    fn scroll_rect_rows_match_the_per_pixel_scroll() {
+    fn scroll_rect_rows_match_a_per_pixel_copy() {
         // (top, left, bottom, right) within a 16x16 8-bit screen.
         let (top, left, bottom, right) = (1i16, 2i16, 15i16, 14i16);
         let (w, h) = ((right - left) as i32, (bottom - top) as i32);
@@ -8750,8 +8754,9 @@
                 }
                 let palette = std::array::from_fn(|i| [255 - i as u8; 3]);
                 bus.enable_outline_presentation(d.screen_mode, palette, 4);
-                let port = *d.current_port;
-                install_row_path_test_port(&mut d, &mut cpu, &mut bus, port, base, 0, 0);
+                let port = bus.read_long(bus.read_long(cpu.read_reg(Register::A5)));
+                let (vis, clip) = (rect_rgn_handle(&mut bus), rect_rgn_handle(&mut bus));
+                install_row_path_test_port(&mut d, &mut cpu, &mut bus, port, base, vis, clip);
                 TrapDispatcher::fb_draw_string(&mut bus, base, 16, 8, 16, 16, 3, 10, "ab", 3, 9);
                 TrapDispatcher::fb_draw_string(&mut bus, base, 16, 8, 16, 16, 6, 5, "c", 3, 9);
                 let rect = bus.alloc(8);
@@ -8759,14 +8764,14 @@
                 (d, cpu, bus, base, rect)
             };
             let (mut d, mut cpu, mut direct, base, rect) = setup();
-            let pattern = d.bk_pat;
             cpu.write_reg(Register::A7, TEST_SP);
             direct.write_long(TEST_SP, 0);
             direct.write_word(TEST_SP + 4, dv as u16);
             direct.write_word(TEST_SP + 6, dh as u16);
             direct.write_long(TEST_SP + 8, rect);
             assert!(d.dispatch_quickdraw(true, 0x0EF, &mut cpu, &mut direct).unwrap().is_ok());
-            // The per-pixel scroll ScrollRect used before the row path.
+            // A per-pixel copy carrying each pixel's detail. With a NIL
+            // updateRgn ScrollRect leaves the vacated area alone (BitMaps.a).
             let (_, _, mut oracle, _, _) = setup();
             let address = |row: i32, col: i32| base + (top as i32 + row) as u32 * 16 + (left as i32 + col) as u32;
             let mut raw = Vec::new();
@@ -8782,11 +8787,6 @@
                     let (src_row, src_col) = (row - dv as i32, col - dh as i32);
                     if (0..h).contains(&src_row) && (0..w).contains(&src_col) {
                         oracle.copy_saved_pixel(address(row, col), &saved, (src_row * w + src_col) as usize, |index| index);
-                    } else {
-                        let canvas_y = (top as i32 + row) as usize;
-                        let canvas_x = (left + col as i16) as usize;
-                        let black = pattern[canvas_y & 7] & (1 << (7 - (canvas_x & 7))) != 0;
-                        oracle.write_byte(address(row, col), if black { 0xFF } else { 0x00 });
                     }
                 }
             }
@@ -8965,6 +8965,36 @@
         u32,
         u32,
     ) {
+        text_on_presented_port_in(v, text, false)
+    }
+
+    /// `text_on_presented_port` drawn through the test's real GrafPort
+    /// rather than port 0, for traps such as ScrollRect that copy through
+    /// the current port's bits.
+    fn text_on_presented_test_port(
+        v: i16,
+        text: &str,
+    ) -> (
+        TrapDispatcher,
+        super::super::test_helpers::MockCpu,
+        MacMemoryBus,
+        u32,
+        u32,
+    ) {
+        text_on_presented_port_in(v, text, true)
+    }
+
+    fn text_on_presented_port_in(
+        v: i16,
+        text: &str,
+        real_port: bool,
+    ) -> (
+        TrapDispatcher,
+        super::super::test_helpers::MockCpu,
+        MacMemoryBus,
+        u32,
+        u32,
+    ) {
         const W: u16 = DIM_PORT_W;
         const H: u16 = DIM_PORT_H;
         let (mut d, mut cpu, mut bus) = setup_with_port();
@@ -8974,7 +9004,11 @@
         bus.fill_bytes(base, u32::from(W) * u32::from(H), 0);
         let palette = std::array::from_fn(|i| [255 - i as u8; 3]);
         bus.enable_outline_presentation(d.screen_mode, palette, 4);
-        let port = *d.current_port;
+        let port = if real_port {
+            bus.read_long(bus.read_long(cpu.read_reg(Register::A5)))
+        } else {
+            *d.current_port
+        };
         let pixmap = bus.alloc(50);
         let pixmap_handle = bus.alloc(4);
         write_pixmap_8(&mut bus, pixmap, base, W, H, 0);
@@ -9406,7 +9440,7 @@
         const H: usize = DIM_PORT_H as usize;
         const SCALE: usize = 4;
         let palette: [[u8; 3]; 256] = std::array::from_fn(|i| [255 - i as u8; 3]);
-        let (mut d, mut cpu, mut bus, base, _) = text_on_presented_port(16, "oar: $30.00");
+        let (mut d, mut cpu, mut bus, base, _) = text_on_presented_test_port(16, "oar: $30.00");
         let rect = Rect {
             top: 0,
             left: 0,
@@ -9516,8 +9550,12 @@
     ) {
         let rect_ptr = bus.alloc(8);
         write_rect(bus, rect_ptr, 0, 0, DIM_PORT_H as i16, right);
+        // ScrollRect erases the vacated strip only through updateRgn.
+        let update = bus.alloc(10);
+        let update_handle = bus.alloc(4);
+        make_rgn(bus, update, update_handle, 0, 0, 0, 0);
         cpu.write_reg(Register::A7, TEST_SP);
-        bus.write_long(TEST_SP, 0);
+        bus.write_long(TEST_SP, update_handle);
         bus.write_word(TEST_SP + 4, dv as u16);
         bus.write_word(TEST_SP + 6, dh as u16);
         bus.write_long(TEST_SP + 8, rect_ptr);
@@ -9540,7 +9578,7 @@
         };
         for text in ["oar: $30.00", "lll III |||"] {
             for (dh, dv) in [(1, 0), (0, 1), (-1, 0), (3, 0)] {
-                let (mut d, mut cpu, mut bus, base, _) = text_on_presented_port(16, text);
+                let (mut d, mut cpu, mut bus, base, _) = text_on_presented_test_port(16, text);
                 d.pn_mode = 11;
                 d.pn_pat = GRAY;
                 d.draw_rect(&mut cpu, &mut bus, &rect, ShapeOp::Paint);
@@ -9879,7 +9917,7 @@
         bus.fill_bytes(base, 256, 0);
         let palette = std::array::from_fn(|i| [255 - i as u8; 3]);
         bus.enable_outline_presentation(d.screen_mode, palette, 4);
-        let port = *d.current_port;
+        let port = bus.read_long(bus.read_long(cpu.read_reg(Register::A5)));
         let pixmap = install_row_path_test_port(&mut d, &mut cpu, &mut bus, port, base, 0, 0);
         let offscreen = bus.alloc(50);
         write_pixmap_8(&mut bus, offscreen, scratch, 16, 16, 0);
@@ -22125,11 +22163,133 @@ fn copy_bits_converts_between_direct_color_depths() {
         );
     }
 
+    /// A classic GrafPort whose portBits address a 16x16 8-bit screen, with
+    /// every pixel distinct, ready for `scroll_classic_port`.
+    fn classic_port_on_deep_screen(
+        clip: (i16, i16, i16, i16),
+    ) -> (TrapDispatcher, super::super::test_helpers::MockCpu, MacMemoryBus, u32, u32) {
+        let (mut d, cpu, mut bus) = setup_with_port();
+        let base = bus.alloc(256);
+        d.screen_mode = (base, 16, 16, 16, 8);
+        bus.write_long(0x0824, base);
+        for i in 0..256u32 {
+            bus.write_byte(base + i, (i % 250 + 3) as u8);
+        }
+        let port = bus.read_long(bus.read_long(cpu.read_reg(Register::A5)));
+        d.current_port.with_mut(|current_port| *current_port = port);
+        bus.write_long(port + 2, base);
+        bus.write_word(port + 6, 16);
+        write_rect(&mut bus, port + 8, 0, 0, 16, 16);
+        write_rect(&mut bus, port + 16, 0, 0, 16, 16);
+        let vis = bus.alloc(10);
+        let vis_handle = bus.alloc(4);
+        make_rgn(&mut bus, vis, vis_handle, 0, 0, 16, 16);
+        bus.write_long(port + 24, vis_handle);
+        let clip_rgn = bus.alloc(10);
+        let clip_handle = bus.alloc(4);
+        make_rgn(&mut bus, clip_rgn, clip_handle, clip.0, clip.1, clip.2, clip.3);
+        bus.write_long(port + 28, clip_handle);
+        let update = bus.alloc(10);
+        let update_handle = bus.alloc(4);
+        make_rgn(&mut bus, update, update_handle, 0, 0, 0, 0);
+        (d, cpu, bus, base, update_handle)
+    }
+
+    fn scroll_classic_port(
+        d: &mut TrapDispatcher,
+        cpu: &mut super::super::test_helpers::MockCpu,
+        bus: &mut MacMemoryBus,
+        update_handle: u32,
+        dh: i16,
+        dv: i16,
+    ) {
+        let rect_ptr = bus.alloc(8);
+        write_rect(bus, rect_ptr, 0, 0, 16, 16);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, update_handle);
+        bus.write_word(TEST_SP + 4, dv as u16);
+        bus.write_word(TEST_SP + 6, dh as u16);
+        bus.write_long(TEST_SP + 8, rect_ptr);
+        assert!(d
+            .dispatch_quickdraw(true, 0x0EF, cpu, bus)
+            .unwrap()
+            .is_ok());
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 12);
+    }
+
+    #[test]
+    fn scroll_rect_moves_whole_pixels_of_a_classic_port_on_a_deep_screen() {
+        // A classic GrafPort can address an 8-bit screen (NewWindow under
+        // Color QuickDraw). ScrollRect is CopyBits within portBits
+        // (BitMaps.a), so it moves 8-bit pixels across the whole rect; it
+        // must not treat the bytes as 1-bit pixels (the Powerball Manual
+        // scrolled only a 74-pixel stripe and mixed its colours).
+        let (mut d, mut cpu, mut bus, base, update) = classic_port_on_deep_screen((0, 0, 16, 16));
+        let before = bus.read_bytes(base, 256);
+        scroll_classic_port(&mut d, &mut cpu, &mut bus, update, 0, -1);
+        let after = bus.read_bytes(base, 256);
+        assert_eq!(&after[..240], &before[16..], "every row moves up one whole row");
+        assert_eq!(read_rgn_bbox(&bus, update), (15, 0, 16, 16));
+        assert!(
+            after[240..].iter().all(|&pixel| pixel == after[240]),
+            "the vacated row is erased: {:?}",
+            &after[240..]
+        );
+
+        let (mut d, mut cpu, mut bus, base, update) = classic_port_on_deep_screen((0, 0, 16, 16));
+        scroll_classic_port(&mut d, &mut cpu, &mut bus, update, 3, 0);
+        let after = bus.read_bytes(base, 256);
+        for row in 0..16 {
+            let row = row * 16;
+            assert_eq!(
+                &after[row + 3..row + 16],
+                &before[row..row + 13],
+                "row {} moves right three pixels",
+                row / 16
+            );
+        }
+        assert_eq!(read_rgn_bbox(&bus, update), (0, 0, 16, 3));
+    }
+
+    #[test]
+    fn scroll_rect_stays_inside_the_clip_region() {
+        // srcRgn := srcRect ∩ visRgn ∩ clipRgn; pixels outside it neither
+        // move nor erase, and updateRgn is srcRgn minus the moved copy.
+        // BitMaps.a ScrollRect.
+        let (mut d, mut cpu, mut bus, base, update) = classic_port_on_deep_screen((0, 0, 16, 8));
+        let before = bus.read_bytes(base, 256);
+        scroll_classic_port(&mut d, &mut cpu, &mut bus, update, 0, -2);
+        let after = bus.read_bytes(base, 256);
+        for row in 0..16usize {
+            let at = row * 16;
+            assert_eq!(&after[at + 8..at + 16], &before[at + 8..at + 16], "row {row} right half");
+            if row < 14 {
+                assert_eq!(&after[at..at + 8], &before[at + 32..at + 40], "row {row} left half");
+            }
+        }
+        assert_eq!(read_rgn_bbox(&bus, update), (14, 0, 16, 8));
+    }
+
+    #[test]
+    fn scroll_rect_without_a_delta_empties_the_update_region() {
+        // BitMaps.a ABORT: dh = dv = 0 scrolls nothing and empties updateRgn.
+        let (mut d, mut cpu, mut bus, base, update) = classic_port_on_deep_screen((0, 0, 16, 16));
+        let rgn = bus.read_long(update);
+        write_rect(&mut bus, rgn + 2, 1, 1, 5, 5);
+        let before = bus.read_bytes(base, 256);
+        scroll_classic_port(&mut d, &mut cpu, &mut bus, update, 0, 0);
+        assert_eq!(bus.read_bytes(base, 256), before);
+        let (top, left, bottom, right) = read_rgn_bbox(&bus, update);
+        assert!(top >= bottom || left >= right, "updateRgn is empty");
+    }
+
     #[test]
     fn test_scroll_rect_update_rgn_clamps_oversize_vertical_delta() {
         // IM:I I-178: updateRgn is the vacated area. For |dv| >= rect height,
         // the full rect is vacated, so updateRgn bbox should equal r.
-        let (mut d, mut cpu, mut bus) = setup();
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        let port = bus.read_long(bus.read_long(cpu.read_reg(Register::A5)));
+        d.current_port.with_mut(|current_port| *current_port = port);
         let rect_ptr = 0x300200u32;
         let rgn_ptr = 0x300300u32;
         let rgn_handle = 0x300400u32;

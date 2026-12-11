@@ -1006,7 +1006,7 @@ impl super::TrapDispatcher {
         handle
     }
 
-    fn allocate_handle_with_data(bus: &mut MacMemoryBus, size: u32) -> u32 {
+    pub(super) fn allocate_handle_with_data(bus: &mut MacMemoryBus, size: u32) -> u32 {
         let handle = bus.alloc(4);
         if handle == 0 {
             return 0;
