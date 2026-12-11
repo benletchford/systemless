@@ -14552,7 +14552,7 @@
     fn copymask_expands_bitmap_bits_using_current_port_colors() {
         let (mut d, mut cpu, mut bus) = setup();
         let port = bus.alloc(108);
-        *d.current_port = port;
+        d.current_port.with_mut(|current_port| *current_port = port);
         bus.write_word(port + 6, 0xC000);
         bus.write_word(port + 36, 0xFFFF); // Red foreground.
         bus.write_word(port + 46, 0xFFFF); // Blue background.
