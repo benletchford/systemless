@@ -3,8 +3,8 @@ id: tetris-max
 kind: game
 title: Tetris Max
 summary: >-
-  Stack falling tetrominoes against Escher-inspired backgrounds and custom music in
-  Steve Chamberlin's classic 1996 fat-binary Macintosh shareware puzzle game.
+  Stack falling tetrominoes against Escher-inspired backgrounds and custom music
+  in Steve Chamberlin's classic 1996 fat-binary Macintosh shareware puzzle game.
 developer: Steve Chamberlin
 publisher: Opinicus Microtech
 year: 1996
@@ -21,14 +21,14 @@ compatibility:
     systemless_version: 25d3284c8
     architecture: ppc
     environment: >-
-      Native headless ci-test replay of the unchanged Tetris Max 2.8 StuffIt shareware
-      archive on PowerPC at 640x480 and 8-bit colour depth. Launches cleanly into the
-      Shareware Notice dialog; clicking Not Yet opens the main cabinet; File -> Begin New
-      Game starts Level 1. Moving left (J), rotating (K), dropping (Space), moving right
-      (L) and dropping a second piece updates the board, advances the Next preview and
-      increases Score to 30 with zero budget-exhausted frames across 641 frontend ticks
-      (605 guest ticks). Browser qualification, sustained play, high-score persistence
-      and audio fidelity remain unverified.
+      Native headless ci-test replay of the unchanged Tetris Max 2.8 StuffIt
+      shareware archive on PowerPC at 640x480 and 8-bit colour depth. Launches cleanly into the
+      Shareware Notice dialog; clicking Not Yet opens the main cabinet; File -> Begin
+      New Game starts Level 1. Moving left (J), rotating (K), dropping (Space), moving
+      right (L) and dropping a second piece updates the board, advances the Next
+      preview and increases Score to 30 with zero budget-exhausted frames across 641 frontend
+      ticks (605 guest ticks). Browser qualification, sustained play, high-score
+      persistence and audio fidelity remain unverified.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7299
   - date: "2026-12-12"
@@ -36,14 +36,14 @@ compatibility:
     systemless_version: 25d3284c8
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged Tetris Max 2.8 StuffIt shareware
-      archive on 68K at 640x480 and 8-bit colour depth. Launches cleanly into the
+      Native headless ci-test replay of the unchanged Tetris Max 2.8 StuffIt
+      shareware archive on 68K at 640x480 and 8-bit colour depth. Launches cleanly into the
       Shareware Notice dialog; clicking Not Yet opens the main cabinet; File -> Begin New
-      Game starts Level 1. Moving left (J), rotating (K), dropping (Space), moving right
-      (L) and dropping a second piece updates the board, advances the Next preview and
-      increases Score to 30 with zero budget-exhausted frames across 641 frontend ticks
-      (1,203 guest ticks). Browser qualification, sustained play, high-score persistence
-      and audio fidelity remain unverified.
+      Game starts Level 1. Moving left (J), rotating (K), dropping (Space), moving
+      right (L) and dropping a second piece updates the board, advances the Next preview
+      and increases Score to 30 with zero budget-exhausted frames across 641 frontend
+      ticks (1,203 guest ticks). Browser qualification, sustained play, high-score
+      persistence and audio fidelity remain unverified.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7299
 runtime:
@@ -57,10 +57,9 @@ artifacts:
   role: archive
   format: sit
   source:
-    type: url
-    url: https://www.vintageapplemac.com/files/games/Tetris%20Max%202.8.sit
-    expected_sha256: d92106b74e93bca960ccbb613e31f0e95f94290b310de63a22e21756de2c7caa
-    expected_size: 889137
+    type: sha256
+    sha256: d92106b74e93bca960ccbb613e31f0e95f94290b310de63a22e21756de2c7caa
+    size_bytes: 889137
   provenance:
     redistribution: permitted
     original: true
@@ -81,8 +80,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/tetris-max/gameplay.png
+    type: sha256
+    sha256: 9197714ea8bf49b617e467eb4cc226d208cbf820e338f4ff8df55d588e4927d0
+    size_bytes: 8479
   provenance:
     redistribution: permitted
     content_only: true
@@ -92,15 +92,15 @@ artifacts:
       Original gameplay screenshot captured for this catalogue at the maintainer's
       request.
     notes: >-
-      Cropped the 640-by-480 deterministic native PowerPC 8-bit guest framebuffer to the
-      500-by-330 gameplay window content surface during Level 1, excluding the Classic Mac
-      menu bar and desktop chrome without altering game pixels.
+      Cropped the 640-by-480 deterministic native PowerPC 8-bit guest framebuffer to
+      the 500-by-330 gameplay window content surface during Level 1, excluding the
+      Classic Mac menu bar and desktop chrome without altering game pixels.
 references:
 - https://www.vintageapplemac.com/software/games/t/
 - https://github.com/benletchford/systemless/issues/7299
 ---
 
-![Tetris Max gameplay](incoming/tetris-max/gameplay.png)
+![Tetris Max gameplay](https://assets.systemless.org/catalogue/media/sha256/91/9197714ea8bf49b617e467eb4cc226d208cbf820e338f4ff8df55d588e4927d0.png)
 
 Stack falling tetrominoes against Escher-inspired backgrounds and custom music in
 **Tetris Max 2.8**, **Steve Chamberlin's** classic 1996 fat-binary Macintosh
