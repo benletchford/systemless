@@ -2267,6 +2267,10 @@ pub struct TrapDispatcher {
     /// Whether the last event poll returned immediately with no event or host-visible work.
     pub(crate) last_null_event_poll: bool,
     pub(crate) last_flush_events_noop: bool,
+    /// Event pushed onto the OS event queue by the last plain `PostEvent` (`$A02F`) trap.
+    pub(crate) last_posted_os_event: Option<QueuedEvent>,
+    /// Event dequeued directly from the event queue by the last Toolbox event poll.
+    pub(crate) last_dequeued_os_event: Option<QueuedEvent>,
     /// Whether the last default SoundDispatch was the bounded channel-status query.
     pub(crate) last_bounded_sound_status: bool,
     /// Whether the current event scan performed host-visible work.
@@ -4517,6 +4521,8 @@ impl TrapDispatcher {
             current_trap_word: 0,
             last_null_event_poll: false,
             last_flush_events_noop: false,
+            last_posted_os_event: None,
+            last_dequeued_os_event: None,
             last_bounded_sound_status: false,
             event_poll_requires_yield: false,
             current_trap_operation: 0,
@@ -9340,6 +9346,8 @@ impl TrapDispatcher {
         self.current_trap_word = trap;
         self.last_null_event_poll = false;
         self.last_flush_events_noop = false;
+        self.last_posted_os_event = None;
+        self.last_dequeued_os_event = None;
         self.last_bounded_sound_status = false;
         self.current_selector_operation = None;
         let pc = cpu.read_reg(Register::PC);
