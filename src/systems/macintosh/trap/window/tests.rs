@@ -347,23 +347,26 @@ fn fullscreen_window_erase_uses_resolved_screen_address_and_preserves_low_memory
             for (address, value) in probes {
                 bus.write_long(address, value);
             }
-            let window = bus.alloc(256);
-            disp.init_cgraf_window(
-                &mut bus,
-                &mut cpu,
-                window,
+            bus.write_long(
+                crate::memory::globals::addr::SCREEN_BITS,
                 if missing_address { 0 } else { screen },
-                0,
-                0,
-                600,
-                800,
-                "",
-                2,
-                true,
-                false,
-                false,
-                0,
             );
+            let bounds = bus.alloc(8);
+            bus.write_word(bounds + 4, 600);
+            bus.write_word(bounds + 6, 800);
+            let sp = TEST_SP - 26;
+            for offset in 0..26 {
+                bus.write_byte(sp + offset, 0);
+            }
+            bus.write_word(sp + 10, 2); // plainDBox
+            bus.write_byte(sp + 12, 1);
+            bus.write_long(sp + 18, bounds);
+            cpu.write_reg(Register::A7, sp);
+            dispatch(&mut disp, 0x245, &mut cpu, &mut bus)
+                .unwrap()
+                .unwrap();
+            let window = bus.read_long(TEST_SP);
+            assert_ne!(window, 0);
             for (address, value) in probes {
                 assert_eq!(bus.read_long(address), value, "system cell ${address:04X}");
             }
@@ -2502,6 +2505,45 @@ fn test_new_cwindow_0x245() {
         255,
         "fullscreen NewCWindow should erase framebuffer to the black kiosk stage"
     );
+}
+
+#[test]
+fn new_fullscreen_window_behind_preserves_the_front_window_pixels() {
+    // Ultima III adds a full-screen plain backdrop after drawing its
+    // foreground window. NewWindow must erase only the exposed backdrop.
+    let (mut disp, mut cpu, mut bus) = setup();
+    let screen_base = bus.alloc(800 * 600);
+    bus.write_long(crate::memory::globals::addr::SCREEN_BITS, screen_base);
+    disp.set_screen_mode_for_test(screen_base, 800, 800, 600, 8);
+    let front = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, front, screen_base, 100, 200, 300, 500, "", 4, true, false, false, 0,
+    );
+    let front_pixel = screen_base + 150 * 800 + 300;
+    let backdrop_pixel = screen_base + 150 * 800 + 600;
+    bus.write_byte(front_pixel, 0x42);
+    bus.write_byte(backdrop_pixel, 0x43);
+
+    let bounds = bus.alloc(8);
+    bus.write_word(bounds + 4, 600);
+    bus.write_word(bounds + 6, 800);
+    let sp = TEST_SP - 26;
+    for offset in 0..26 {
+        bus.write_byte(sp + offset, 0);
+    }
+    bus.write_word(sp + 10, 2); // plainDBox
+    bus.write_byte(sp + 12, 1);
+    bus.write_long(sp + 18, bounds);
+    cpu.write_reg(Register::A7, sp);
+    dispatch(&mut disp, 0x113, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+
+    let backdrop = bus.read_long(TEST_SP);
+    assert_ne!(backdrop, 0);
+    assert_eq!(disp.window_list, vec![front, backdrop]);
+    assert_eq!(bus.read_byte(front_pixel), 0x42);
+    assert_eq!(bus.read_byte(backdrop_pixel), 0);
 }
 
 #[test]
