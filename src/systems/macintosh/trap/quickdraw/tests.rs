@@ -8691,6 +8691,50 @@
     }
 
     #[test]
+    fn scroll_rect_on_an_eight_bit_screen_moves_classic_port_pixels() {
+        for (port_stride, dh, dv) in [(16, 3i16, 0i16), (2, 0, -1)] {
+            let (mut d, mut cpu, mut bus) = setup_with_port();
+            let base = bus.alloc(256);
+            let before: Vec<u8> = (1..=256).map(|index| (index % 254 + 1) as u8).collect();
+            bus.write_bytes(base, &before);
+            d.screen_mode = (base, 16, 16, 16, 8);
+            bus.write_long(0x0824, base);
+            let port = bus.read_long(bus.read_long(cpu.read_reg(Register::A5)));
+            d.current_port.with_mut(|current_port| *current_port = port);
+            bus.write_long(port + 2, base);
+            bus.write_word(port + 6, port_stride);
+            write_rect(&mut bus, port + 8, 0, 0, 16, 16);
+            let region = rect_rgn_handle(&mut bus);
+            bus.write_long(port + 24, region);
+            bus.write_long(port + 28, region);
+
+            let rect = bus.alloc(8);
+            write_rect(&mut bus, rect, 0, 0, 16, 16);
+            let update = rect_rgn_handle(&mut bus);
+            cpu.write_reg(Register::A7, TEST_SP);
+            bus.write_long(TEST_SP, update);
+            bus.write_word(TEST_SP + 4, dv as u16);
+            bus.write_word(TEST_SP + 6, dh as u16);
+            bus.write_long(TEST_SP + 8, rect);
+            assert!(d
+                .dispatch_quickdraw(true, 0x0EF, &mut cpu, &mut bus)
+                .unwrap()
+                .is_ok());
+
+            let after = bus.read_bytes(base, 256);
+            if dv == -1 {
+                assert_eq!(&after[..240], &before[16..]);
+                assert_eq!(read_rgn_bbox(&bus, update), (15, 0, 16, 16));
+            } else {
+                for (old, new) in before.chunks_exact(16).zip(after.chunks_exact(16)) {
+                    assert_eq!(&new[3..], &old[..13]);
+                }
+                assert_eq!(read_rgn_bbox(&bus, update), (0, 0, 16, 3));
+            }
+        }
+    }
+
+    #[test]
     fn scroll_rect_rows_match_the_per_pixel_scroll() {
         // (top, left, bottom, right) within a 16x16 8-bit screen.
         let (top, left, bottom, right) = (1i16, 2i16, 15i16, 14i16);

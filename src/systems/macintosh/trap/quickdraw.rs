@@ -6145,12 +6145,11 @@ impl super::TrapDispatcher {
                 let port_left;
                 let base_addr;
                 let row_bytes_raw;
-                let is_color;
 
                 let rb_word = bus.read_word(the_port + 0x06);
-                if rb_word & 0xC000 != 0 {
+                let is_color_port = rb_word & 0xC000 != 0;
+                if is_color_port {
                     // CGrafPort — portPixMap is a handle at offset +2
-                    is_color = true;
                     let pm_handle = bus.read_long(the_port + 0x02);
                     let pm = bus.read_long(pm_handle);
                     if pm == 0 {
@@ -6169,20 +6168,29 @@ impl super::TrapDispatcher {
                     port_left = bounds_left;
                 } else {
                     // Classic GrafPort — portBits at offset +2
-                    is_color = false;
                     base_addr = bus.read_long(the_port + 0x02);
                     row_bytes_raw = bus.read_word(the_port + 0x06);
                     port_top = bus.read_word(the_port + 0x08) as i16;
                     port_left = bus.read_word(the_port + 0x0A) as i16;
                 }
 
-                let row_bytes = row_bytes_raw as u32;
+                // Like CopyBits, use the device's depth and stride for a
+                // classic GrafPort backed by the 8-bit screen. Its BitMap
+                // record can still describe a one-bit layout.
+                let classic_indexed_screen = !is_color_port
+                    && base_addr == self.screen_mode.0
+                    && self.screen_mode.4 == 8;
+                let byte_per_pixel = is_color_port || classic_indexed_screen;
+                let row_bytes = if classic_indexed_screen {
+                    self.screen_mode.1
+                } else {
+                    u32::from(row_bytes_raw)
+                };
                 self.debug_scroll_rect_last_port = the_port;
                 self.debug_scroll_rect_last_base = base_addr;
                 self.debug_scroll_rect_last_row_bytes = row_bytes_raw;
                 self.debug_scroll_rect_last_port_bounds_top_left = (port_top, port_left);
-                self.debug_scroll_rect_last_is_color = is_color;
-                let _bytes_per_pixel: u32 = if is_color { 1 } else { 0 }; // 0 means 1bpp
+                self.debug_scroll_rect_last_is_color = byte_per_pixel;
 
                 if base_addr == self.screen_mode.0 {
                     let mut clip_top = top;
@@ -6222,8 +6230,8 @@ impl super::TrapDispatcher {
                 // for the sub-byte left edge.
                 let wu = w as u32;
                 let hu = h as u32;
-                let left_bit_offset_in_buf = if is_color { 0 } else { (left as u32) & 7 };
-                let pixel_row_bytes = if is_color {
+                let left_bit_offset_in_buf = if byte_per_pixel { 0 } else { (left as u32) & 7 };
+                let pixel_row_bytes = if byte_per_pixel {
                     wu
                 } else {
                     (left_bit_offset_in_buf + wu).div_ceil(8)
@@ -6234,15 +6242,15 @@ impl super::TrapDispatcher {
                     let src_y = (top - port_top) as u32 + row;
                     for col in 0..pixel_row_bytes {
                         let src_x_byte =
-                            (left - port_left) as u32 / (if is_color { 1 } else { 8 }) + col;
+                            (left - port_left) as u32 / (if byte_per_pixel { 1 } else { 8 }) + col;
                         let addr = base_addr + src_y * row_bytes + src_x_byte;
                         buf[(row * pixel_row_bytes + col) as usize] = bus.read_byte(addr);
                     }
                 }
 
-                // Colour ports move whole row spans, carrying their retained
+                // Indexed pixels move in whole row spans, carrying retained
                 // text row by row; the exposed strip is written per byte.
-                let scrolled = is_color
+                let scrolled = byte_per_pixel
                     && self.scroll_color_rows(
                         bus,
                         ScrollRows {
@@ -6258,7 +6266,7 @@ impl super::TrapDispatcher {
                     );
                 if !scrolled {
                     let mut scroll_pixels: crate::memory::SavedPixels = buf.into();
-                    if is_color {
+                    if byte_per_pixel {
                         for row in 0..hu {
                             let addr = base_addr
                                 + ((top - port_top) as u32 + row) * row_bytes
@@ -6282,7 +6290,7 @@ impl super::TrapDispatcher {
                     // Write pixels back shifted by (dh, dv). 8bpp uses per-byte
                     // iteration (each byte = one pixel). 1bpp uses per-pixel
                     // iteration so sub-byte horizontal shifts are bit-precise.
-                    if is_color {
+                    if byte_per_pixel {
                         for dst_row in 0..h {
                             let src_row = dst_row - dv as i32;
                             let dst_canvas_y = (top as i32 + dst_row) as usize;
