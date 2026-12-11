@@ -20,14 +20,14 @@ compatibility:
     systemless_version: d4f68b22d
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged Cliff Johnson MAC-3-in-Three.zip
-      archive on classic 68K at 512x384. Pressing Return dismisses the title screen into
-      the animated Prologue; selecting For Letter or Worse from the - 1 - menu opens the
-      wordplay puzzle, advances through the dialogue, and accepts typing 'r' to answer
-      "So, what letter makes a taxi complain?" with the highlighted R replying "R makes
-      a CAB CRAB!" with zero budget-exhausted frames across 1,190 frontend ticks (1,748
-      guest ticks). Browser qualification, sustained play, save-game persistence, and
-      audio fidelity remain unverified.
+      Native headless ci-test replay of the unchanged Cliff Johnson
+      MAC-3-in-Three.zip archive on classic 68K at 512x384. Pressing Return dismisses the title screen
+      into the animated Prologue; selecting For Letter or Worse from the - 1 - menu
+      opens the wordplay puzzle, advances through the dialogue, and accepts typing 'r' to
+      answer "So, what letter makes a taxi complain?" with the highlighted R replying "R
+      makes a CAB CRAB!" with zero budget-exhausted frames across 1,190 frontend ticks
+      (1,748 guest ticks). Browser qualification, sustained play, save-game
+      persistence, and audio fidelity remain unverified.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7316
 runtime:
@@ -40,11 +40,9 @@ artifacts:
   role: archive
   format: zip
   source:
-    type: url
-    url: >-
-      https://web.archive.org/web/20120626210700id_/http://www.thefoolsgold.com/downloads/MAC-3-in-Three.zip
-    expected_sha256: c68bf04dea8149f6955d321240c02cf45549b3c7f9a7a87c722c1bc87f2c59ef
-    expected_size: 525625
+    type: sha256
+    sha256: c68bf04dea8149f6955d321240c02cf45549b3c7f9a7a87c722c1bc87f2c59ef
+    size_bytes: 525625
   provenance:
     redistribution: permitted
     original: true
@@ -70,8 +68,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/3-in-three/gameplay.png
+    type: sha256
+    sha256: 8b42ca0b02b02e6b1b3e78baa33aaf75c86d7645b83b605b27afc195cfd02146
+    size_bytes: 22294
   provenance:
     redistribution: permitted
     original: true
@@ -92,7 +91,7 @@ references:
 - https://github.com/benletchford/systemless/issues/7316
 ---
 
-![3 in Three gameplay](incoming/3-in-three/gameplay.png)
+![3 in Three gameplay](https://assets.systemless.org/catalogue/media/sha256/8b/8b42ca0b02b02e6b1b3e78baa33aaf75c86d7645b83b605b27afc195cfd02146.png)
 
 Guide a displaced numeral **3** back home through a whimsical computer world of
 wordplay, logic grids, and visual riddles in **3 in Three** (1990), Cliff
