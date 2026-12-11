@@ -3607,6 +3607,65 @@ pub(super) fn ppc_blit_theme_bitmap_masked(
     )
 }
 
+#[inline]
+fn ppc_for_each_region_interval(
+    base_l: i32,
+    base_r: i32,
+    intervals: regions::PpcRegionRowIntervals<'_>,
+    mut f: impl FnMut(i32, i32),
+) {
+    if base_l >= base_r {
+        return;
+    }
+    match intervals {
+        regions::PpcRegionRowIntervals::All => f(base_l, base_r),
+        regions::PpcRegionRowIntervals::Rect(l, r) => {
+            let lo = base_l.max(i32::from(l));
+            let hi = base_r.min(i32::from(r));
+            if lo < hi {
+                f(lo, hi);
+            }
+        }
+        regions::PpcRegionRowIntervals::Intervals(pairs) => {
+            for pair in pairs.chunks_exact(2) {
+                let lo = base_l.max(i32::from(pair[0]));
+                let hi = base_r.min(i32::from(pair[1]));
+                if lo < hi {
+                    f(lo, hi);
+                }
+            }
+        }
+    }
+}
+
+#[inline]
+fn ppc_cached_indexed_pixel(
+    key: (u8, u8, u8),
+    clut: &[[u16; 3]; 256],
+    entry_count: usize,
+    last: &mut Option<((u8, u8, u8), u8)>,
+    cache: &mut HashMap<(u8, u8, u8), u8>,
+) -> u8 {
+    if let Some((last_key, last_val)) = *last {
+        if last_key == key {
+            return last_val;
+        }
+    }
+    let val = *cache.entry(key).or_insert_with(|| {
+        ppc_rgb_color_to_index_in_clut(
+            PpcRgbColor {
+                red: u16::from(key.0) * 0x0101,
+                green: u16::from(key.1) * 0x0101,
+                blue: u16::from(key.2) * 0x0101,
+            },
+            clut,
+            entry_count,
+        )
+    });
+    *last = Some((key, val));
+    val
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ppc_blit_theme_bitmap_excluding_rect(
     memory: &mut PpcSectionMem,
@@ -3627,88 +3686,282 @@ pub(super) fn ppc_blit_theme_bitmap_excluding_rect(
     let vis_storage = memory
         .read_u32_be(port.wrapping_add(PPC_CGRAF_PORT_VIS_RGN_OFFSET))
         .and_then(|vis_rgn| ppc_region_storage(memory, vis_rgn));
-    let band_bottom = i32::from(top)
-        .saturating_add(i32::try_from(bitmap.height()).unwrap_or(i32::MAX))
-        .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
-    let mut vis_rows =
-        regions::PpcRegionRowCache::for_band(vis_storage.as_deref(), top, band_bottom);
-    let mut clip_rows =
-        regions::PpcRegionRowCache::for_band(clip_storage.as_deref(), top, band_bottom);
-    let mut pixels = HashMap::new();
-    let rgba = bitmap.rgba();
-    let mut wrote = false;
-    for y in 0..bitmap.height() {
-        for x in 0..bitmap.width() {
-            let offset = ((y * bitmap.width() + x) * 4) as usize;
-            let rgb = Rgb8 {
-                r: rgba[offset],
-                g: rgba[offset + 1],
-                b: rgba[offset + 2],
+    let frame = surface.front_buffer;
+    let row_pixel_cap = match frame.depth {
+        depth @ (1 | 2 | 4) => frame.row_bytes.saturating_mul(8 / depth),
+        8 => frame.row_bytes,
+        16 => frame.row_bytes / 2,
+        32 => frame.row_bytes / 4,
+        _ => return false,
+    };
+    let max_px_x = frame.width.min(row_pixel_cap);
+    if bitmap.width() == 0 || bitmap.height() == 0 || max_px_x == 0 || frame.height == 0 {
+        return false;
+    }
+
+    let mut v_start = i64::from(top)
+        .max(i64::from(surface.top))
+        .max(i64::from(i16::MIN));
+    let mut v_end = (i64::from(top) + i64::from(bitmap.height()))
+        .min(i64::from(surface.top) + i64::from(frame.height))
+        .min(i64::from(i16::MAX) + 1);
+    let mut h_start = i64::from(left)
+        .max(i64::from(surface.left))
+        .max(i64::from(i16::MIN));
+    let mut h_end = (i64::from(left) + i64::from(bitmap.width()))
+        .min(i64::from(surface.left) + i64::from(max_px_x))
+        .min(i64::from(i16::MAX) + 1);
+
+    for storage in [vis_storage.as_deref(), clip_storage.as_deref()] {
+        if let Some(bytes) = storage {
+            let Some((r_top, r_left, r_bottom, r_right)) = regions::ppc_region_storage_bbox(bytes)
+            else {
+                return false;
             };
-            if transparent == Some(rgb) {
-                continue;
-            }
-            let port_h = i32::from(left) + x as i32;
-            let port_v = i32::from(top) + y as i32;
-            if excluded.is_some_and(|(t, l, b, r)| {
-                i32::from(t) <= port_v
-                    && port_v < i32::from(b)
-                    && i32::from(l) <= port_h
-                    && port_h < i32::from(r)
-            }) {
-                continue;
-            }
-            let point = surface.local_point((port_h, port_v));
-            let port_h = point.0 + i32::from(surface.left);
-            let port_v = point.1 + i32::from(surface.top);
-            if i16::try_from(port_h)
-                .ok()
-                .zip(i16::try_from(port_v).ok())
-                .is_some_and(|(h, v)| vis_rows.contains(v, h) && clip_rows.contains(v, h))
-            {
-                if surface.front_buffer.depth == 32 {
-                    let frame = surface.front_buffer;
-                    let (Ok(px), Ok(py)) = (u32::try_from(point.0), u32::try_from(point.1)) else {
-                        continue;
-                    };
-                    if px >= frame.width || py >= frame.height {
-                        continue;
-                    }
-                    let Some(column) = px.checked_mul(4).filter(|column| {
-                        column
-                            .checked_add(4)
-                            .is_some_and(|end| end <= frame.row_bytes)
-                    }) else {
-                        continue;
-                    };
-                    let Some(address) = py
-                        .checked_mul(frame.row_bytes)
-                        .and_then(|row| row.checked_add(column))
-                        .and_then(|offset| frame.base_addr.checked_add(offset))
-                    else {
-                        continue;
-                    };
-                    // QuickDraw direct pixels are big-endian 0RGB, not RGB555.
-                    let pixel =
-                        (u32::from(rgb.r) << 16) | (u32::from(rgb.g) << 8) | u32::from(rgb.b);
-                    wrote |= memory.write_u32_be(address, pixel).is_some();
-                } else {
-                    let pixel = *pixels.entry((rgb.r, rgb.g, rgb.b)).or_insert_with(|| {
-                        ppc_quickdraw_surface_color_pixel(
-                            memory,
-                            surface,
-                            PpcRgbColor {
-                                red: u16::from(rgb.r) * 0x0101,
-                                green: u16::from(rgb.g) * 0x0101,
-                                blue: u16::from(rgb.b) * 0x0101,
-                            },
-                        )
-                        .unwrap_or(0)
-                    });
-                    wrote |=
-                        ppc_quickdraw_write_raw_pixel(memory, surface.front_buffer, point, pixel);
+            v_start = v_start.max(i64::from(r_top));
+            v_end = v_end.min(i64::from(r_bottom));
+            h_start = h_start.max(i64::from(r_left));
+            h_end = h_end.min(i64::from(r_right));
+        }
+    }
+    if v_start >= v_end || h_start >= h_end {
+        return false;
+    }
+
+    let band_top = v_start as i16;
+    let band_bottom = v_end.min(i64::from(i16::MAX)) as i16;
+    let mut vis_rows =
+        regions::PpcRegionRowCache::for_band(vis_storage.as_deref(), band_top, band_bottom);
+    let mut clip_rows =
+        regions::PpcRegionRowCache::for_band(clip_storage.as_deref(), band_top, band_bottom);
+
+    let h_start = h_start as i32;
+    let h_end = h_end as i32;
+    let rgba = bitmap.rgba();
+    let bitmap_width = bitmap.width() as usize;
+    let mut indexed_clut: Option<([[u16; 3]; 256], usize)> = None;
+    let mut last_indexed: Option<((u8, u8, u8), u8)> = None;
+    let mut indexed_pixels: HashMap<(u8, u8, u8), u8> = HashMap::new();
+    let mut row_buf: Vec<u8> = Vec::new();
+    let mut wrote = false;
+
+    for port_v in (v_start as i32)..(v_end as i32) {
+        let mut seg_buf = [(0i32, 0i32); 2];
+        let seg_count = if let Some((et, el, eb, er)) = excluded {
+            if i32::from(et) <= port_v && port_v < i32::from(eb) && el < er {
+                let mut count = 0usize;
+                let left_hi = h_end.min(i32::from(el));
+                if h_start < left_hi {
+                    seg_buf[count] = (h_start, left_hi);
+                    count += 1;
                 }
+                let right_lo = h_start.max(i32::from(er));
+                if right_lo < h_end {
+                    seg_buf[count] = (right_lo, h_end);
+                    count += 1;
+                }
+                count
+            } else {
+                seg_buf[0] = (h_start, h_end);
+                1
             }
+        } else {
+            seg_buf[0] = (h_start, h_end);
+            1
+        };
+        if seg_count == 0 {
+            continue;
+        }
+
+        let py = (port_v - i32::from(surface.top)) as u32;
+        let Some(row_base) = py
+            .checked_mul(frame.row_bytes)
+            .and_then(|row| frame.base_addr.checked_add(row))
+        else {
+            continue;
+        };
+        let v_i16 = port_v as i16;
+        let vis_iv = vis_rows.row_intervals(v_i16);
+        let clip_iv = clip_rows.row_intervals(v_i16);
+        let y = (port_v - i32::from(top)) as usize;
+        let row_rgba_offset = y * bitmap_width * 4;
+
+        for &(seg_l, seg_r) in &seg_buf[..seg_count] {
+            ppc_for_each_region_interval(seg_l, seg_r, vis_iv, |vl, vr| {
+                ppc_for_each_region_interval(vl, vr, clip_iv, |sl, sr| {
+                    let x_start = (sl - i32::from(left)) as u32;
+                    let x_end = (sr - i32::from(left)) as u32;
+                    let px_base = (sl - i32::from(surface.left)) as u32;
+                    let mut x = x_start;
+                    while x < x_end {
+                        if let Some(trans) = transparent {
+                            while x < x_end {
+                                let off = row_rgba_offset + (x as usize) * 4;
+                                if rgba[off] != trans.r
+                                    || rgba[off + 1] != trans.g
+                                    || rgba[off + 2] != trans.b
+                                {
+                                    break;
+                                }
+                                x += 1;
+                            }
+                            if x >= x_end {
+                                break;
+                            }
+                        }
+                        let run_start = x;
+                        if let Some(trans) = transparent {
+                            while x < x_end {
+                                let off = row_rgba_offset + (x as usize) * 4;
+                                if rgba[off] == trans.r
+                                    && rgba[off + 1] == trans.g
+                                    && rgba[off + 2] == trans.b
+                                {
+                                    break;
+                                }
+                                x += 1;
+                            }
+                        } else {
+                            x = x_end;
+                        }
+                        let run_end = x;
+                        let run_px0 = px_base + (run_start - x_start);
+                        let run_len = (run_end - run_start) as usize;
+                        match frame.depth {
+                            32 => {
+                                let Some(addr) = run_px0
+                                    .checked_mul(4)
+                                    .and_then(|col| row_base.checked_add(col))
+                                else {
+                                    continue;
+                                };
+                                row_buf.clear();
+                                row_buf.reserve(run_len * 4);
+                                for rx in run_start..run_end {
+                                    let off = row_rgba_offset + (rx as usize) * 4;
+                                    // QuickDraw direct pixels are big-endian 0RGB, not RGB555.
+                                    row_buf.extend_from_slice(&[
+                                        0,
+                                        rgba[off],
+                                        rgba[off + 1],
+                                        rgba[off + 2],
+                                    ]);
+                                }
+                                if memory.write_bytes(addr, &row_buf).is_some() {
+                                    wrote = true;
+                                } else {
+                                    for (i, chunk) in row_buf.chunks_exact(4).enumerate() {
+                                        let Some(pixel_addr) = (run_px0 + i as u32)
+                                            .checked_mul(4)
+                                            .and_then(|col| row_base.checked_add(col))
+                                        else {
+                                            break;
+                                        };
+                                        let pixel = u32::from_be_bytes([
+                                            chunk[0], chunk[1], chunk[2], chunk[3],
+                                        ]);
+                                        wrote |= memory.write_u32_be(pixel_addr, pixel).is_some();
+                                    }
+                                }
+                            }
+                            16 => {
+                                let Some(addr) = run_px0
+                                    .checked_mul(2)
+                                    .and_then(|col| row_base.checked_add(col))
+                                else {
+                                    continue;
+                                };
+                                row_buf.clear();
+                                row_buf.reserve(run_len * 2);
+                                for rx in run_start..run_end {
+                                    let off = row_rgba_offset + (rx as usize) * 4;
+                                    let pixel = (u16::from(rgba[off] >> 3) << 10)
+                                        | (u16::from(rgba[off + 1] >> 3) << 5)
+                                        | u16::from(rgba[off + 2] >> 3);
+                                    row_buf.extend_from_slice(&pixel.to_be_bytes());
+                                }
+                                if memory.write_bytes(addr, &row_buf).is_some() {
+                                    wrote = true;
+                                } else {
+                                    for (i, chunk) in row_buf.chunks_exact(2).enumerate() {
+                                        let px = (run_px0 + i as u32) as i32;
+                                        let pixel = u16::from_be_bytes([chunk[0], chunk[1]]);
+                                        wrote |= ppc_quickdraw_write_raw_pixel(
+                                            memory,
+                                            frame,
+                                            (px, py as i32),
+                                            pixel,
+                                        );
+                                    }
+                                }
+                            }
+                            8 => {
+                                let Some(addr) = row_base.checked_add(run_px0) else {
+                                    continue;
+                                };
+                                let (clut, entry_count) = indexed_clut.get_or_insert_with(|| {
+                                    (
+                                        ppc_quickdraw_surface_clut(memory, surface, 8),
+                                        ppc_indexed_depth_entry_count(8).unwrap_or(256),
+                                    )
+                                });
+                                row_buf.clear();
+                                row_buf.reserve(run_len);
+                                for rx in run_start..run_end {
+                                    let off = row_rgba_offset + (rx as usize) * 4;
+                                    let idx = ppc_cached_indexed_pixel(
+                                        (rgba[off], rgba[off + 1], rgba[off + 2]),
+                                        clut,
+                                        *entry_count,
+                                        &mut last_indexed,
+                                        &mut indexed_pixels,
+                                    );
+                                    row_buf.push(idx);
+                                }
+                                if memory.write_bytes(addr, &row_buf).is_some() {
+                                    wrote = true;
+                                } else {
+                                    for (i, &idx) in row_buf.iter().enumerate() {
+                                        let px = (run_px0 + i as u32) as i32;
+                                        wrote |= ppc_quickdraw_write_raw_pixel(
+                                            memory,
+                                            frame,
+                                            (px, py as i32),
+                                            u16::from(idx),
+                                        );
+                                    }
+                                }
+                            }
+                            depth @ (1 | 2 | 4) => {
+                                let (clut, entry_count) = indexed_clut.get_or_insert_with(|| {
+                                    (
+                                        ppc_quickdraw_surface_clut(memory, surface, depth),
+                                        ppc_indexed_depth_entry_count(depth).unwrap_or(1),
+                                    )
+                                });
+                                for rx in run_start..run_end {
+                                    let off = row_rgba_offset + (rx as usize) * 4;
+                                    let idx = ppc_cached_indexed_pixel(
+                                        (rgba[off], rgba[off + 1], rgba[off + 2]),
+                                        clut,
+                                        *entry_count,
+                                        &mut last_indexed,
+                                        &mut indexed_pixels,
+                                    );
+                                    let px = (run_px0 + (rx - run_start)) as i32;
+                                    wrote |= ppc_quickdraw_write_raw_pixel(
+                                        memory,
+                                        frame,
+                                        (px, py as i32),
+                                        u16::from(idx),
+                                    );
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+            });
         }
     }
     wrote
@@ -5124,5 +5377,412 @@ mod theme_clip_row_tests {
             }
         }
         assert!(regions::PpcRegionRowCache::for_band(None, -1, 1).contains(0, 0));
+    }
+
+    fn write_test_region_handle(memory: &mut PpcSectionMem, handle: u32, body: u32, storage: &[u8]) {
+        memory.write_u32_be(handle, body).unwrap();
+        memory.write_bytes(body, storage).unwrap();
+    }
+
+    fn make_test_surface(
+        depth: u32,
+        width: u32,
+        height: u32,
+        surf_top: i16,
+        surf_left: i16,
+        fb_mapped_bytes: Option<usize>,
+        vis_storage: Option<&[u8]>,
+        clip_storage: Option<&[u8]>,
+    ) -> (PpcSectionMem, Vec<PpcGWorldRecord>, u32, u32, u32) {
+        const PORT: u32 = PPC_MAIN_GWORLD;
+        const PIXMAP_HANDLE: u32 = 0x0020_0000;
+        const PIXMAP: u32 = 0x0020_0100;
+        const VIS_HANDLE: u32 = 0x0020_0200;
+        const VIS_BODY: u32 = 0x0020_0300;
+        const CLIP_HANDLE: u32 = 0x0020_0400;
+        const CLIP_BODY: u32 = 0x0020_0500;
+        const FB_BASE: u32 = 0x0030_0000;
+
+        let row_bytes = match depth {
+            1 | 2 | 4 => width.div_ceil(8 / depth),
+            8 => width,
+            16 => width * 2,
+            32 => width * 4,
+            _ => unreachable!(),
+        };
+        let fb_len = (row_bytes * height) as usize;
+        let mapped_len = fb_mapped_bytes.unwrap_or(fb_len);
+
+        let mut memory = PpcSectionMem::new();
+        memory.add_region(PORT, vec![0u8; 0x100]);
+        memory.add_region(PIXMAP_HANDLE, vec![0u8; 0x1000]);
+        memory.add_region(FB_BASE, vec![0x5Au8; mapped_len]);
+
+        // CGrafPort header: portPixMap handle at +2, portVersion (0xC000) at +6.
+        memory.write_u32_be(PORT + 2, PIXMAP_HANDLE).unwrap();
+        memory.write_u16_be(PORT + 6, 0xC000).unwrap();
+        memory.write_u32_be(PIXMAP_HANDLE, PIXMAP).unwrap();
+
+        // PixMap fields: baseAddr(+0), rowBytes(+4, high bit set), bounds(+6..+14), pixelSize(+32).
+        memory.write_u32_be(PIXMAP, FB_BASE).unwrap();
+        memory
+            .write_u16_be(PIXMAP + 4, 0x8000 | (row_bytes as u16))
+            .unwrap();
+        memory.write_u16_be(PIXMAP + 6, surf_top as u16).unwrap();
+        memory.write_u16_be(PIXMAP + 8, surf_left as u16).unwrap();
+        memory
+            .write_u16_be(PIXMAP + 10, (surf_top + height as i16) as u16)
+            .unwrap();
+        memory
+            .write_u16_be(PIXMAP + 12, (surf_left + width as i16) as u16)
+            .unwrap();
+        memory.write_u16_be(PIXMAP + 32, depth as u16).unwrap();
+
+        if let Some(vis) = vis_storage {
+            write_test_region_handle(&mut memory, VIS_HANDLE, VIS_BODY, vis);
+            memory
+                .write_u32_be(PORT + PPC_CGRAF_PORT_VIS_RGN_OFFSET, VIS_HANDLE)
+                .unwrap();
+        }
+        if let Some(clip) = clip_storage {
+            write_test_region_handle(&mut memory, CLIP_HANDLE, CLIP_BODY, clip);
+            memory
+                .write_u32_be(PORT + PPC_CGRAF_PORT_CLIP_RGN_OFFSET, CLIP_HANDLE)
+                .unwrap();
+        }
+
+        let gworlds = vec![PpcGWorldRecord {
+            ui_theme: crate::ui_theme::UiThemeId::ClassicSystem7,
+            port: PORT,
+            pixmap_handle: PIXMAP_HANDLE,
+            pixmap: PIXMAP,
+            base_addr: FB_BASE,
+            gdevice: 0,
+            width,
+            height,
+            depth,
+            row_bytes,
+            pixels_locked: true,
+            pixels_no_purge: false,
+            private_gdevice: false,
+        }];
+        (memory, gworlds, PORT, FB_BASE, mapped_len as u32)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn reference_blit_theme_bitmap_excluding_rect(
+        memory: &mut PpcSectionMem,
+        gworlds: &[PpcGWorldRecord],
+        port: u32,
+        top: i16,
+        left: i16,
+        bitmap: &ThemeBitmap,
+        transparent: Option<Rgb8>,
+        excluded: Option<(i16, i16, i16, i16)>,
+    ) -> bool {
+        let Some(surface) = ppc_live_quickdraw_surface(memory, gworlds, port) else {
+            return false;
+        };
+        let clip_storage = memory
+            .read_u32_be(port.wrapping_add(PPC_CGRAF_PORT_CLIP_RGN_OFFSET))
+            .and_then(|clip_rgn| ppc_region_storage(memory, clip_rgn));
+        let vis_storage = memory
+            .read_u32_be(port.wrapping_add(PPC_CGRAF_PORT_VIS_RGN_OFFSET))
+            .and_then(|vis_rgn| ppc_region_storage(memory, vis_rgn));
+        let band_bottom = i32::from(top)
+            .saturating_add(i32::try_from(bitmap.height()).unwrap_or(i32::MAX))
+            .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        let mut vis_rows =
+            regions::PpcRegionRowCache::for_band(vis_storage.as_deref(), top, band_bottom);
+        let mut clip_rows =
+            regions::PpcRegionRowCache::for_band(clip_storage.as_deref(), top, band_bottom);
+        let mut pixels = HashMap::new();
+        let rgba = bitmap.rgba();
+        let mut wrote = false;
+        for y in 0..bitmap.height() {
+            for x in 0..bitmap.width() {
+                let offset = ((y * bitmap.width() + x) * 4) as usize;
+                let rgb = Rgb8 {
+                    r: rgba[offset],
+                    g: rgba[offset + 1],
+                    b: rgba[offset + 2],
+                };
+                if transparent == Some(rgb) {
+                    continue;
+                }
+                let port_h = i32::from(left) + x as i32;
+                let port_v = i32::from(top) + y as i32;
+                if excluded.is_some_and(|(t, l, b, r)| {
+                    i32::from(t) <= port_v
+                        && port_v < i32::from(b)
+                        && i32::from(l) <= port_h
+                        && port_h < i32::from(r)
+                }) {
+                    continue;
+                }
+                let point = surface.local_point((port_h, port_v));
+                let port_h = point.0 + i32::from(surface.left);
+                let port_v = point.1 + i32::from(surface.top);
+                if i16::try_from(port_h)
+                    .ok()
+                    .zip(i16::try_from(port_v).ok())
+                    .is_some_and(|(h, v)| vis_rows.contains(v, h) && clip_rows.contains(v, h))
+                {
+                    if surface.front_buffer.depth == 32 {
+                        let frame = surface.front_buffer;
+                        let (Ok(px), Ok(py)) = (u32::try_from(point.0), u32::try_from(point.1))
+                        else {
+                            continue;
+                        };
+                        if px >= frame.width || py >= frame.height {
+                            continue;
+                        }
+                        let Some(column) = px.checked_mul(4).filter(|column| {
+                            column
+                                .checked_add(4)
+                                .is_some_and(|end| end <= frame.row_bytes)
+                        }) else {
+                            continue;
+                        };
+                        let Some(address) = py
+                            .checked_mul(frame.row_bytes)
+                            .and_then(|row| row.checked_add(column))
+                            .and_then(|offset| frame.base_addr.checked_add(offset))
+                        else {
+                            continue;
+                        };
+                        let pixel =
+                            (u32::from(rgb.r) << 16) | (u32::from(rgb.g) << 8) | u32::from(rgb.b);
+                        wrote |= memory.write_u32_be(address, pixel).is_some();
+                    } else {
+                        let pixel = *pixels.entry((rgb.r, rgb.g, rgb.b)).or_insert_with(|| {
+                            ppc_quickdraw_surface_color_pixel(
+                                memory,
+                                surface,
+                                PpcRgbColor {
+                                    red: u16::from(rgb.r) * 0x0101,
+                                    green: u16::from(rgb.g) * 0x0101,
+                                    blue: u16::from(rgb.b) * 0x0101,
+                                },
+                            )
+                            .unwrap_or(0)
+                        });
+                        wrote |= ppc_quickdraw_write_raw_pixel(
+                            memory,
+                            surface.front_buffer,
+                            point,
+                            pixel,
+                        );
+                    }
+                }
+            }
+        }
+        wrote
+    }
+
+    #[test]
+    fn span_blit_matches_pixel_reference_across_depths_regions_transparency_and_exclusion() {
+        let mut bitmap = ThemeBitmap::new(20, 14, Rgb8 { r: 220, g: 220, b: 220 });
+        let palette = [
+            Rgb8 { r: 0, g: 0, b: 0 },
+            Rgb8 { r: 255, g: 255, b: 255 },
+            Rgb8 { r: 255, g: 0, b: 255 }, // transparent key
+            Rgb8 { r: 30, g: 120, b: 240 },
+            Rgb8 { r: 240, g: 80, b: 20 },
+        ];
+        {
+            let mut ctx = crate::ui_theme::ThemeDrawCtx::new(&mut bitmap);
+            for y in 0..14i16 {
+                for x in 0..20i16 {
+                    let c = palette[((x as usize * 3 + y as usize * 5)) % palette.len()];
+                    ctx.fill_rect(
+                        crate::ui_theme::ThemeRect {
+                            top: y,
+                            left: x,
+                            bottom: y + 1,
+                            right: x + 1,
+                        },
+                        c,
+                    );
+                }
+            }
+        }
+        let complex_vis = regions::ppc_region_storage_from_rows(
+            -3,
+            &[
+                vec![-4, 2, 5, 14],
+                vec![-4, 2, 5, 14],
+                vec![-2, 12],
+                vec![],
+                vec![-5, 1, 3, 7, 9, 15],
+                vec![-5, 1, 3, 7, 9, 15],
+                vec![-1, 13],
+                vec![-3, 16],
+                vec![0, 4, 8, 12],
+                vec![-2, 14],
+            ],
+        )
+        .unwrap();
+        let rect_clip = vec![0, 10, 0xff, 0xfd, 0xff, 0xfd, 0, 10, 0, 13];
+        let trans_key = Some(Rgb8 { r: 255, g: 0, b: 255 });
+
+        for depth in [1u32, 2, 4, 8, 16, 32] {
+            for &(transparent, excluded) in &[
+                (None, None),
+                (trans_key, Some((-1, 1, 6, 9))),
+                (None, Some((0, 10, 8, 5))), // empty excluded rect (l >= r)
+            ] {
+                let (mut fast_mem, gworlds, port, fb_base, fb_len) = make_test_surface(
+                    depth,
+                    16,
+                    12,
+                    -2,
+                    -3,
+                    None,
+                    Some(&complex_vis),
+                    Some(&rect_clip),
+                );
+                let (mut ref_mem, _, _, _, _) = make_test_surface(
+                    depth,
+                    16,
+                    12,
+                    -2,
+                    -3,
+                    None,
+                    Some(&complex_vis),
+                    Some(&rect_clip),
+                );
+                let fast_wrote = ppc_blit_theme_bitmap_excluding_rect(
+                    &mut fast_mem,
+                    &gworlds,
+                    port,
+                    -4,
+                    -5,
+                    &bitmap,
+                    transparent,
+                    excluded,
+                );
+                let ref_wrote = reference_blit_theme_bitmap_excluding_rect(
+                    &mut ref_mem,
+                    &gworlds,
+                    port,
+                    -4,
+                    -5,
+                    &bitmap,
+                    transparent,
+                    excluded,
+                );
+                assert_eq!(fast_wrote, ref_wrote, "depth={depth} excluded={excluded:?}");
+                let mut fast_bytes = vec![0u8; fb_len as usize];
+                let mut ref_bytes = vec![0u8; fb_len as usize];
+                fast_mem.read_bytes_into(fb_base, &mut fast_bytes).unwrap();
+                ref_mem.read_bytes_into(fb_base, &mut ref_bytes).unwrap();
+                assert_eq!(
+                    fast_bytes, ref_bytes,
+                    "framebuffer mismatch at depth={depth} transparent={transparent:?} excluded={excluded:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn span_blit_falls_back_cleanly_across_partial_unmapped_row_tail() {
+        let mut bitmap = ThemeBitmap::new(12, 4, Rgb8 { r: 100, g: 150, b: 200 });
+        {
+            let mut ctx = crate::ui_theme::ThemeDrawCtx::new(&mut bitmap);
+            for x in 0..12i16 {
+                ctx.fill_rect(
+                    crate::ui_theme::ThemeRect {
+                        top: 1,
+                        left: x,
+                        bottom: 2,
+                        right: x + 1,
+                    },
+                    Rgb8 {
+                        r: (x * 20) as u8,
+                        g: 80,
+                        b: 210,
+                    },
+                );
+            }
+        }
+        for (depth, mapped_bytes) in [(8u32, 18usize), (16, 36), (32, 72)] {
+            let (mut fast_mem, gworlds, port, fb_base, fb_len) =
+                make_test_surface(depth, 12, 4, 0, 0, Some(mapped_bytes), None, None);
+            let (mut ref_mem, _, _, _, _) =
+                make_test_surface(depth, 12, 4, 0, 0, Some(mapped_bytes), None, None);
+            let fast_wrote = ppc_blit_theme_bitmap_excluding_rect(
+                &mut fast_mem,
+                &gworlds,
+                port,
+                0,
+                0,
+                &bitmap,
+                None,
+                None,
+            );
+            let ref_wrote = reference_blit_theme_bitmap_excluding_rect(
+                &mut ref_mem,
+                &gworlds,
+                port,
+                0,
+                0,
+                &bitmap,
+                None,
+                None,
+            );
+            assert!(fast_wrote);
+            assert_eq!(fast_wrote, ref_wrote);
+            let mut fast_bytes = vec![0u8; fb_len as usize];
+            let mut ref_bytes = vec![0u8; fb_len as usize];
+            fast_mem.read_bytes_into(fb_base, &mut fast_bytes).unwrap();
+            ref_mem.read_bytes_into(fb_base, &mut ref_bytes).unwrap();
+            assert_eq!(fast_bytes, ref_bytes, "partial-row fallback mismatch at depth={depth}");
+        }
+    }
+
+    #[test]
+    fn retained_dialog_frame_chrome_skips_excluded_interior_and_batches_spans() {
+        use crate::memory::write_log;
+
+        // Fullscreen plainDBox whose 1-px frame lies outside the 64x32 surface:
+        // excluding content=(0, 0, 32, 64) leaves zero writable pixels.
+        let (mut mem, gworlds, _, _, _) = make_test_surface(16, 64, 32, 0, 0, None, None, None);
+        write_log::start();
+        assert!(theme::ppc_draw_retained_dialog_frame_chrome(
+            &mut mem,
+            &gworlds,
+            (0, 0, 32, 64),
+            (-1, -1, 33, 65),
+            2,
+        ));
+        let offscreen_writes = write_log::take();
+        assert!(
+            offscreen_writes.is_empty(),
+            "excluded fullscreen interior must issue zero writes, got {}",
+            offscreen_writes.len()
+        );
+
+        // On-screen plainDBox with fill_content=true (20x10): each row must be
+        // written as a single 40-byte span (10 writes total, not 200 scalar writes).
+        write_log::start();
+        assert!(theme::ppc_draw_retained_dialog_frame(
+            &mut mem,
+            &gworlds,
+            (5, 10, 13, 28),
+            (4, 9, 14, 29),
+            2,
+        ));
+        let span_writes = write_log::take();
+        assert_eq!(
+            span_writes.len(),
+            10,
+            "expected one batched span write per row (10), got {}",
+            span_writes.len()
+        );
+        assert!(
+            span_writes.iter().all(|&(_, len)| len == 40),
+            "expected 40-byte (20x16bpp) spans, got {span_writes:?}"
+        );
     }
 }
