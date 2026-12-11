@@ -280,6 +280,20 @@ fn age_of_empires_demo_explains_the_macintosh_move_order() {
 }
 
 #[test]
+fn alley_19_bowling_demo_starts_at_native_scene_size() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let alley = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "alley-19-bowling-demo")
+        .unwrap();
+
+    assert_eq!(alley.runtime.screen_size, Some((640, 480)));
+}
+
+#[test]
 fn absolute_zero_demo_starts_at_full_cockpit_resolution() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = load(&root, Mode::Preview).unwrap();
