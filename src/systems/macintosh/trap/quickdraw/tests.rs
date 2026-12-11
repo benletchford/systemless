@@ -14562,7 +14562,7 @@
         let dst_pixmap = bus.alloc(50);
         let src_base = bus.alloc(2);
         let mask_base = bus.alloc(2);
-        let dst_base = bus.alloc(4);
+        let dst_base = bus.alloc(8);
         let ctab = bus.alloc(0x100 + 8 + 2 * 8);
         let rect = bus.alloc(8);
         write_color_table(
@@ -14573,7 +14573,7 @@
         );
         write_bitmap_1bpp(&mut bus, src_bits, src_base, 2, (0, 0, 1, 4));
         write_bitmap_1bpp(&mut bus, mask_bits, mask_base, 2, (0, 0, 1, 4));
-        write_pixmap_8(&mut bus, dst_pixmap, dst_base, 4, 1, ctab);
+        write_pixmap_8(&mut bus, dst_pixmap, dst_base, 4, 2, ctab);
         write_rect(&mut bus, rect, 0, 0, 1, 4);
         bus.write_byte(src_base, 0b1010_0000);
         bus.write_byte(mask_base, 0b1100_0000);
