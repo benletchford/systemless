@@ -165,6 +165,21 @@ pub(crate) struct IdleMemoryGuard {
     pub(crate) count: u32,
 }
 
+/// Virtual-pass metadata carried alongside an active [`IdleCycleProbe`] so
+/// that if the pass encounters a journal-complete non-quiescent trap (such as
+/// a sound-status or device query), the live write journal can promote
+/// directly into a [`super::virtual_idle::PassRecorder`] on pass 1 instead of
+/// canceling two parking probes and re-probing a third time.
+pub(crate) struct ProbeVirtualTracking {
+    pub(crate) start_instructions: u64,
+    pub(crate) executed: u64,
+    pub(crate) extra_units: Vec<(u64, i64)>,
+    pub(crate) reads_event_queue: bool,
+    pub(crate) browser_bounded: bool,
+    pub(crate) native_returns: Vec<u32>,
+    pub(crate) eligible: bool,
+}
+
 pub(crate) struct IdleCycleProbe {
     pub(crate) trap_pc: u32,
     pub(crate) tick: u32,
@@ -186,6 +201,9 @@ pub(crate) struct IdleCycleProbe {
     /// Tick budget when the probe began, so a closing cycle knows the
     /// instruction units one pass costs.
     pub(crate) budget: i32,
+    /// Unified virtual-idle tracking for single-pass promotion on
+    /// journal-complete non-quiescent traps.
+    pub(crate) virtual_pass: Option<ProbeVirtualTracking>,
 }
 
 /// A same-site pass that returned to its origin CPU state having changed

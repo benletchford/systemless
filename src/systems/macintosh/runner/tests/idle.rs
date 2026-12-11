@@ -5571,3 +5571,250 @@ fn track_control_custom_cdef_released_global_start_point_hits_local_part() {
     assert_eq!(runner.bus.read_byte(pointer + 17), 0);
     assert_eq!(runner.m68k.cpu.read_reg(Register::A7), sp + 12);
 }
+
+#[test]
+fn probe_promotion_preserves_pre_promotion_write_for_replay_and_invalidation() {
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let code = 0x0002_0000u32;
+    let scratch = 0x0020_0000u32;
+    let stack = 0x0010_0000u32;
+    let initial = 0x1122_3344u32;
+    runner.bus.write_long(scratch, initial);
+    // TickCount; flip scratch BEFORE promotion; EqualPt ($A881, virtual-only ->
+    // promotes IdleCycleProbe -> PassRecorder in place); read & unflip scratch
+    // AFTER promotion; branch back to TickCount.
+    let mut words = vec![
+        0x594F, 0xA975, 0x588F, // SUBQ.W #4,A7; _TickCount; ADDQ.L #4,A7
+        0x2039, (scratch >> 16) as u16, scratch as u16, // MOVE.L (scratch).L, D0
+        0x4680, // NOT.L D0
+        0x23C0, (scratch >> 16) as u16, scratch as u16, // MOVE.L D0, (scratch).L
+        0x554F, 0x42A7, 0x42A7, 0xA881, 0x4A1F, // EqualPt(0, 0) + discard
+        0x2039, (scratch >> 16) as u16, scratch as u16, // MOVE.L (scratch).L, D0
+        0x4680, // NOT.L D0
+        0x23C0, (scratch >> 16) as u16, scratch as u16, // MOVE.L D0, (scratch).L
+        0x6000,
+    ];
+    let disp = -((words.len() as i32) * 2) as i16 as u16;
+    words.push(disp);
+    for (i, word) in words.into_iter().enumerate() {
+        runner.bus.write_word(code + (i as u32 * 2), word);
+    }
+    runner.m68k.cpu.write_reg(Register::PC, code);
+    runner.m68k.cpu.write_reg(Register::A7, stack);
+    runner.bus.write_long(0x016A, 100);
+    runner.set_guest_tick_for_test(100);
+    runner.dispatcher.set_sent_open_app_event_for_test(true);
+
+    // 15 instructions per loop iteration. Warm-up pass 1 (15) + promoted
+    // pass 2 (15) + TickCount #3 (2) = 32 instructions to prove & enter virtual
+    // idle. Running 39 steps stops at offset 7 — right AFTER the pre-promotion
+    // NOT.L flipped `scratch` to `!initial` and BEFORE the post-promotion NOT.L
+    // restores it. A non-promoted path would need >60 steps before recording.
+    let (ran, running) = runner.run_steps_internal(
+        39, Some(100), 0, true, false, FrameFinalization::Deferred,
+    );
+    assert!(running);
+    assert_eq!(ran, 39);
+    assert_eq!(
+        runner.virtual_idle_entries, 1,
+        "loop must prove on pass 1 via in-place promotion (ran={ran})",
+    );
+    assert!(runner.virtual_idle_kept.is_some());
+    assert_eq!(
+        runner.bus.read_long(scratch),
+        !initial,
+        "slice 1 must materialize mid-pass after the pre-promotion write",
+    );
+    // The pre-promotion write to `scratch` must have survived journal handoff
+    // into `start_values` so replay guards depend on it.
+    let kept = runner.virtual_idle_kept.as_ref().unwrap();
+    assert!(
+        kept.pass.start_values.iter().any(|&(addr, val)| addr == scratch && val == initial),
+        "pre-promotion write at ${scratch:08X} must be recorded in start_values: {:?}",
+        kept.pass.start_values,
+    );
+
+    // Slice 2 (12 steps, less than one full 15-step pass so it cannot re-record
+    // from scratch): finishes the post-promotion restore (`!initial -> initial`)
+    // and returns to TickCount. `resume_kept_idle_recording` sees `scratch`
+    // changed from `!initial` to `initial`, so resuming strictly depends on
+    // `(scratch, initial)` being present in `start_values` from BEFORE promotion!
+    let (replayed, running) = runner.run_steps_internal(
+        12, Some(100), 0, true, false, FrameFinalization::Deferred,
+    );
+    assert!(running);
+    assert_eq!(replayed, 12);
+    assert_eq!(
+        runner.virtual_idle_entries, 2,
+        "kept cycle must resume and replay using pre-promotion start_values",
+    );
+    assert!(runner.virtual_idle_kept.is_some());
+
+    // Now test the converse: mutating `scratch` to an unexpected value between
+    // slices must cause `resume_kept_idle_recording` to reject when TickCount
+    // arrives (< 15 steps, so no fresh pass can complete).
+    runner.bus.write_long(scratch, 0xDEAD_BEEF);
+    let (_, running) = runner.run_steps_internal(
+        14, Some(100), 0, true, false, FrameFinalization::Deferred,
+    );
+    assert!(running);
+    assert_eq!(
+        runner.virtual_idle_entries, 2,
+        "external mutation of pre-promotion scratch word must reject kept resume",
+    );
+    assert!(
+        runner.virtual_idle_cycle.is_none() && runner.virtual_idle_kept.is_none(),
+        "external mutation of pre-promotion scratch word must invalidate replay",
+    );
+}
+
+#[test]
+fn probe_promotion_rejects_unrestored_pre_promotion_write() {
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let code = 0x0002_0000u32;
+    let scratch = 0x0020_0000u32;
+    let stack = 0x0010_0000u32;
+    runner.bus.write_long(scratch, 0x10);
+    // TickCount; ADDQ.L #1,(scratch).L (unrestored write BEFORE promotion);
+    // EqualPt ($A881, promotes probe -> recorder); BRA loop.
+    let mut words = vec![
+        0x594F, 0xA975, 0x588F,
+        0x52B9, (scratch >> 16) as u16, scratch as u16, // ADDQ.L #1, (scratch).L
+        0x554F, 0x42A7, 0x42A7, 0xA881, 0x4A1F,
+        0x6000,
+    ];
+    let disp = -((words.len() as i32) * 2) as i16 as u16;
+    words.push(disp);
+    for (i, word) in words.into_iter().enumerate() {
+        runner.bus.write_word(code + (i as u32 * 2), word);
+    }
+    runner.m68k.cpu.write_reg(Register::PC, code);
+    runner.m68k.cpu.write_reg(Register::A7, stack);
+    runner.bus.write_long(0x016A, 100);
+    runner.set_guest_tick_for_test(100);
+    runner.dispatcher.set_sent_open_app_event_for_test(true);
+
+    let (_, running) = runner.run_steps_internal(
+        200, Some(100), 0, true, false, FrameFinalization::Deferred,
+    );
+    assert!(running);
+    assert_eq!(runner.virtual_idle_entries, 0, "unrestored pre-promotion write must reject replay");
+    assert!(runner.virtual_idle_cycle.is_none());
+    assert!(runner.virtual_idle_kept.is_none());
+    assert!(runner.bus.read_long(scratch) > 0x10);
+}
+
+#[test]
+fn probe_promotion_write_before_promotion_followed_by_cancellation_cleans_up_journal() {
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let code = 0x0002_0000u32;
+    let scratch = 0x0020_0000u32;
+    let stack = 0x0010_0000u32;
+    runner.bus.write_long(scratch, 0);
+    // TickCount; ADDQ.L #1,(scratch).L (write BEFORE promotion);
+    // EqualPt ($A881 -> promotes IdleCycleProbe -> PassRecorder in place);
+    // PenNormal ($A89E -> unadmitted trap cancels PassRecorder); BRA loop.
+    let mut words = vec![
+        0x594F, 0xA975, 0x588F,
+        0x52B9, (scratch >> 16) as u16, scratch as u16,
+        0x554F, 0x42A7, 0x42A7, 0xA881, 0x4A1F,
+        0xA89E, // PenNormal (unadmitted -> cancels promoted PassRecorder)
+        0x6000,
+    ];
+    let disp = -((words.len() as i32) * 2) as i16 as u16;
+    words.push(disp);
+    for (i, word) in words.into_iter().enumerate() {
+        runner.bus.write_word(code + (i as u32 * 2), word);
+    }
+    runner.m68k.cpu.write_reg(Register::PC, code);
+    runner.m68k.cpu.write_reg(Register::A7, stack);
+    runner.bus.write_long(0x016A, 100);
+    runner.set_guest_tick_for_test(100);
+    runner.dispatcher.set_sent_open_app_event_for_test(true);
+
+    // 11 instructions per iteration:
+    // - Iter 1 (steps 1..=11): warm-up (`scratch = 1`, `last_seen = code+2`).
+    // - Iter 2 (steps 12..=22): TickCount starts `IdleCycleProbe` (`gen = 1`),
+    //   ADDQ writes `scratch = 2` BEFORE promotion, EqualPt promotes in place
+    //   (`gen` stays 1 and `code+2` is marked busy), PenNormal cancels the
+    //   promoted `PassRecorder` and closes the bus write journal.
+    // - Iter 3 (steps 23..=32): TickCount sees `code+2` busy, so virtual_idle
+    //   starts a fresh `PassRecorder` (`gen = 2`, `tick_failures = 1`), ADDQ
+    //   writes `scratch = 3`, and PenNormal cancels it.
+    // Running exactly 32 steps fails if promotion is reverted (`gen` / busy /
+    // `tick_failures` mismatch) or if PenNormal fails to cancel before TickCount #3.
+    let (ran, running) = runner.run_steps_internal(
+        32, Some(100), 0, true, false, FrameFinalization::Deferred,
+    );
+    assert!(running);
+    assert_eq!(ran, 32);
+    assert!(runner.idle_cycle_probe.is_none());
+    assert!(runner.pass_recorder.is_none());
+    assert!(runner.virtual_idle_cycle.is_none());
+    assert!(runner.virtual_idle_kept.is_none());
+    assert!(
+        runner.idle_cycle_site_is_busy(code + 2, 100),
+        "in-place promotion on iter 2 must mark the anchor busy for parking",
+    );
+    assert!(
+        runner
+            .virtual_idle_attempts
+            .iter()
+            .any(|e| e.site == code + 2 && e.tick_failures == 1),
+        "iter 3 must record exactly 1 direct virtual_idle attempt after iter 2 promoted and canceled",
+    );
+    assert_eq!(
+        runner.bus.write_probe_generation(),
+        2,
+        "iter 2 must hand off the probe journal in place (gen 1) and iter 3 arm once (gen 2)",
+    );
+    assert!(
+        runner.bus.finish_write_probe_changes().is_none(),
+        "bus write journal must be cleanly closed after promoted recorder cancels",
+    );
+    assert_eq!(
+        runner.bus.read_long(scratch),
+        3,
+        "pre-promotion guest writes must persist across promotion and cancellation",
+    );
+}
+
+#[test]
+fn parking_only_trap_blocks_in_place_probe_promotion() {
+    // Both GetToolTrapAddress ($A746, excluded pre-dispatch + trap_queries) and
+    // HiliteMenu(0) ($A938, parking-only noop excluded in record_pass_trap_active)
+    // must block in-place promotion when followed by EqualPt ($A881).
+    let cases: [(&str, Vec<u16>); 2] = [
+        ("GetToolTrapAddress", vec![0x303C, 0x0175, 0xA746]),
+        ("HiliteMenu(0)", vec![0x4267, 0xA938]),
+    ];
+    for (label, parking_only_ops) in cases {
+        let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+        let code = 0x0002_0000u32;
+        let stack = 0x0010_0000u32;
+        let mut words = vec![0x594F, 0xA975, 0x588F];
+        words.extend(parking_only_ops);
+        words.extend([0x554F, 0x42A7, 0x42A7, 0xA881, 0x4A1F, 0x6000]);
+        let disp = -((words.len() as i32) * 2) as i16 as u16;
+        words.push(disp);
+        for (i, word) in words.into_iter().enumerate() {
+            runner.bus.write_word(code + (i as u32 * 2), word);
+        }
+        runner.m68k.cpu.write_reg(Register::PC, code);
+        runner.m68k.cpu.write_reg(Register::A7, stack);
+        runner.bus.write_long(0x016A, 100);
+        runner.set_guest_tick_for_test(100);
+        runner.dispatcher.set_sent_open_app_event_for_test(true);
+
+        let (_, running) = runner.run_steps_internal(
+            200, Some(100), 0, true, false, FrameFinalization::Deferred,
+        );
+        assert!(running);
+        assert_eq!(
+            runner.virtual_idle_entries, 0,
+            "parking-only {label} must block promotion",
+        );
+        assert!(runner.virtual_idle_cycle.is_none());
+        assert!(runner.virtual_idle_kept.is_none());
+    }
+}
