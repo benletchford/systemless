@@ -264,6 +264,20 @@ fn souls_in_the_system_starts_with_its_recommended_display() {
 }
 
 #[test]
+fn absolute_zero_demo_starts_at_full_cockpit_resolution() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let absolute_zero = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "absolute-zero-demo")
+        .unwrap();
+
+    assert_eq!(absolute_zero.runtime.screen_size, Some((640, 480)));
+}
+
+#[test]
 fn meteor_storm_starts_at_its_recommended_resolution() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = load(&root, Mode::Preview).unwrap();

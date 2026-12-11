@@ -22,6 +22,7 @@ compatibility:
     evidence: https://github.com/benletchford/systemless/issues/6240
 runtime:
   executable_path: Absolute Zero Demo/Absolute Zero Demo
+  screen_size: [640, 480]
 artifacts:
 - id: archive
   role: archive
