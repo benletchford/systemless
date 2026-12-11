@@ -1789,43 +1789,29 @@ impl super::TrapDispatcher {
             let is_screen_port = pix_base == self.screen_mode.0
                 && pix_row_bytes == self.screen_mode.1
                 && pixel_size == self.screen_mode.4;
-            let port_ctab_handle = if is_color {
-                let pix_map_handle = bus.read_long(port.wrapping_add(2));
-                if pix_map_handle != 0 {
-                    let pix_map_ptr = bus.read_long(pix_map_handle);
-                    if pix_map_ptr != 0 {
-                        bus.read_long(pix_map_ptr + 42)
-                    } else {
-                        0
-                    }
-                } else {
-                    0
-                }
-            } else {
-                0
-            };
-            // For screen-backed ports, use the live device CLUT. Low-level
-            // cscSetEntries updates the hardware palette immediately even when
-            // the Color Manager table is stale. Offscreen ports continue to
-            // use their own ColorTable.
-            let current_ctab_handle = if port == *self.current_port {
-                self.current_gdevice_ctab_handle(bus)
-            } else {
-                0
-            };
-            let use_raw_current_ctab =
-                current_ctab_handle != 0 && ctab_uses_noncanonical_black(bus, current_ctab_handle);
-            let ctab_handle = if use_raw_current_ctab {
-                current_ctab_handle
-            } else {
-                port_ctab_handle
-            };
+            // Screen palette matching is already resolved by the Color Manager.
+            // Inspect guest ColorTables only for offscreen ports.
             let port_clut = if is_screen_port {
                 self.screen_port_matching_clut()
-            } else if use_raw_current_ctab {
-                self.read_ctab_handle_clut(bus, ctab_handle)
             } else {
-                self.read_port_clut(bus, ctab_handle)
+                let current_ctab_handle = if port == *self.current_port {
+                    self.current_gdevice_ctab_handle(bus)
+                } else {
+                    0
+                };
+                if current_ctab_handle != 0
+                    && ctab_uses_noncanonical_black(bus, current_ctab_handle)
+                {
+                    self.read_ctab_handle_clut(bus, current_ctab_handle)
+                } else {
+                    let port_ctab_handle = if is_color {
+                        let pix_map_ptr = bus.read_long(bus.read_long(port.wrapping_add(2)));
+                        bus.read_long(pix_map_ptr.wrapping_add(42))
+                    } else {
+                        0
+                    };
+                    self.read_port_clut(bus, port_ctab_handle)
+                }
             };
             indexed_clut = Some(port_clut);
             let resolved_color_fields = self
@@ -2271,49 +2257,6 @@ impl super::TrapDispatcher {
                 return;
             }
         }
-
-        // Resolve the port's CLUT once. `glyph_clut` is currently unused
-        // (Bayer-dither path superseded the blend) but kept for a future
-        // smarter blend path.
-        #[allow(unused_variables)]
-        let glyph_clut =
-            if matches!(pixel_size, 2 | 4 | 8) && is_color && matches!(op, ShapeOp::Glyph(_)) {
-                let pix_map_handle = bus.read_long(port.wrapping_add(2));
-                let port_ctab_handle = if pix_map_handle != 0 {
-                    let pix_map_ptr = bus.read_long(pix_map_handle);
-                    if pix_map_ptr != 0 {
-                        bus.read_long(pix_map_ptr + 42)
-                    } else {
-                        0
-                    }
-                } else {
-                    0
-                };
-                let is_screen_port = pix_base == self.screen_mode.0
-                    && pix_row_bytes == self.screen_mode.1
-                    && pixel_size == self.screen_mode.4;
-                let current_ctab_handle = if port == *self.current_port {
-                    self.current_gdevice_ctab_handle(bus)
-                } else {
-                    0
-                };
-                let use_raw_current_ctab = current_ctab_handle != 0
-                    && ctab_uses_noncanonical_black(bus, current_ctab_handle);
-                let ctab_handle = if use_raw_current_ctab {
-                    current_ctab_handle
-                } else {
-                    port_ctab_handle
-                };
-                Some(if is_screen_port {
-                    *self.device_clut
-                } else if use_raw_current_ctab {
-                    self.read_ctab_handle_clut(bus, ctab_handle)
-                } else {
-                    self.read_port_clut(bus, ctab_handle)
-                })
-            } else {
-                None
-            };
 
         // Inside Macintosh I, "The GrafPort" (QuickDraw): portBits.bounds
         // establishes local coordinates; visRgn and clipRgn limit drawing.
