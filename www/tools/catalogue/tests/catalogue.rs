@@ -324,6 +324,20 @@ fn age_of_empires_demo_explains_the_macintosh_move_order() {
 }
 
 #[test]
+fn icebreaker_demo_fits_the_playfield_and_menu_bar() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let icebreaker = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "icebreaker-demo")
+        .unwrap();
+
+    assert_eq!(icebreaker.runtime.screen_size, Some((640, 540)));
+}
+
+#[test]
 fn myth_ii_demo_starts_at_its_native_display_size() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = load(&root, Mode::Preview).unwrap();
