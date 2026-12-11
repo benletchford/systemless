@@ -14549,6 +14549,52 @@
     }
 
     #[test]
+    fn copymask_expands_bitmap_bits_using_current_port_colors() {
+        let (mut d, mut cpu, mut bus) = setup();
+        let port = bus.alloc(108);
+        d.current_port.with_mut(|current_port| *current_port = port);
+        bus.write_word(port + 6, 0xC000);
+        bus.write_word(port + 36, 0xFFFF); // Red foreground.
+        bus.write_word(port + 46, 0xFFFF); // Blue background.
+
+        let src_bits = bus.alloc(14);
+        let mask_bits = bus.alloc(14);
+        let dst_pixmap = bus.alloc(50);
+        let src_base = bus.alloc(2);
+        let mask_base = bus.alloc(2);
+        let dst_base = bus.alloc(8);
+        let ctab = bus.alloc(0x100 + 8 + 2 * 8);
+        let rect = bus.alloc(8);
+        write_color_table(
+            &mut bus,
+            ctab,
+            0x1111_1111,
+            &[(17, 0xFFFF, 0, 0), (42, 0, 0, 0xFFFF)],
+        );
+        write_bitmap_1bpp(&mut bus, src_bits, src_base, 2, (0, 0, 1, 4));
+        write_bitmap_1bpp(&mut bus, mask_bits, mask_base, 2, (0, 0, 1, 4));
+        write_pixmap_8(&mut bus, dst_pixmap, dst_base, 4, 2, ctab);
+        write_rect(&mut bus, rect, 0, 0, 1, 4);
+        bus.write_byte(src_base, 0b1010_0000);
+        bus.write_byte(mask_base, 0b1100_0000);
+        bus.write_long(dst_base, 0x0707_0707);
+        bus.write_long(TEST_SP, rect);
+        bus.write_long(TEST_SP + 4, rect);
+        bus.write_long(TEST_SP + 8, rect);
+        bus.write_long(TEST_SP + 12, dst_pixmap);
+        bus.write_long(TEST_SP + 16, mask_bits);
+        bus.write_long(TEST_SP + 20, src_bits);
+
+        let result = d.dispatch_quickdraw(true, 0x017, &mut cpu, &mut bus);
+        assert!(result.unwrap().is_ok());
+        assert_eq!(
+            bus.read_long(dst_base).to_be_bytes(),
+            [17, 42, 7, 7],
+            "CopyMask must apply both port colors and preserve the pixels outside the mask"
+        );
+    }
+
+    #[test]
     fn copymask_scales_source_and_mask_into_destination_rect() {
         // Imaging With QuickDraw (1994), pp. 3-119..3-120: CopyMask scales the
         // source image to fit dstRect when srcRect and dstRect differ.

@@ -14404,6 +14404,18 @@ impl super::TrapDispatcher {
                     dst_info.pixel_size,
                     screen_destination,
                 );
+                // A masked monochrome source uses the current port's foreground
+                // and background colors when copied into an indexed PixMap.
+                let bitmap_colors = dst_clut
+                    .as_ref()
+                    .filter(|_| src_info.pixel_size == 1 && dst_info.pixel_size == 8)
+                    .map(|clut| {
+                        let (foreground, background) =
+                            self.copy_bits_port_draw_colors(bus, *self.current_port);
+                        [background, foreground].map(|rgb| {
+                            self.palette_index_for_rgb(bus, dst_ctab_handle, clut, rgb)
+                        })
+                    });
                 let palette_translation = match (src_clut.as_ref(), dst_clut.as_ref()) {
                     (Some(src_clut), Some(dst_clut)) if src_clut != dst_clut => {
                         Some(self.build_palette_translation(
@@ -14555,11 +14567,14 @@ impl super::TrapDispatcher {
                                 bus.write_byte(addr, new_byte);
                             }
                             8 => {
-                                let dst_pixel = palette_translation
-                                    .as_ref()
-                                    .map_or(src_pixel, |translation| {
-                                        translation[src_pixel as usize]
-                                    });
+                                let dst_pixel = match bitmap_colors {
+                                    Some(colors) => colors[usize::from(src_pixel != 0)],
+                                    None => palette_translation
+                                        .as_ref()
+                                        .map_or(src_pixel, |translation| {
+                                            translation[src_pixel as usize]
+                                        }),
+                                };
                                 bus.write_byte(
                                     dst_info.base + row * dst_info.row_bytes + col,
                                     dst_pixel,
