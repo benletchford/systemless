@@ -1106,6 +1106,31 @@ impl super::TrapDispatcher {
     /// Anything else was drawn by the application. Stray fragments (the case
     /// the chrome-pass restore repairs) cover a small part of the desktop; a
     /// backdrop covers most of it.
+    #[inline]
+    fn desktop_pattern_row_8(pattern: u8, left_phase: usize, light: u8, dark: u8) -> [u8; 8] {
+        std::array::from_fn(|offset| {
+            let bit = (pattern >> (7 - ((left_phase + offset) & 7))) & 1;
+            if bit == 0 { light } else { dark }
+        })
+    }
+
+    #[inline]
+    fn nonzero_byte_mask_u64(diff: u64) -> u64 {
+        const LOW7: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+        const HIGH1: u64 = 0x8080_8080_8080_8080;
+        (((diff & LOW7).wrapping_add(LOW7)) | diff) & HIGH1
+    }
+
+    #[inline]
+    fn fill_pattern_row_8bpp(dst: &mut [u8], pat8: [u8; 8]) {
+        let mut chunks = dst.chunks_exact_mut(8);
+        for chunk in &mut chunks {
+            chunk.copy_from_slice(&pat8);
+        }
+        let rem = chunks.into_remainder();
+        rem.copy_from_slice(&pat8[..rem.len()]);
+    }
+
     fn desktop_painted_by_application(
         &self,
         bus: &MacMemoryBus,
@@ -1140,21 +1165,69 @@ impl super::TrapDispatcher {
         let mut painted = 0u64;
         for &rect in desktop {
             let (top, left, bottom, right) = clamp(rect);
-            for y in top..bottom {
-                let pattern =
-                    crate::window_manager::STANDARD_DESKTOP_PATTERN[y.rem_euclid(8) as usize];
-                let row = (pixel_size == 8)
-                    .then(|| {
-                        bus.untraced_ram_slice(
-                            screen_base + y as u32 * row_bytes + left as u32,
-                            (right - left).max(0) as usize,
-                        )
+            if top >= bottom || left >= right {
+                continue;
+            }
+            if pixel_size == 8 {
+                let left_phase = left.rem_euclid(8) as usize;
+                let width = (right - left) as usize;
+                let cur_rows = crate::window_manager::STANDARD_DESKTOP_PATTERN
+                    .map(|pat| Self::desktop_pattern_row_8(pat, left_phase, current.0, current.1));
+                let cur_words = cur_rows.map(u64::from_ne_bytes);
+                let prev_rows = (previous != current).then(|| {
+                    crate::window_manager::STANDARD_DESKTOP_PATTERN.map(|pat| {
+                        Self::desktop_pattern_row_8(pat, left_phase, previous.0, previous.1)
                     })
-                    .flatten();
-                for x in left..right {
-                    let pixel = match row {
-                        Some(row) => row[(x - left) as usize],
-                        None => match Self::fb_get_pixel_index(
+                });
+                let prev_words = prev_rows.map(|rows| rows.map(u64::from_ne_bytes));
+                for y in top..bottom {
+                    let phase = y.rem_euclid(8) as usize;
+                    if let Some(row) = bus.untraced_ram_slice(
+                        screen_base + y as u32 * row_bytes + left as u32,
+                        width,
+                    ) {
+                        let cur_bytes = &cur_rows[phase];
+                        let cur_word = cur_words[phase];
+                        let mut chunks = row.chunks_exact(8);
+                        if let (Some(prev_rows), Some(prev_words)) = (&prev_rows, &prev_words) {
+                            let prev_bytes = &prev_rows[phase];
+                            let prev_word = prev_words[phase];
+                            for chunk in &mut chunks {
+                                let word = u64::from_ne_bytes(chunk.try_into().unwrap());
+                                if word != cur_word && word != prev_word {
+                                    let mask = Self::nonzero_byte_mask_u64(word ^ cur_word)
+                                        & Self::nonzero_byte_mask_u64(word ^ prev_word);
+                                    painted += u64::from(mask.count_ones());
+                                }
+                            }
+                            for (i, &pixel) in chunks.remainder().iter().enumerate() {
+                                if pixel != cur_bytes[i] && pixel != prev_bytes[i] {
+                                    painted += 1;
+                                }
+                            }
+                        } else {
+                            for chunk in &mut chunks {
+                                let word = u64::from_ne_bytes(chunk.try_into().unwrap());
+                                if word != cur_word {
+                                    painted += u64::from(
+                                        Self::nonzero_byte_mask_u64(word ^ cur_word).count_ones(),
+                                    );
+                                }
+                            }
+                            for (&pixel, &want) in chunks.remainder().iter().zip(cur_bytes.iter()) {
+                                if pixel != want {
+                                    painted += 1;
+                                }
+                            }
+                        }
+                        if painted >= majority {
+                            return true;
+                        }
+                        continue;
+                    }
+                    let pattern = crate::window_manager::STANDARD_DESKTOP_PATTERN[phase];
+                    for x in left..right {
+                        let Some(pixel) = Self::fb_get_pixel_index(
                             bus,
                             screen_base,
                             row_bytes,
@@ -1163,10 +1236,36 @@ impl super::TrapDispatcher {
                             screen_height,
                             x,
                             y,
-                        ) {
-                            Some(pixel) => pixel,
-                            None => continue,
-                        },
+                        ) else {
+                            continue;
+                        };
+                        let set = (pattern >> (7 - x.rem_euclid(8))) & 1 != 0;
+                        let pick = |(light, dark): (u8, u8)| if set { dark } else { light };
+                        if pixel != pick(current) && pixel != pick(previous) {
+                            painted += 1;
+                            if painted >= majority {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            for y in top..bottom {
+                let pattern =
+                    crate::window_manager::STANDARD_DESKTOP_PATTERN[y.rem_euclid(8) as usize];
+                for x in left..right {
+                    let Some(pixel) = Self::fb_get_pixel_index(
+                        bus,
+                        screen_base,
+                        row_bytes,
+                        pixel_size,
+                        screen_width,
+                        screen_height,
+                        x,
+                        y,
+                    ) else {
+                        continue;
                     };
                     let set = (pattern >> (7 - x.rem_euclid(8))) & 1 != 0;
                     let pick = |(light, dark): (u8, u8)| if set { dark } else { light };
@@ -1218,29 +1317,79 @@ impl super::TrapDispatcher {
         let left = left.max(0).min(screen_width);
         let bottom = bottom.max(0).min(screen_height);
         let right = right.max(0).min(screen_width);
+        if left >= right || top >= bottom {
+            return;
+        }
         if pixel_size == 8 {
             // Chrome restores the desktop around retained overlays every
-            // frame, so most rows already hold the pattern. Build the eight
-            // pattern phases once per call, retain already-plain rows, and
-            // store the rest as one span.
-            if left >= right || top >= bottom {
-                return;
-            }
-            let rows = crate::window_manager::STANDARD_DESKTOP_PATTERN.map(|pattern| {
-                (left..right)
-                    .map(|x| {
-                        let bit = (pattern >> (7 - x.rem_euclid(8))) & 1;
-                        if bit == 0 { light } else { dark }
-                    })
-                    .collect::<Vec<u8>>()
-            });
-            for y in top..bottom {
-                let row = &rows[y.rem_euclid(8) as usize];
-                let address = screen_base + y as u32 * row_bytes + left as u32;
-                if !bus.span_holds_plain_bytes(address, row) {
-                    bus.write_bytes(address, row);
+            // frame, so most rows already hold the pattern. Build each unique
+            // pattern phase once per call (stack-backed for typical widths),
+            // retain already-plain rows, and store the rest as one span.
+            const STACK_ROW_CAP: usize = 2048;
+            let width = (right - left) as usize;
+            let left_phase = left.rem_euclid(8) as usize;
+            let mut unique_pats = [0u8; 8];
+            let mut unique_count = 0usize;
+            let mut phase_slot = [0usize; 8];
+            for (phase, &pattern) in crate::window_manager::STANDARD_DESKTOP_PATTERN
+                .iter()
+                .enumerate()
+            {
+                if let Some(slot) = unique_pats[..unique_count]
+                    .iter()
+                    .position(|&p| p == pattern)
+                {
+                    phase_slot[phase] = slot;
+                } else {
+                    phase_slot[phase] = unique_count;
+                    unique_pats[unique_count] = pattern;
+                    unique_count += 1;
                 }
             }
+            if width <= STACK_ROW_CAP && unique_count <= 2 {
+                let mut rows = [[0u8; STACK_ROW_CAP]; 2];
+                for slot in 0..unique_count {
+                    let pat8 = Self::desktop_pattern_row_8(
+                        unique_pats[slot],
+                        left_phase,
+                        light,
+                        dark,
+                    );
+                    Self::fill_pattern_row_8bpp(&mut rows[slot][..width], pat8);
+                }
+                for y in top..bottom {
+                    let row = &rows[phase_slot[y.rem_euclid(8) as usize]][..width];
+                    let address = screen_base + y as u32 * row_bytes + left as u32;
+                    if !bus.span_holds_plain_bytes(address, row) {
+                        bus.write_bytes(address, row);
+                    }
+                }
+            } else {
+                let mut storage = vec![0u8; unique_count * width];
+                for slot in 0..unique_count {
+                    let pat8 = Self::desktop_pattern_row_8(
+                        unique_pats[slot],
+                        left_phase,
+                        light,
+                        dark,
+                    );
+                    let start = slot * width;
+                    Self::fill_pattern_row_8bpp(&mut storage[start..start + width], pat8);
+                }
+                for y in top..bottom {
+                    let start = phase_slot[y.rem_euclid(8) as usize] * width;
+                    let row = &storage[start..start + width];
+                    let address = screen_base + y as u32 * row_bytes + left as u32;
+                    if !bus.span_holds_plain_bytes(address, row) {
+                        bus.write_bytes(address, row);
+                    }
+                }
+            }
+            return;
+        }
+        // `fb_set_pixel_index` only writes indexed depths (1/2/4/8bpp); 16bpp
+        // and 32bpp are no-ops, so skip the per-pixel loop on direct-color screens.
+        if !matches!(pixel_size, 2 | 4) {
             return;
         }
         for y in top..bottom {
@@ -11206,5 +11355,207 @@ mod redraw_chrome_tests {
             disp.manual_cport_presented_port, 0,
             "substantial direct framebuffer rendering should release the compatibility latch"
         );
+    }
+
+    #[test]
+    fn desktop_painted_by_application_swar_matches_exact_majority_and_phases() {
+        // Exhaustively verify zero cross-lane carry in `nonzero_byte_mask_u64`
+        // for every byte value across every lane position.
+        for lane in 0..8usize {
+            for b in 0u8..=255 {
+                let mut bytes = [0u8; 8];
+                bytes[lane] = b;
+                let word = u64::from_ne_bytes(bytes);
+                let count = TrapDispatcher::nonzero_byte_mask_u64(word).count_ones();
+                assert_eq!(
+                    count,
+                    u32::from(b != 0),
+                    "lane={lane} byte=0x{b:02X} count mismatch"
+                );
+                // Also verify with neighboring high-bit bytes (0x80 / 0xFF) set.
+                let mut neigh = [0x80u8; 8];
+                neigh[lane] = b;
+                let neigh_word = u64::from_ne_bytes(neigh);
+                let neigh_count = TrapDispatcher::nonzero_byte_mask_u64(neigh_word).count_ones();
+                assert_eq!(
+                    neigh_count,
+                    7 + u32::from(b != 0),
+                    "neighbor lane={lane} byte=0x{b:02X} count mismatch"
+                );
+            }
+        }
+
+        // End-to-end test via `redraw_chrome` with unaligned left, odd width,
+        // exact majority boundary, distinct current vs previous palettes, and
+        // non-flat fallback parity.
+        let (mut disp, _cpu, mut bus) = setup_with_port();
+        let (screen_base, row_bytes, screen_w, screen_h, _) = disp.screen_mode;
+        bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+        disp.menu_bar_hidden = false;
+        disp.fullscreen_locked = false;
+        disp.front_window = PORT_PTR;
+        disp.window_list.replace(vec![PORT_PTR]);
+        disp.window_bounds = (20, 0, screen_h as i16, screen_w as i16);
+        disp.window_proc_id = 1;
+        disp.window_list.set_window_proc_id(PORT_PTR, 1);
+        bus.write_byte(PORT_PTR + WINDOW_VISIBLE_OFFSET, 1);
+        // Leave an unaligned 13x6 desktop strip on the right: (20..26, 787..800),
+        // total = 78 pixels, majority = 40 pixels. Cover the rest of the screen
+        // with two window/overlay rects so `restore_window_manager_desktop` sees
+        // exactly that 13x6 strip as the desktop.
+        set_window_structure_rect(&mut bus, PORT_PTR, (26, 0, screen_h as i16, screen_w as i16));
+        let top_left_win = PORT_PTR + 0x200;
+        disp.window_list.replace(vec![PORT_PTR, top_left_win]);
+        disp.window_list.set_window_proc_id(top_left_win, 1);
+        bus.write_byte(top_left_win + WINDOW_VISIBLE_OFFSET, 1);
+        set_window_structure_rect(&mut bus, top_left_win, (20, 0, 26, 787));
+        let desktop_rects = [(20i16, 787i16, 26i16, 800i16)];
+
+        let current = disp.theme_desktop_pixel_indices(&bus);
+        let previous = (current.0.wrapping_add(3), current.1.wrapping_add(5));
+        let app_color = current.0 ^ current.1 ^ previous.0 ^ previous.1 ^ 0x5A;
+
+        let fill_mixed_desktop = |disp: &mut TrapDispatcher, bus: &mut MacMemoryBus| {
+            disp.desktop_fill_indices.set(Some(previous));
+            for y in 20..26i16 {
+                let pat =
+                    crate::window_manager::STANDARD_DESKTOP_PATTERN[y.rem_euclid(8) as usize];
+                for x in 787..800i16 {
+                    let set = (pat >> (7 - x.rem_euclid(8))) & 1 != 0;
+                    let (l, d) = if (x + y) % 2 == 0 { current } else { previous };
+                    let val = if set { d } else { l };
+                    bus.write_byte(screen_base + y as u32 * row_bytes + x as u32, val);
+                }
+            }
+        };
+
+        fill_mixed_desktop(&mut disp, &mut bus);
+        assert!(
+            !disp.desktop_painted_by_application(&bus, &desktop_rects),
+            "pixels matching either current or previous desktop indices are not app-painted"
+        );
+
+        // Paint exactly 39 pixels (total / 2 = 39 < majority 40): still not majority.
+        let mut count = 0usize;
+        for y in 20..26i16 {
+            for x in 787..800i16 {
+                if count < 39 {
+                    bus.write_byte(screen_base + y as u32 * row_bytes + x as u32, app_color);
+                    count += 1;
+                }
+            }
+        }
+        assert!(
+            !disp.desktop_painted_by_application(&bus, &desktop_rects),
+            "exactly half (39/78) must not cross majority threshold (40)"
+        );
+        // End-to-end through `redraw_chrome`: below majority repairs the desktop strip.
+        disp.redraw_chrome(&mut bus);
+        let probe_pat = crate::window_manager::STANDARD_DESKTOP_PATTERN[20usize % 8];
+        let probe_want = if (probe_pat >> (7 - (787 % 8))) & 1 != 0 {
+            current.1
+        } else {
+            current.0
+        };
+        assert_eq!(
+            bus.read_byte(screen_base + 20 * row_bytes + 787),
+            probe_want,
+            "redraw_chrome must repair desktop when painted pixels (39/78) are below majority"
+        );
+
+        // Refill mixed desktop and paint 40 pixels (40/78 == majority): now crosses
+        // majority and `redraw_chrome` must preserve the application-painted strip.
+        fill_mixed_desktop(&mut disp, &mut bus);
+        let mut count = 0usize;
+        for y in 20..26i16 {
+            for x in 787..800i16 {
+                if count < 40 {
+                    bus.write_byte(screen_base + y as u32 * row_bytes + x as u32, app_color);
+                    count += 1;
+                }
+            }
+        }
+        assert!(
+            disp.desktop_painted_by_application(&bus, &desktop_rects),
+            "40/78 must cross majority threshold (40)"
+        );
+        disp.redraw_chrome(&mut bus);
+        assert_eq!(
+            bus.read_byte(screen_base + 20 * row_bytes + 787),
+            app_color,
+            "redraw_chrome must preserve desktop when painted pixels (40/78) meet majority"
+        );
+
+        // Verify identical result on the non-flat fallback path (where
+        // `untraced_ram_slice` returns `None`).
+        let mut foreign = crate::memory::GuestAddressSpace::new();
+        foreign.add_region(screen_base + 20 * row_bytes + 787, vec![app_color; 13]);
+        bus.attach_guest_address_space(foreign.shared_view());
+        assert!(
+            bus.untraced_ram_slice(screen_base + 20 * row_bytes + 787, 13).is_none(),
+            "foreign overlay should force the scalar fallback path"
+        );
+        assert!(
+            disp.desktop_painted_by_application(&bus, &desktop_rects),
+            "scalar fallback must agree with SWAR fast path at majority threshold"
+        );
+        bus.detach_guest_address_space();
+    }
+
+    #[test]
+    fn fill_theme_desktop_rect_16bpp_and_32bpp_skip_dead_pixel_loop() {
+        for depth in [16u16, 32u16] {
+            let (mut disp, _cpu, mut bus) = setup_with_port();
+            let bytes_per_pixel = u32::from(depth / 8);
+            let row_bytes = 64 * bytes_per_pixel;
+            let screen_base = bus.alloc(row_bytes * 48);
+            bus.fill_bytes(screen_base, row_bytes * 48, 0x3C);
+            disp.screen_mode = (screen_base, row_bytes, 64, 48, depth);
+            disp.desktop_fill_indices.set(None);
+
+            bus.arm_access_watch(screen_base, screen_base + row_bytes * 48);
+            disp.fill_theme_desktop_rect(&mut bus, 0, 0, 48, 64);
+            let hits = bus.take_access_watch().expect("armed watch");
+
+            assert!(
+                hits.is_empty(),
+                "{depth}bpp fill_theme_desktop_rect must not touch framebuffer: {hits:?}"
+            );
+            assert!(
+                disp.desktop_fill_indices.get().is_some(),
+                "{depth}bpp fill_theme_desktop_rect must still record desktop_fill_indices"
+            );
+            assert_eq!(bus.read_byte(screen_base), 0x3C);
+        }
+    }
+
+    #[test]
+    fn fill_theme_desktop_rect_8bpp_unaligned_and_wide_heap_fallback() {
+        let (mut disp, _cpu, mut bus) = setup_with_port();
+        let width: u16 = 2060;
+        let height: u16 = 10;
+        let row_bytes = u32::from(width);
+        let screen_base = bus.alloc(row_bytes * u32::from(height));
+        bus.fill_bytes(screen_base, row_bytes * u32::from(height), 0xEE);
+        disp.screen_mode = (screen_base, row_bytes, width, height, 8);
+
+        let (light, dark) = disp.theme_desktop_pixel_indices(&bus);
+        // Exercise both the stack fast path (unaligned narrow rect) and heap
+        // fallback path (width > 2048).
+        for &(top, left, bottom, right) in &[(1i16, 5i16, 9i16, 24i16), (0, 3, 10, 2058)] {
+            disp.fill_theme_desktop_rect(&mut bus, top, left, bottom, right);
+            for y in top..bottom {
+                let pat = crate::window_manager::STANDARD_DESKTOP_PATTERN[y.rem_euclid(8) as usize];
+                for x in left..right {
+                    let bit = (pat >> (7 - x.rem_euclid(8))) & 1;
+                    let want = if bit == 0 { light } else { dark };
+                    assert_eq!(
+                        bus.read_byte(screen_base + y as u32 * row_bytes + x as u32),
+                        want,
+                        "mismatch at ({x}, {y}) for rect ({top},{left},{bottom},{right})"
+                    );
+                }
+            }
+        }
     }
 }
