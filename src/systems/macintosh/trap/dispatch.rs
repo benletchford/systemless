@@ -2472,6 +2472,11 @@ pub struct TrapDispatcher {
     /// Scratch (view rectangle, clip ∩ view) regions that TextEdit drawing
     /// installs as the port clip, as StdEntry does; allocated on first use.
     pub(crate) te_view_clip_regions: Option<(u32, u32)>,
+    /// ScrollRect's reusable srcRgn, maskRgn and dstRect handles.
+    pub(crate) scroll_rect_scratch: Option<(u32, u32, u32)>,
+    /// Foreground/background RGB that CopyBits uses instead of the port's
+    /// while ScrollRect copies with black and white (BitMaps.a).
+    pub(crate) copy_bits_colors_override: Option<([u16; 3], [u16; 3])>,
     /// Rendered front-dialog pixels retained after a visible dialog draw,
     /// including first-show shells and ModalDialog returns before DisposDialog
     /// closes the window.
@@ -4469,6 +4474,8 @@ impl TrapDispatcher {
             dialog_saved_pixels: HashMap::default(),
             dialog_clipped_background_damage: HashMap::default(),
             te_view_clip_regions: None,
+            scroll_rect_scratch: None,
+            copy_bits_colors_override: None,
             dialog_visible_snapshots: HashMap::default(),
             dialog_modal_entered: std::collections::HashSet::default(),
             dialog_cdef_draw_pending_snapshot: HashSet::default(),
