@@ -14385,6 +14385,8 @@ impl super::TrapDispatcher {
                     }
                 }
 
+                // DateForm and Boolean occupy the high byte of their two-byte
+                // Pascal stack slots. The low byte is padding.
                 match selector {
                     // PROCEDURE IUDateString(dateTime: LongInt;
                     //                        form: DateForm;
@@ -14393,7 +14395,7 @@ impl super::TrapDispatcher {
                     // + form(2) + dateTime(4) = 12.
                     crate::text_utils::PACK6_IU_DATE_STRING_SELECTOR => {
                         let result_ptr = bus.read_long(sp + 2);
-                        let form = bus.read_word(sp + 6) as i16;
+                        let form = i16::from(bus.read_byte(sp + 6));
                         let date_time = bus.read_long(sp + 8);
                         let resource =
                             super::TrapDispatcher::system_intl_default_body(if form == 0 {
@@ -14419,7 +14421,7 @@ impl super::TrapDispatcher {
                     // + wantSec(2) + dateTime(4) = 12.
                     crate::text_utils::PACK6_IU_TIME_STRING_SELECTOR => {
                         let result_ptr = bus.read_long(sp + 2);
-                        let want_seconds = bus.read_word(sp + 6) != 0;
+                        let want_seconds = bus.read_byte(sp + 6) != 0;
                         let date_time = bus.read_long(sp + 8);
                         let resource = super::TrapDispatcher::system_intl_default_body(0);
                         if let Some(bytes) = resource.and_then(|r| {
@@ -14542,7 +14544,7 @@ impl super::TrapDispatcher {
                     crate::text_utils::PACK6_IU_DATE_P_STRING_SELECTOR => {
                         let intl_handle = bus.read_long(sp + 2);
                         let result_ptr = bus.read_long(sp + 6);
-                        let form = bus.read_word(sp + 10) as i16;
+                        let form = i16::from(bus.read_byte(sp + 10));
                         let date_time = bus.read_long(sp + 12);
                         let resource = resolve_68k_intl_resource(
                             bus,
@@ -14571,7 +14573,7 @@ impl super::TrapDispatcher {
                     crate::text_utils::PACK6_IU_TIME_P_STRING_SELECTOR => {
                         let intl_handle = bus.read_long(sp + 2);
                         let result_ptr = bus.read_long(sp + 6);
-                        let want_seconds = bus.read_word(sp + 10) != 0;
+                        let want_seconds = bus.read_byte(sp + 10) != 0;
                         let date_time = bus.read_long(sp + 12);
                         let resource = resolve_68k_intl_resource(bus, intl_handle, 0, 32);
                         if let Some(bytes) = resource.and_then(|r| {
@@ -14595,7 +14597,7 @@ impl super::TrapDispatcher {
                     crate::text_utils::PACK6_IU_L_DATE_STRING_SELECTOR => {
                         let intl_handle = bus.read_long(sp + 2);
                         let result_ptr = bus.read_long(sp + 6);
-                        let form = bus.read_word(sp + 10) as i16;
+                        let form = i16::from(bus.read_byte(sp + 10));
                         let date_time_ptr = bus.read_long(sp + 12);
                         let seconds = if date_time_ptr != 0 {
                             bus.read_long(date_time_ptr + 4)
@@ -14629,7 +14631,7 @@ impl super::TrapDispatcher {
                     crate::text_utils::PACK6_IU_L_TIME_STRING_SELECTOR => {
                         let intl_handle = bus.read_long(sp + 2);
                         let result_ptr = bus.read_long(sp + 6);
-                        let want_seconds = bus.read_word(sp + 10) != 0;
+                        let want_seconds = bus.read_byte(sp + 10) != 0;
                         let date_time_ptr = bus.read_long(sp + 12);
                         let seconds = if date_time_ptr != 0 {
                             bus.read_long(date_time_ptr + 4)
