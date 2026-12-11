@@ -9504,6 +9504,11 @@ impl FixtureRunner {
             file_completion_cycles = file_completion_cycles
                 .saturating_add(ppc_run_result_cycles(callback.result));
             if matches!(callback.result, PpcRunResult::CycleLimit { .. }) {
+                // A parked routine finishes in the native slices; only one
+                // held for the next delivery is still pending.
+                if ppc_app.file_completion_context.is_none() {
+                    ppc_app.pending_file_completions.pop_front();
+                }
                 break;
             }
             ppc_app.pending_file_completions.pop_front();

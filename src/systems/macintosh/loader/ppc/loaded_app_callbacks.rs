@@ -529,11 +529,18 @@ impl PpcLoadedApp {
             &saved_context,
             None,
             PpcInterruptReturnWork::None,
-            false,
+            // A completion routine runs at interrupt level, so the code it
+            // interrupted must not run again until it returns: that code's
+            // calls would grow down over the routine's frames on the shared
+            // stack. A routine longer than one slice parks and continues in
+            // the following native slices instead.
+            true,
         );
         if !parked {
             // Inside Macintosh: Files (1992), "Completion Routines": the callback
             // completes after I/O; a runner slice is not a callback completion.
+            // Without a free park slot the routine resumes at the next
+            // delivery.
             if matches!(probe.result, PpcRunResult::CycleLimit { .. }) {
                 self.file_completion_context = callback_frame
                     .map(|callback_sp| (self.cpu.capture_execution_context(), callback_sp));

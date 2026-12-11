@@ -2495,11 +2495,12 @@ fn interrupt_callbacks_outside_the_parking_gate_keep_the_old_restore_path() {
 }
 
 #[test]
-fn file_completion_parks_after_a_continued_slice_and_pops_once() {
+fn file_completion_parks_from_its_first_slice_and_pops_once() {
     const PARAMETER_BLOCK: u32 = IRQ_DATA + 0x180;
 
-    // The delay outlasts one callback slice, so the completion first hits
-    // its cycle cap and parks only in its continued slice.
+    // The delay outlasts one callback slice. The completion parks at its
+    // cycle cap instead of letting the interrupted foreground run between
+    // its slices on the shared stack.
     let mut runner = irq_runner(irq_mixed_mode_callback_with(1, None, 300_000, None));
     let expected = irq_foreground_context(&runner);
     let ppc_app = runner.native.application_mut().expect("PPC app");
@@ -2516,17 +2517,13 @@ fn file_completion_parks_after_a_continued_slice_and_pops_once() {
             .len()
     };
 
-    let mut continued = false;
     let mut parked_steps = 0;
     for _ in 0..4000 {
         let (_, running) = runner.run_steps(50, None);
         assert!(running && !runner.is_halted());
         let ppc_app = runner.native.application().expect("PPC app");
-        if ppc_app.file_completion_context.is_some() {
-            assert!(!irq_parked(&runner));
-            assert_eq!(queued(&runner), 2);
-            continued = true;
-        } else if irq_parked(&runner) {
+        assert!(ppc_app.file_completion_context.is_none());
+        if irq_parked(&runner) {
             // Delivered once: popped, and the next completion stays queued.
             assert_eq!(queued(&runner), 1);
             assert_eq!(irq_read(&runner, irq_plain_marker(1)), 0);
@@ -2536,7 +2533,6 @@ fn file_completion_parks_after_a_continued_slice_and_pops_once() {
         }
     }
 
-    assert!(continued);
     assert!(parked_steps > 1);
     assert_eq!(queued(&runner), 0);
     assert_eq!(irq_read(&runner, IRQ_COUNTER), 1);
