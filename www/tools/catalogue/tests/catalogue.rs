@@ -264,6 +264,22 @@ fn souls_in_the_system_starts_with_its_recommended_display() {
 }
 
 #[test]
+fn age_of_empires_demo_explains_the_macintosh_move_order() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let demo = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "age-of-empires-demo")
+        .unwrap();
+
+    assert!(demo
+        .content_html
+        .contains("Hold <strong>Command</strong> and click"));
+}
+
+#[test]
 fn absolute_zero_demo_starts_at_full_cockpit_resolution() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = load(&root, Mode::Preview).unwrap();
