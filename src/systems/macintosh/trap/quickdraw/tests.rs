@@ -31663,3 +31663,190 @@ fn copy_bits_converts_between_direct_color_depths() {
         let rect = bus.read_long(callback_sp + 4);
         assert_eq!(read_rect(&bus, rect), (2, 3, 6, 7));
     }
+
+    #[test]
+    fn ctab_handles_decode_identically_8bpp_matches_full_clut_resolution() {
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        let write_ctab = |bus: &mut MacMemoryBus,
+                          handle: u32,
+                          ptr: u32,
+                          seed: u32,
+                          flags: u16,
+                          entries: &[(u16, [u16; 3])]| {
+            bus.write_long(handle, ptr);
+            bus.write_long(ptr, seed);
+            bus.write_word(ptr + 4, flags);
+            bus.write_word(ptr + 6, (entries.len() - 1) as u16);
+            for (i, &(value, rgb)) in entries.iter().enumerate() {
+                let off = ptr + 8 + (i as u32) * 8;
+                bus.write_word(off, value);
+                bus.write_word(off + 2, rgb[0]);
+                bus.write_word(off + 4, rgb[1]);
+                bus.write_word(off + 6, rgb[2]);
+            }
+        };
+
+        let base_entries: Vec<(u16, [u16; 3])> = (0u16..4)
+            .map(|i| (i, [i * 0x4000, 0xFFFF - i * 0x3000, i * 0x2000]))
+            .collect();
+        let device_alt_values: Vec<(u16, [u16; 3])> = base_entries
+            .iter()
+            .enumerate()
+            .map(|(i, &(_, rgb))| ((i as u16) ^ 0x00FF, rgb))
+            .collect();
+        let mut diff_rgb = base_entries.clone();
+        diff_rgb[2].1[1] ^= 0x0001;
+        let mut swapped_values = base_entries.clone();
+        swapped_values[1].0 = 2;
+        swapped_values[2].0 = 1;
+
+        let h_dev_a = 0x320000;
+        let h_dev_b = 0x320004;
+        let h_dev_alias = 0x320008;
+        let h_dev_diff = 0x32000C;
+        let h_img_a = 0x320010;
+        let h_img_b = 0x320014;
+        let h_img_swapped = 0x320018;
+        let h_short = 0x32001C;
+        let h_null_ptr = 0x320020;
+
+        write_ctab(&mut bus, h_dev_a, 0x321000, 100, 0x8000, &base_entries);
+        write_ctab(&mut bus, h_dev_b, 0x321100, 101, 0x8000, &device_alt_values);
+        bus.write_long(h_dev_alias, 0x321000);
+        write_ctab(&mut bus, h_dev_diff, 0x321200, 100, 0x8000, &diff_rgb);
+        write_ctab(&mut bus, h_img_a, 0x321300, 102, 0x0000, &base_entries);
+        write_ctab(&mut bus, h_img_b, 0x321400, 103, 0x0000, &base_entries);
+        write_ctab(&mut bus, h_img_swapped, 0x321500, 104, 0x0000, &swapped_values);
+        write_ctab(&mut bus, h_short, 0x321600, 105, 0x8000, &base_entries[..3]);
+        bus.write_long(h_null_ptr, 0);
+
+        // Same handle and shared pointer fast paths.
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, h_dev_a, h_dev_a, false), Some(true));
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, h_dev_a, h_dev_alias, false), Some(true));
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, 0, 0, false), Some(true));
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, h_null_ptr, h_null_ptr, false), Some(false));
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, 0, h_null_ptr, false), Some(false));
+
+        // Device-vs-device ignores ColorSpec.value, detects RGB differences.
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, h_dev_a, h_dev_b, false), Some(true));
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, h_dev_a, h_dev_diff, false), None);
+
+        // Image-vs-image matches identical tables and rejects reordered values.
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, h_img_a, h_img_b, false), Some(true));
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, h_img_a, h_img_swapped, false), None);
+
+        // Mixed device-vs-image requires identity ColorSpec.value and matching RGB.
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, h_dev_a, h_img_a, false), Some(true));
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, h_img_a, h_dev_b, false), Some(true));
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, h_dev_a, h_img_swapped, false), None);
+
+        // Different entry counts fall back to full CLUT resolution.
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, h_dev_a, h_short, false), None);
+
+        // Unmapped handles still return known=false rather than claiming provenance.
+        let unmapped_handle = bus.ram_size() + 0x1000;
+        assert_eq!(
+            d.ctab_handles_decode_identically_8bpp(&bus, unmapped_handle, unmapped_handle, false),
+            Some(false)
+        );
+
+        // Screen destination with dst_handle=0 resolves through main_gdevice_handle.
+        let gdevice_handle = 0x320040;
+        let gdevice_ptr = 0x322000;
+        let gd_pmap_handle = 0x320044;
+        let gd_pmap_ptr = 0x322100;
+        bus.write_long(gdevice_handle, gdevice_ptr);
+        bus.write_long(gdevice_ptr + 22, gd_pmap_handle);
+        bus.write_long(gd_pmap_handle, gd_pmap_ptr);
+        bus.write_long(gd_pmap_ptr + 42, h_dev_b);
+        d.main_gdevice_handle = gdevice_handle;
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, h_dev_a, 0, true), Some(true));
+        assert_eq!(d.ctab_handles_decode_identically_8bpp(&bus, h_dev_diff, 0, true), None);
+
+        // End-to-end transparent CopyBits (mode 36) with identical 8bpp tables
+        // declines RowCopy and must still lazily decode CLUTs to skip bg color.
+        let src_pixmap = 0x323000;
+        let dst_pixmap = 0x323100;
+        let src_base = 0x324000;
+        let dst_base = 0x324100;
+        let src_rect = 0x324200;
+        let dst_rect = 0x324210;
+        write_pixmap_8(&mut bus, src_pixmap, src_base, 4, 1, h_img_a);
+        write_pixmap_8(&mut bus, dst_pixmap, dst_base, 4, 1, h_img_b);
+        bus.write_bytes(src_base, &[1, 2, 3, 2]);
+        bus.write_bytes(dst_base, &[9, 9, 9, 9]);
+        write_rect(&mut bus, src_rect, 0, 0, 1, 4);
+        write_rect(&mut bus, dst_rect, 0, 0, 1, 4);
+        // Set port backColor to entry 2's RGB so pixel 2 is transparent.
+        let port = *d.current_port;
+        d.port_draw_states.remove(&port);
+        d.bg_color = (
+            base_entries[2].1[0],
+            base_entries[2].1[1],
+            base_entries[2].1[2],
+        );
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, 0); // maskRgn
+        bus.write_word(TEST_SP + 4, 36); // transparent mode
+        bus.write_long(TEST_SP + 6, dst_rect);
+        bus.write_long(TEST_SP + 10, src_rect);
+        bus.write_long(TEST_SP + 14, dst_pixmap);
+        bus.write_long(TEST_SP + 18, src_pixmap);
+        d.dispatch_quickdraw(true, 0x0EC, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bus.read_bytes(dst_base, 4), vec![1, 9, 3, 9]);
+
+        // Distinct RGB tables under the explicit-palette exception and under
+        // the device-to-screen exception must preserve raw indices through the
+        // RowCopy/Indexed8Scaling fast path (even with horizontal scaling) and
+        // still fall back cleanly without conflating the exception with
+        // ctab_handles_decode_identically_8bpp.
+        assert_eq!(
+            d.ctab_handles_decode_identically_8bpp(&bus, h_dev_a, h_dev_diff, false),
+            None
+        );
+        // 1) Explicit-palette exception with distinct RGB tables and 2:1 horizontal shrink.
+        let src_scale_base = 0x325000;
+        let dst_scale_base = 0x325100;
+        write_pixmap_8(&mut bus, src_pixmap, src_scale_base, 4, 1, h_dev_a);
+        write_pixmap_8(&mut bus, dst_pixmap, dst_scale_base, 2, 1, h_dev_diff);
+        bus.write_bytes(src_scale_base, &[0, 1, 2, 3]);
+        bus.write_bytes(dst_scale_base, &[9, 9]);
+        write_rect(&mut bus, src_rect, 0, 0, 1, 4);
+        write_rect(&mut bus, dst_rect, 0, 0, 1, 2);
+        d.explicit_palette_ctabs.insert(h_dev_a);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, 0);
+        bus.write_word(TEST_SP + 4, 0); // srcCopy
+        bus.write_long(TEST_SP + 6, dst_rect);
+        bus.write_long(TEST_SP + 10, src_rect);
+        bus.write_long(TEST_SP + 14, dst_pixmap);
+        bus.write_long(TEST_SP + 18, src_pixmap);
+        d.dispatch_quickdraw(true, 0x0EC, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        let explicit_shrunk = bus.read_bytes(dst_scale_base, 2);
+        assert_eq!(explicit_shrunk, vec![1, 3]);
+        d.explicit_palette_ctabs.remove(&h_dev_a);
+
+        // 2) Device-to-screen fade exception with distinct RGB tables (h_dev_a vs screen's h_dev_diff).
+        bus.write_long(gd_pmap_ptr + 42, h_dev_diff);
+        write_pixmap_8(&mut bus, src_pixmap, src_scale_base, 4, 1, h_dev_a);
+        write_pixmap_8(&mut bus, dst_pixmap, dst_scale_base, 2, 1, 0);
+        bus.write_bytes(src_scale_base, &[0, 1, 2, 3]);
+        bus.write_bytes(dst_scale_base, &[9, 9]);
+        d.screen_palette_fade_active = true;
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, 0);
+        bus.write_word(TEST_SP + 4, 0); // srcCopy
+        bus.write_long(TEST_SP + 6, dst_rect);
+        bus.write_long(TEST_SP + 10, src_rect);
+        bus.write_long(TEST_SP + 14, dst_pixmap);
+        bus.write_long(TEST_SP + 18, src_pixmap);
+        d.dispatch_quickdraw(true, 0x0EC, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bus.read_bytes(dst_scale_base, 2), explicit_shrunk);
+        d.screen_palette_fade_active = false;
+    }
