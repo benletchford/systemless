@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.133.0](https://github.com/benletchford/systemless/compare/v0.132.0...v0.133.0) (2026-12-11)
+
+
+### Features
+
+* **catalogue:** add 3 in Three ([#7317](https://github.com/benletchford/systemless/issues/7317)) ([b508746](https://github.com/benletchford/systemless/commit/b508746b084c21c88eb071780dfdbac91fafcd1f))
+* **catalogue:** add Columns Max ([#7308](https://github.com/benletchford/systemless/issues/7308)) ([48e4a0e](https://github.com/benletchford/systemless/commit/48e4a0e2f1ef5a23201486773ecf3f7454a18181))
+* **catalogue:** add Galactica 1.1.2 ([#7294](https://github.com/benletchford/systemless/issues/7294)) ([791241d](https://github.com/benletchford/systemless/commit/791241d9710f449bec1db12b155399b99eae3d6e))
+* **catalogue:** add Jewelbox ([#7296](https://github.com/benletchford/systemless/issues/7296)) ([d8a08f5](https://github.com/benletchford/systemless/commit/d8a08f512aff614452bb7d4ac3214aa962d70cbc))
+* **catalogue:** add Klondike ([#7315](https://github.com/benletchford/systemless/issues/7315)) ([3a0b055](https://github.com/benletchford/systemless/commit/3a0b0558cd9c2d93950ba413b6bbf198744c8268))
+* **catalogue:** add Mac Invaders ([#7310](https://github.com/benletchford/systemless/issues/7310)) ([204b3e1](https://github.com/benletchford/systemless/commit/204b3e17acfe20f098c3d7d86b93c57c087f0319))
+* **catalogue:** add MacSki 1.7.2 ([#7282](https://github.com/benletchford/systemless/issues/7282)) ([17f64cb](https://github.com/benletchford/systemless/commit/17f64cb94bd21d3aabde8fb3aee362e260e482ee))
+* **catalogue:** add Mars Rising 1.0.2 ([#7279](https://github.com/benletchford/systemless/issues/7279)) ([35f4aa6](https://github.com/benletchford/systemless/commit/35f4aa63a9679ba8ea028a77b2766f5f32aba55d))
+* **catalogue:** add Pac the Man ([#7302](https://github.com/benletchford/systemless/issues/7302)) ([f1d6a32](https://github.com/benletchford/systemless/commit/f1d6a32ee05aeadc6cf951c53779bdb7e9a1ad43))
+* **catalogue:** add Tetris Max ([#7300](https://github.com/benletchford/systemless/issues/7300)) ([8e00fa4](https://github.com/benletchford/systemless/commit/8e00fa4236c2465ccada374c0e9442d17f616402))
+* **catalogue:** add The Tomb of the TaskMaker 1.0 ([#7284](https://github.com/benletchford/systemless/issues/7284)) ([f143ebe](https://github.com/benletchford/systemless/commit/f143ebe3b0fa6e93559877b1977a9cae0f834465))
+
+
+### Bug Fixes
+
+* **68k:** preserve foreground pixels when creating a full-screen backdrop ([d4f68b2](https://github.com/benletchford/systemless/commit/d4f68b22d0fa07a86a8416db49c4ac8a492c4e05))
+* **68k:** read Pack6 date and time arguments as bytes ([a6e69f4](https://github.com/benletchford/systemless/commit/a6e69f4fcdb9dbe4a0bcda713bcc1d73a9ab2c53))
+* **catalogue:** configure Terminal Velocity Demo for 256 colors ([ec9891f](https://github.com/benletchford/systemless/commit/ec9891f780d31ab934faee679cc2c2f9fcec70be))
+* **catalogue:** document Age of Empires demo movement controls ([30bc4b1](https://github.com/benletchford/systemless/commit/30bc4b1cfd077060906e86f2192f7c1691c56feb))
+* **catalogue:** fit Absolute Zero Demo to its cockpit display ([e07ad7a](https://github.com/benletchford/systemless/commit/e07ad7adfef3bfb3775f2bc76c950f7216d3d870))
+* **catalogue:** fit Alley 19 Bowling Demo to its native display ([25d3284](https://github.com/benletchford/systemless/commit/25d3284c86ce1a4d25338c56c46339c0e82b6d0b))
+* **catalogue:** fit Myth II Demo to its native display ([97d3f84](https://github.com/benletchford/systemless/commit/97d3f84d768808a3a31bd5a36da8b4e78c7ece29))
+* **catalogue:** start Shadow Warrior Demo in 256 colors ([bfb7e8a](https://github.com/benletchford/systemless/commit/bfb7e8a722848a2d1f66a3d0cf6fd490ec0362c6))
+* **idle:** compare total pending native trap call count in PassRecorder ([af43955](https://github.com/benletchford/systemless/commit/af43955470fc8dce642399e9acf7b83106c52cd5))
+* **quickdraw:** scroll 68k classic windows at eight-bit depth ([51db459](https://github.com/benletchford/systemless/commit/51db459e52a10ce281619a84db0944a7f99fad6b))
+* **quickdraw:** scroll rectangles through CopyBits like the ROM ([#7290](https://github.com/benletchford/systemless/issues/7290)) ([c816aa2](https://github.com/benletchford/systemless/commit/c816aa229c724b18506bdfb7129ff1c3dcfefaa1))
+
+
+### Performance Improvements
+
+* **memory:** cache the sound tracing flag ([e36ada4](https://github.com/benletchford/systemless/commit/e36ada47a9106ceddde0383797d2d71ed9d2570f))
+
 ## [0.132.0](https://github.com/benletchford/systemless/compare/v0.131.0...v0.132.0) (2026-12-11)
 
 
