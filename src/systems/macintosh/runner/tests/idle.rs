@@ -5571,3 +5571,240 @@ fn track_control_custom_cdef_released_global_start_point_hits_local_part() {
     assert_eq!(runner.bus.read_byte(pointer + 17), 0);
     assert_eq!(runner.m68k.cpu.read_reg(Register::A7), sp + 12);
 }
+
+#[test]
+fn trapless_spin_elides_nested_ram_poll_and_matches_vbl_exit() {
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let outer = 0x0001_0000u32;
+    let poll_sub = 0x0001_0100u32;
+    let vbl_proc = 0x0001_0200u32;
+    let flag_table = 0x0010_0000u32;
+    let vbl_task_ptr = 0x0020_2000u32;
+    let sp = 0x0030_0000u32;
+
+    // Outer loop: while (poll_channels() != 0) {} ; D1 = 42; STOP #$2000
+    let outer_words: [u16; 8] = [
+        0x4EB9, 0x0001, 0x0100, // JSR ($00010100).L
+        0x4A40, // TST.W D0
+        0x66F6, // BNE.S outer (-10)
+        0x722A, // MOVEQ #42, D1
+        0x4E72, 0x2000, // STOP #$2000
+    ];
+    for (i, &w) in outer_words.iter().enumerate() {
+        runner.bus.write_word(outer + 2 * i as u32, w);
+    }
+
+    // Inner helper mimicking a 6-channel audio poll with LINK/UNLK stack scratch:
+    //   LINK A6,#-4; CLR.W -2(A6); CLR.W -4(A6);
+    //   loop: MOVE.W -4(A6),D0; LEA ($00100000).L,A0; MOVE.B (0,A0,D0.W),D0;
+    //         EXT.W D0; OR.W D0,-2(A6); ADDQ.W #1,-4(A6); CMPI.W #6,-4(A6); BNE.S loop;
+    //   MOVE.W -2(A6),D0; UNLK A6; RTS
+    let poll_words: [u16; 26] = [
+        0x4E56, 0xFFFC, // LINK A6, #-4
+        0x426E, 0xFFFE, // CLR.W -2(A6)
+        0x426E, 0xFFFC, // CLR.W -4(A6)
+        0x302E, 0xFFFC, // MOVE.W -4(A6), D0
+        0x41F9, 0x0010, 0x0000, // LEA ($00100000).L, A0
+        0x1030, 0x0000, // MOVE.B (0, A0, D0.W), D0
+        0x4880, // EXT.W D0
+        0x816E, 0xFFFE, // OR.W D0, -2(A6)
+        0x526E, 0xFFFC, // ADDQ.W #1, -4(A6)
+        0x0C6E, 0x0006, 0xFFFC, // CMPI.W #6, -4(A6)
+        0x66E0, // BNE.S $010C (-32)
+        0x302E, 0xFFFE, // MOVE.W -2(A6), D0
+        0x4E5E, // UNLK A6
+        0x4E75, // RTS
+    ];
+    for (i, &w) in poll_words.iter().enumerate() {
+        runner.bus.write_word(poll_sub + 2 * i as u32, w);
+    }
+
+    // VBL callback clears the active channel flag at flag_table + 2 and returns.
+    let vbl_words: [u16; 4] = [
+        0x4239, 0x0010, 0x0002, // CLR.B ($00100002).L
+        0x4E75, // RTS
+    ];
+    for (i, &w) in vbl_words.iter().enumerate() {
+        runner.bus.write_word(vbl_proc + 2 * i as u32, w);
+    }
+
+    runner.bus.write_byte(flag_table + 2, 1);
+    runner.bus.write_word(vbl_task_ptr + 4, 1); // qType = vType
+    runner.bus.write_long(vbl_task_ptr + 6, vbl_proc);
+    runner.bus.write_word(vbl_task_ptr + 10, 2); // vblCount = 2 ticks
+    runner.bus.write_word(vbl_task_ptr + 12, 0);
+    runner.dispatcher.vbl_tasks.push(VblTask {
+        task_ptr: vbl_task_ptr,
+        architecture: CallbackTaskArchitecture::M68k,
+        slot: None,
+        pending: false,
+    });
+
+    runner.m68k.cpu.write_reg(Register::PC, outer);
+    runner.m68k.cpu.write_reg(Register::A7, sp);
+    runner.m68k.cpu.core.set_sr_noint_nosp(0x2000);
+    runner.bus.write_long(0x016A, 600);
+    runner.set_guest_tick_for_test(600);
+    runner.set_instructions_per_tick(100_000);
+
+    // Drive 10,000-step slices across ticks (matching headless_time/GUI).
+    for tick_offset in 1..=3u32 {
+        let target = 600 + tick_offset;
+        for _ in 0..20 {
+            let (_steps, running) = runner.run_gui_cpu_slice(10_000, target);
+            if !running || runner.guest_tick() >= target || runner.m68k.cpu.core.stopped != 0 {
+                break;
+            }
+        }
+        if runner.m68k.cpu.core.stopped != 0 {
+            break;
+        }
+    }
+
+    assert_eq!(runner.m68k.cpu.read_reg(Register::D1), 42);
+    assert_eq!(runner.bus.read_byte(flag_table + 2), 0);
+    assert_eq!(runner.guest_tick(), 602);
+    assert!(!runner.bus.write_probe_active());
+    assert!(runner.trapless_spin_probe.is_none());
+    // Without trapless spin elision, 2 ticks × 100,000 instructions execute ~200,000 instructions.
+    assert!(
+        runner.total_instructions() < 40_000,
+        "expected trapless spin elision to execute far fewer than 40k instructions, got {}",
+        runner.total_instructions()
+    );
+}
+
+#[test]
+fn trapless_spin_does_not_skip_ram_mutating_loop() {
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let code = 0x0001_0000u32;
+    let counter = 0x0010_0000u32;
+    let sp = 0x0030_0000u32;
+
+    // Tight 2-instruction compute loop incrementing RAM on every pass.
+    let words: [u16; 4] = [
+        0x52B9, 0x0010, 0x0000, // ADDQ.L #1, ($00100000).L
+        0x60F8, // BRA.S code (-8)
+    ];
+    for (i, &w) in words.iter().enumerate() {
+        runner.bus.write_word(code + 2 * i as u32, w);
+    }
+
+    runner.m68k.cpu.write_reg(Register::PC, code);
+    runner.m68k.cpu.write_reg(Register::A7, sp);
+    runner.bus.write_long(0x016A, 600);
+    runner.set_guest_tick_for_test(600);
+    runner.set_instructions_per_tick(200_000);
+
+    for _ in 0..3 {
+        let (steps, running) = runner.run_steps(10_000, None);
+        assert!(running);
+        assert_eq!(steps, 10_000);
+    }
+    assert_eq!(runner.bus.read_long(counter), 15_000);
+    assert_eq!(runner.total_instructions(), 30_000);
+    assert!(!runner.bus.write_probe_active());
+    assert!(runner.trapless_spin_probe.is_none());
+}
+
+#[test]
+fn trapless_spin_stops_strictly_before_m68k_timer_task() {
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let code = 0x0001_0000u32;
+    let timer_proc = 0x0001_0200u32;
+    let flag = 0x0010_0000u32;
+    let sp = 0x0030_0000u32;
+
+    // Pure-RAM spin waiting for a mid-tick Time Manager task to clear `flag`.
+    let spin_words: [u16; 7] = [
+        0x4A39, 0x0010, 0x0000, // TST.B ($00100000).L
+        0x66F8, // BNE.S code (-8)
+        0x724D, // MOVEQ #77, D1
+        0x4E72, 0x2000, // STOP #$2000
+    ];
+    for (i, &w) in spin_words.iter().enumerate() {
+        runner.bus.write_word(code + 2 * i as u32, w);
+    }
+    let timer_words: [u16; 4] = [
+        0x4239, 0x0010, 0x0000, // CLR.B ($00100000).L
+        0x4E75, // RTS
+    ];
+    for (i, &w) in timer_words.iter().enumerate() {
+        runner.bus.write_word(timer_proc + 2 * i as u32, w);
+    }
+
+    runner.bus.write_byte(flag, 1);
+    runner.m68k.cpu.write_reg(Register::PC, code);
+    runner.m68k.cpu.write_reg(Register::A7, sp);
+    runner.m68k.cpu.core.set_sr_noint_nosp(0x2000);
+    runner.bus.write_long(0x016A, 600);
+    runner.set_guest_tick_for_test(600);
+    runner.set_instructions_per_tick(100_000);
+    runner.dispatcher.timer_tasks.push(TimerTask {
+        task_ptr: 0x0020_3000,
+        architecture: CallbackTaskArchitecture::M68k,
+        extended: false,
+        callback: timer_proc,
+        active: true,
+        fire_at_tick: 600,
+        // Halfway through tick 600 (~50,000 instructions in).
+        fire_at_subtick: 600_500_000,
+        last_fired_tick: None,
+    });
+
+    for _ in 0..12 {
+        let (_steps, running) = runner.run_gui_cpu_slice(10_000, 601);
+        if !running || runner.m68k.cpu.core.stopped != 0 {
+            break;
+        }
+    }
+
+    assert_eq!(runner.m68k.cpu.read_reg(Register::D1), 77);
+    assert_eq!(runner.bus.read_byte(flag), 0);
+    // Must exit mid-tick on tick 600, proving the skip stopped strictly before
+    // the mid-tick Time Manager task rather than jumping to tick 601.
+    assert_eq!(runner.guest_tick(), 600);
+    assert!(!runner.bus.write_probe_active());
+    assert!(
+        runner.total_instructions() < 20_000,
+        "expected trapless skip before mid-tick timer to execute <20k instructions, got {}",
+        runner.total_instructions()
+    );
+}
+
+#[test]
+fn trapless_spin_cleans_up_write_probe_on_trap_during_probe() {
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let code = 0x0001_0000u32;
+    let sp = 0x0030_0000u32;
+
+    // 9,000 NOPs (past the 8,192 first-probe threshold) followed by TickCount
+    // ($A975) and STOP so slice 2 arms the trapless probe and immediately hits
+    // an A-line trap inside the probe.
+    for i in 0..10_050u32 {
+        runner.bus.write_word(code + 2 * i, 0x4E71); // NOP
+    }
+    let trap_pc = code + 2 * 10_050;
+    runner.bus.write_word(trap_pc, 0xA975); // _TickCount
+    runner.bus.write_word(trap_pc + 2, 0x4E72);
+    runner.bus.write_word(trap_pc + 4, 0x2000);
+
+    runner.m68k.cpu.write_reg(Register::PC, code);
+    runner.m68k.cpu.write_reg(Register::A7, sp);
+    runner.bus.write_long(0x016A, 600);
+    runner.set_guest_tick_for_test(600);
+    runner.set_instructions_per_tick(100_000);
+
+    // Slice 1: 10,000 NOPs -> arms ready_to_probe for slice 2.
+    let (steps1, running1) = runner.run_gui_cpu_slice(10_000, 601);
+    assert!(running1);
+    assert_eq!(steps1, 10_000);
+    assert!(!runner.bus.write_probe_active());
+
+    // Slice 2: arms probe at NOP #10,000, hits _TickCount 50 instructions later.
+    // _TickCount writes its 32-bit Pascal result into the caller's slot at (SP).
+    let (_steps2, _running2) = runner.run_gui_cpu_slice(10_000, 601);
+    assert_eq!(runner.bus.read_long(sp), 600);
+    assert!(!runner.bus.write_probe_active());
+    assert!(runner.trapless_spin_probe.is_none());
+}

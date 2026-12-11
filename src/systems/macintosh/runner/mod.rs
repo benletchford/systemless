@@ -187,6 +187,7 @@ pub mod idle;
 pub mod interrupt;
 mod legacy_sound;
 pub mod ppc_exec;
+mod trapless_spin;
 pub mod vfs;
 mod virtual_idle;
 
@@ -1111,6 +1112,8 @@ static WS_COUNTER_ARMED: AtomicU64 = AtomicU64::new(0);
 static WS_COUNTER_TIMER_DUE: AtomicU64 = AtomicU64::new(0);
 static WS_COUNTER_STEP_MISMATCH: AtomicU64 = AtomicU64::new(0);
 static WS_COUNTER_REJECTED: AtomicU64 = AtomicU64::new(0);
+static WS_TRAPLESS_SKIPS: AtomicU64 = AtomicU64::new(0);
+static WS_TRAPLESS_PASSES: AtomicU64 = AtomicU64::new(0);
 static WS_PROBE_OVERFLOWS: AtomicU64 = AtomicU64::new(0);
 static WS_RESUMED: AtomicU64 = AtomicU64::new(0);
 static WS_RESUME_FAIL_MEM: AtomicU64 = AtomicU64::new(0);
@@ -1182,13 +1185,15 @@ pub fn dump_wait_stats() {
         WS_BACKOFF_SKIPS.load(AtomicOrdering::Relaxed),
     );
     eprintln!(
-        "[WAIT-STATS] counted_skips={} counted_passes={} counter_armed={} counter_timer_due={} counter_step_mismatch={} counter_rejected={}",
+        "[WAIT-STATS] counted_skips={} counted_passes={} counter_armed={} counter_timer_due={} counter_step_mismatch={} counter_rejected={} trapless_skips={} trapless_passes={}",
         WS_COUNTED_SKIPS.load(AtomicOrdering::Relaxed),
         WS_COUNTED_PASSES.load(AtomicOrdering::Relaxed),
         WS_COUNTER_ARMED.load(AtomicOrdering::Relaxed),
         WS_COUNTER_TIMER_DUE.load(AtomicOrdering::Relaxed),
         WS_COUNTER_STEP_MISMATCH.load(AtomicOrdering::Relaxed),
         WS_COUNTER_REJECTED.load(AtomicOrdering::Relaxed),
+        WS_TRAPLESS_SKIPS.load(AtomicOrdering::Relaxed),
+        WS_TRAPLESS_PASSES.load(AtomicOrdering::Relaxed),
     );
     if let Ok(guard) = WS_CANCEL_TRAP_WORDS.lock() {
         if let Some(map) = guard.as_ref() {
@@ -1937,6 +1942,10 @@ pub struct FixtureRunner {
     /// in-progress proof, this may cross frontend slices: a second write
     /// journal plus CPU/input/event checks revoke it before any reuse.
     idle_cycle_sleep: Option<ProvenIdleCycleSleep>,
+    /// Per-tick backoff tracker for trapless pure-RAM spin-loop probing.
+    trapless_spin: trapless_spin::TraplessSpinDetector,
+    /// Active write-journaled probe for a trapless 68K identity cycle.
+    trapless_spin_probe: Option<trapless_spin::TraplessSpinProbe>,
     /// A pass being recorded for a virtual idle cycle (see `virtual_idle`).
     pass_recorder: Option<Box<PassRecorder>>,
     /// A recorded cycle whose passes are being skipped.
@@ -2223,6 +2232,8 @@ impl FixtureRunner {
             idle_counter: None,
             idle_cycle_sites: [IdleCycleSiteRecord::default(); IDLE_CYCLE_SITE_SLOTS],
             idle_cycle_sleep: None,
+            trapless_spin: trapless_spin::TraplessSpinDetector::default(),
+            trapless_spin_probe: None,
             pass_recorder: None,
             virtual_idle_cycle: None,
             virtual_idle_kept: None,
@@ -6436,11 +6447,78 @@ impl FixtureRunner {
         }
     }
 
+    /// Cancel an unfinished trapless pure-RAM spin probe, releasing its bus
+    /// write journal only if no other subsystem has replaced it.
+    fn cancel_trapless_spin_probe(&mut self) {
+        if let Some(probe) = self.trapless_spin_probe.take() {
+            if self.bus.write_probe_generation() == probe.write_probe_generation {
+                self.bus.cancel_write_probe();
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn can_probe_trapless_spin(
+        &self,
+        yield_for_ui: bool,
+        tick_cap: Option<u32>,
+        sound_work_only: bool,
+        per_instruction: bool,
+        other_watches_empty: bool,
+        remaining_steps: usize,
+    ) -> bool {
+        let probe_max = trapless_spin::TRAPLESS_SPIN_PROBE_MAX_STEPS as usize;
+        spin_wait_fastfwd_enabled_for(yield_for_ui, tick_cap)
+            && !sound_work_only
+            && !per_instruction
+            && other_watches_empty
+            && !self.callback_suspends_guest_clock()
+            && self.frozen_ticks.is_none()
+            && self.active_interrupt_callback.is_none()
+            && self.idle_cycle_probe.is_none()
+            && self.idle_cycle_sleep.is_none()
+            && self.pass_recorder.is_none()
+            && !self.bus.write_probe_active()
+            && self.bus.guest_ram_is_identity_mapped()
+            && self.debug_step_units_remaining().is_none()
+            && !self.debug_breakpoint_rearming()
+            && !self.m68k.cpu.core.pmmu_enabled
+            && self.m68k.cpu.core.stopped == 0
+            && self.m68k.cpu.core.int_level == 0
+            && self.m68k.cpu.core.virq_state == 0
+            && self.m68k.cpu.core.nmi_pending == 0
+            && !self.m68k.cpu.core.exception_processing
+            && (self.m68k.cpu.core.get_sr() & 0xC000) == 0
+            && self.m68k.cpu.read_reg(Register::PC) != 0
+            && self.tick_budget > (probe_max as i32) + 1
+            && remaining_steps > probe_max
+            && !self.m68k_timer_due_within(probe_max as i32)
+    }
+
+    fn begin_trapless_spin_probe(&mut self) {
+        let anchor_pc = self.m68k.cpu.read_reg(Register::PC);
+        let anchor_cpu = trapless_spin::capture_trapless_cpu_snapshot(&self.m68k.cpu.core);
+        let presentation_epoch = self.bus.presentation_epoch();
+        let previous_mouse = self.bus.read_long(crate::memory::globals::addr::MOUSE_LOC2);
+        self.bus.begin_write_probe();
+        let write_probe_generation = self.bus.write_probe_generation();
+        self.trapless_spin_probe = Some(trapless_spin::TraplessSpinProbe {
+            anchor_pc,
+            anchor_cpu,
+            write_probe_generation,
+            presentation_epoch,
+            previous_mouse,
+            steps_taken: 0,
+            hits: 0,
+        });
+    }
+
     /// Cancel an unfinished observation at a scheduling or presentation
     /// boundary. A proven sleep has its own write guard and survives it.
     fn cancel_idle_cycle_observation(&mut self) {
         // Virtual pass recordings do not span slices. Exact identity proofs
         // may span guarded deferred slices, until their outer frame ends.
+        self.cancel_trapless_spin_probe();
         self.cancel_pass_recording();
         if self.idle_cycle_probe.is_some() {
             self.bus.cancel_write_probe();
@@ -6451,6 +6529,8 @@ impl FixtureRunner {
 
     fn cancel_idle_cycle_detector(&mut self) {
         debug_assert!(self.virtual_idle_cycle.is_none(), "materialize before executing");
+        self.cancel_trapless_spin_probe();
+        self.trapless_spin.reset();
         self.pass_recorder = None;
         self.virtual_idle_kept = None;
         self.bus.cancel_write_probe();
@@ -7878,6 +7958,7 @@ impl FixtureRunner {
             finish_frame,
             trap_boundary,
         );
+        self.cancel_trapless_spin_probe();
         self.sync_guest_mouse_position(previous_mouse);
         // Returning to the embedding is a scheduler safe point. Publish any
         // context transition that occurred during this execution chunk.
@@ -8586,6 +8667,37 @@ impl FixtureRunner {
             self.dispatcher
                 .append_pending_native_trap_return_pcs(&mut watch_buf);
             watch_buf.extend(self.debug_m68k_breakpoint_addresses());
+            let other_watches_empty = watch_buf.len() == 1;
+            if self.trapless_spin_probe.is_some()
+                && (!other_watches_empty
+                    || per_instruction
+                    || self.active_interrupt_callback.is_some())
+            {
+                self.cancel_trapless_spin_probe();
+                self.trapless_spin.reset();
+            }
+            if self.trapless_spin_probe.is_none()
+                && self.trapless_spin.ready_to_probe(self.guest_tick())
+                && self.can_probe_trapless_spin(
+                    yield_for_ui,
+                    tick_cap,
+                    sound_work_only,
+                    per_instruction,
+                    other_watches_empty,
+                    max_steps.saturating_sub(count),
+                )
+            {
+                self.begin_trapless_spin_probe();
+            }
+            let batch_max = if let Some(probe) = self.trapless_spin_probe.as_ref() {
+                watch_buf.push(probe.anchor_pc);
+                let probe_rem = trapless_spin::TRAPLESS_SPIN_PROBE_MAX_STEPS
+                    .saturating_sub(probe.steps_taken)
+                    .max(1);
+                batch_max.min(probe_rem)
+            } else {
+                batch_max
+            };
             if self.pass_recorder.is_some() && self.active_interrupt_callback.is_some() {
                 // Interrupt code is no part of the observed cycle.
                 self.cancel_pass_recording();
@@ -8646,6 +8758,103 @@ impl FixtureRunner {
                         *self.pc_histogram.entry(pc).or_insert(0) += 1;
                     }
                 }
+            }
+            if self.trapless_spin_probe.is_some() {
+                let tick = self.guest_tick();
+                let anchor_hit = matches!(
+                    batch.exit,
+                    BatchExit::WatchedPc { pc }
+                        if self
+                            .trapless_spin_probe
+                            .as_ref()
+                            .is_some_and(|p| p.anchor_pc == pc)
+                ) && batch.instructions > 0
+                    && !tick_cap_reached
+                    && self.active_interrupt_callback.is_none()
+                    && self.trapless_spin_probe.as_ref().is_some_and(|p| {
+                        self.bus.write_probe_generation() == p.write_probe_generation
+                            && self.bus.presentation_epoch() == p.presentation_epoch
+                            && self.bus.read_long(crate::memory::globals::addr::MOUSE_LOC2)
+                                == p.previous_mouse
+                    });
+                if anchor_hit {
+                    let (steps_taken, hits, cpu_matches) = {
+                        let probe = self.trapless_spin_probe.as_mut().unwrap();
+                        probe.steps_taken = probe.steps_taken.saturating_add(batch.instructions);
+                        probe.hits = probe.hits.saturating_add(1);
+                        let cpu_matches =
+                            trapless_spin::capture_trapless_cpu_snapshot(&self.m68k.cpu.core)
+                                == probe.anchor_cpu;
+                        (probe.steps_taken, probe.hits, cpu_matches)
+                    };
+                    if self.bus.write_probe_is_voided() {
+                        self.cancel_trapless_spin_probe();
+                        self.trapless_spin.note_probe_failed(tick);
+                    } else if cpu_matches && self.bus.write_probe_is_unchanged() {
+                        self.cancel_trapless_spin_probe();
+                        // Keep each skip strictly within this slice's
+                        // `max_steps` budget as well as `tick_budget` and the
+                        // next M68k Time Manager deadline so audio-interleaved
+                        // GUI/headless slices mix samples at the exact same
+                        // sub-tick boundaries (and bounded `run_steps(n)` calls
+                        // never overshoot).
+                        let skip_units = trapless_spin::allowed_trapless_skip_units(
+                            steps_taken,
+                            self.tick_budget,
+                            max_steps.saturating_sub(count),
+                            self.instructions_per_tick,
+                            tick,
+                            self.next_m68k_timer_subtick(),
+                        );
+                        if skip_units > 0 {
+                            self.tick_budget -= skip_units as i32;
+                            count += skip_units;
+                            self.trapless_spin.note_skip_succeeded(tick);
+                            if wait_stats_enabled() {
+                                WS_TRAPLESS_SKIPS.fetch_add(1, AtomicOrdering::Relaxed);
+                                WS_TRAPLESS_PASSES.fetch_add(
+                                    (skip_units / steps_taken as usize) as u64,
+                                    AtomicOrdering::Relaxed,
+                                );
+                            }
+                        } else {
+                            self.trapless_spin.note_probe_failed(tick);
+                        }
+                    } else if hits >= trapless_spin::TRAPLESS_SPIN_PROBE_MAX_HITS
+                        || steps_taken >= trapless_spin::TRAPLESS_SPIN_PROBE_MAX_STEPS
+                    {
+                        self.cancel_trapless_spin_probe();
+                        self.trapless_spin.note_probe_failed(tick);
+                    }
+                    // Anchor watch was armed purely for this probe (never a
+                    // debugger breakpoint because `other_watches_empty` held).
+                    continue;
+                } else {
+                    self.cancel_trapless_spin_probe();
+                    if matches!(
+                        batch.exit,
+                        BatchExit::BudgetExhausted | BatchExit::BoundaryRequested
+                    ) {
+                        self.trapless_spin.note_probe_failed(tick);
+                    } else {
+                        self.trapless_spin.reset();
+                    }
+                }
+            } else if matches!(batch.exit, BatchExit::BudgetExhausted)
+                && batch.instructions > 0
+                && !tick_cap_reached
+                && !sound_work_only
+                && !per_instruction
+                && self.active_interrupt_callback.is_none()
+            {
+                self.trapless_spin
+                    .note_trapless_steps(self.guest_tick(), batch.instructions);
+            } else if !matches!(
+                batch.exit,
+                BatchExit::BudgetExhausted | BatchExit::BoundaryRequested
+            ) || self.active_interrupt_callback.is_some()
+            {
+                self.trapless_spin.reset();
             }
             match batch.exit {
                 BatchExit::BudgetExhausted | BatchExit::BoundaryRequested => {}
