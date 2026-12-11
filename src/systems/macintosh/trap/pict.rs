@@ -5609,10 +5609,9 @@ fn map_src_pixel_span(
 }
 
 /// Like `map_src_pixel_span`, but only fills spans along an axis that is
-/// enlarged or copied 1:1. When shrinking, QuickDraw ORs 1-bit source pixels
-/// together (Stretch.a SHRINK/Half and the vertical MergeCase); these paths
-/// do not model that yet, so reductions keep sampling one destination pixel
-/// per source pixel.
+/// enlarged or copied 1:1. Reductions map each source pixel to one
+/// destination pixel; 1-bit callers OR the source pixels that share a
+/// destination pixel (see `OneBitRowMerge` and `blit_one_bit_row`).
 fn map_src_pixel_enlarged_span(
     src_coord: i32,
     src_start: i16,
@@ -5645,6 +5644,131 @@ fn map_src_pixel_enlarged_span(
     let pic = i32::from(pic_dst_start) + (rel * pic_dst_span) / src_span;
     let screen = ((pic - i32::from(frame_start)) as f64 * scale) as i32 + i32::from(dst_start);
     Some((pic, screen, screen + 1))
+}
+
+/// Vertical merge for shrunk 1-bit picture rows. QuickDraw ORs every source
+/// scan line that lands on one destination row before drawing it (Stretch.a
+/// DoSrcMergeCase/ONEDEEP), so a thin black line survives a reduction instead
+/// of being overwritten by the next white source row.
+#[derive(Default)]
+struct OneBitRowMerge {
+    /// Source row index and destination rows of the pending merged row.
+    pending: Option<(u32, (i32, i32))>,
+    data: Vec<u8>,
+}
+
+impl OneBitRowMerge {
+    /// Queue `row_data`, drawing the pending merged row through `draw` once a
+    /// row maps to different destination rows. Rows outside the source rect
+    /// (`dst_rows` is `None`) are drawn straight away.
+    fn push(
+        &mut self,
+        row: u32,
+        dst_rows: Option<(i32, i32)>,
+        row_data: &[u8],
+        mut draw: impl FnMut(u32, &[u8]),
+    ) {
+        if let (Some(rows), Some((_, pending_rows))) = (dst_rows, self.pending) {
+            if rows == pending_rows {
+                for (merged, &byte) in self.data.iter_mut().zip(row_data) {
+                    *merged |= byte;
+                }
+                return;
+            }
+        }
+        self.flush(&mut draw);
+        match dst_rows {
+            Some(rows) => {
+                self.pending = Some((row, rows));
+                self.data.clear();
+                self.data.extend_from_slice(row_data);
+            }
+            None => draw(row, row_data),
+        }
+    }
+
+    fn flush(&mut self, mut draw: impl FnMut(u32, &[u8])) {
+        if let Some((row, _)) = self.pending.take() {
+            draw(row, &self.data);
+        }
+    }
+}
+
+/// Draw one 1-bit picture row. Source pixels that land on the same
+/// destination pixel are ORed (Stretch.a SHRINK: any black source bit sets
+/// the destination bit), so shrinking keeps thin black lines.
+fn blit_one_bit_row(
+    bus: &mut MacMemoryBus,
+    row_data: &[u8],
+    width: u32,
+    pic_y: i32,
+    y_start: i32,
+    y_end: i32,
+    map_x: impl Fn(u32) -> Option<(i32, i32, i32)>,
+    src_copy: bool,
+    fg_idx: u8,
+    bg_idx: u8,
+    screen_base: u32,
+    screen_rb: u32,
+    screen_w: i32,
+    screen_h: i32,
+    scrn_ps: u16,
+    clip_region: Option<&PictureRegion>,
+    dst_clip: Option<&DstClip>,
+) {
+    let mut draw = |bus: &mut MacMemoryBus, (pic_x, x_start, x_end, is_set): (i32, i32, i32, bool)| {
+        let color_idx = if is_set {
+            fg_idx
+        } else if src_copy {
+            bg_idx
+        } else {
+            return;
+        };
+        if clip_region.is_some_and(|clip| !clip.contains(pic_y, pic_x)) {
+            return;
+        }
+        // Enlarged bitmaps cover every destination pixel, as CopyBits does.
+        // Imaging With QuickDraw (1994), pp. 3-113, 3-116
+        for y in y_start..y_end {
+            for x in x_start..x_end {
+                write_pixel_clipped(
+                    bus,
+                    screen_base,
+                    screen_rb,
+                    x,
+                    y,
+                    color_idx,
+                    screen_w,
+                    screen_h,
+                    scrn_ps,
+                    dst_clip,
+                );
+            }
+        }
+    };
+
+    let mut pending: Option<(i32, i32, i32, bool)> = None;
+    for px in 0..width {
+        let Some(&byte) = row_data.get((px / 8) as usize) else {
+            break;
+        };
+        let is_set = byte & (0x80 >> (px % 8)) != 0;
+        let Some((pic_x, x_start, x_end)) = map_x(px) else {
+            continue;
+        };
+        if let Some(group) = pending.as_mut() {
+            if group.1 == x_start && group.2 == x_end {
+                group.3 |= is_set;
+                continue;
+            }
+        }
+        if let Some(group) = pending.replace((pic_x, x_start, x_end, is_set)) {
+            draw(bus, group);
+        }
+    }
+    if let Some(group) = pending {
+        draw(bus, group);
+    }
 }
 
 /// Parse BitsRect / BitsRgn (1bpp bitmap, opcode 0x0090/0x0091)
@@ -5730,10 +5854,9 @@ fn parse_bits_rect(
     );
 
     // Read unpacked bitmap data (row_bytes * height bytes)
-    for row in 0..height {
-        let src_y = i32::from(bounds_top) + row as i32;
-        let mapped_pic_y = map_src_pixel_enlarged_span(
-            src_y,
+    let map_y = |row: u32| {
+        map_src_pixel_enlarged_span(
+            i32::from(bounds_top) + row as i32,
             src_top,
             src_bottom,
             pic_dst_top,
@@ -5741,63 +5864,53 @@ fn parse_bits_rect(
             frame_top,
             dst_top,
             scale_y,
+        )
+    };
+    let map_x = |px: u32| {
+        map_src_pixel_enlarged_span(
+            i32::from(bounds_left) + px as i32,
+            src_left,
+            src_right,
+            pic_dst_left,
+            pic_dst_right,
+            frame_left,
+            dst_left,
+            scale_x,
+        )
+    };
+    let mut draw = |bus: &mut MacMemoryBus, row: u32, row_data: &[u8]| {
+        let Some((pic_y, y_start, y_end)) = map_y(row) else {
+            return;
+        };
+        blit_one_bit_row(
+            bus,
+            row_data,
+            width,
+            pic_y,
+            y_start,
+            y_end,
+            map_x,
+            mode == 0,
+            fg_idx,
+            bg_idx,
+            screen_base,
+            screen_rb,
+            screen_w,
+            screen_h,
+            scrn_ps,
+            clip_region,
+            dst_clip,
         );
-        for col_byte in 0..row_bytes as u32 {
-            let byte = bus.read_byte(pos);
-            pos += 1;
-            for bit in 0..8u32 {
-                let px = col_byte * 8 + bit;
-                if px >= width {
-                    continue;
-                }
-                let is_set = (byte & (1 << (7 - bit))) != 0;
-                let color_idx = if is_set {
-                    fg_idx
-                } else if mode == 0 {
-                    bg_idx
-                } else {
-                    continue;
-                };
-                let Some((pic_y, y_start, y_end)) = mapped_pic_y else {
-                    continue;
-                };
-                let src_x = i32::from(bounds_left) + px as i32;
-                let Some((pic_x, x_start, x_end)) = map_src_pixel_enlarged_span(
-                    src_x,
-                    src_left,
-                    src_right,
-                    pic_dst_left,
-                    pic_dst_right,
-                    frame_left,
-                    dst_left,
-                    scale_x,
-                ) else {
-                    continue;
-                };
-                if clip_region.is_some_and(|clip| !clip.contains(pic_y, pic_x)) {
-                    continue;
-                }
-                // Enlarged bitmaps cover every destination pixel, as CopyBits does.
-                // Imaging With QuickDraw (1994), pp. 3-113, 3-116
-                for y in y_start..y_end {
-                    for x in x_start..x_end {
-                        write_pixel_clipped(
-                            bus,
-                            screen_base,
-                            screen_rb,
-                            x,
-                            y,
-                            color_idx,
-                            screen_w,
-                            screen_h,
-                            scrn_ps,
-                            dst_clip,
-                        );
-                    }
-                }
-            }
-        }
+    };
+    let mut merge = OneBitRowMerge::default();
+    let mut row_data = vec![0; row_bytes as usize];
+    for row in 0..height {
+        bus.read_bytes_into(pos, &mut row_data);
+        pos += u32::from(row_bytes);
+        let dst_rows = map_y(row).map(|(_, y_start, y_end)| (y_start, y_end));
+        merge.push(row, dst_rows, &row_data, |row, data| draw(bus, row, data));
     }
+    merge.flush(|row, data| draw(bus, row, data));
 
     pos
 }
@@ -6031,6 +6144,60 @@ fn parse_indexed_bits_rect(
     let mut row_data = Vec::with_capacity(pm.row_bytes as usize);
     let mut blit_scratch = Vec::new();
 
+    let draw_row = |bus: &mut MacMemoryBus, row_data: &[u8], row: u32, scratch: &mut Vec<u8>| {
+        blit_row(
+            bus,
+            row_data,
+            mode_base,
+            &pm,
+            src_clut,
+            device_clut,
+            &src_to_dst,
+            src_to_dst_is_identity,
+            &indexed_transfer,
+            row,
+            src_top,
+            src_left,
+            src_bottom,
+            src_right,
+            dst_top,
+            dst_left,
+            frame_top,
+            frame_left,
+            pic_dst_top,
+            pic_dst_left,
+            pic_dst_bottom,
+            pic_dst_right,
+            scale_x,
+            scale_y,
+            screen_base,
+            screen_rb,
+            screen_w,
+            screen_h,
+            scrn_ps,
+            fg_idx,
+            bg_idx,
+            clip_region,
+            dst_clip,
+            scratch,
+        );
+    };
+    // 1-bit sources OR the scan lines that share a destination row.
+    let one_bit_dst_rows = |row: u32| {
+        map_src_pixel_enlarged_span(
+            i32::from(pm.bounds_top) + row as i32,
+            src_top,
+            src_bottom,
+            pic_dst_top,
+            pic_dst_bottom,
+            frame_top,
+            dst_top,
+            scale_y,
+        )
+        .map(|(_, y_start, y_end)| (y_start, y_end))
+    };
+    let mut one_bit_merge = OneBitRowMerge::default();
+
     if !packed || pm.row_bytes < 8 {
         // BitsRect/BitsRgn data is always unpacked. PackBits forms also
         // store small rows unpacked. Imaging With QuickDraw 1994, A-13.
@@ -6074,42 +6241,13 @@ fn parse_indexed_bits_rect(
                 continue;
             }
             update_trace_index_range(&row_data);
-            blit_row(
-                bus,
-                &row_data,
-                mode_base,
-                &pm,
-                src_clut,
-                device_clut,
-                &src_to_dst,
-                src_to_dst_is_identity,
-                &indexed_transfer,
-                row,
-                src_top,
-                src_left,
-                src_bottom,
-                src_right,
-                dst_top,
-                dst_left,
-                frame_top,
-                frame_left,
-                pic_dst_top,
-                pic_dst_left,
-                pic_dst_bottom,
-                pic_dst_right,
-                scale_x,
-                scale_y,
-                screen_base,
-                screen_rb,
-                screen_w,
-                screen_h,
-                scrn_ps,
-                fg_idx,
-                bg_idx,
-                clip_region,
-                dst_clip,
-                &mut blit_scratch,
-            );
+            if pm.pixel_size == 1 {
+                one_bit_merge.push(row, one_bit_dst_rows(row), &row_data, |row, data| {
+                    draw_row(bus, data, row, &mut blit_scratch)
+                });
+            } else {
+                draw_row(bus, &row_data, row, &mut blit_scratch);
+            }
         }
     } else if let Some(fast_pos) = try_blit_packbits_8bpp_src_copy_fast(
         bus,
@@ -6203,44 +6341,16 @@ fn parse_indexed_bits_rect(
                 continue;
             }
             update_trace_index_range(&row_data);
-            blit_row(
-                bus,
-                &row_data,
-                mode_base,
-                &pm,
-                src_clut,
-                device_clut,
-                &src_to_dst,
-                src_to_dst_is_identity,
-                &indexed_transfer,
-                row,
-                src_top,
-                src_left,
-                src_bottom,
-                src_right,
-                dst_top,
-                dst_left,
-                frame_top,
-                frame_left,
-                pic_dst_top,
-                pic_dst_left,
-                pic_dst_bottom,
-                pic_dst_right,
-                scale_x,
-                scale_y,
-                screen_base,
-                screen_rb,
-                screen_w,
-                screen_h,
-                scrn_ps,
-                fg_idx,
-                bg_idx,
-                clip_region,
-                dst_clip,
-                &mut blit_scratch,
-            );
+            if pm.pixel_size == 1 {
+                one_bit_merge.push(row, one_bit_dst_rows(row), &row_data, |row, data| {
+                    draw_row(bus, data, row, &mut blit_scratch)
+                });
+            } else {
+                draw_row(bus, &row_data, row, &mut blit_scratch);
+            }
         }
     }
+    one_bit_merge.flush(|row, data| draw_row(bus, data, row, &mut blit_scratch));
 
     if trace_pict_enabled() && pm.pixel_size == 8 && traced_have_index {
         eprintln!(
@@ -6426,44 +6536,25 @@ fn blit_row(
     };
 
     match pm.pixel_size {
-        1 => {
-            for px in 0..width {
-                let byte_idx = (px / 8) as usize;
-                let bit = 7 - (px % 8);
-                if byte_idx < row_data.len() {
-                    let is_set = (row_data[byte_idx] & (1 << bit)) != 0;
-                    let color_idx = if is_set {
-                        fg_idx
-                    } else if mode_base == 0 {
-                        bg_idx
-                    } else {
-                        continue;
-                    };
-                    let Some((pic_x, x_start, x_end)) = map_x(px) else {
-                        continue;
-                    };
-                    if clip_region.is_some_and(|clip| !clip.contains(pic_y, pic_x)) {
-                        continue;
-                    }
-                    for y in y_start..y_end {
-                        for x in x_start..x_end {
-                            write_pixel_clipped(
-                                bus,
-                                screen_base,
-                                screen_rb,
-                                x,
-                                y,
-                                color_idx,
-                                screen_w,
-                                screen_h,
-                                scrn_ps,
-                                dst_clip,
-                            );
-                        }
-                    }
-                }
-            }
-        }
+        1 => blit_one_bit_row(
+            bus,
+            row_data,
+            width,
+            pic_y,
+            y_start,
+            y_end,
+            map_x,
+            mode_base == 0,
+            fg_idx,
+            bg_idx,
+            screen_base,
+            screen_rb,
+            screen_w,
+            screen_h,
+            scrn_ps,
+            clip_region,
+            dst_clip,
+        ),
         2 => {
             for px in 0..width {
                 let byte_idx = (px / 4) as usize;
