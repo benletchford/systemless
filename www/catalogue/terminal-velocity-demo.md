@@ -37,6 +37,7 @@ compatibility:
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/6147
 runtime:
+  screen_depth: 8
   show_menu_bar: true
   executable_path: Terminal Velocity (PPC)/Terminal Velocity Demo (PPC)
 artifacts:
@@ -100,7 +101,8 @@ references:
 
 Fly over **Ymir** in this original Macintosh **Terminal Velocity** demo.
 
-Choose **Switch** at the color prompt, then **Game → New Game**. Enter a pilot name
+Choose **Game → New Game**. If the demo asks for 256 colors, choose **Switch**
+first. Enter a pilot name
 and confirm. **Escape** advances the briefing screens; click the **green mission
 button** when the map appears. The original controls use the keyboard, with
 **Spacebar** to fire the PAC. Native flight and firing are verified; browser play
