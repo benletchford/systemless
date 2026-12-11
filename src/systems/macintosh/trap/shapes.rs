@@ -348,17 +348,22 @@ fn indexed_shape_color_index(
 /// The RGB of the ColorSpec whose `value` field is `wanted_value`, if the
 /// table has one: the entry at that ordinal is tried first (index-addressed
 /// tables), then the table is scanned (device tables carry client IDs in
-/// `value`). The table is fetched into a local buffer with one bulk read;
+/// `value`). The table is fetched into a stack buffer with one bulk read;
 /// the scan used to issue a bus read per entry, and it runs for every shape.
 #[allow(dead_code)]
 fn ctab_rgb_for_value(bus: &MacMemoryBus, ctab_handle: u32, wanted_value: u8) -> Option<[u16; 3]> {
-    let entries = ctab_entries(bus, ctab_handle)?;
-    ctab_entries_rgb_for_value(&entries, wanted_value)
+    let mut buf = [0u8; 256 * 8];
+    let entries = ctab_entries_into(bus, ctab_handle, &mut buf)?;
+    ctab_entries_rgb_for_value(entries, wanted_value)
 }
 
 /// The ColorSpec entries of a color table (8 bytes each: value, r, g, b),
-/// read in one bulk transfer.
-fn ctab_entries(bus: &MacMemoryBus, ctab_handle: u32) -> Option<Vec<u8>> {
+/// read in one bulk transfer into a caller-supplied stack buffer.
+fn ctab_entries_into<'a>(
+    bus: &MacMemoryBus,
+    ctab_handle: u32,
+    buf: &'a mut [u8; 256 * 8],
+) -> Option<&'a [u8]> {
     if ctab_handle == 0 {
         return None;
     }
@@ -366,10 +371,9 @@ fn ctab_entries(bus: &MacMemoryBus, ctab_handle: u32) -> Option<Vec<u8>> {
     if ctab == 0 {
         return None;
     }
-    let count = usize::from(bus.read_word(ctab + 6).min(255)) + 1;
-    let mut entries = vec![0u8; count * 8];
-    bus.read_bytes_into(ctab + 8, &mut entries);
-    Some(entries)
+    let byte_len = (usize::from(bus.read_word(ctab + 6).min(255)) + 1) * 8;
+    bus.read_bytes_into(ctab + 8, &mut buf[..byte_len]);
+    Some(&buf[..byte_len])
 }
 
 fn ctab_entries_rgb_for_value(entries: &[u8], wanted_value: u8) -> Option<[u16; 3]> {
@@ -395,11 +399,12 @@ fn ctab_entries_rgb_for_value(entries: &[u8], wanted_value: u8) -> Option<[u16; 
 }
 
 fn ctab_uses_noncanonical_black(bus: &MacMemoryBus, ctab_handle: u32) -> bool {
-    let Some(entries) = ctab_entries(bus, ctab_handle) else {
+    let mut buf = [0u8; 256 * 8];
+    let Some(entries) = ctab_entries_into(bus, ctab_handle, &mut buf) else {
         return false;
     };
-    ctab_entries_rgb_for_value(&entries, 1) == Some([0, 0, 0])
-        && ctab_entries_rgb_for_value(&entries, 255) != Some([0, 0, 0])
+    ctab_entries_rgb_for_value(entries, 1) == Some([0, 0, 0])
+        && ctab_entries_rgb_for_value(entries, 255) != Some([0, 0, 0])
 }
 
 fn trace_menu_probe_points() -> [(&'static str, i16, i16); 2] {
@@ -1376,15 +1381,12 @@ impl super::TrapDispatcher {
         left: i16,
         start: i16,
         count: usize,
-        out: &mut Vec<u8>,
+        out: &mut [u8],
     ) {
-        out.clear();
-        let first = (start - left) as usize;
-        out.extend(
-            row[first..first + count]
-                .iter()
-                .map(|alpha| alpha.unwrap_or(0)),
-        );
+        let first = (i32::from(start) - i32::from(left)) as usize;
+        for (dst, alpha) in out[..count].iter_mut().zip(&row[first..first + count]) {
+            *dst = alpha.unwrap_or(0);
+        }
     }
 
     /// Draw a clipped, transfer-mode-aware shape. The `coverage_at`
@@ -1781,90 +1783,120 @@ impl super::TrapDispatcher {
         // SetEntries ($AA3F) and ActivatePalette.
         // Imaging With QuickDraw 1994, p. 4-82
         // Designing Cards and Drivers 3rd Ed. 1992, p. 245-248
+        let installed_raw_pixpat = if pixel_size == 8 && is_color {
+            let handle = match op {
+                ShapeOp::Paint | ShapeOp::Frame => bus.read_long(port.wrapping_add(58)),
+                ShapeOp::Erase => bus.read_long(port.wrapping_add(32)),
+                _ => 0,
+            };
+            self.decode_raw_pixpat(bus, handle)
+        } else {
+            None
+        };
         let fg_idx;
         let bg_idx;
         let mut indexed_clut = None;
         let mut one_bit_inks = OneBitInks::BLACK_ON_WHITE;
         if matches!(pixel_size, 2 | 4 | 8) || (pixel_size == 1 && is_color) {
-            let is_screen_port = pix_base == self.screen_mode.0
-                && pix_row_bytes == self.screen_mode.1
-                && pixel_size == self.screen_mode.4;
-            let port_ctab_handle = if is_color {
-                let pix_map_handle = bus.read_long(port.wrapping_add(2));
-                if pix_map_handle != 0 {
-                    let pix_map_ptr = bus.read_long(pix_map_handle);
-                    if pix_map_ptr != 0 {
-                        bus.read_long(pix_map_ptr + 42)
-                    } else {
-                        0
-                    }
-                } else {
-                    0
-                }
-            } else {
-                0
-            };
-            // For screen-backed ports, use the live device CLUT. Low-level
-            // cscSetEntries updates the hardware palette immediately even when
-            // the Color Manager table is stale. Offscreen ports continue to
-            // use their own ColorTable.
-            let current_ctab_handle = if port == *self.current_port {
-                self.current_gdevice_ctab_handle(bus)
-            } else {
-                0
-            };
-            let use_raw_current_ctab =
-                current_ctab_handle != 0 && ctab_uses_noncanonical_black(bus, current_ctab_handle);
-            let ctab_handle = if use_raw_current_ctab {
-                current_ctab_handle
-            } else {
-                port_ctab_handle
-            };
-            let port_clut = if is_screen_port {
-                self.screen_port_matching_clut()
-            } else if use_raw_current_ctab {
-                self.read_ctab_handle_clut(bus, ctab_handle)
-            } else {
-                self.read_port_clut(bus, ctab_handle)
-            };
-            indexed_clut = Some(port_clut);
             let resolved_color_fields = self
                 .resolved_port_color_fields
                 .get(&port)
                 .copied()
                 .unwrap_or(0);
-            // A CGrafPort stores the already-resolved destination pixel in
-            // fgColor/bkColor. Applications may edit those fields directly,
-            // while rgbFgColor/rgbBkColor retain the logical colors. Re-running
-            // the RGB inverse lookup here loses that distinction, especially
-            // while an indexed palette is being animated. Generated RGB pixel
-            // patterns are the exception because their color does not come
-            // from the port fields.
-            // Inside Macintosh Volume V, pp. V-48 and V-163
-            fg_idx = indexed_shape_color_index(
-                bus.read_long(port + 80),
-                effective_fg_color,
-                pixel_size,
-                &port_clut,
-                is_color && (resolved_color_fields & 0x01) != 0,
-                generated_pen_rgb.is_some() || generated_fill_rgb.is_some(),
-            );
-            bg_idx = indexed_shape_color_index(
-                bus.read_long(port + 84),
-                effective_bg_color,
-                pixel_size,
-                &port_clut,
-                is_color && (resolved_color_fields & 0x02) != 0,
-                generated_back_rgb.is_some() || generated_fill_rgb.is_some(),
-            );
-            if pixel_size == 1 {
-                one_bit_inks = OneBitInks::for_color_port(
-                    fg_idx,
-                    bg_idx,
+            let fg_resolved = is_color && (resolved_color_fields & 0x01) != 0;
+            let bg_resolved = is_color && (resolved_color_fields & 0x02) != 0;
+            let fg_generated = generated_pen_rgb.is_some() || generated_fill_rgb.is_some();
+            let bg_generated = generated_back_rgb.is_some() || generated_fill_rgb.is_some();
+            let needs_clut = pixel_size == 1
+                || installed_raw_pixpat.is_some()
+                || fg_generated
+                || !fg_resolved
+                || bg_generated
+                || !bg_resolved;
+            if !needs_clut {
+                // Both fgColor and bkColor are already resolved destination
+                // pixel indices and no PixPat or 1bpp ink derivation needs the
+                // ColorTable. Read the port fields directly without decoding a
+                // 256-entry CLUT on every glyph or shape.
+                let mask = ((1u16 << pixel_size) - 1) as u8;
+                fg_idx = (bus.read_long(port + 80) as u8) & mask;
+                bg_idx = (bus.read_long(port + 84) as u8) & mask;
+            } else {
+                let is_screen_port = pix_base == self.screen_mode.0
+                    && pix_row_bytes == self.screen_mode.1
+                    && pixel_size == self.screen_mode.4;
+                let port_ctab_handle = if is_color {
+                    let pix_map_handle = bus.read_long(port.wrapping_add(2));
+                    if pix_map_handle != 0 {
+                        let pix_map_ptr = bus.read_long(pix_map_handle);
+                        if pix_map_ptr != 0 {
+                            bus.read_long(pix_map_ptr + 42)
+                        } else {
+                            0
+                        }
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                };
+                // For screen-backed ports, use the live device CLUT. Low-level
+                // cscSetEntries updates the hardware palette immediately even when
+                // the Color Manager table is stale. Offscreen ports continue to
+                // use their own ColorTable.
+                let current_ctab_handle = if port == *self.current_port {
+                    self.current_gdevice_ctab_handle(bus)
+                } else {
+                    0
+                };
+                let use_raw_current_ctab = current_ctab_handle != 0
+                    && ctab_uses_noncanonical_black(bus, current_ctab_handle);
+                let ctab_handle = if use_raw_current_ctab {
+                    current_ctab_handle
+                } else {
+                    port_ctab_handle
+                };
+                let port_clut = if is_screen_port {
+                    self.screen_port_matching_clut()
+                } else if use_raw_current_ctab {
+                    self.read_ctab_handle_clut(bus, ctab_handle)
+                } else {
+                    self.read_port_clut(bus, ctab_handle)
+                };
+                indexed_clut = Some(port_clut);
+                // A CGrafPort stores the already-resolved destination pixel in
+                // fgColor/bkColor. Applications may edit those fields directly,
+                // while rgbFgColor/rgbBkColor retain the logical colors. Re-running
+                // the RGB inverse lookup here loses that distinction, especially
+                // while an indexed palette is being animated. Generated RGB pixel
+                // patterns are the exception because their color does not come
+                // from the port fields.
+                // Inside Macintosh Volume V, pp. V-48 and V-163
+                fg_idx = indexed_shape_color_index(
+                    bus.read_long(port + 80),
                     effective_fg_color,
-                    effective_bg_color,
+                    pixel_size,
                     &port_clut,
+                    fg_resolved,
+                    fg_generated,
                 );
+                bg_idx = indexed_shape_color_index(
+                    bus.read_long(port + 84),
+                    effective_bg_color,
+                    pixel_size,
+                    &port_clut,
+                    bg_resolved,
+                    bg_generated,
+                );
+                if pixel_size == 1 {
+                    one_bit_inks = OneBitInks::for_color_port(
+                        fg_idx,
+                        bg_idx,
+                        effective_fg_color,
+                        effective_bg_color,
+                        &port_clut,
+                    );
+                }
             }
         } else {
             fg_idx = 255;
@@ -1877,17 +1909,6 @@ impl super::TrapDispatcher {
                 );
             }
         }
-
-        let installed_raw_pixpat = if pixel_size == 8 && is_color {
-            let handle = match op {
-                ShapeOp::Paint | ShapeOp::Frame => bus.read_long(port.wrapping_add(58)),
-                ShapeOp::Erase => bus.read_long(port.wrapping_add(32)),
-                _ => 0,
-            };
-            self.decode_raw_pixpat(bus, handle)
-        } else {
-            None
-        };
 
         // A disabled pane is dimmed by painting it with a gray pattern in
         // patBic, which clears the destination wherever the pattern has a
@@ -2272,49 +2293,6 @@ impl super::TrapDispatcher {
             }
         }
 
-        // Resolve the port's CLUT once. `glyph_clut` is currently unused
-        // (Bayer-dither path superseded the blend) but kept for a future
-        // smarter blend path.
-        #[allow(unused_variables)]
-        let glyph_clut =
-            if matches!(pixel_size, 2 | 4 | 8) && is_color && matches!(op, ShapeOp::Glyph(_)) {
-                let pix_map_handle = bus.read_long(port.wrapping_add(2));
-                let port_ctab_handle = if pix_map_handle != 0 {
-                    let pix_map_ptr = bus.read_long(pix_map_handle);
-                    if pix_map_ptr != 0 {
-                        bus.read_long(pix_map_ptr + 42)
-                    } else {
-                        0
-                    }
-                } else {
-                    0
-                };
-                let is_screen_port = pix_base == self.screen_mode.0
-                    && pix_row_bytes == self.screen_mode.1
-                    && pixel_size == self.screen_mode.4;
-                let current_ctab_handle = if port == *self.current_port {
-                    self.current_gdevice_ctab_handle(bus)
-                } else {
-                    0
-                };
-                let use_raw_current_ctab = current_ctab_handle != 0
-                    && ctab_uses_noncanonical_black(bus, current_ctab_handle);
-                let ctab_handle = if use_raw_current_ctab {
-                    current_ctab_handle
-                } else {
-                    port_ctab_handle
-                };
-                Some(if is_screen_port {
-                    *self.device_clut
-                } else if use_raw_current_ctab {
-                    self.read_ctab_handle_clut(bus, ctab_handle)
-                } else {
-                    self.read_port_clut(bus, ctab_handle)
-                })
-            } else {
-                None
-            };
-
         // Inside Macintosh I, "The GrafPort" (QuickDraw): portBits.bounds
         // establishes local coordinates; visRgn and clipRgn limit drawing.
         // Feed only already-clipped cells to the presentation plane, one run
@@ -2540,16 +2518,43 @@ impl super::TrapDispatcher {
         // fixed for this draw, while tiny rectangles avoid 256 unused lookups.
         let mut raw_pixpat_destination_indices = [None; 256];
         // A glyph row's coverage, taken once for the presentation's runs and
-        // the row's stores: `None` for a pixel the clip excludes.
-        let mut row_coverage: Vec<Option<u8>> = Vec::new();
-        let mut run_coverage: Vec<u8> = Vec::new();
+        // the row's stores: `None` for a pixel the clip excludes. Use stack
+        // storage for typical glyph widths (<= 64 px) to avoid per-character
+        // heap allocations.
+        const STACK_GLYPH_WIDTH: usize = 64;
+        let shape_width = (i32::from(r.right) - i32::from(r.left)).max(0) as usize;
+        let mut row_cov_stack = [None; STACK_GLYPH_WIDTH];
+        let mut row_cov_heap = if glyph_detail && shape_width > STACK_GLYPH_WIDTH {
+            vec![None; shape_width]
+        } else {
+            Vec::new()
+        };
+        let row_coverage: &mut [Option<u8>] = if !glyph_detail {
+            &mut []
+        } else if shape_width <= STACK_GLYPH_WIDTH {
+            &mut row_cov_stack[..shape_width]
+        } else {
+            &mut row_cov_heap[..shape_width]
+        };
+        let mut run_cov_stack = [0u8; STACK_GLYPH_WIDTH];
+        let mut run_cov_heap = if glyph_detail && shape_width > STACK_GLYPH_WIDTH {
+            vec![0u8; shape_width]
+        } else {
+            Vec::new()
+        };
+        let run_coverage: &mut [u8] = if !glyph_detail {
+            &mut []
+        } else if shape_width <= STACK_GLYPH_WIDTH {
+            &mut run_cov_stack[..shape_width]
+        } else {
+            &mut run_cov_heap[..shape_width]
+        };
         for y in r.top..r.bottom {
             if y < clip_top || y >= clip_bottom {
                 continue;
             }
             let dy = (y - bounds_top) as u32;
             if glyph_detail {
-                row_coverage.clear();
                 let mut run: Option<(i16, usize)> = None;
                 for x in r.left..r.right {
                     let clipped_in = x >= clip_left
@@ -2570,7 +2575,8 @@ impl super::TrapDispatcher {
                                 y,
                                 x,
                             ));
-                    row_coverage.push(clipped_in.then(|| coverage_at(y, x)));
+                    row_coverage[(i32::from(x) - i32::from(r.left)) as usize] =
+                        clipped_in.then(|| coverage_at(y, x));
                     let inside = clipped_in
                         && (((x - bounds_left) as u32) + 1) * glyph_lanes <= pix_row_bytes;
                     run = match (inside, run) {
@@ -2578,11 +2584,11 @@ impl super::TrapDispatcher {
                         (true, None) => Some((x, 1)),
                         (false, Some((start, count))) => {
                             Self::glyph_run_coverage(
-                                &row_coverage,
+                                row_coverage,
                                 r.left,
                                 start,
                                 count,
-                                &mut run_coverage,
+                                run_coverage,
                             );
                             let dx = (start - bounds_left) as u32;
                             bus.outline_glyph_span(
@@ -2591,7 +2597,7 @@ impl super::TrapDispatcher {
                                 count,
                                 glyph_lanes as usize,
                                 glyph_foreground,
-                                &run_coverage,
+                                &run_coverage[..count],
                             );
                             None
                         }
@@ -2600,11 +2606,11 @@ impl super::TrapDispatcher {
                 }
                 if let Some((start, count)) = run {
                     Self::glyph_run_coverage(
-                        &row_coverage,
+                        row_coverage,
                         r.left,
                         start,
                         count,
-                        &mut run_coverage,
+                        run_coverage,
                     );
                     let dx = (start - bounds_left) as u32;
                     bus.outline_glyph_span(
@@ -2613,7 +2619,7 @@ impl super::TrapDispatcher {
                         count,
                         glyph_lanes as usize,
                         glyph_foreground,
-                        &run_coverage,
+                        &run_coverage[..count],
                     );
                 }
             }
@@ -2629,7 +2635,8 @@ impl super::TrapDispatcher {
                 }
                 let alpha = if glyph_detail {
                     // The clip and coverage as the runs above took them.
-                    let Some(alpha) = row_coverage[(x - r.left) as usize] else {
+                    let Some(alpha) = row_coverage[(i32::from(x) - i32::from(r.left)) as usize]
+                    else {
                         continue;
                     };
                     alpha
@@ -3519,5 +3526,96 @@ mod tests {
         assert!((0x3F00..=0x4100).contains(&blended.0));
         assert!((0xBF00..=0xC100).contains(&blended.1));
         assert!((0x4F00..=0x5100).contains(&blended.2));
+    }
+
+    #[test]
+    fn resolved_8bpp_glyph_skips_clut_reads_and_handles_wide_runs() {
+        use crate::trap::test_helpers::{on_8bpp_68k_port, IndexedPortFixture};
+        use crate::trap::types::{Rect, ShapeOp};
+
+        let width = 80usize;
+        let height = 8usize;
+        let initial = vec![0x11u8; width * height];
+        let fixture = IndexedPortFixture {
+            bounds: (0, 0, height as i16, width as i16),
+            row_bytes: width as u16,
+            pixels: &initial,
+            fg_index: 0xC3,
+            bg_index: 0x24,
+            vis: ((0, 0, height as i16, width as i16), &[]),
+            clip: ((0, 0, height as i16, width as i16), &[]),
+        };
+        let pixels = on_8bpp_68k_port(&fixture, |disp, cpu, bus| {
+            let port = *disp.current_port;
+            let pm_handle = bus.read_long(port + 2);
+            let pm_ptr = bus.read_long(pm_handle);
+            let ctab_handle = bus.alloc(4);
+            let ctab_ptr = bus.alloc(8 + 256 * 8);
+            bus.write_long(ctab_handle, ctab_ptr);
+            bus.write_word(ctab_ptr + 6, 255);
+            bus.write_long(pm_ptr + 42, ctab_handle);
+            disp.resolved_port_color_fields.insert(port, 0x03);
+            let screen = bus.alloc(16 * 16);
+            bus.enable_outline_presentation((screen, 16, 16, 16, 8), [[0; 3]; 256], 2);
+
+            // Watch the ColorTable bytes: a resolved-color glyph must not decode
+            // the ColorTable at all.
+            bus.arm_access_watch(ctab_ptr, ctab_ptr + 8 + 256 * 8);
+            for r in [
+                Rect {
+                    top: 1,
+                    left: 2,
+                    bottom: 4,
+                    right: 14,
+                },
+                Rect {
+                    top: 4,
+                    left: 0,
+                    bottom: 7,
+                    right: 76,
+                },
+            ] {
+                disp.draw_generic_shape(cpu, bus, &r, ShapeOp::Glyph(1), true, |y, x| {
+                    if (x + y) % 2 == 0 { 255 } else { 0 }
+                });
+            }
+            // Also verify inverted and wideOpen-span guest rects do not
+            // overflow `i16` width arithmetic.
+            for r in [
+                Rect {
+                    top: 0,
+                    left: 100,
+                    bottom: 2,
+                    right: -32700,
+                },
+                Rect {
+                    top: 0,
+                    left: -32767,
+                    bottom: 1,
+                    right: 32767,
+                },
+            ] {
+                disp.draw_generic_shape(cpu, bus, &r, ShapeOp::Glyph(1), true, |_, _| 0);
+            }
+            let hits = bus.take_access_watch().expect("armed watch");
+            assert!(
+                hits.is_empty(),
+                "resolved-color glyph should not read ColorTable bytes: {hits:?}"
+            );
+        });
+
+        // Verify pixels written on both the narrow (stack) and wide (heap) rects.
+        for &(top, left, bottom, right) in &[(1, 2, 4, 14), (4, 0, 7, 76)] {
+            for y in top..bottom {
+                for x in left..right {
+                    let want = if (x + y) % 2 == 0 { 0xC3 } else { 0x11 };
+                    assert_eq!(
+                        pixels[y * width + x],
+                        want,
+                        "pixel ({x}, {y}) mismatch"
+                    );
+                }
+            }
+        }
     }
 }
