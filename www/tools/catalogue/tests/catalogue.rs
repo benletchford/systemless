@@ -264,6 +264,20 @@ fn shadow_warrior_starts_with_256_colors_and_the_game_menu() {
 }
 
 #[test]
+fn shadowwraith_starts_with_256_colors() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let shadowwraith = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "shadowwraith-demo")
+        .unwrap();
+
+    assert_eq!(shadowwraith.runtime.screen_depth, Some(8));
+}
+
+#[test]
 fn oids_starts_at_native_playfield_size_in_sixteen_colors() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = load(&root, Mode::Preview).unwrap();
