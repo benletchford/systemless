@@ -176,6 +176,10 @@ pub(crate) struct IdleCycleProbe {
     pub(crate) trap_queries: Vec<IdleTrapAddressQuery>,
     pub(crate) memory_guards: Vec<IdleMemoryGuard>,
     pub(crate) menus: Vec<crate::trap::menu::IdleMenuProof>,
+    /// Application-defined events (`app1Evt..=app3Evt`) posted via plain
+    /// `PostEvent` (`$A02F`) during this probe that have not yet been dequeued
+    /// by a matching `GetNextEvent`/`WaitNextEvent`.
+    pub(crate) self_posted_events: Vec<crate::trap::dispatch::QueuedEvent>,
     /// Same-site arrivals observed since the probe began without matching
     /// the starting CPU state. A wait cycle may have a small period (EV
     /// Override's crawl alternates two polled keycodes through D5, a
@@ -342,6 +346,8 @@ pub(crate) struct IdleCycleHostSnapshot {
     /// A mask-excluded event can remain queued across an identity proof, but
     /// any added, removed or changed event must revoke it.
     pub(crate) event_queue: crate::event_queue::EventQueue,
+    pub(crate) os_event_queue_published: bool,
+    pub(crate) os_event_queue_nodes: Vec<(u32, crate::trap::dispatch::QueuedEvent)>,
     pub(crate) task: crate::execution_kernel::ExecutionTaskId,
     pub(crate) trap_table_profile: Option<crate::trap::dispatch::TrapTableProfile>,
     pub(crate) mouse_pos: (i16, i16),
@@ -396,6 +402,8 @@ impl IdleCycleHostSnapshot {
         dialog_windows.sort_unstable();
         Self {
             event_queue: dispatcher.event_queue.with_ref(Clone::clone),
+            os_event_queue_published: dispatcher.os_event_queue_published,
+            os_event_queue_nodes: dispatcher.os_event_queue_nodes.clone(),
             task: dispatcher.guest_calls.current_task(),
             trap_table_profile: dispatcher.trap_table_profile,
             mouse_pos: dispatcher.input_state.mouse_position(),

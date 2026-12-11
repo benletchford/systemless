@@ -1342,6 +1342,10 @@ fn canonical_trap_number(opcode: u16) -> (bool, u16) {
 /// Inside Macintosh: Sound (1994), p. 2-130.
 const SOUND_QUEUE_FULL: i16 = -203;
 
+/// Maximum self-posted application-defined events (`app1Evt..=app3Evt`)
+/// permitted in flight during a single exact idle-cycle probe.
+const IDLE_CYCLE_MAX_SELF_POSTED_EVENTS: usize = 4;
+
 fn idle_cycle_trap_is_journal_complete(
     opcode: u16,
     null_event: bool,
@@ -1349,15 +1353,21 @@ fn idle_cycle_trap_is_journal_complete(
     sound_command_rejected: bool,
     selector: u32,
     hilite_menu_noop: bool,
+    self_posted_event_quiescent: bool,
 ) -> bool {
     match canonical_trap_number(opcode) {
-        (true, 0x0170) | (true, 0x0171) => null_event,
-        // A null, non-sleeping WaitNextEvent has the same journaled event
-        // output as GetNextEvent. Its mouse region is guest RAM and mouse
-        // input belongs to the parked host snapshot; a mouse-moved event
-        // revokes the proof through the non-null result. The result classifier
-        // rejects pending sleep and retained SystemTask continuations.
-        (true, 0x0060) | (false, 0x0030) => null_event,
+        // GetNextEvent / WaitNextEvent: null non-sleeping polls, plus
+        // dequeuing an application-defined event (`app1Evt..=app3Evt`) that
+        // the guest itself posted via plain `PostEvent` (`$A02F`) during this
+        // same probe (e.g. Lemmings' self-pumping `app1Evt` main loop).
+        (true, 0x0170) | (true, 0x0060) => null_event || self_posted_event_quiescent,
+        (true, 0x0171) | (false, 0x0030) => null_event,
+        // Plain `PostEvent` (`$A02F`, not `PPostEvent` `$A12F`) for
+        // application-defined events `app1Evt..=app3Evt` (12..=14): reads
+        // `SysEvtMask`, pushes to `event_queue` (captured in
+        // `IdleCycleHostSnapshot`), and writes D0. `app4Evt` (15) shares its
+        // code with MultiFinder `osEvt` and remains excluded.
+        (false, 0x002F) => self_posted_event_quiescent,
         // Read-only Trap Manager lookup and fixed SysEnvRec query. Their
         // handler results/output routing are guarded before dispatch; queried
         // protected chain links are rechecked when closing or resuming a proof.
@@ -6605,6 +6615,7 @@ impl FixtureRunner {
             trap_queries: Vec::new(),
             memory_guards: Vec::new(),
             menus: Vec::new(),
+            self_posted_events: Vec::new(),
             arrivals: 0,
             budget: self.tick_budget,
         });
@@ -7063,6 +7074,13 @@ impl FixtureRunner {
         ))
     }
 
+    fn idle_self_posted_event_tracing_active(&self) -> bool {
+        self.dispatcher.input_trace_enabled
+            || crate::trap::dispatch::trace_input_enabled()
+            || crate::trap::dispatch::trace_delivered_events_enabled()
+            || self.dispatcher.is_trace_recording()
+    }
+
     /// Default HLE handlers are required: guest patches can have effects
     /// outside the journal. IsDialogEvent can also retire a manager call.
     fn idle_query_has_unsafe_dispatch(&self, opcode: u16) -> bool {
@@ -7072,7 +7090,7 @@ impl FixtureRunner {
             (
                 true,
                 0x0000 | 0x0051 | 0x0058 | 0x013A | 0x0147 | 0x017F | 0x01A0 | 0x022A
-            ) | (false, 0x002E | 0x0030 | 0x0046 | 0x0090)
+            ) | (false, 0x002E | 0x002F | 0x0030 | 0x0046 | 0x0090)
         ) && self.dispatcher.has_native_trap_patch(&self.bus, opcode))
             || (trap == (false, 0x002E)
                 && !self.bus.idle_memory_range_is_journal_safe(
@@ -7080,6 +7098,15 @@ impl FixtureRunner {
                     self.m68k.cpu.read_reg(Register::A1),
                     self.m68k.cpu.read_reg(Register::D0),
                 ))
+            || (trap == (false, 0x002F)
+                && ((opcode & 0x0100) != 0
+                    || !matches!(self.m68k.cpu.read_reg(Register::A0) as u16, 12..=14)
+                    || self.idle_self_posted_event_tracing_active()
+                    || !self.bus.idle_memory_range_is_journal_safe(
+                        crate::memory::globals::addr::SYS_EVT_MASK,
+                        crate::memory::globals::addr::SYS_EVT_MASK,
+                        2,
+                    )))
             || (matches!(trap, (false, 0x0030 | 0x0090) | (true, 0x022A))
                 && self.idle_system_query_guard(opcode).is_none())
             || (trap == (true, 0x017F) && !self.dispatcher.guest_calls.is_empty())
@@ -7121,6 +7148,58 @@ impl FixtureRunner {
         // SndDoCommand returns its OSErr on the popped stack.
         let sound_command_rejected = canonical_trap_number(opcode) == (true, 0x0003)
             && self.bus.read_word(self.m68k.cpu.core.a(7)) as i16 == SOUND_QUEUE_FULL;
+        let tracing_active = self.idle_self_posted_event_tracing_active();
+        let trap = canonical_trap_number(opcode);
+        let self_posted_event_quiescent = match trap {
+            (false, 0x002F)
+                if (opcode & 0x0100) == 0
+                    && !tracing_active
+                    && !self.dispatcher.has_native_trap_patch(&self.bus, opcode) =>
+            {
+                if let Some(posted) = self.dispatcher.last_posted_os_event {
+                    if matches!(posted.what, 12..=14) {
+                        let probe = self.idle_cycle_probe.as_mut().unwrap();
+                        if probe.self_posted_events.len() < IDLE_CYCLE_MAX_SELF_POSTED_EVENTS {
+                            probe.self_posted_events.push(posted);
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    // `evtNotEnb`: nothing pushed to the event queue.
+                    true
+                }
+            }
+            (true, 0x0060) | (true, 0x0170)
+                if !null_event
+                    && null_event_poll
+                    && !self.dispatcher.event_poll_requires_yield
+                    && !tracing_active
+                    && !self.dispatcher.has_native_trap_patch(&self.bus, opcode) =>
+            {
+                if let Some(dequeued) = self.dispatcher.last_dequeued_os_event {
+                    if matches!(dequeued.what, 12..=14) {
+                        let probe = self.idle_cycle_probe.as_mut().unwrap();
+                        if let Some(index) =
+                            probe.self_posted_events.iter().position(|e| *e == dequeued)
+                        {
+                            probe.self_posted_events.remove(index);
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        };
         let quiescent = idle_cycle_trap_is_journal_complete(
             opcode,
             null_event,
@@ -7128,6 +7207,7 @@ impl FixtureRunner {
             sound_command_rejected,
             input_selector,
             hilite_menu_noop,
+            self_posted_event_quiescent,
         );
         if !quiescent {
             ws_note_cancel_trap(opcode);
@@ -7184,7 +7264,8 @@ impl FixtureRunner {
                 self.mark_idle_cycle_site_busy(probe.trap_pc, probe.tick);
                 return false;
             }
-            if !self.idle_resources_unchanged(&probe.resources)
+            if !probe.self_posted_events.is_empty()
+                || !self.idle_resources_unchanged(&probe.resources)
                 || !self.idle_trap_queries_unchanged(&probe.trap_queries)
                 || !self.idle_memory_guards_safe(&probe.memory_guards)
                 || !self.idle_menus_unchanged(&probe.menus)
@@ -8819,6 +8900,9 @@ impl FixtureRunner {
                         };
                     let system_query_safe = if !unsafe_dispatch && self.idle_cycle_probe.is_some() {
                         match canonical_trap_number(opcode) {
+                            (false, 0x002F) => self
+                                .idle_memory_guard(crate::memory::globals::addr::SYS_EVT_MASK, 2)
+                                .is_some_and(|guard| self.record_idle_memory_guards(&[guard])),
                             (false, 0x0030 | 0x0090) | (true, 0x022A) => self.idle_system_query_guard(opcode)
                                 .is_some_and(|guard| self.record_idle_memory_guards(&[guard])),
                             (false, 0x0046) => {
@@ -8863,7 +8947,10 @@ impl FixtureRunner {
                         }
                     }
                     if unsafe_idle_query
-                        || matches!(canonical_trap_number(opcode), (false, 0x0030 | 0x0046 | 0x0090) | (true, 0x022A))
+                        || matches!(
+                            canonical_trap_number(opcode),
+                            (false, 0x002F | 0x0030 | 0x0046 | 0x0090) | (true, 0x022A)
+                        )
                     {
                         // These system queries are admitted only to the exact
                         // journal proof, not virtual-pass recordings, which do
@@ -8882,6 +8969,7 @@ impl FixtureRunner {
                                 true,
                                 self.m68k.cpu.read_reg(Register::D0),
                                 hilite_menu_noop,
+                                true,
                             ))
                     {
                         if opcode == 0xAB1D {

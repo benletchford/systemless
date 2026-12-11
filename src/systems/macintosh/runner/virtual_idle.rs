@@ -82,8 +82,10 @@ pub(crate) fn virtual_idle_trap_is_journal_complete(
         system_task_idle,
         sound_command_rejected,
         selector,
-        // This recorder lacks the pre-dispatch menu-clear fact. Keep menu
-        // drawing out; only the exact parking prover admits its no-op path.
+        // This recorder lacks the pre-dispatch menu-clear fact and does not
+        // track self-posted application events. Keep both in the exact parking
+        // prover only.
+        false,
         false,
     ) || (!ui_tracking
         && canonical_trap_number(opcode) == (true, 0x0000)
