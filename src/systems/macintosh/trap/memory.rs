@@ -21,6 +21,7 @@ static TRACE_MEMORY: OnceLock<bool> = OnceLock::new();
 static TRACE_VIDEO_DRIVER: OnceLock<bool> = OnceLock::new();
 static TRACE_ENTROPY: OnceLock<bool> = OnceLock::new();
 static TRACE_VBL: OnceLock<bool> = OnceLock::new();
+static TRACE_SOUND: OnceLock<bool> = OnceLock::new();
 
 const MEMORY_DISPATCH_OPERATION_ROUTES: &[SelectorOperationRoute] =
     &include!("generated_memory_dispatch_operations.rs");
@@ -100,7 +101,7 @@ fn trace_memory_enabled() -> bool {
 }
 
 fn trace_sound_enabled() -> bool {
-    std::env::var_os("SYSTEMLESS_TRACE_SOUND").is_some()
+    *TRACE_SOUND.get_or_init(|| std::env::var_os("SYSTEMLESS_TRACE_SOUND").is_some())
 }
 
 fn format_ostype(res_type: [u8; 4]) -> String {
