@@ -249,6 +249,21 @@ fn terminal_velocity_starts_with_256_colors_and_the_game_menu() {
 }
 
 #[test]
+fn shadow_warrior_starts_with_256_colors_and_the_game_menu() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let shadow_warrior = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "shadow-warrior-demo")
+        .unwrap();
+
+    assert_eq!(shadow_warrior.runtime.screen_depth, Some(8));
+    assert!(shadow_warrior.runtime.show_menu_bar);
+}
+
+#[test]
 fn oids_starts_at_native_playfield_size_in_sixteen_colors() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = load(&root, Mode::Preview).unwrap();
