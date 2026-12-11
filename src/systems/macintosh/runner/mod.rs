@@ -1468,6 +1468,10 @@ fn idle_cycle_trap_is_journal_complete(
         (false, 0x0093) => true,
         // SANE Pack4/Pack5: pure transforms of stack operands.
         (true, 0x01EB) | (true, 0x01EC) => true,
+        // MoviesTask ($AAAA selector $0005): admitted only after pre-dispatch
+        // proves every movie is already serviced for the current tick with no
+        // pending render/finish transition and `movie_error` is unchanged.
+        (true, 0x02AA) => (selector as u16) == 0x0005,
         (true, 0x01B4) => system_task_idle,
         _ => false,
     }
@@ -7071,7 +7075,7 @@ impl FixtureRunner {
             trap,
             (
                 true,
-                0x0000 | 0x0051 | 0x0058 | 0x013A | 0x0147 | 0x017F | 0x01A0 | 0x022A
+                0x0000 | 0x0051 | 0x0058 | 0x013A | 0x0147 | 0x017F | 0x01A0 | 0x022A | 0x02AA
             ) | (false, 0x002E | 0x0030 | 0x0046 | 0x0090)
         ) && self.dispatcher.has_native_trap_patch(&self.bus, opcode))
             || (trap == (false, 0x002E)
@@ -7083,6 +7087,12 @@ impl FixtureRunner {
             || (matches!(trap, (false, 0x0030 | 0x0090) | (true, 0x022A))
                 && self.idle_system_query_guard(opcode).is_none())
             || (trap == (true, 0x017F) && !self.dispatcher.guest_calls.is_empty())
+            || (trap == (true, 0x02AA)
+                && (self.m68k.cpu.read_reg(Register::D0) as u16 != 0x0005
+                    || !self.dispatcher.movies_task_is_noop(
+                        &self.bus,
+                        self.bus.read_long(self.m68k.cpu.core.a(7).wrapping_add(4)),
+                    )))
     }
 
     /// Record whether a returned HLE trap remained quiescent during an exact
@@ -8863,7 +8873,10 @@ impl FixtureRunner {
                         }
                     }
                     if unsafe_idle_query
-                        || matches!(canonical_trap_number(opcode), (false, 0x0030 | 0x0046 | 0x0090) | (true, 0x022A))
+                        || matches!(
+                            canonical_trap_number(opcode),
+                            (false, 0x0030 | 0x0046 | 0x0090) | (true, 0x022A | 0x02AA)
+                        )
                     {
                         // These system queries are admitted only to the exact
                         // journal proof, not virtual-pass recordings, which do

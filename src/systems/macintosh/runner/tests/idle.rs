@@ -5571,3 +5571,110 @@ fn track_control_custom_cdef_released_global_start_point_hits_local_part() {
     assert_eq!(runner.bus.read_byte(pointer + 17), 0);
     assert_eq!(runner.m68k.cpu.read_reg(Register::A7), sp + 12);
 }
+
+#[test]
+fn exact_idle_cycle_admits_same_tick_noop_moviestask_and_rejects_work() {
+    use crate::trap::dispatch::MovieState;
+    use crate::trap::movie_media::{MediaSample, VideoTrack};
+
+    // Poll loop calling _TickCount and MoviesTask(0, 0) while TickCount < D7:
+    //   loop: SUBQ.W #4,A7; _TickCount; MOVE.L (A7)+,D1
+    //         CLR.L -(A7); CLR.L -(A7); MOVE.W #5,D0; _MovieToolbox ($AAAA)
+    //         CMP.L D7,D1; BCS.S loop
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let base = 0x0001_0000u32;
+    let sp = 0x0010_0000u32;
+    for (offset, word) in [
+        0x594F, 0xA975, 0x221F, 0x42A7, 0x42A7, 0x303C, 0x0005, 0xAAAA, 0xB287, 0x65EC, 0x4E71,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        runner.bus.write_word(base + offset as u32 * 2, word);
+    }
+    let movie = 0x0020_0000u32;
+    let mut state = MovieState::new(0, 128, 0, (0, 0, 16, 16), 600, 600);
+    state.active = true;
+    state.rate = 0x0001_0000;
+    state.current_time = 10;
+    state.last_service_tick = Some(99);
+    runner.dispatcher.movie_states.insert(movie, state);
+    runner.bus.write_long(0x016A, 100);
+    runner.set_guest_tick_for_test(100);
+    runner.set_instructions_per_tick(100_000);
+    runner.m68k.cpu.write_reg(Register::D7, 102);
+    runner.m68k.cpu.write_reg(Register::A7, sp);
+    runner.m68k.cpu.write_reg(Register::PC, base);
+
+    // Before tick 100 is serviced, MoviesTask has work to do and must not be
+    // treated as a no-op.
+    assert!(!runner.dispatcher.movies_task_is_noop(&runner.bus, 0));
+
+    // Running up to tick_cap=101 services tick 100 on the first pass (advancing
+    // current_time 10 -> 20), then proves the same-tick no-op cycle and jumps
+    // straight to tick 101 in a handful of instructions rather than burning the
+    // 100,000-instruction tick budget.
+    let (steps, running) = runner.run_steps_internal(
+        100_000,
+        Some(101),
+        0,
+        true,
+        false,
+        FrameFinalization::Deferred,
+    );
+    assert!(running);
+    assert_eq!(runner.guest_tick(), 101);
+    assert!(
+        steps < 100,
+        "expected same-tick MoviesTask loop to prove and fast-forward; ran {steps} steps"
+    );
+    assert_eq!(
+        runner.dispatcher.movie_states[&movie].current_time, 20,
+        "first pass on tick 100 must advance the movie clock"
+    );
+
+    // Verify all rejection cases on movies_task_is_noop / unsafe_dispatch:
+    runner.bus.write_long(0x016A, 101);
+    runner.dispatcher.movie_states.get_mut(&movie).unwrap().last_service_tick = Some(101);
+    assert!(runner.dispatcher.movies_task_is_noop(&runner.bus, 0));
+    assert!(runner.dispatcher.movies_task_is_noop(&runner.bus, movie));
+
+    // 1. Mismatched movie_error (invalid handle while movie_error == 0).
+    assert!(!runner.dispatcher.movies_task_is_noop(&runner.bus, 0x0020_9999));
+
+    // 2. Unrendered video sample due at current_time must not be treated as no-op.
+    let s = runner.dispatcher.movie_states.get_mut(&movie).unwrap();
+    s.media = Some(VideoTrack {
+        width: 16,
+        height: 16,
+        depth: 16,
+        time_scale: 600,
+        codec: *b"cvid",
+        clut: None,
+        samples: vec![MediaSample {
+            offset: 0,
+            size: 4,
+            start_time: 0,
+            duration: 600,
+            sync: true,
+        }],
+    });
+    s.rendered_sample = None;
+    assert!(!runner.dispatcher.movies_task_is_noop(&runner.bus, 0));
+    runner.dispatcher.movie_states.get_mut(&movie).unwrap().rendered_sample = Some(0);
+    assert!(runner.dispatcher.movies_task_is_noop(&runner.bus, 0));
+
+    // 3. Non-MoviesTask selector ($0001 EnterMovies) and patched $AAAA trap
+    // must be rejected as unsafe dispatch.
+    runner.bus.write_long(sp.wrapping_add(4), 0);
+    runner.m68k.cpu.write_reg(Register::A7, sp);
+    runner.m68k.cpu.write_reg(Register::D0, 0x0001);
+    assert!(runner.idle_query_has_unsafe_dispatch(0xAAAA));
+    runner.m68k.cpu.write_reg(Register::D0, 0x0005);
+    assert!(!runner.idle_query_has_unsafe_dispatch(0xAAAA));
+    runner
+        .dispatcher
+        .install_trap_address(&mut runner.bus, 0xAAAA, 0x0030_0000)
+        .unwrap();
+    assert!(runner.idle_query_has_unsafe_dispatch(0xAAAA));
+}
