@@ -21,28 +21,29 @@ compatibility:
     architecture: 68k
     environment: >-
       Native headless ci-test replay of the unchanged Jewelbox StuffIt shareware
-      archive on 68K at 640x480 and 8-bit colour depth. Launches cleanly into the
-      main cabinet window; Game -> Begin starts Level 1 (Lives 3, Rest 50, Score 0).
-      Moving left (A), rotating jewels (S), dropping (Space), moving right (D) and
-      dropping a second triplet updates the board, advances the Next preview and
-      increases Score to 150 with zero budget-exhausted frames across 575 frontend
-      ticks (1,142 guest ticks). Browser qualification, sustained play, high-score
-      persistence and audio fidelity remain unverified.
+      archive on 68K at 640x480 and 8-bit colour depth. Launches cleanly into the main
+      cabinet window; Game -> Begin starts Level 1 (Lives 3, Rest 50, Score 0). Moving left
+      (A), rotating jewels (S), dropping (Space), moving right (D) and dropping a
+      second triplet updates the board, advances the Next preview and increases Score to
+      150 with zero budget-exhausted frames across 575 frontend ticks (1,142 guest
+      ticks). Browser qualification, sustained play, high-score persistence and audio
+      fidelity remain unverified.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7295
 runtime:
   executable_path: Jewelbox/Jewelbox
-  screen_size: [640, 480]
   screen_depth: 8
+  screen_size:
+  - 640
+  - 480
 artifacts:
 - id: archive
   role: archive
   format: sit
   source:
-    type: url
-    url: https://www.vintageapplemac.com/files/games/Jewelbox.sit
-    expected_sha256: fa9324feb618b2007791f74f8bb28a7110dcc201579266471b6372aa5671e791
-    expected_size: 383109
+    type: sha256
+    sha256: fa9324feb618b2007791f74f8bb28a7110dcc201579266471b6372aa5671e791
+    size_bytes: 383109
   provenance:
     redistribution: permitted
     original: true
@@ -57,14 +58,14 @@ artifacts:
       registration to Micro Imagineering) and welcomes unregistered users.
     notes: >-
       Complete original Jewelbox StuffIt archive (383,109 bytes, SHA-256
-      fa9324feb618b2007791f74f8bb28a7110dcc201579266471b6372aa5671e791), served
-      without alteration.
+      fa9324feb618b2007791f74f8bb28a7110dcc201579266471b6372aa5671e791), served without alteration.
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/jewelbox/gameplay.png
+    type: sha256
+    sha256: 4c8aaad70c0d421e753855892734dc5c194f56cc8ca8798251e8d02af1af51bc
+    size_bytes: 39297
   provenance:
     redistribution: permitted
     content_only: true
@@ -74,15 +75,15 @@ artifacts:
       Original gameplay screenshot captured for this catalogue at the maintainer's
       request.
     notes: >-
-      Cropped the 640-by-480 deterministic native 68K 8-bit guest framebuffer to
-      the 640-by-460 gameplay content surface during Level 1, excluding the Classic
-      Mac menu bar without altering game pixels.
+      Cropped the 640-by-480 deterministic native 68K 8-bit guest framebuffer to the
+      640-by-460 gameplay content surface during Level 1, excluding the Classic Mac
+      menu bar without altering game pixels.
 references:
 - https://www.vintageapplemac.com/software/games/j/
 - https://github.com/benletchford/systemless/issues/7295
 ---
 
-![Jewelbox gameplay](incoming/jewelbox/gameplay.png)
+![Jewelbox gameplay](https://assets.systemless.org/catalogue/media/sha256/4c/4c8aaad70c0d421e753855892734dc5c194f56cc8ca8798251e8d02af1af51bc.png)
 
 Align three or more matching gems horizontally, vertically or diagonally in
 **Jewelbox**, **Rodney & Brenda Jacks'** classic 1992 Macintosh shareware
