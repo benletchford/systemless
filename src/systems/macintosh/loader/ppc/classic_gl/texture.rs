@@ -7,6 +7,16 @@ use super::consts::*;
 pub const MAX_TEXTURE_DIMENSION: u32 = 2048;
 pub const MAX_LEVELS: usize = 12;
 
+pub(super) const U8_TO_F32: [f32; 256] = {
+    let mut lut = [0.0; 256];
+    let mut i = 0;
+    while i < 256 {
+        lut[i] = i as f32 / 255.0;
+        i += 1;
+    }
+    lut
+};
+
 /// Base internal format, which selects the texture environment equations
 /// (OpenGL 1.2.1, table 3.15 and table 3.22).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +64,18 @@ impl BaseFormat {
             Self::LuminanceAlpha => [rgba[0], rgba[0], rgba[0], rgba[3]],
             Self::Intensity => [rgba[0], rgba[0], rgba[0], rgba[0]],
             Self::Rgb => [rgba[0], rgba[1], rgba[2], 1.0],
+            Self::Rgba => rgba,
+        }
+    }
+
+    #[inline(always)]
+    fn store_u8(self, rgba: [u8; 4]) -> [u8; 4] {
+        match self {
+            Self::Alpha => [0, 0, 0, rgba[3]],
+            Self::Luminance => [rgba[0], rgba[0], rgba[0], 255],
+            Self::LuminanceAlpha => [rgba[0], rgba[0], rgba[0], rgba[3]],
+            Self::Intensity => [rgba[0], rgba[0], rgba[0], rgba[0]],
+            Self::Rgb => [rgba[0], rgba[1], rgba[2], 255],
             Self::Rgba => rgba,
         }
     }
@@ -360,7 +382,608 @@ pub fn to_u8(value: f32) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
 
+/// Decode a client pixel rectangle directly into RGBA `u8` texels in OpenGL's
+/// bottom-up row order. Matches `unpack_rgba` followed by `to_u8` bit-for-bit,
+/// avoiding the `u8 -> f32 -> u8` round-trip for ordinary `GL_UNSIGNED_BYTE`
+/// uploads with identity pixel transfer.
+pub fn unpack_rgba_u8(
+    bytes: &[u8],
+    width: usize,
+    height: usize,
+    format: u32,
+    kind: u32,
+    store: &PixelStore,
+    transfer: &PixelTransfer,
+) -> Option<Vec<[u8; 4]>> {
+    let layout = PixelLayout::new(format, kind)?;
+    if width == 0 || height == 0 {
+        return Some(Vec::new());
+    }
+    if kind == UNSIGNED_BYTE && !store.swap_bytes && transfer.is_identity() {
+        let span = layout.span_bytes(width, height, store);
+        if bytes.len() < span {
+            return None;
+        }
+        let (offset, row_bytes) = layout.row_geometry(width, store);
+        let group = layout.group_bytes();
+        let mut out = Vec::with_capacity(width * height);
+        for row in 0..height {
+            let row_slice = &bytes[offset + row * row_bytes..offset + row * row_bytes + width * group];
+            match format {
+                RGBA => {
+                    for p in row_slice.chunks_exact(4) {
+                        out.push([p[0], p[1], p[2], p[3]]);
+                    }
+                }
+                RGB => {
+                    for p in row_slice.chunks_exact(3) {
+                        out.push([p[0], p[1], p[2], 255]);
+                    }
+                }
+                BGRA => {
+                    for p in row_slice.chunks_exact(4) {
+                        out.push([p[2], p[1], p[0], p[3]]);
+                    }
+                }
+                BGR => {
+                    for p in row_slice.chunks_exact(3) {
+                        out.push([p[2], p[1], p[0], 255]);
+                    }
+                }
+                LUMINANCE => {
+                    for &l in row_slice {
+                        out.push([l, l, l, 255]);
+                    }
+                }
+                LUMINANCE_ALPHA => {
+                    for p in row_slice.chunks_exact(2) {
+                        out.push([p[0], p[0], p[0], p[1]]);
+                    }
+                }
+                ALPHA => {
+                    for &a in row_slice {
+                        out.push([0, 0, 0, a]);
+                    }
+                }
+                INTENSITY => {
+                    for &i in row_slice {
+                        out.push([i, i, i, i]);
+                    }
+                }
+                RED => {
+                    for &r in row_slice {
+                        out.push([r, 0, 0, 255]);
+                    }
+                }
+                GREEN => {
+                    for &g in row_slice {
+                        out.push([0, g, 0, 255]);
+                    }
+                }
+                BLUE => {
+                    for &b in row_slice {
+                        out.push([0, 0, b, 255]);
+                    }
+                }
+                _ => {
+                    out.resize(out.len() + width, [0, 0, 0, 255]);
+                }
+            }
+        }
+        return Some(out);
+    }
+    let rgba = unpack_rgba(bytes, width, height, format, kind, store, transfer)?;
+    Some(
+        rgba.into_iter()
+            .map(|p| [to_u8(p[0]), to_u8(p[1]), to_u8(p[2]), to_u8(p[3])])
+            .collect(),
+    )
+}
+
+#[inline(always)]
+fn wrap_coord(coordinate: i32, size: i32, pow2: bool, repeat: bool) -> usize {
+    if repeat {
+        if pow2 {
+            (coordinate & (size - 1)) as usize
+        } else {
+            coordinate.rem_euclid(size) as usize
+        }
+    } else {
+        coordinate.clamp(0, size - 1) as usize
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct TexSampler<'a> {
+    pub(super) texels: &'a [[u8; 4]],
+    pub(super) width: i32,
+    pub(super) height: i32,
+    pub(super) stride: usize,
+    pub(super) width_f: f32,
+    pub(super) height_f: f32,
+    pub(super) w_pow2: bool,
+    pub(super) h_pow2: bool,
+    pub(super) repeat_s: bool,
+    pub(super) repeat_t: bool,
+    pub(super) linear: bool,
+}
+
+/// 2-lane 64-bit SWAR bilinear filter with 10-bit fractional weights (`0..=1024`),
+/// returning `[R, G, B, A]` in 8.8 fixed-point (`0..=65280`) to avoid double
+/// rounding before color modulation or blending.
+#[inline(always)]
+fn bilinear_q8_swar(
+    ta: [u8; 4],
+    tb: [u8; 4],
+    tc: [u8; 4],
+    td: [u8; 4],
+    fx10: u32,
+    fy10: u32,
+) -> [u32; 4] {
+    let inv_fx = 1024 - fx10;
+    let inv_fy = 1024 - fy10;
+    let w00 = u64::from(inv_fx * inv_fy);
+    let w10 = u64::from(fx10 * inv_fy);
+    let w01 = u64::from(inv_fx * fy10);
+    let w11 = u64::from(fx10 * fy10);
+    #[inline(always)]
+    fn unpack(px: [u8; 4]) -> (u64, u64) {
+        let u = u64::from(u32::from_le_bytes(px));
+        let rb = (u & 0x0000_00FF) | ((u & 0x00FF_0000) << 16);
+        let ga = ((u >> 8) & 0x0000_00FF) | ((u & 0xFF00_0000) << 8);
+        (rb, ga)
+    }
+    let (rb_a, ga_a) = unpack(ta);
+    let (rb_b, ga_b) = unpack(tb);
+    let (rb_c, ga_c) = unpack(tc);
+    let (rb_d, ga_d) = unpack(td);
+    let rb = rb_a * w00 + rb_b * w10 + rb_c * w01 + rb_d * w11 + 0x0000_0800_0000_0800;
+    let ga = ga_a * w00 + ga_b * w10 + ga_c * w01 + ga_d * w11 + 0x0000_0800_0000_0800;
+    [
+        ((rb >> 12) & 0xFFFF) as u32,
+        ((ga >> 12) & 0xFFFF) as u32,
+        ((rb >> 44) & 0xFFFF) as u32,
+        ((ga >> 44) & 0xFFFF) as u32,
+    ]
+}
+
+#[inline(always)]
+fn bilinear_255(
+    ta: [u8; 4],
+    tb: [u8; 4],
+    tc: [u8; 4],
+    td: [u8; 4],
+    fx: f32,
+    fy: f32,
+) -> [f32; 4] {
+    let inv_fx = 1.0 - fx;
+    let inv_fy = 1.0 - fy;
+    let w00 = inv_fx * inv_fy;
+    let w10 = fx * inv_fy;
+    let w01 = inv_fx * fy;
+    let w11 = fx * fy;
+    [
+        f32::from(ta[0]) * w00
+            + f32::from(tb[0]) * w10
+            + f32::from(tc[0]) * w01
+            + f32::from(td[0]) * w11,
+        f32::from(ta[1]) * w00
+            + f32::from(tb[1]) * w10
+            + f32::from(tc[1]) * w01
+            + f32::from(td[1]) * w11,
+        f32::from(ta[2]) * w00
+            + f32::from(tb[2]) * w10
+            + f32::from(tc[2]) * w01
+            + f32::from(td[2]) * w11,
+        f32::from(ta[3]) * w00
+            + f32::from(tb[3]) * w10
+            + f32::from(tc[3]) * w01
+            + f32::from(td[3]) * w11,
+    ]
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct LinearRowPair<'a> {
+    pub(super) row0: &'a [[u8; 4]],
+    pub(super) row1: &'a [[u8; 4]],
+    pub(super) fy10: u32,
+}
+
+impl<'a> LinearRowPair<'a> {
+    /// Fixed-point 32.24 bilinear sample along a constant-v scanline returning
+    /// `[R, G, B, A]` in 8.8 fixed-point (`0..=65280`).
+    #[inline(always)]
+    pub(super) fn sample_u_fp_q8<const CLAMP: bool>(&self, u_fp: i64) -> [u32; 4] {
+        let len = self.row0.len();
+        if len == 0 || self.row1.len() != len {
+            return [0; 4];
+        }
+        let x0i = u_fp >> 24;
+        let (x0, x1) = if CLAMP {
+            let max_x = (len - 1) as i64;
+            (
+                (x0i.clamp(0, max_x) as usize).min(len - 1),
+                ((x0i + 1).clamp(0, max_x) as usize).min(len - 1),
+            )
+        } else {
+            let mask = len - 1;
+            ((x0i as usize) & mask, ((x0i + 1) as usize) & mask)
+        };
+        let fx10 = (((u_fp & 0x00FF_FFFF) + 0x2000) >> 14) as u32;
+        bilinear_q8_swar(
+            self.row0[x0],
+            self.row0[x1],
+            self.row1[x0],
+            self.row1[x1],
+            fx10,
+            self.fy10,
+        )
+    }
+
+    /// Interior-only fixed-point 32.24 sample for callers that have already
+    /// handled `u_fp < 0` and `u_fp >= (len - 1) << 24` on textures with `len >= 2`.
+    #[inline(always)]
+    pub(super) fn sample_u_fp_interior_q8(&self, u_fp: i64) -> [u32; 4] {
+        let len = self.row0.len();
+        if len < 2 || self.row1.len() != len {
+            return [0; 4];
+        }
+        let x0 = ((u_fp >> 24) as usize).min(len - 2);
+        let fx10 = (((u_fp & 0x00FF_FFFF) + 0x2000) >> 14) as u32;
+        bilinear_q8_swar(
+            self.row0[x0],
+            self.row0[x0 + 1],
+            self.row1[x0],
+            self.row1[x0 + 1],
+            fx10,
+            self.fy10,
+        )
+    }
+
+    /// Fixed-point 32.24 bilinear sample along a constant-v scanline returning `[u8; 4]`.
+    #[inline(always)]
+    pub(super) fn sample_u_fp_u8<const CLAMP: bool>(&self, u_fp: i64) -> [u8; 4] {
+        let q8 = self.sample_u_fp_q8::<CLAMP>(u_fp);
+        [
+            ((q8[0] + 128) >> 8) as u8,
+            ((q8[1] + 128) >> 8) as u8,
+            ((q8[2] + 128) >> 8) as u8,
+            ((q8[3] + 128) >> 8) as u8,
+        ]
+    }
+}
+
+impl<'a> TexSampler<'a> {
+    #[inline]
+    fn from_level(texture: &'a Texture, level: usize, linear: bool) -> Option<Self> {
+        let image = texture.levels.get(level)?.as_ref()?;
+        if image.width == 0 || image.height == 0 {
+            return None;
+        }
+        let w = image.width as i32;
+        let h = image.height as i32;
+        Some(Self {
+            texels: &image.texels,
+            width: w,
+            height: h,
+            stride: image.width as usize,
+            width_f: image.width as f32,
+            height_f: image.height as f32,
+            w_pow2: w & (w - 1) == 0,
+            h_pow2: h & (h - 1) == 0,
+            repeat_s: texture.wrap_s == REPEAT,
+            repeat_t: texture.wrap_t == REPEAT,
+            linear,
+        })
+    }
+
+    #[inline(always)]
+    pub(super) fn is_pow2_repeat_linear(&self) -> bool {
+        self.linear && self.repeat_s && self.repeat_t && self.w_pow2 && self.h_pow2
+    }
+
+    #[inline(always)]
+    pub(super) fn is_clamp_linear(&self) -> bool {
+        self.linear && !self.repeat_s && !self.repeat_t
+    }
+
+    #[inline(always)]
+    pub(super) fn row_pair<const CLAMP: bool>(&self, v_in: f32) -> LinearRowPair<'a> {
+        let v = if CLAMP {
+            v_in.clamp(0.0, self.height_f) - 0.5
+        } else {
+            v_in
+        };
+        let y0f = v.floor();
+        let fy = v - y0f;
+        let y0i = y0f as i32;
+        let (y0, y1) = if CLAMP {
+            let max_y = self.height - 1;
+            (
+                y0i.clamp(0, max_y) as usize,
+                y0i.wrapping_add(1).clamp(0, max_y) as usize,
+            )
+        } else {
+            let h_mask = self.height - 1;
+            (
+                (y0i & h_mask) as usize,
+                (y0i.wrapping_add(1) & h_mask) as usize,
+            )
+        };
+        let off0 = y0 * self.stride;
+        let off1 = y1 * self.stride;
+        LinearRowPair {
+            row0: &self.texels[off0..off0 + self.stride],
+            row1: &self.texels[off1..off1 + self.stride],
+            fy10: ((fy * 1024.0 + 0.5) as u32).min(1024),
+        }
+    }
+
+    /// Bilinear sample returning `[R, G, B, A]` in 8.8 fixed-point (`0..=65280`)
+    /// via 2-lane 64-bit SWAR integer math with 10-bit weights.
+    #[inline(always)]
+    pub(super) fn sample_linear_uv_q8<const CLAMP: bool>(&self, u_in: f32, v_in: f32) -> [u32; 4] {
+        let (u, v) = if CLAMP {
+            (
+                u_in.clamp(0.0, self.width_f) - 0.5,
+                v_in.clamp(0.0, self.height_f) - 0.5,
+            )
+        } else {
+            (u_in, v_in)
+        };
+        let x0f = u.floor();
+        let y0f = v.floor();
+        let fx10 = (((u - x0f) * 1024.0 + 0.5) as u32).min(1024);
+        let fy10 = (((v - y0f) * 1024.0 + 0.5) as u32).min(1024);
+        let x0i = x0f as i32;
+        let y0i = y0f as i32;
+        let (x0, x1, y0, y1) = if CLAMP {
+            let max_x = self.width - 1;
+            let max_y = self.height - 1;
+            (
+                x0i.clamp(0, max_x) as usize,
+                x0i.wrapping_add(1).clamp(0, max_x) as usize,
+                y0i.clamp(0, max_y) as usize,
+                y0i.wrapping_add(1).clamp(0, max_y) as usize,
+            )
+        } else {
+            let w_mask = self.width - 1;
+            let h_mask = self.height - 1;
+            (
+                (x0i & w_mask) as usize,
+                (x0i.wrapping_add(1) & w_mask) as usize,
+                (y0i & h_mask) as usize,
+                (y0i.wrapping_add(1) & h_mask) as usize,
+            )
+        };
+        let row0 = y0 * self.stride;
+        let row1 = y1 * self.stride;
+        bilinear_q8_swar(
+            self.texels[row0 + x0],
+            self.texels[row0 + x1],
+            self.texels[row1 + x0],
+            self.texels[row1 + x1],
+            fx10,
+            fy10,
+        )
+    }
+
+    /// Bilinear sample returning channels in `0.0..=255.0`.
+    /// For `CLAMP = false` (pow2 repeat), `u_in = s * width - 0.5`, `v_in = t * height - 0.5`.
+    /// For `CLAMP = true` (clamp), `u_in = s * width`, `v_in = t * height`.
+    #[inline(always)]
+    pub(super) fn sample_linear_uv_255<const CLAMP: bool>(&self, u_in: f32, v_in: f32) -> [f32; 4] {
+        let (u, v) = if CLAMP {
+            (
+                u_in.clamp(0.0, self.width_f) - 0.5,
+                v_in.clamp(0.0, self.height_f) - 0.5,
+            )
+        } else {
+            (u_in, v_in)
+        };
+        let x0f = u.floor();
+        let y0f = v.floor();
+        let fx = u - x0f;
+        let fy = v - y0f;
+        let x0i = x0f as i32;
+        let y0i = y0f as i32;
+        let (x0, x1, y0, y1) = if CLAMP {
+            let max_x = self.width - 1;
+            let max_y = self.height - 1;
+            (
+                x0i.clamp(0, max_x) as usize,
+                x0i.wrapping_add(1).clamp(0, max_x) as usize,
+                y0i.clamp(0, max_y) as usize,
+                y0i.wrapping_add(1).clamp(0, max_y) as usize,
+            )
+        } else {
+            let w_mask = self.width - 1;
+            let h_mask = self.height - 1;
+            (
+                (x0i & w_mask) as usize,
+                (x0i.wrapping_add(1) & w_mask) as usize,
+                (y0i & h_mask) as usize,
+                (y0i.wrapping_add(1) & h_mask) as usize,
+            )
+        };
+        let row0 = y0 * self.stride;
+        let row1 = y1 * self.stride;
+        bilinear_255(
+            self.texels[row0 + x0],
+            self.texels[row0 + x1],
+            self.texels[row1 + x0],
+            self.texels[row1 + x1],
+            fx,
+            fy,
+        )
+    }
+
+    #[inline(always)]
+    pub(super) fn sample_pow2_repeat_linear(&self, s: f32, t: f32) -> [f32; 4] {
+        const INV_255: f32 = 1.0 / 255.0;
+        let c = self.sample_linear_uv_255::<false>(s * self.width_f - 0.5, t * self.height_f - 0.5);
+        [c[0] * INV_255, c[1] * INV_255, c[2] * INV_255, c[3] * INV_255]
+    }
+
+    #[inline(always)]
+    pub(super) fn sample_clamp_linear(&self, s: f32, t: f32) -> [f32; 4] {
+        const INV_255: f32 = 1.0 / 255.0;
+        let c = self.sample_linear_uv_255::<true>(s * self.width_f, t * self.height_f);
+        [c[0] * INV_255, c[1] * INV_255, c[2] * INV_255, c[3] * INV_255]
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn sample_general(&self, s: f32, t: f32) -> [f32; 4] {
+        const INV_255: f32 = 1.0 / 255.0;
+        let s_clamped = if self.repeat_s { s } else { s.clamp(0.0, 1.0) };
+        let t_clamped = if self.repeat_t { t } else { t.clamp(0.0, 1.0) };
+        let u = s_clamped * self.width_f;
+        let v = t_clamped * self.height_f;
+        if !self.linear {
+            let x = wrap_coord(u.floor() as i32, self.width, self.w_pow2, self.repeat_s);
+            let y = wrap_coord(v.floor() as i32, self.height, self.h_pow2, self.repeat_t);
+            let texel = self.texels[y * self.stride + x];
+            return [
+                U8_TO_F32[texel[0] as usize],
+                U8_TO_F32[texel[1] as usize],
+                U8_TO_F32[texel[2] as usize],
+                U8_TO_F32[texel[3] as usize],
+            ];
+        }
+        let u = u - 0.5;
+        let v = v - 0.5;
+        let x0f = u.floor();
+        let y0f = v.floor();
+        let fx = u - x0f;
+        let fy = v - y0f;
+        let x0i = x0f as i32;
+        let y0i = y0f as i32;
+        let x0 = wrap_coord(x0i, self.width, self.w_pow2, self.repeat_s);
+        let x1 = wrap_coord(x0i.wrapping_add(1), self.width, self.w_pow2, self.repeat_s);
+        let y0 = wrap_coord(y0i, self.height, self.h_pow2, self.repeat_t);
+        let y1 = wrap_coord(y0i.wrapping_add(1), self.height, self.h_pow2, self.repeat_t);
+        let row0 = y0 * self.stride;
+        let row1 = y1 * self.stride;
+        let c = bilinear_255(
+            self.texels[row0 + x0],
+            self.texels[row0 + x1],
+            self.texels[row1 + x0],
+            self.texels[row1 + x1],
+            fx,
+            fy,
+        );
+        [c[0] * INV_255, c[1] * INV_255, c[2] * INV_255, c[3] * INV_255]
+    }
+
+    #[inline(always)]
+    pub(super) fn sample(&self, s: f32, t: f32) -> [f32; 4] {
+        if self.is_pow2_repeat_linear() {
+            self.sample_pow2_repeat_linear(s, t)
+        } else if self.is_clamp_linear() {
+            self.sample_clamp_linear(s, t)
+        } else {
+            self.sample_general(s, t)
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ResolvedMip<'a> {
+    Missing,
+    Single(TexSampler<'a>),
+    Trilinear(TexSampler<'a>, TexSampler<'a>, f32),
+}
+
+impl<'a> ResolvedMip<'a> {
+    #[inline(always)]
+    pub(super) fn sample(&self, s: f32, t: f32) -> [f32; 4] {
+        match self {
+            Self::Missing => [0.0, 0.0, 0.0, 1.0],
+            Self::Single(sampler) => sampler.sample(s, t),
+            Self::Trilinear(s0, s1, f) => {
+                let a = s0.sample(s, t);
+                let b = s1.sample(s, t);
+                [
+                    a[0] + (b[0] - a[0]) * *f,
+                    a[1] + (b[1] - a[1]) * *f,
+                    a[2] + (b[2] - a[2]) * *f,
+                    a[3] + (b[3] - a[3]) * *f,
+                ]
+            }
+        }
+    }
+}
+
 impl Texture {
+    pub fn specify_level_u8(
+        &mut self,
+        level: usize,
+        internal_format: u32,
+        base: BaseFormat,
+        width: u32,
+        height: u32,
+        rgba: Option<&[[u8; 4]]>,
+    ) {
+        if self.levels.len() <= level {
+            self.levels.resize(level + 1, None);
+        }
+        if level == 0 || self.levels.iter().all(Option::is_none) {
+            self.base_format = base;
+            self.internal_format = internal_format;
+        }
+        let count = width as usize * height as usize;
+        let texels = match rgba {
+            Some(pixels) => {
+                if base == BaseFormat::Rgba {
+                    pixels.to_vec()
+                } else {
+                    pixels.iter().map(|&p| base.store_u8(p)).collect()
+                }
+            }
+            None => vec![[0, 0, 0, 0]; count],
+        };
+        self.levels[level] = Some(TexImage {
+            width,
+            height,
+            texels,
+        });
+    }
+
+    pub fn update_level_u8(
+        &mut self,
+        level: usize,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        rgba: &[[u8; 4]],
+    ) -> bool {
+        let base = self.base_format;
+        let Some(Some(image)) = self.levels.get_mut(level) else {
+            return false;
+        };
+        if x + width > image.width || y + height > image.height {
+            return false;
+        }
+        let dst_stride = image.width as usize;
+        let src_stride = width as usize;
+        let x = x as usize;
+        let y = y as usize;
+        let h = height as usize;
+        for row in 0..h {
+            let src = &rgba[row * src_stride..(row + 1) * src_stride];
+            let dst = &mut image.texels[(y + row) * dst_stride + x..(y + row) * dst_stride + x + src_stride];
+            if base == BaseFormat::Rgba {
+                dst.copy_from_slice(src);
+            } else {
+                for (d, &s) in dst.iter_mut().zip(src) {
+                    *d = base.store_u8(s);
+                }
+            }
+        }
+        true
+    }
     pub fn specify_level(
         &mut self,
         level: usize,
@@ -496,7 +1119,7 @@ impl Texture {
         }
     }
 
-    fn last_level(&self) -> usize {
+    pub(super) fn last_level(&self) -> usize {
         let mut level = self.base_level as usize;
         while level + 1 < self.levels.len()
             && level + 1 <= self.max_level as usize
@@ -509,7 +1132,18 @@ impl Texture {
 
     /// Sample at (s, t) with level-of-detail `lambda` (log2 of the texel
     /// footprint at the base level).
+    #[inline]
     pub fn sample(&self, s: f32, t: f32, lambda: f32, min_filter: u32) -> [f32; 4] {
+        self.sample_with_last_level(s, t, lambda, min_filter, self.last_level())
+    }
+
+    #[inline]
+    pub(super) fn resolve_mip(
+        &self,
+        lambda: f32,
+        min_filter: u32,
+        last: usize,
+    ) -> ResolvedMip<'_> {
         let lambda = lambda.clamp(self.min_lod, self.max_lod);
         let magnify_threshold = if self.mag_filter == LINEAR
             && matches!(min_filter, NEAREST_MIPMAP_NEAREST | NEAREST_MIPMAP_LINEAR)
@@ -520,106 +1154,52 @@ impl Texture {
         };
         let base = self.base_level as usize;
         if lambda <= magnify_threshold {
-            return self.sample_level(base, s, t, self.mag_filter == LINEAR);
+            return TexSampler::from_level(self, base, self.mag_filter == LINEAR)
+                .map_or(ResolvedMip::Missing, ResolvedMip::Single);
         }
         match min_filter {
-            NEAREST => self.sample_level(base, s, t, false),
-            LINEAR => self.sample_level(base, s, t, true),
+            NEAREST => TexSampler::from_level(self, base, false)
+                .map_or(ResolvedMip::Missing, ResolvedMip::Single),
+            LINEAR => TexSampler::from_level(self, base, true)
+                .map_or(ResolvedMip::Missing, ResolvedMip::Single),
             NEAREST_MIPMAP_NEAREST | LINEAR_MIPMAP_NEAREST => {
-                let last = self.last_level();
                 let level = if lambda <= 0.5 {
                     base
                 } else {
                     (base + (lambda + 0.5).ceil() as usize - 1).min(last)
                 };
-                self.sample_level(level, s, t, min_filter == LINEAR_MIPMAP_NEAREST)
+                TexSampler::from_level(self, level, min_filter == LINEAR_MIPMAP_NEAREST)
+                    .map_or(ResolvedMip::Missing, ResolvedMip::Single)
             }
             _ => {
-                let last = self.last_level();
                 let linear = min_filter == LINEAR_MIPMAP_LINEAR;
                 let floor = lambda.floor();
                 let level0 = (base + floor as usize).min(last);
                 let level1 = (level0 + 1).min(last);
-                let a = self.sample_level(level0, s, t, linear);
+                let Some(s0) = TexSampler::from_level(self, level0, linear) else {
+                    return ResolvedMip::Missing;
+                };
                 if level0 == level1 {
-                    return a;
+                    return ResolvedMip::Single(s0);
                 }
-                let b = self.sample_level(level1, s, t, linear);
-                let f = lambda - floor;
-                [
-                    a[0] + (b[0] - a[0]) * f,
-                    a[1] + (b[1] - a[1]) * f,
-                    a[2] + (b[2] - a[2]) * f,
-                    a[3] + (b[3] - a[3]) * f,
-                ]
+                let Some(s1) = TexSampler::from_level(self, level1, linear) else {
+                    return ResolvedMip::Missing;
+                };
+                ResolvedMip::Trilinear(s0, s1, lambda - floor)
             }
         }
     }
 
-    fn texel(&self, image: &TexImage, x: i32, y: i32) -> [f32; 4] {
-        let wrap = |coordinate: i32, size: u32, mode: u32| -> i32 {
-            let size = size as i32;
-            if mode == REPEAT {
-                if size & (size - 1) == 0 {
-                    // Power-of-two sizes wrap with a mask.
-                    coordinate & (size - 1)
-                } else {
-                    coordinate.rem_euclid(size)
-                }
-            } else {
-                coordinate.clamp(0, size - 1)
-            }
-        };
-        let x = wrap(x, image.width, self.wrap_s);
-        let y = wrap(y, image.height, self.wrap_t);
-        let texel = image.texels[(y as u32 * image.width + x as u32) as usize];
-        [
-            f32::from(texel[0]) / 255.0,
-            f32::from(texel[1]) / 255.0,
-            f32::from(texel[2]) / 255.0,
-            f32::from(texel[3]) / 255.0,
-        ]
-    }
-
-    fn sample_level(&self, level: usize, s: f32, t: f32, linear: bool) -> [f32; 4] {
-        let Some(Some(image)) = self.levels.get(level) else {
-            return [0.0, 0.0, 0.0, 1.0];
-        };
-        // GL_CLAMP samples clamp to the edge texel. Texture borders are not
-        // supported, so this matches CLAMP_TO_EDGE as the Mac hardware
-        // renderers of the period implemented it.
-        let clamp = |coordinate: f32, mode: u32| {
-            if mode == REPEAT {
-                coordinate
-            } else {
-                coordinate.clamp(0.0, 1.0)
-            }
-        };
-        let u = clamp(s, self.wrap_s) * image.width as f32;
-        let v = clamp(t, self.wrap_t) * image.height as f32;
-        if !linear {
-            let x = u.floor() as i32;
-            let y = v.floor() as i32;
-            return self.texel(image, x, y);
-        }
-        let u = u - 0.5;
-        let v = v - 0.5;
-        let x0 = u.floor();
-        let y0 = v.floor();
-        let fx = u - x0;
-        let fy = v - y0;
-        let (x0, y0) = (x0 as i32, y0 as i32);
-        let a = self.texel(image, x0, y0);
-        let b = self.texel(image, x0 + 1, y0);
-        let c = self.texel(image, x0, y0 + 1);
-        let d = self.texel(image, x0 + 1, y0 + 1);
-        let mut out = [0.0; 4];
-        for index in 0..4 {
-            let top = a[index] + (b[index] - a[index]) * fx;
-            let bottom = c[index] + (d[index] - c[index]) * fx;
-            out[index] = top + (bottom - top) * fy;
-        }
-        out
+    #[inline]
+    pub(super) fn sample_with_last_level(
+        &self,
+        s: f32,
+        t: f32,
+        lambda: f32,
+        min_filter: u32,
+        last: usize,
+    ) -> [f32; 4] {
+        self.resolve_mip(lambda, min_filter, last).sample(s, t)
     }
 }
 
@@ -691,5 +1271,93 @@ mod tests {
         texture.specify_level(1, RGBA, BaseFormat::Rgba, 1, 1, None);
         assert!(texture.is_complete());
         assert_eq!(texture.effective_min_filter(), Some(LINEAR_MIPMAP_LINEAR));
+    }
+
+    #[test]
+    fn unpack_rgba_u8_matches_unpack_rgba_to_u8_across_formats() {
+        let formats = [
+            RGBA,
+            RGB,
+            BGRA,
+            BGR,
+            LUMINANCE,
+            LUMINANCE_ALPHA,
+            ALPHA,
+            INTENSITY,
+            RED,
+            GREEN,
+            BLUE,
+        ];
+        let bytes: Vec<u8> = (0..128).map(|i| (i * 19 + 7) as u8).collect();
+        let store = PixelStore {
+            swap_bytes: false,
+            lsb_first: false,
+            row_length: 4,
+            skip_rows: 1,
+            skip_pixels: 1,
+            alignment: 4,
+        };
+        let identity = PixelTransfer::default();
+        for &format in &formats {
+            let expected: Vec<[u8; 4]> = unpack_rgba(&bytes, 2, 2, format, UNSIGNED_BYTE, &store, &identity)
+                .unwrap()
+                .into_iter()
+                .map(|p| [to_u8(p[0]), to_u8(p[1]), to_u8(p[2]), to_u8(p[3])])
+                .collect();
+            let actual = unpack_rgba_u8(&bytes, 2, 2, format, UNSIGNED_BYTE, &store, &identity).unwrap();
+            assert_eq!(actual, expected, "format=0x{format:04X}");
+        }
+        // Fallback path with non-identity pixel transfer must also match.
+        let scaled = PixelTransfer {
+            scale: [0.5, 1.0, 0.25, 1.0],
+            bias: [0.1, 0.0, 0.2, 0.0],
+            ..PixelTransfer::default()
+        };
+        let expected: Vec<[u8; 4]> = unpack_rgba(&bytes, 2, 2, RGBA, UNSIGNED_BYTE, &store, &scaled)
+            .unwrap()
+            .into_iter()
+            .map(|p| [to_u8(p[0]), to_u8(p[1]), to_u8(p[2]), to_u8(p[3])])
+            .collect();
+        let actual = unpack_rgba_u8(&bytes, 2, 2, RGBA, UNSIGNED_BYTE, &store, &scaled).unwrap();
+        assert_eq!(actual, expected);
+        // Zero-width with non-zero height and non-zero unpack offsets must return empty without panicking.
+        assert_eq!(
+            unpack_rgba_u8(&[], 0, 2, RGBA, UNSIGNED_BYTE, &store, &identity),
+            Some(Vec::new())
+        );
+        assert_eq!(
+            unpack_rgba_u8(&[], 2, 0, RGBA, UNSIGNED_BYTE, &store, &identity),
+            Some(Vec::new())
+        );
+    }
+
+    #[test]
+    fn u8_level_specify_and_subimage_update_match_f32_path() {
+        let mut tex_f32 = Texture::default();
+        let mut tex_u8 = Texture::default();
+        let raw = vec![
+            [10u8, 20, 30, 40],
+            [50, 60, 70, 80],
+            [90, 100, 110, 120],
+            [130, 140, 150, 160],
+        ];
+        let as_f32: Vec<[f32; 4]> = raw
+            .iter()
+            .map(|p| p.map(|c| f32::from(c) / 255.0))
+            .collect();
+        tex_f32.specify_level(0, RGB, BaseFormat::Rgb, 2, 2, Some(as_f32));
+        tex_u8.specify_level_u8(0, RGB, BaseFormat::Rgb, 2, 2, Some(&raw));
+        assert_eq!(
+            tex_u8.levels[0].as_ref().unwrap().texels,
+            tex_f32.levels[0].as_ref().unwrap().texels
+        );
+        let sub_u8 = [[200u8, 210, 220, 10]];
+        let sub_f32 = [sub_u8[0].map(|c| f32::from(c) / 255.0)];
+        assert!(tex_f32.update_level(0, 1, 1, 1, 1, &sub_f32));
+        assert!(tex_u8.update_level_u8(0, 1, 1, 1, 1, &sub_u8));
+        assert_eq!(
+            tex_u8.levels[0].as_ref().unwrap().texels,
+            tex_f32.levels[0].as_ref().unwrap().texels
+        );
     }
 }

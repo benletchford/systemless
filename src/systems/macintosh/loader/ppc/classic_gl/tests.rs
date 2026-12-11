@@ -906,3 +906,393 @@ fn polygon_group_restores_stipple_enable_without_restoring_line_state() {
     assert!(ctx.state.raster.enables.line_stipple);
     assert_eq!(ctx.state.error, NO_ERROR);
 }
+
+#[test]
+fn u8_texture_upload_and_affine_mipmapped_blended_triangles_render_accurately() {
+    let (mut ctx, mut fb) = context();
+    // Upload a 2x2 base RGBA texture (initially all-black) + 1x1 mip level via
+    // TexImage2DU8, then overwrite all 4 texels with (200, 100, 40, 128) via
+    // TexSubImage2DU8 so the test fails if TexSubImage2DU8 is a no-op.
+    // Draws affine blended quads covering SRC_ALPHA/ONE_MINUS_SRC_ALPHA,
+    // ONE/ONE, and DST_COLOR/ZERO, plus an alpha-rejected depth-tested quad
+    // verifying EARLY_DEPTH_PASSED does not write depth on alpha rejection.
+    let initial_base = vec![[0, 0, 0, 255]; 4];
+    let mip1 = vec![[80, 160, 240, 255]];
+    run(
+        &mut ctx,
+        &mut fb,
+        vec![
+            GlCall::ClearColor([40.0 / 255.0, 80.0 / 255.0, 120.0 / 255.0, 1.0]),
+            GlCall::Clear(COLOR_BUFFER_BIT | DEPTH_BUFFER_BIT),
+            GlCall::Enable(TEXTURE_2D, true),
+            GlCall::BindTexture(TEXTURE_2D, 1),
+            GlCall::TexParameter(
+                TEXTURE_2D,
+                TEXTURE_MIN_FILTER,
+                [LINEAR_MIPMAP_LINEAR as f32, 0.0, 0.0, 0.0],
+            ),
+            GlCall::TexParameter(TEXTURE_2D, TEXTURE_MAG_FILTER, [LINEAR as f32, 0.0, 0.0, 0.0]),
+            GlCall::TexImage2DU8 {
+                level: 0,
+                internal: RGBA,
+                width: 2,
+                height: 2,
+                pixels: Some(Rc::new(initial_base)),
+            },
+            GlCall::TexImage2DU8 {
+                level: 1,
+                internal: RGBA,
+                width: 1,
+                height: 1,
+                pixels: Some(Rc::new(mip1)),
+            },
+            GlCall::TexSubImage2DU8 {
+                level: 0,
+                x: 0,
+                y: 0,
+                width: 2,
+                height: 2,
+                pixels: Rc::new(vec![[200, 100, 40, 128]; 4]),
+            },
+            // 1. Alpha blend (SRC_ALPHA, ONE_MINUS_SRC_ALPHA) over clear color on bottom-left.
+            GlCall::Enable(BLEND, true),
+            GlCall::BlendFunc(SRC_ALPHA, ONE_MINUS_SRC_ALPHA),
+            GlCall::Color([1.0, 1.0, 1.0, 1.0]),
+            GlCall::Begin(TRIANGLES),
+            GlCall::TexCoord(0, [0.0, 0.0, 0.0, 1.0]),
+            GlCall::Vertex([-1.0, -1.0, 0.0, 1.0]),
+            GlCall::TexCoord(0, [1.0, 0.0, 0.0, 1.0]),
+            GlCall::Vertex([0.0, -1.0, 0.0, 1.0]),
+            GlCall::TexCoord(0, [0.0, 1.0, 0.0, 1.0]),
+            GlCall::Vertex([-1.0, 1.0, 0.0, 1.0]),
+            GlCall::End,
+            // 2. Additive blend (ONE, ONE) on bottom-right.
+            GlCall::BlendFunc(ONE, ONE),
+            GlCall::Begin(TRIANGLES),
+            GlCall::TexCoord(0, [0.0, 0.0, 0.0, 1.0]),
+            GlCall::Vertex([0.0, -1.0, 0.0, 1.0]),
+            GlCall::TexCoord(0, [1.0, 0.0, 0.0, 1.0]),
+            GlCall::Vertex([1.0, -1.0, 0.0, 1.0]),
+            GlCall::TexCoord(0, [1.0, 1.0, 0.0, 1.0]),
+            GlCall::Vertex([1.0, 1.0, 0.0, 1.0]),
+            GlCall::End,
+            // 3. Multiplicative blend (DST_COLOR, ZERO) on top-center over clear color (40, 80, 120).
+            GlCall::BlendFunc(DST_COLOR, ZERO),
+            GlCall::Begin(TRIANGLES),
+            GlCall::TexCoord(0, [0.0, 0.0, 0.0, 1.0]),
+            GlCall::Vertex([-0.5, 0.25, 0.0, 1.0]),
+            GlCall::TexCoord(0, [1.0, 0.0, 0.0, 1.0]),
+            GlCall::Vertex([0.5, 0.25, 0.0, 1.0]),
+            GlCall::TexCoord(0, [0.5, 1.0, 0.0, 1.0]),
+            GlCall::Vertex([0.0, 1.0, 0.0, 1.0]),
+            GlCall::End,
+            // 4. Depth test + alpha test: alpha = 128/255 (~0.502) fails GREATER 0.75,
+            //    so depth at (4, 6) must stay at the cleared value 1.0.
+            GlCall::Enable(DEPTH_TEST, true),
+            GlCall::Enable(ALPHA_TEST, true),
+            GlCall::AlphaFunc(GREATER, 0.75),
+            GlCall::Begin(TRIANGLES),
+            GlCall::TexCoord(0, [0.0, 0.0, 0.0, 1.0]),
+            GlCall::Vertex([-0.5, 0.25, -0.5, 1.0]),
+            GlCall::TexCoord(0, [1.0, 0.0, 0.0, 1.0]),
+            GlCall::Vertex([0.5, 0.25, -0.5, 1.0]),
+            GlCall::TexCoord(0, [0.5, 1.0, 0.0, 1.0]),
+            GlCall::Vertex([0.0, 1.0, -0.5, 1.0]),
+            GlCall::End,
+        ],
+    );
+    // Bottom-left: ~50% blend of (200, 100, 40) over (40, 80, 120) -> (120, 90, 80).
+    let left = pixel(&fb, 2, 2);
+    assert!((i16::from(left[0]) - 120).abs() <= 1, "left={left:?}");
+    assert!((i16::from(left[1]) - 90).abs() <= 1, "left={left:?}");
+    assert!((i16::from(left[2]) - 80).abs() <= 1, "left={left:?}");
+    // Bottom-right: additive (200+40, 100+80, 40+120) = (240, 180, 160).
+    let right = pixel(&fb, 6, 2);
+    assert!((i16::from(right[0]) - 240).abs() <= 1, "right={right:?}");
+    assert!((i16::from(right[1]) - 180).abs() <= 1, "right={right:?}");
+    assert!((i16::from(right[2]) - 160).abs() <= 1, "right={right:?}");
+    // Top-center (4, 6): DST_COLOR*ZERO of (200,100,40)*(40,80,120)/255 -> (31, 31, 19).
+    let top = pixel(&fb, 4, 6);
+    assert!((i16::from(top[0]) - 31).abs() <= 1, "top={top:?}");
+    assert!((i16::from(top[1]) - 31).abs() <= 1, "top={top:?}");
+    assert!((i16::from(top[2]) - 19).abs() <= 1, "top={top:?}");
+    // Alpha-rejected pass must not overwrite cleared depth 1.0.
+    assert_eq!(fb.depth_at(4, 6), Some(1.0));
+    assert_eq!(ctx.state.error, NO_ERROR);
+}
+
+#[test]
+fn affine_clamp_and_repeat_fast_paths_match_opengl_blending_and_clamping() {
+    let (mut ctx, mut fb) = context();
+    // 4x2 gradient RGB texture: left column red=(20,0,0), middle=(100,140,180)/(180,100,60),
+    // right column=(240,220,200).
+    let rgb_tex = vec![
+        [20, 0, 0, 255],
+        [100, 140, 180, 255],
+        [180, 100, 60, 255],
+        [240, 220, 200, 255],
+        [20, 0, 0, 255],
+        [100, 140, 180, 255],
+        [180, 100, 60, 255],
+        [240, 220, 200, 255],
+    ];
+    // 2x2 RGBA texture: left texels fully transparent, right texels fully opaque (200, 80, 40, 255)
+    // to exercise both alpha=0 skip and alpha=255 saturation (sa_q15 == 32768).
+    let rgba_tex = vec![
+        [255, 255, 255, 0],
+        [200, 80, 40, 255],
+        [255, 255, 255, 0],
+        [200, 80, 40, 255],
+    ];
+
+    run(
+        &mut ctx,
+        &mut fb,
+        vec![
+            GlCall::ClearColor([40.0 / 255.0, 60.0 / 255.0, 80.0 / 255.0, 0.5]),
+            GlCall::Clear(COLOR_BUFFER_BIT | DEPTH_BUFFER_BIT),
+            GlCall::Enable(TEXTURE_2D, true),
+            // 1A: Opaque flat-white RGB REPEAT quad with LEQUAL depth write at z = 0.0 (depth 0.5).
+            GlCall::BindTexture(TEXTURE_2D, 1),
+            GlCall::TexParameter(TEXTURE_2D, TEXTURE_MIN_FILTER, [LINEAR as f32, 0.0, 0.0, 0.0]),
+            GlCall::TexParameter(TEXTURE_2D, TEXTURE_MAG_FILTER, [LINEAR as f32, 0.0, 0.0, 0.0]),
+            GlCall::TexParameter(TEXTURE_2D, TEXTURE_WRAP_S, [REPEAT as f32, 0.0, 0.0, 0.0]),
+            GlCall::TexParameter(TEXTURE_2D, TEXTURE_WRAP_T, [REPEAT as f32, 0.0, 0.0, 0.0]),
+            GlCall::TexImage2DU8 {
+                level: 0,
+                internal: RGB,
+                width: 4,
+                height: 2,
+                pixels: Some(Rc::new(rgb_tex.clone())),
+            },
+            GlCall::Enable(DEPTH_TEST, true),
+            GlCall::DepthFunc(LEQUAL),
+            GlCall::DepthMask(true),
+            GlCall::Color([1.0, 1.0, 1.0, 1.0]),
+            GlCall::Begin(TRIANGLES),
+            GlCall::TexCoord(0, [0.125, 0.25, 0.0, 1.0]),
+            GlCall::Vertex([-1.0, -1.0, 0.0, 1.0]),
+            GlCall::TexCoord(0, [0.125, 0.25, 0.0, 1.0]),
+            GlCall::Vertex([0.0, -1.0, 0.0, 1.0]),
+            GlCall::TexCoord(0, [0.125, 0.25, 0.0, 1.0]),
+            GlCall::Vertex([-1.0, 0.0, 0.0, 1.0]),
+            GlCall::End,
+            // Farther quad at z = 0.5 (depth 0.75) must be rejected by LEQUAL.
+            GlCall::Begin(TRIANGLES),
+            GlCall::TexCoord(0, [0.875, 0.25, 0.0, 1.0]),
+            GlCall::Vertex([-1.0, -1.0, 0.5, 1.0]),
+            GlCall::TexCoord(0, [0.875, 0.25, 0.0, 1.0]),
+            GlCall::Vertex([0.0, -1.0, 0.5, 1.0]),
+            GlCall::TexCoord(0, [0.875, 0.25, 0.0, 1.0]),
+            GlCall::Vertex([-1.0, 0.0, 0.5, 1.0]),
+            GlCall::End,
+            // 1B RGB sa=1.0 with CLAMP and out-of-range s in [-0.5, 1.5], modulated by (0.5, 1.0, 0.5, 1.0).
+            GlCall::Enable(DEPTH_TEST, false),
+            GlCall::Enable(BLEND, true),
+            GlCall::BlendFunc(SRC_ALPHA, ONE_MINUS_SRC_ALPHA),
+            GlCall::BindTexture(TEXTURE_2D, 2),
+            GlCall::TexParameter(TEXTURE_2D, TEXTURE_MIN_FILTER, [LINEAR as f32, 0.0, 0.0, 0.0]),
+            GlCall::TexParameter(TEXTURE_2D, TEXTURE_MAG_FILTER, [LINEAR as f32, 0.0, 0.0, 0.0]),
+            GlCall::TexParameter(TEXTURE_2D, TEXTURE_WRAP_S, [CLAMP as f32, 0.0, 0.0, 0.0]),
+            GlCall::TexParameter(TEXTURE_2D, TEXTURE_WRAP_T, [CLAMP as f32, 0.0, 0.0, 0.0]),
+            GlCall::TexImage2DU8 {
+                level: 0,
+                internal: RGB,
+                width: 4,
+                height: 2,
+                pixels: Some(Rc::new(rgb_tex)),
+            },
+            GlCall::Color([0.5, 1.0, 0.5, 1.0]),
+            GlCall::Begin(TRIANGLES),
+            GlCall::TexCoord(0, [-0.5, 0.5, 0.0, 1.0]),
+            GlCall::Vertex([-1.0, 0.0, 0.0, 1.0]),
+            GlCall::TexCoord(0, [1.5, 0.5, 0.0, 1.0]),
+            GlCall::Vertex([1.0, 0.0, 0.0, 1.0]),
+            GlCall::TexCoord(0, [1.5, 0.5, 0.0, 1.0]),
+            GlCall::Vertex([1.0, 1.0, 0.0, 1.0]),
+            GlCall::TexCoord(0, [-0.5, 0.5, 0.0, 1.0]),
+            GlCall::Vertex([-1.0, 0.0, 0.0, 1.0]),
+            GlCall::TexCoord(0, [1.5, 0.5, 0.0, 1.0]),
+            GlCall::Vertex([1.0, 1.0, 0.0, 1.0]),
+            GlCall::TexCoord(0, [-0.5, 0.5, 0.0, 1.0]),
+            GlCall::Vertex([-1.0, 1.0, 0.0, 1.0]),
+            GlCall::End,
+            // 1B RGB 0 < sa < 1 (sa = 0.5) over clear color (40, 60, 80, 128) on bottom-right.
+            GlCall::Color([1.0, 1.0, 1.0, 0.5]),
+            GlCall::Begin(TRIANGLES),
+            GlCall::TexCoord(0, [0.875, 0.5, 0.0, 1.0]),
+            GlCall::Vertex([0.0, -1.0, 0.0, 1.0]),
+            GlCall::TexCoord(0, [0.875, 0.5, 0.0, 1.0]),
+            GlCall::Vertex([1.0, -1.0, 0.0, 1.0]),
+            GlCall::TexCoord(0, [0.875, 0.5, 0.0, 1.0]),
+            GlCall::Vertex([1.0, 0.0, 0.0, 1.0]),
+            GlCall::End,
+            // 1B RGBA CLAMP on bottom-right left-half: alpha=0 pixel must leave clear color untouched;
+            // right-half alpha=128 blends (200, 80, 40) over existing pixels.
+            GlCall::BindTexture(TEXTURE_2D, 3),
+            GlCall::TexParameter(TEXTURE_2D, TEXTURE_MIN_FILTER, [LINEAR as f32, 0.0, 0.0, 0.0]),
+            GlCall::TexParameter(TEXTURE_2D, TEXTURE_MAG_FILTER, [LINEAR as f32, 0.0, 0.0, 0.0]),
+            GlCall::TexParameter(TEXTURE_2D, TEXTURE_WRAP_S, [CLAMP as f32, 0.0, 0.0, 0.0]),
+            GlCall::TexParameter(TEXTURE_2D, TEXTURE_WRAP_T, [CLAMP as f32, 0.0, 0.0, 0.0]),
+            GlCall::TexImage2DU8 {
+                level: 0,
+                internal: RGBA,
+                width: 2,
+                height: 2,
+                pixels: Some(Rc::new(rgba_tex)),
+            },
+            GlCall::Color([1.0, 1.0, 1.0, 1.0]),
+            GlCall::Begin(TRIANGLES),
+            GlCall::TexCoord(0, [0.0, 0.5, 0.0, 1.0]),
+            GlCall::Vertex([0.0, -0.5, 0.0, 1.0]),
+            GlCall::TexCoord(0, [0.0, 0.5, 0.0, 1.0]),
+            GlCall::Vertex([0.5, -0.5, 0.0, 1.0]),
+            GlCall::TexCoord(0, [0.0, 0.5, 0.0, 1.0]),
+            GlCall::Vertex([0.0, 0.0, 0.0, 1.0]),
+            GlCall::End,
+            // Opaque RGBA texel (alpha=255) with color.a=1.0 on (x=6, y=3): must not underflow da_q15.
+            GlCall::Begin(TRIANGLES),
+            GlCall::TexCoord(0, [1.0, 0.5, 0.0, 1.0]),
+            GlCall::Vertex([0.5, -0.5, 0.0, 1.0]),
+            GlCall::TexCoord(0, [1.0, 0.5, 0.0, 1.0]),
+            GlCall::Vertex([1.0, -0.5, 0.0, 1.0]),
+            GlCall::TexCoord(0, [1.0, 0.5, 0.0, 1.0]),
+            GlCall::Vertex([1.0, 0.0, 0.0, 1.0]),
+            GlCall::End,
+        ],
+    );
+
+    // 1A pixel at (1, 1): texel 0 = (20, 0, 0, 255), depth 0.5, unaffected by farther quad.
+    assert_eq!(pixel(&fb, 1, 1), [20, 0, 0, 255]);
+    assert_eq!(fb.depth_at(1, 1), Some(0.5));
+
+    // 1B RGB sa=1.0 CLAMP:
+    // Left border (x=0, y=5): s < 0 clamps to texel 0 (20, 0, 0) * (0.5, 1.0, 0.5) = (10, 0, 0, 255).
+    assert_eq!(pixel(&fb, 0, 5), [10, 0, 0, 255]);
+    // Right border (x=7, y=5): s > 1 clamps to texel 3 (240, 220, 200) * (0.5, 1.0, 0.5) = (120, 220, 100, 255).
+    assert_eq!(pixel(&fb, 7, 5), [120, 220, 100, 255]);
+    // Interior (x=3, y=5): s = 0.375 -> u = 1.0 -> exact texel 1 (100, 140, 180) * (0.5, 1.0, 0.5) = (50, 140, 90, 255).
+    let mid = pixel(&fb, 3, 5);
+    assert!((i16::from(mid[0]) - 50).abs() <= 1, "mid={mid:?}");
+    assert!((i16::from(mid[1]) - 140).abs() <= 1, "mid={mid:?}");
+    assert!((i16::from(mid[2]) - 90).abs() <= 1, "mid={mid:?}");
+    assert_eq!(mid[3], 255);
+
+    // 1B RGB sa=0.5 at (6, 1): 0.5 * (240, 220, 200, 128) + 0.5 * (40, 60, 80, 128) = (140, 140, 140, 128).
+    let blended = pixel(&fb, 6, 1);
+    assert!((i16::from(blended[0]) - 140).abs() <= 1, "blended={blended:?}");
+    assert!((i16::from(blended[1]) - 140).abs() <= 1, "blended={blended:?}");
+    assert!((i16::from(blended[2]) - 140).abs() <= 1, "blended={blended:?}");
+    assert!((i16::from(blended[3]) - 128).abs() <= 1, "blended={blended:?}");
+
+    // 1B RGBA alpha=0 at (4, 3): untouched clear color (40, 60, 80, 128).
+    assert_eq!(pixel(&fb, 4, 3), [40, 60, 80, 128]);
+    // 1B RGBA alpha=255 at (7, 2): exact opaque texel (200, 80, 40, 255).
+    assert_eq!(pixel(&fb, 7, 2), [200, 80, 40, 255]);
+    assert_eq!(ctx.state.error, NO_ERROR);
+}
+
+#[test]
+fn perspective_1tex_and_2tex_fast_paths_match_depth_and_additive_blending() {
+    let (mut ctx, mut fb) = context();
+    let tex0 = vec![[120, 80, 40, 200]; 4];
+    let tex1 = vec![[30, 50, 70, 128]; 4];
+
+    run(
+        &mut ctx,
+        &mut fb,
+        vec![
+            GlCall::MatrixMode(PROJECTION),
+            GlCall::LoadMatrix(Mat4::frustum(-1.0, 1.0, -1.0, 1.0, 1.0, 10.0)),
+            GlCall::MatrixMode(MODELVIEW),
+            GlCall::LoadMatrix(Mat4::IDENTITY),
+            GlCall::ClearColor([0.0, 0.0, 0.0, 0.0]),
+            GlCall::Clear(COLOR_BUFFER_BIT | DEPTH_BUFFER_BIT),
+            GlCall::Enable(DEPTH_TEST, true),
+            GlCall::DepthFunc(LEQUAL),
+            GlCall::DepthMask(true),
+            GlCall::Enable(TEXTURE_2D, true),
+            GlCall::BindTexture(TEXTURE_2D, 1),
+            GlCall::TexParameter(TEXTURE_2D, TEXTURE_MIN_FILTER, [LINEAR as f32, 0.0, 0.0, 0.0]),
+            GlCall::TexParameter(TEXTURE_2D, TEXTURE_MAG_FILTER, [LINEAR as f32, 0.0, 0.0, 0.0]),
+            GlCall::TexImage2DU8 {
+                level: 0,
+                internal: RGBA,
+                width: 2,
+                height: 2,
+                pixels: Some(Rc::new(tex0)),
+            },
+            // Pass 1 (persp 1-tex opaque, depth write): slanted triangle with distinct w at vertices.
+            GlCall::Color([0.5, 0.5, 0.5, 1.0]),
+            GlCall::Begin(TRIANGLES),
+            GlCall::TexCoord(0, [0.0, 0.0, 0.0, 1.0]),
+            GlCall::Vertex([-3.0, -3.0, -2.0, 1.0]),
+            GlCall::TexCoord(0, [1.0, 0.0, 0.0, 1.0]),
+            GlCall::Vertex([5.0, -3.0, -4.0, 1.0]),
+            GlCall::TexCoord(0, [0.0, 1.0, 0.0, 1.0]),
+            GlCall::Vertex([-3.0, 5.0, -3.0, 1.0]),
+            GlCall::End,
+            // Pass 2 (persp 1-tex additive ONE/ONE, depth_mask=false): same geometry passes LEQUAL.
+            // Adds (60, 40, 20, 200) onto (60, 40, 20, 200) -> (120, 80, 40, 255).
+            GlCall::DepthMask(false),
+            GlCall::Enable(BLEND, true),
+            GlCall::BlendFunc(ONE, ONE),
+            GlCall::Begin(TRIANGLES),
+            GlCall::TexCoord(0, [0.0, 0.0, 0.0, 1.0]),
+            GlCall::Vertex([-3.0, -3.0, -2.0, 1.0]),
+            GlCall::TexCoord(0, [1.0, 0.0, 0.0, 1.0]),
+            GlCall::Vertex([5.0, -3.0, -4.0, 1.0]),
+            GlCall::TexCoord(0, [0.0, 1.0, 0.0, 1.0]),
+            GlCall::Vertex([-3.0, 5.0, -3.0, 1.0]),
+            GlCall::End,
+            // Pass 3 (persp 2-tex MODULATE + ADD with ONE/ONE, depth_mask=false):
+            // Unit 0 gives (60, 40, 20, 200), Unit 1 ADD adds (30, 50, 70) -> (90, 90, 90)
+            // and multiplies alpha 200 * 128 / 255 ~ 100.
+            // Added to (120, 80, 40, 255) -> (210, 170, 130, 255).
+            GlCall::ActiveTexture(1),
+            GlCall::Enable(TEXTURE_2D, true),
+            GlCall::BindTexture(TEXTURE_2D, 2),
+            GlCall::TexParameter(TEXTURE_2D, TEXTURE_MIN_FILTER, [LINEAR as f32, 0.0, 0.0, 0.0]),
+            GlCall::TexParameter(TEXTURE_2D, TEXTURE_MAG_FILTER, [LINEAR as f32, 0.0, 0.0, 0.0]),
+            GlCall::TexEnv(TEXTURE_ENV, TEXTURE_ENV_MODE, [ADD as f32, 0.0, 0.0, 0.0]),
+            GlCall::TexImage2DU8 {
+                level: 0,
+                internal: RGBA,
+                width: 2,
+                height: 2,
+                pixels: Some(Rc::new(tex1)),
+            },
+            GlCall::ActiveTexture(0),
+            GlCall::Begin(TRIANGLES),
+            GlCall::TexCoord(0, [0.0, 0.0, 0.0, 1.0]),
+            GlCall::TexCoord(1, [0.0, 0.0, 0.0, 1.0]),
+            GlCall::Vertex([-3.0, -3.0, -2.0, 1.0]),
+            GlCall::TexCoord(0, [1.0, 0.0, 0.0, 1.0]),
+            GlCall::TexCoord(1, [1.0, 0.0, 0.0, 1.0]),
+            GlCall::Vertex([5.0, -3.0, -4.0, 1.0]),
+            GlCall::TexCoord(0, [0.0, 1.0, 0.0, 1.0]),
+            GlCall::TexCoord(1, [0.0, 1.0, 0.0, 1.0]),
+            GlCall::Vertex([-3.0, 5.0, -3.0, 1.0]),
+            GlCall::End,
+            // Pass 4: farther 2-tex triangle must be rejected by LEQUAL depth test.
+            GlCall::Begin(TRIANGLES),
+            GlCall::TexCoord(0, [0.0, 0.0, 0.0, 1.0]),
+            GlCall::TexCoord(1, [0.0, 0.0, 0.0, 1.0]),
+            GlCall::Vertex([-3.0, -3.0, -6.0, 1.0]),
+            GlCall::TexCoord(0, [1.0, 0.0, 0.0, 1.0]),
+            GlCall::TexCoord(1, [1.0, 0.0, 0.0, 1.0]),
+            GlCall::Vertex([5.0, -3.0, -8.0, 1.0]),
+            GlCall::TexCoord(0, [0.0, 1.0, 0.0, 1.0]),
+            GlCall::TexCoord(1, [0.0, 1.0, 0.0, 1.0]),
+            GlCall::Vertex([-3.0, 5.0, -7.0, 1.0]),
+            GlCall::End,
+        ],
+    );
+
+    let center = pixel(&fb, 3, 3);
+    assert!((i16::from(center[0]) - 210).abs() <= 1, "center={center:?}");
+    assert!((i16::from(center[1]) - 170).abs() <= 1, "center={center:?}");
+    assert!((i16::from(center[2]) - 130).abs() <= 1, "center={center:?}");
+    assert_eq!(center[3], 255);
+    assert_eq!(ctx.state.error, NO_ERROR);
+}
