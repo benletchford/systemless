@@ -30,6 +30,9 @@ compatibility:
     evidence: https://github.com/benletchford/systemless/issues/5482
 runtime:
   executable_path: Alley 19™ Bowling Demo ƒ/Alley 19™ Demo
+  screen_size:
+  - 640
+  - 480
 artifacts:
 - id: archive
   role: archive
