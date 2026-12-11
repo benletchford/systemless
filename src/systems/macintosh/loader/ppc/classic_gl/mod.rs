@@ -122,6 +122,13 @@ pub enum GlCall {
         height: u32,
         pixels: Option<Rc<Vec<[f32; 4]>>>,
     },
+    TexImage2DU8 {
+        level: usize,
+        internal: u32,
+        width: u32,
+        height: u32,
+        pixels: Option<Rc<Vec<[u8; 4]>>>,
+    },
     TexSubImage2D {
         level: usize,
         x: i32,
@@ -129,6 +136,14 @@ pub enum GlCall {
         width: u32,
         height: u32,
         pixels: Rc<Vec<[f32; 4]>>,
+    },
+    TexSubImage2DU8 {
+        level: usize,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        pixels: Rc<Vec<[u8; 4]>>,
     },
     CopyTexImage2D {
         level: usize,
@@ -769,6 +784,28 @@ impl GlContext {
                     pixels.map(|pixels| (*pixels).clone()),
                 );
             }
+            GlCall::TexImage2DU8 {
+                level,
+                internal,
+                width,
+                height,
+                pixels,
+            } => {
+                let Some(base) = BaseFormat::from_internal(internal) else {
+                    state.set_error(INVALID_VALUE);
+                    return;
+                };
+                let unit = state.raster.active_unit;
+                let texture = state.bound_texture_mut(unit);
+                texture.specify_level_u8(
+                    level,
+                    internal,
+                    base,
+                    width,
+                    height,
+                    pixels.as_deref().map(Vec::as_slice),
+                );
+            }
             GlCall::TexSubImage2D {
                 level,
                 x,
@@ -782,6 +819,23 @@ impl GlContext {
                 if x < 0
                     || y < 0
                     || !texture.update_level(level, x as u32, y as u32, width, height, &pixels)
+                {
+                    state.set_error(INVALID_VALUE);
+                }
+            }
+            GlCall::TexSubImage2DU8 {
+                level,
+                x,
+                y,
+                width,
+                height,
+                pixels,
+            } => {
+                let unit = state.raster.active_unit;
+                let texture = state.bound_texture_mut(unit);
+                if x < 0
+                    || y < 0
+                    || !texture.update_level_u8(level, x as u32, y as u32, width, height, &pixels)
                 {
                     state.set_error(INVALID_VALUE);
                 }
@@ -1258,6 +1312,36 @@ fn unpack_image(
     let bytes = super::memory::ppc_memory_read_bytes(memory, pointer, bytes_needed as u32)
         .ok_or(INVALID_VALUE)?;
     texture::unpack_rgba(
+        &bytes,
+        width as usize,
+        height as usize,
+        format,
+        kind,
+        &store,
+        &ctx.state.raster.transfer,
+    )
+    .map(Some)
+    .ok_or(INVALID_VALUE)
+}
+
+fn unpack_image_u8(
+    ctx: &GlContext,
+    memory: &mut PpcSectionMem,
+    width: u32,
+    height: u32,
+    format: u32,
+    kind: u32,
+    pointer: u32,
+) -> Result<Option<Vec<[u8; 4]>>, u32> {
+    let layout = PixelLayout::new(format, kind).ok_or(INVALID_ENUM)?;
+    if pointer == 0 {
+        return Ok(None);
+    }
+    let store = ctx.state.client.unpack;
+    let bytes_needed = layout.span_bytes(width as usize, height as usize, &store);
+    let bytes = super::memory::ppc_memory_read_bytes(memory, pointer, bytes_needed as u32)
+        .ok_or(INVALID_VALUE)?;
+    texture::unpack_rgba_u8(
         &bytes,
         width as usize,
         height as usize,
@@ -2227,7 +2311,7 @@ fn decode_named(
                     ctx.state.raster.units[ctx.state.raster.active_unit].binding_2d
                 );
             }
-            match unpack_image(
+            match unpack_image_u8(
                 ctx,
                 args.memory(),
                 width as u32,
@@ -2236,7 +2320,7 @@ fn decode_named(
                 kind,
                 pointer,
             ) {
-                Ok(pixels) => Call(GlCall::TexImage2D {
+                Ok(pixels) => Call(GlCall::TexImage2DU8 {
                     level: level as usize,
                     internal,
                     width: width as u32,
@@ -2262,7 +2346,7 @@ fn decode_named(
             if level < 0 || width < 0 || height < 0 {
                 return Call(GlCall::Error(INVALID_VALUE));
             }
-            match unpack_image(
+            match unpack_image_u8(
                 ctx,
                 args.memory(),
                 width as u32,
@@ -2271,7 +2355,7 @@ fn decode_named(
                 kind,
                 pointer,
             ) {
-                Ok(Some(pixels)) => Call(GlCall::TexSubImage2D {
+                Ok(Some(pixels)) => Call(GlCall::TexSubImage2DU8 {
                     level: level as usize,
                     x,
                     y,
