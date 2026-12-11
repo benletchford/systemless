@@ -2092,6 +2092,14 @@ pub struct TrapDispatcher {
     /// The EvQEl chain last published at low-memory `EventQueue`, with the
     /// event each element held then. See `reconcile_os_event_queue`.
     pub(crate) os_event_queue_nodes: Vec<(u32, QueuedEvent)>,
+    /// Exact big-endian 22-byte guest image of each published EvQEl (including
+    /// its `qLink` next pointer) for fast flat-RAM verification.
+    pub(crate) os_event_queue_raw: Vec<(u32, [u8; 22])>,
+    /// Big-endian `qHead` last published at `EventQueue + 2` (`$014C`).
+    pub(crate) os_event_queue_head_bytes: [u8; 4],
+    /// `EventQueue::events_version()` observed when `os_event_queue_nodes` was
+    /// last reconciled against the host queue.
+    pub(crate) os_event_queue_host_version: Option<u64>,
     /// EvQEl storage this dispatcher allocated, and the subset now unused.
     pub(crate) os_event_queue_owned_nodes: Vec<u32>,
     pub(crate) os_event_queue_free_nodes: Vec<u32>,
@@ -4334,6 +4342,9 @@ impl TrapDispatcher {
             pending_modal_dialog_mouse_down: None,
             flushed_update_events: VecDeque::new(),
             os_event_queue_nodes: Vec::new(),
+            os_event_queue_raw: Vec::new(),
+            os_event_queue_head_bytes: [0; 4],
+            os_event_queue_host_version: None,
             os_event_queue_owned_nodes: Vec::new(),
             os_event_queue_free_nodes: Vec::new(),
             os_event_queue_published: false,

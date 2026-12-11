@@ -1945,3 +1945,212 @@ fn get_os_event_mouse_up_reports_button_up_modifier() {
     assert_eq!(where_h, 150);
     assert_eq!(modifiers & 0x0080, 0x0080);
 }
+
+#[test]
+fn reconcile_os_event_queue_fast_path_detects_every_guest_and_host_change() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    bus.write_word(crate::memory::globals::addr::SYS_EVT_MASK, u16::MAX);
+    disp.reconcile_os_event_queue(&mut bus);
+
+    // Non-OS events (e.g. updateEvt = 6) do not live in the OS EventQueue.
+    disp.event_queue.push_back(QueuedEvent {
+        what: 6,
+        message: 0x1000,
+        when: 1,
+        where_v: 0,
+        where_h: 0,
+        modifiers: 0,
+    });
+    assert!(disp.os_event_queue_unchanged(&bus, 0));
+
+    // Post two OS events and reconcile so the low-memory chain is published.
+    for (what, message) in [(1u32, 0u32), (3, 0x0B61)] {
+        cpu.write_reg(Register::A0, what);
+        cpu.write_reg(Register::D0, message);
+        disp.dispatch_event(false, 0x2F, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+    }
+    disp.reconcile_os_event_queue(&mut bus);
+    let head = bus.read_long(0x014A + 2);
+    let second = bus.read_long(head);
+    assert_ne!(head, 0);
+    assert_ne!(second, 0);
+    assert!(disp.os_event_queue_unchanged(&bus, head));
+
+    // 1. Guest edits a field in-place on the second EvQEl (modifiers at +20).
+    bus.write_word(second + 20, 0x0200);
+    assert!(!disp.os_event_queue_unchanged(&bus, head));
+    disp.reconcile_os_event_queue(&mut bus);
+    assert!(disp.os_event_queue_unchanged(&bus, head));
+
+    // 2. Guest appends a third valid EvQEl onto the tail.
+    let extra = bus.alloc(22);
+    bus.write_long(extra, 0);
+    bus.write_word(extra + 4, 4); // EVQEL_QTYPE
+    bus.write_word(extra + 6, 14); // app1Evt
+    bus.write_long(extra + 8, 0xDEAD_BEEF);
+    bus.write_long(extra + 12, 42);
+    bus.write_word(extra + 16, 7);
+    bus.write_word(extra + 18, 9);
+    bus.write_word(extra + 20, 0x0100);
+    bus.write_long(second, extra);
+    assert!(!disp.os_event_queue_unchanged(&bus, head));
+    disp.reconcile_os_event_queue(&mut bus);
+    assert!(disp.os_event_queue_unchanged(&bus, head));
+
+    // 3. Guest corrupts qType on the appended tail -> truncates it.
+    bus.write_word(extra + 4, 0);
+    assert!(!disp.os_event_queue_unchanged(&bus, head));
+    disp.reconcile_os_event_queue(&mut bus);
+    assert_eq!(bus.read_long(second), 0);
+    assert!(disp.os_event_queue_unchanged(&bus, head));
+
+    // 4. Host pushes another OS event -> detected and published to guest chain.
+    disp.event_queue.push_back(QueuedEvent {
+        what: 2,
+        message: 0,
+        when: 99,
+        where_v: 12,
+        where_h: 34,
+        modifiers: 0x0080,
+    });
+    assert!(!disp.os_event_queue_unchanged(&bus, head));
+    disp.reconcile_os_event_queue(&mut bus);
+    let third = bus.read_long(second);
+    assert_ne!(third, 0);
+    assert_eq!(bus.read_word(third + 6), 2);
+    assert!(disp.os_event_queue_unchanged(&bus, head));
+}
+
+#[test]
+fn reconcile_os_event_queue_flat_ram_version_fast_path_guards_mutations_and_observers() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    bus.write_word(crate::memory::globals::addr::SYS_EVT_MASK, u16::MAX);
+    bus.set_addressing_32_bit(true);
+
+    // Empty queue caches version and passes the flat-RAM fast path.
+    disp.reconcile_os_event_queue(&mut bus);
+    assert!(disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+
+    // Post an OS event: host version bumps, rejecting the fast path until reconciled.
+    cpu.write_reg(Register::A0, 3);
+    cpu.write_reg(Register::D0, 0x0B61);
+    disp.dispatch_event(false, 0x2F, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert!(!disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+    disp.reconcile_os_event_queue(&mut bus);
+    let head = bus.read_long(0x014A + 2);
+    assert_ne!(head, 0);
+    assert!(disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+
+    // In-place guest write to a published EvQEl byte invalidates the flat-RAM check.
+    bus.write_word(head + 20, 0x0400);
+    assert!(!disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+    disp.reconcile_os_event_queue(&mut bus);
+    assert!(disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+
+    // Guest overwrite of qHead invalidates the flat-RAM check.
+    bus.write_long(0x014A + 2, 0);
+    assert!(!disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+    bus.write_long(0x014A + 2, head);
+    assert!(disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+
+    // Active access watch and 24-bit addressing mode bypass the flat-RAM shortcut.
+    bus.arm_access_watch(head, head + 22);
+    assert!(!disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+    let _ = bus.take_access_watch();
+    assert!(disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+
+    bus.set_addressing_32_bit(false);
+    assert!(!disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+    bus.set_addressing_32_bit(true);
+    assert!(disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+
+    // Detaching/cloning or merging EventQueue yields a distinct version while preserving PartialEq.
+    let mut cloned = disp.event_queue.with_ref(|q| q.clone());
+    assert_eq!(disp.event_queue.with_ref(|q| q == &cloned), true);
+    assert_ne!(disp.event_queue.events_version(), cloned.events_version());
+    let v_before_merge = cloned.events_version();
+    let mut other = crate::event_queue::EventQueue::new();
+    other.push_back(QueuedEvent {
+        what: 1,
+        message: 0,
+        when: 7,
+        where_v: 1,
+        where_h: 2,
+        modifiers: 0,
+    });
+    cloned.merge(other);
+    assert_ne!(cloned.events_version(), v_before_merge);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn reconcile_os_event_queue_emits_scalar_read_trace_for_unchanged_nonempty_queue() {
+    const CHILD_ENV: &str = "SYSTEMLESS_TEST_EVQ_READ_TRACE_CHILD";
+    if std::env::var_os(CHILD_ENV).is_some() {
+        let (mut disp, mut cpu, mut bus) = setup();
+        bus.write_word(crate::memory::globals::addr::SYS_EVT_MASK, u16::MAX);
+        bus.set_addressing_32_bit(true);
+
+        cpu.write_reg(Register::A0, 3);
+        cpu.write_reg(Register::D0, 0x0B61);
+        disp.dispatch_event(false, 0x2F, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        disp.reconcile_os_event_queue(&mut bus);
+
+        let head = bus.read_long(0x014A + 2);
+        assert_ne!(head, 0);
+        assert!(!disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
+        eprintln!("EVQ_HEAD=${head:08X}");
+        disp.reconcile_os_event_queue(&mut bus);
+        return;
+    }
+
+    let exe = std::env::current_exe().expect("test binary path");
+    let output = std::process::Command::new(exe)
+        .arg("--exact")
+        .arg("systems::macintosh::trap::event::tests::reconcile_os_event_queue_emits_scalar_read_trace_for_unchanged_nonempty_queue")
+        .arg("--nocapture")
+        .env(CHILD_ENV, "1")
+        .env("SYSTEMLESS_TRACE_MEM_READ_RANGE", "0x0:0xFFFFFFFF")
+        .output()
+        .expect("spawn child test");
+    assert!(
+        output.status.success(),
+        "child test failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let marker = stderr
+        .lines()
+        .position(|line| line.starts_with("EVQ_HEAD=$"))
+        .expect("EVQ_HEAD marker in child stderr");
+    let head_hex = stderr
+        .lines()
+        .nth(marker)
+        .unwrap()
+        .trim_start_matches("EVQ_HEAD=$");
+    let head = u32::from_str_radix(head_hex, 16).expect("valid head address");
+    let after_marker: Vec<&str> = stderr.lines().skip(marker + 1).collect();
+    for (offset, width) in [
+        (4u32, 2u8),
+        (6, 2),
+        (8, 4),
+        (12, 4),
+        (16, 2),
+        (18, 2),
+        (20, 2),
+        (0, 4),
+    ] {
+        let needle = format!("addr=${:08X} width={width}", head + offset);
+        assert!(
+            after_marker.iter().any(|line| line.contains(&needle)),
+            "expected scalar read trace containing `{needle}` after marker; got:\n{}",
+            after_marker.join("\n")
+        );
+    }
+}

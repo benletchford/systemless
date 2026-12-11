@@ -347,6 +347,114 @@ impl super::TrapDispatcher {
         bus.write_word(ptr + Self::EVQEL_MODIFIERS_OFFSET, event.modifiers);
     }
 
+    #[inline]
+    fn encode_evqel_node(next: u32, event: &super::dispatch::QueuedEvent) -> [u8; 22] {
+        let mut raw = [0u8; 22];
+        raw[0..4].copy_from_slice(&next.to_be_bytes());
+        raw[4..6].copy_from_slice(&Self::EVQEL_QTYPE.to_be_bytes());
+        raw[6..8].copy_from_slice(&event.what.to_be_bytes());
+        raw[8..12].copy_from_slice(&event.message.to_be_bytes());
+        raw[12..16].copy_from_slice(&event.when.to_be_bytes());
+        raw[16..18].copy_from_slice(&(event.where_v as u16).to_be_bytes());
+        raw[18..20].copy_from_slice(&(event.where_h as u16).to_be_bytes());
+        raw[20..22].copy_from_slice(&event.modifiers.to_be_bytes());
+        raw
+    }
+
+    /// Read `(qLink, QueuedEvent)` from a 22-byte guest `EvQEl` if its `qType`
+    /// matches `EVQEL_QTYPE`. When scalar read tracing is inactive, read the
+    /// node in one contiguous bus copy to avoid 7 separate bus lookups; when
+    /// tracing is active, keep the original scalar field reads so
+    /// `SYSTEMLESS_TRACE_MEM_READ_RANGE` observes every event field on
+    /// unchanged queues.
+    #[inline]
+    fn read_evqel_node(bus: &MacMemoryBus, ptr: u32) -> Option<(u32, super::dispatch::QueuedEvent)> {
+        if crate::memory::bus::mem_read_trace_active() {
+            if bus.read_word(ptr + 4) != Self::EVQEL_QTYPE {
+                return None;
+            }
+            let event = Self::read_evqel(bus, ptr);
+            let next = bus.read_long(ptr);
+            return Some((next, event));
+        }
+        let mut raw = [0u8; 22];
+        bus.read_bytes_into(ptr, &mut raw);
+        let qtype = u16::from_be_bytes([raw[4], raw[5]]);
+        if qtype != Self::EVQEL_QTYPE {
+            return None;
+        }
+        let next = u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]);
+        let event = super::dispatch::QueuedEvent {
+            what: u16::from_be_bytes([raw[6], raw[7]]),
+            message: u32::from_be_bytes([raw[8], raw[9], raw[10], raw[11]]),
+            when: u32::from_be_bytes([raw[12], raw[13], raw[14], raw[15]]),
+            where_v: i16::from_be_bytes([raw[16], raw[17]]),
+            where_h: i16::from_be_bytes([raw[18], raw[19]]),
+            modifiers: u16::from_be_bytes([raw[20], raw[21]]),
+        };
+        Some((next, event))
+    }
+
+    #[inline]
+    fn os_event_queue_unchanged(&self, bus: &MacMemoryBus, head: u32) -> bool {
+        if self.os_event_queue_nodes.is_empty() && head == 0 {
+            return !self
+                .event_queue
+                .with_ref(|queue| queue.iter().any(|event| Self::is_os_queue_event(event.what)));
+        }
+        let host_matches = self.event_queue.with_ref(|queue| {
+            let mut host_iter = queue
+                .iter()
+                .filter(|event| Self::is_os_queue_event(event.what));
+            for (_, expected) in &self.os_event_queue_nodes {
+                if host_iter.next() != Some(expected) {
+                    return false;
+                }
+            }
+            host_iter.next().is_none()
+        });
+        if !host_matches {
+            return false;
+        }
+        let mut node = head;
+        for &(expected_ptr, expected_event) in &self.os_event_queue_nodes {
+            if node != expected_ptr || node == 0 || node & 1 != 0 {
+                return false;
+            }
+            let Some((next, event)) = Self::read_evqel_node(bus, node) else {
+                return false;
+            };
+            if event != expected_event {
+                return false;
+            }
+            node = next;
+        }
+        self.os_event_queue_nodes.len() >= Self::EVENT_QUEUE_MIRROR_LIMIT
+            || node == 0
+            || node & 1 != 0
+            || bus.read_word(node + 4) != Self::EVQEL_QTYPE
+    }
+
+    #[inline]
+    pub(super) fn os_event_queue_flat_ram_unchanged(
+        &self,
+        bus: &MacMemoryBus,
+        host_version: u64,
+    ) -> bool {
+        if self.os_event_queue_host_version != Some(host_version) {
+            return false;
+        }
+        let Some(ram) = bus.flat_identity_ram_for_unwatched_read() else {
+            return false;
+        };
+        let head_offset = (Self::EVENT_QUEUE_HEADER + 2) as usize;
+        ram.get(head_offset..head_offset + 4) == Some(self.os_event_queue_head_bytes.as_slice())
+            && self.os_event_queue_raw.iter().all(|(ptr, expected)| {
+                let start = *ptr as usize;
+                ram.get(start..start + 22) == Some(expected.as_slice())
+            })
+    }
+
     /// Keep the low-memory `EventQueue` header ($014A) and its EvQEl chain in
     /// step with the queued OS events. Applications read the queue through
     /// `GetEvQHdr`, edit elements returned by `PPostEvent`, and move elements
@@ -354,23 +462,46 @@ impl super::TrapDispatcher {
     /// Volume I, I-261). Called at every trap boundary and vertical retrace:
     /// a guest-side change since the last call is adopted first, then the
     /// chain is rewritten to match the queue.
+    #[inline]
     pub(crate) fn reconcile_os_event_queue(&mut self, bus: &mut MacMemoryBus) {
         if !self.os_event_queue_published {
-            // Nothing has published the header yet; do not mistake whatever
-            // low memory held for a queue.
-            for offset in 0..10 {
-                bus.write_byte(Self::EVENT_QUEUE_HEADER + offset, 0);
-            }
-            self.os_event_queue_published = true;
+            self.init_os_event_queue_header(bus);
         }
-        let head = bus.read_long(Self::EVENT_QUEUE_HEADER + 2);
-        if self.os_event_queue_nodes.is_empty()
-            && head == 0
-            && !self.event_queue.iter().any(|event| Self::is_os_queue_event(event.what))
-        {
+        let host_version = self.event_queue.events_version();
+        if self.os_event_queue_flat_ram_unchanged(bus, host_version) {
             return;
         }
+        self.reconcile_os_event_queue_fallback(bus, host_version);
+    }
 
+    #[cold]
+    #[inline(never)]
+    fn reconcile_os_event_queue_fallback(&mut self, bus: &mut MacMemoryBus, host_version: u64) {
+        let head = bus.read_long(Self::EVENT_QUEUE_HEADER + 2);
+        if self.os_event_queue_unchanged(bus, head) {
+            self.os_event_queue_host_version = Some(host_version);
+            return;
+        }
+        self.reconcile_os_event_queue_slow(bus, head);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn init_os_event_queue_header(&mut self, bus: &mut MacMemoryBus) {
+        // Nothing has published the header yet; do not mistake whatever
+        // low memory held for a queue.
+        for offset in 0..10 {
+            bus.write_byte(Self::EVENT_QUEUE_HEADER + offset, 0);
+        }
+        self.os_event_queue_published = true;
+        self.os_event_queue_raw.clear();
+        self.os_event_queue_head_bytes = [0; 4];
+        self.os_event_queue_host_version = None;
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn reconcile_os_event_queue_slow(&mut self, bus: &mut MacMemoryBus, head: u32) {
         let mut guest = Vec::new();
         let mut node = head;
         while node != 0
@@ -381,11 +512,13 @@ impl super::TrapDispatcher {
             guest.push((node, Self::read_evqel(bus, node)));
             node = bus.read_long(node);
         }
-        let host: Vec<_> = self
-            .event_queue
-            .iter()
-            .filter(|event| Self::is_os_queue_event(event.what))
-            .collect();
+        let host: Vec<_> = self.event_queue.with_ref(|queue| {
+            queue
+                .iter()
+                .filter(|event| Self::is_os_queue_event(event.what))
+                .copied()
+                .collect()
+        });
         let previous = std::mem::take(&mut self.os_event_queue_nodes);
         let previous_events: Vec<_> = previous.iter().map(|(_, event)| *event).collect();
         let guest_changed = guest != previous;
@@ -396,6 +529,7 @@ impl super::TrapDispatcher {
         let host_changed = host[..mirrored] != previous_events[..];
         if !guest_changed && !host_changed {
             self.os_event_queue_nodes = previous;
+            self.os_event_queue_host_version = Some(self.event_queue.events_version());
             return;
         }
 
@@ -412,11 +546,13 @@ impl super::TrapDispatcher {
                     nodes.push((self.allocate_os_event_queue_node(bus), *event));
                 }
             }
-            let others: Vec<_> = self
-                .event_queue
-                .iter()
-                .filter(|event| !Self::is_os_queue_event(event.what))
-                .collect();
+            let others: Vec<_> = self.event_queue.with_ref(|queue| {
+                queue
+                    .iter()
+                    .filter(|event| !Self::is_os_queue_event(event.what))
+                    .copied()
+                    .collect()
+            });
             let rebuilt = nodes
                 .iter()
                 .map(|(_, event)| *event)
@@ -443,14 +579,21 @@ impl super::TrapDispatcher {
                 self.os_event_queue_free_nodes.push(*ptr);
             }
         }
+        self.os_event_queue_raw.clear();
+        self.os_event_queue_raw.reserve(nodes.len());
         for (index, (ptr, event)) in nodes.iter().enumerate() {
             let next = nodes.get(index + 1).map_or(0, |(next, _)| *next);
             bus.write_long(*ptr, next);
             Self::write_evqel(bus, *ptr, event);
+            self.os_event_queue_raw
+                .push((*ptr, Self::encode_evqel_node(next, event)));
         }
-        bus.write_long(Self::EVENT_QUEUE_HEADER + 2, nodes.first().map_or(0, |(ptr, _)| *ptr));
+        let new_head = nodes.first().map_or(0, |(ptr, _)| *ptr);
+        bus.write_long(Self::EVENT_QUEUE_HEADER + 2, new_head);
         bus.write_long(Self::EVENT_QUEUE_HEADER + 6, nodes.last().map_or(0, |(ptr, _)| *ptr));
+        self.os_event_queue_head_bytes = new_head.to_be_bytes();
         self.os_event_queue_nodes = nodes;
+        self.os_event_queue_host_version = Some(self.event_queue.events_version());
     }
 
     fn allocate_os_event_queue_node(&mut self, bus: &mut MacMemoryBus) -> u32 {
