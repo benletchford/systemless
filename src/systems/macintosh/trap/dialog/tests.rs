@@ -1,5 +1,5 @@
     use super::super::test_helpers::{setup, setup_with_port, MockCpu, TEST_SP};
-    use super::DialogItemTextStyle;
+    use super::{DialogItemTextStyle, DIALOG_ITEM_CHECKBOX, DIALOG_ITEM_RADIO};
     use crate::cpu::{CpuOps, Register};
     use crate::memory::{MacMemoryBus, MemoryBus};
     use crate::mac_roman::decode_mac_roman;
@@ -10169,6 +10169,40 @@
             screen_pixel_is_set(&bus, screen_base, row_bytes, 67, 69),
             "retained redraw should preserve the selected radio dot"
         );
+    }
+
+    #[test]
+    fn retained_dialog_redraw_preserves_artwork_under_untitled_choice_controls() {
+        let screen_base = 0x300000;
+        let row_bytes = 64;
+        let bounds = (40, 40, 120, 220);
+        let (mut disp, _cpu, mut bus) = setup();
+        let dialog_ptr = bus.alloc(170);
+        disp.set_screen_mode_for_test(screen_base, row_bytes, 512, 342, 1);
+        let items = [
+            DialogItem {
+                item_type: DIALOG_ITEM_CHECKBOX,
+                rect: (10, 20, 30, 160),
+                ..Default::default()
+            },
+            DialogItem {
+                item_type: DIALOG_ITEM_RADIO,
+                rect: (40, 20, 60, 160),
+                ..Default::default()
+            },
+        ];
+
+        // Simulate picture pixels painted inside the hit rectangles, away
+        // from the indicators. The subsequent retained redraw has no pictures.
+        for y in [60, 90] {
+            bus.write_byte(screen_base + y * row_bytes + 100 / 8, 0x08);
+        }
+
+        disp.redraw_standard_dialog_items(&mut bus, bounds, &items, 0, "", 0, dialog_ptr, None);
+
+        for y in [60, 90] {
+            assert!(screen_pixel_is_set(&bus, screen_base, row_bytes, 100, y));
+        }
     }
 
     #[test]

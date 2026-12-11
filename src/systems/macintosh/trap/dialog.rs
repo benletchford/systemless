@@ -7589,6 +7589,8 @@ impl super::TrapDispatcher {
             let rect = Self::dialog_item_screen_rect(bounds, item.rect);
             Some((index, rect, self.save_rect_pixels(bus, rect)))
         }).collect();
+        // Untitled checkboxes and radio buttons draw only their indicators.
+        // Their hit rectangles can extend over artwork drawn by another item.
         // Static and editable text erase their full rectangles. Draw them
         // before icons and controls, which can overlap those rectangles.
         let ordered_items = items.iter().enumerate().filter(|(_, item)| {
@@ -7645,12 +7647,14 @@ impl super::TrapDispatcher {
                         .copied()
                         .unwrap_or(0)
                         != 0;
-                    self.fill_dialog_content_rect(
-                        bus,
-                        dialog_ptr,
-                        bounds,
-                        (abs_top, abs_left, abs_bottom, abs_right),
-                    );
+                    if !item.text.is_empty() {
+                        self.fill_dialog_content_rect(
+                            bus,
+                            dialog_ptr,
+                            bounds,
+                            (abs_top, abs_left, abs_bottom, abs_right),
+                        );
+                    }
                     self.draw_checkbox_with_enabled_and_inactive(
                         bus, dialog_ptr, abs_top, abs_left, abs_bottom, abs_right, &item.text,
                         checked, enabled, inactive,
@@ -7664,12 +7668,14 @@ impl super::TrapDispatcher {
                         .copied()
                         .unwrap_or(0)
                         != 0;
-                    self.fill_dialog_content_rect(
-                        bus,
-                        dialog_ptr,
-                        bounds,
-                        (abs_top, abs_left, abs_bottom, abs_right),
-                    );
+                    if !item.text.is_empty() {
+                        self.fill_dialog_content_rect(
+                            bus,
+                            dialog_ptr,
+                            bounds,
+                            (abs_top, abs_left, abs_bottom, abs_right),
+                        );
+                    }
                     self.draw_radio_with_enabled_and_inactive(
                         bus, dialog_ptr, abs_top, abs_left, abs_bottom, abs_right, &item.text,
                         selected, enabled, inactive,
@@ -7708,12 +7714,14 @@ impl super::TrapDispatcher {
                                 enabled,
                             ),
                             1 => {
-                                self.fill_dialog_content_rect(
-                                    bus,
-                                    dialog_ptr,
-                                    bounds,
-                                    (abs_top, abs_left, abs_bottom, abs_right),
-                                );
+                                if !title.is_empty() {
+                                    self.fill_dialog_content_rect(
+                                        bus,
+                                        dialog_ptr,
+                                        bounds,
+                                        (abs_top, abs_left, abs_bottom, abs_right),
+                                    );
+                                }
                                 self.draw_checkbox_with_enabled_and_inactive(
                                     bus,
                                     dialog_ptr,
@@ -7728,12 +7736,14 @@ impl super::TrapDispatcher {
                                 )
                             }
                             2 => {
-                                self.fill_dialog_content_rect(
-                                    bus,
-                                    dialog_ptr,
-                                    bounds,
-                                    (abs_top, abs_left, abs_bottom, abs_right),
-                                );
+                                if !title.is_empty() {
+                                    self.fill_dialog_content_rect(
+                                        bus,
+                                        dialog_ptr,
+                                        bounds,
+                                        (abs_top, abs_left, abs_bottom, abs_right),
+                                    );
+                                }
                                 self.draw_radio_with_enabled_and_inactive(
                                     bus,
                                     dialog_ptr,
