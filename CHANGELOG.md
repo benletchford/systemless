@@ -1,5 +1,77 @@
 # Changelog
 
+## [0.132.0](https://github.com/benletchford/systemless/compare/v0.131.0...v0.132.0) (2026-12-11)
+
+
+### Features
+
+* **catalogue:** add Slithereens 1.0 ([#7277](https://github.com/benletchford/systemless/issues/7277)) ([e6c962d](https://github.com/benletchford/systemless/commit/e6c962d2d062d502a6a39c5220d8720f8f084a70))
+
+
+### Bug Fixes
+
+* **catalogue:** launch Please, Shoot Me! in 256 colors ([#7258](https://github.com/benletchford/systemless/issues/7258)) ([a86f6ce](https://github.com/benletchford/systemless/commit/a86f6ce4cca28cd6de9a006c5378dc9928921885))
+* **controls:** redraw 68k controls when SetCtlMin or SetCtlMax changes their range ([#7176](https://github.com/benletchford/systemless/issues/7176)) ([40a7c57](https://github.com/benletchford/systemless/commit/40a7c573be097a513a5b45662a7ec0fe80a2334d))
+* **controls:** skip 68k HiliteControl redraw when the state is unchanged ([#7226](https://github.com/benletchford/systemless/issues/7226)) ([3a289ed](https://github.com/benletchford/systemless/commit/3a289ed96fc040ddff1892390db1e5aac9d2a118))
+* **devices:** fail 68k reads on empty driver units without running the completion ([#7186](https://github.com/benletchford/systemless/issues/7186)) ([20d3861](https://github.com/benletchford/systemless/commit/20d3861d9e814ebcc48ffc11ffd2ca89edce1485))
+* **dialog:** draw keys typed into 68k DialogSelect edit text items ([#7230](https://github.com/benletchford/systemless/issues/7230)) ([53d4b9f](https://github.com/benletchford/systemless/commit/53d4b9f14e42ee420ac48f215985369212360472))
+* **dialog:** draw the default ring for 68k push buttons marked default by control data ([#7220](https://github.com/benletchford/systemless/issues/7220)) ([6ea1fbe](https://github.com/benletchford/systemless/commit/6ea1fbe80f047bf2dfa6ebc9af11905c97cc4ff3))
+* **dialog:** return released 68k ModalDialog buttons before the next filter event ([#7238](https://github.com/benletchford/systemless/issues/7238)) ([bc94228](https://github.com/benletchford/systemless/commit/bc942287e8d63cfbfe09ea3f39c7c057da5ffc24))
+* **dialog:** return text items of 68k control-hierarchy dialogs as controls ([#7218](https://github.com/benletchford/systemless/issues/7218)) ([8feff90](https://github.com/benletchford/systemless/commit/8feff90f36f090e04358cc53a477154183b23d63))
+* **dialogs:** invalidate the area 68k ShortenDITL erases so user items redraw ([#7167](https://github.com/benletchford/systemless/issues/7167)) ([2ad9090](https://github.com/benletchford/systemless/commit/2ad909055940d8579dda6e2afcae6c4988230d83))
+* **dialogs:** keep the DLOG close box and refCon in 68k GetNewDialog ([#7174](https://github.com/benletchford/systemless/issues/7174)) ([915ba09](https://github.com/benletchford/systemless/commit/915ba09e225f37f82ba8afacfe244dd793e9083e))
+* **events:** skip rewriting an unchanged OS event queue mirror past its node limit ([#7146](https://github.com/benletchford/systemless/issues/7146)) ([32879a4](https://github.com/benletchford/systemless/commit/32879a49806cafb97cbdbdcd9a02ae5b7f37a7ca))
+* **files:** dim documents in the 68k Standard File save list ([#7171](https://github.com/benletchford/systemless/issues/7171)) ([67a447c](https://github.com/benletchford/systemless/commit/67a447ce7ec1d325349bc85598dd5188f1a96999))
+* **files:** end directory-by-ID catalog lookups at the root parent ([#7151](https://github.com/benletchford/systemless/issues/7151)) ([49275ee](https://github.com/benletchford/systemless/commit/49275ee8d88d3a58c9d60351db5e7448e2cb3fb6))
+* **files:** select 68k Standard File entries by typing their names ([#7169](https://github.com/benletchford/systemless/issues/7169)) ([08ea12e](https://github.com/benletchford/systemless/commit/08ea12e77aa5c4db98836f795677c005f89bf8a3))
+* **icons:** draw selected icons in reverse video on one-bit screens ([#7217](https://github.com/benletchford/systemless/issues/7217)) ([475dc94](https://github.com/benletchford/systemless/commit/475dc94140fb9f6af0673631b89688a64858b274))
+* **input:** keep the guest mouse position on stationary clicks ([#7207](https://github.com/benletchford/systemless/issues/7207)) ([8167631](https://github.com/benletchford/systemless/commit/816763111c019ce07c01d451cee3c285fa7b77cb))
+* **pict:** fill every destination pixel when enlarging 1-, 2- and 16-bit pictures ([#7256](https://github.com/benletchford/systemless/issues/7256)) ([c6abc36](https://github.com/benletchford/systemless/commit/c6abc36cea0c8b1294bfcc3dfb8957801a1ecd4f))
+* **pict:** fill every destination pixel when enlarging direct-colour pictures ([#7240](https://github.com/benletchford/systemless/issues/7240)) ([a66e71a](https://github.com/benletchford/systemless/commit/a66e71a261add37f1e9b0263424403f0fae4c604))
+* **pict:** OR together source pixels when shrinking 1-bit pictures ([#7267](https://github.com/benletchford/systemless/issues/7267)) ([7d51ff7](https://github.com/benletchford/systemless/commit/7d51ff762b4c6287c78e9f89692387b993ae6c2a))
+* **ppc:** answer inZoomOut for zoom boxes away from the standard state ([#7153](https://github.com/benletchford/systemless/issues/7153)) ([8d5a706](https://github.com/benletchford/systemless/commit/8d5a706870b471faf7c5fdb8d8c9852a2921207f))
+* **ppc:** clip InvertRect to the port's visible and clip regions ([#7133](https://github.com/benletchford/systemless/issues/7133)) ([4825d69](https://github.com/benletchford/systemless/commit/4825d699b98ed3acfc7fd9ea415b50493f1c7851))
+* **ppc:** clip windows behind new dialogs out of their visRgns ([#7252](https://github.com/benletchford/systemless/issues/7252)) ([5690817](https://github.com/benletchford/systemless/commit/5690817d586511053b29784a2fbb29baa2fd18bc))
+* **ppc:** dim application menu titles while a Standard File dialog is open ([#7199](https://github.com/benletchford/systemless/issues/7199)) ([b626c19](https://github.com/benletchford/systemless/commit/b626c194109cf4d5bd025a773977560f6a542576))
+* **ppc:** dim documents in the Standard File save list ([#7125](https://github.com/benletchford/systemless/issues/7125)) ([ba5bbda](https://github.com/benletchford/systemless/commit/ba5bbdaf9519086e4cb6ba1272752e0e13a92e56))
+* **ppc:** draw dialog picture and text items over controls ([#7180](https://github.com/benletchford/systemless/issues/7180)) ([fdbf8b5](https://github.com/benletchford/systemless/commit/fdbf8b5f711252ddc17aba01a9eba37f359b3599))
+* **ppc:** draw folder and disk icons beside Standard File locations ([#7206](https://github.com/benletchford/systemless/issues/7206)) ([135e1bd](https://github.com/benletchford/systemless/commit/135e1bd5c50571a112bbdcaecc0be713a8f56048))
+* **ppc:** draw lists through their application LDEF ([#7136](https://github.com/benletchford/systemless/issues/7136)) ([930c217](https://github.com/benletchford/systemless/commit/930c21790ed3b9292be011e8f69810a1851f2c9b))
+* **ppc:** draw standard control titles in the low-memory system font ([#7212](https://github.com/benletchford/systemless/issues/7212)) ([209e2a4](https://github.com/benletchford/systemless/commit/209e2a4ce9a6fcf615d5f9d9f28b2a6dc08b62c4))
+* **ppc:** draw useWFont popup controls in the window font ([#7214](https://github.com/benletchford/systemless/issues/7214)) ([3b382f4](https://github.com/benletchford/systemless/commit/3b382f4f73ebef9de44dede44de115b567387f2d))
+* **ppc:** erase popup control title areas to the port background ([#7229](https://github.com/benletchford/systemless/issues/7229)) ([1ff5732](https://github.com/benletchford/systemless/commit/1ff573242797be681a22970cc3db2ba8ac292404))
+* **ppc:** hit-test icon suite masks for PtInIconSuite ([#7144](https://github.com/benletchford/systemless/issues/7144)) ([a4893d0](https://github.com/benletchford/systemless/commit/a4893d04e8d6ea66203ad6ee6641976139f9f096))
+* **ppc:** invalidate the area ShortenDITL erases so user items redraw ([#7147](https://github.com/benletchford/systemless/issues/7147)) ([c84138f](https://github.com/benletchford/systemless/commit/c84138fbb0cf6790f279138f78713ddee158e665))
+* **ppc:** justify and clip popup control titles like the popup CDEF ([#7224](https://github.com/benletchford/systemless/issues/7224)) ([0eae5de](https://github.com/benletchford/systemless/commit/0eae5ded1e66f490a7b0683f21dc8cc803b07928))
+* **ppc:** let locked empty handles move when SetHandleSize grows them ([#7161](https://github.com/benletchford/systemless/issues/7161)) ([4be7128](https://github.com/benletchford/systemless/commit/4be71282867d9abacb7c5f5d93088fa195e38968))
+* **ppc:** open useWFont popup menus in the window font ([#7222](https://github.com/benletchford/systemless/issues/7222)) ([c436a66](https://github.com/benletchford/systemless/commit/c436a66f9c9fc654fe52de694a5d672c4b4399a9))
+* **ppc:** park long file completion routines until they return ([#7272](https://github.com/benletchford/systemless/issues/7272)) ([a42359a](https://github.com/benletchford/systemless/commit/a42359a655eff9b051721baae65ecdd470e22836))
+* **ppc:** post activate events from SelectWindow ([#7184](https://github.com/benletchford/systemless/issues/7184)) ([1f7cf48](https://github.com/benletchford/systemless/commit/1f7cf486f2e5121ff0740a32852d542858bb8baf))
+* **ppc:** post update events for regions PaintOne and PaintBehind invalidate ([#7245](https://github.com/benletchford/systemless/issues/7245)) ([522c3a0](https://github.com/benletchford/systemless/commit/522c3a07fd39b7c40b05c6c3231c64dc746b5321))
+* **ppc:** read ModalDialog events by priority and stamp no item on activate ([#7192](https://github.com/benletchford/systemless/issues/7192)) ([1a7dc43](https://github.com/benletchford/systemless/commit/1a7dc435eb460fa1fce102d815666e2047a5e3f1))
+* **ppc:** read the Time global for GetDateTime and friends ([#7188](https://github.com/benletchford/systemless/issues/7188)) ([a283664](https://github.com/benletchford/systemless/commit/a283664db83585a59437102e6ddc10c3558a2ded))
+* **ppc:** repaint only the caret line on a TEIdle blink ([#7128](https://github.com/benletchford/systemless/issues/7128)) ([e05a9d0](https://github.com/benletchford/systemless/commit/e05a9d03194e2dd188973d84e67ca78f790afcb2))
+* **ppc:** size pop-up boxes from the font like the popup CDEF ([#7138](https://github.com/benletchford/systemless/issues/7138)) ([137f3a0](https://github.com/benletchford/systemless/commit/137f3a0aba71cc09cd4b2b4676dabe94b8099f9b))
+* **ppc:** skip update events when window exposure misses the content ([#7157](https://github.com/benletchford/systemless/issues/7157)) ([e2fe20a](https://github.com/benletchford/systemless/commit/e2fe20ad30e3810bfc802ac56b3f15c0dd81ab81))
+* **ppc:** track slider drags in ModalDialog ([#7130](https://github.com/benletchford/systemless/issues/7130)) ([be087d3](https://github.com/benletchford/systemless/commit/be087d3db79c88dd14ff2c7f7cacbb77d7c0217c))
+* **ppc:** write region results into fixed system regions like GrayRgn ([#7142](https://github.com/benletchford/systemless/issues/7142)) ([1f9f291](https://github.com/benletchford/systemless/commit/1f9f2918ab212ae6eb8b3dc6b4150be0c6c9ca17))
+* **quickdraw:** compute 68k CalcCMask, SeedCFill and CalcMask masks ([#7190](https://github.com/benletchford/systemless/issues/7190)) ([66a50e9](https://github.com/benletchford/systemless/commit/66a50e924cc431e9de36ce386c8841fca35eede3))
+* **quickdraw:** size 68k MakeRGBPat pattern data before writing it ([#7203](https://github.com/benletchford/systemless/issues/7203)) ([bc36484](https://github.com/benletchford/systemless/commit/bc3648448fcb3ee5cff5cde671cad20b238cbd83))
+* **quicktime:** enumerate 68k movie tracks and pop their Pascal arguments ([#7140](https://github.com/benletchford/systemless/issues/7140)) ([504136a](https://github.com/benletchford/systemless/commit/504136a1704fa39f6ccd5b165d96af1e27b934ca))
+* track 68k modal checkbox and radio clicks through release ([5220ba5](https://github.com/benletchford/systemless/commit/5220ba59fa404fc735df9419530245c826d6be35))
+* **window:** drag the outline of non-rectangular regions in DragGrayRgn ([#7195](https://github.com/benletchford/systemless/issues/7195)) ([a154170](https://github.com/benletchford/systemless/commit/a15417057cd5d6dd700cb43fb241554c5e67b6b2))
+* **window:** restore the caller port after creating a window ([#7210](https://github.com/benletchford/systemless/issues/7210)) ([7feeaca](https://github.com/benletchford/systemless/commit/7feeaca2766275bae267d122489cace9176c1100))
+* **window:** run DragGrayRgn action procedures and DragHook while tracking ([#7193](https://github.com/benletchford/systemless/issues/7193)) ([2115488](https://github.com/benletchford/systemless/commit/21154881e3a879a8962284599e8bd5116378aaf9))
+* **windows:** answer the 68k window collapse queries instead of halting ([#7178](https://github.com/benletchford/systemless/issues/7178)) ([d1ee5bf](https://github.com/benletchford/systemless/commit/d1ee5bf571c45e69291d978bba7f7c28f139e552))
+* **windows:** zoom 68k windows through the move and size paths ([#7159](https://github.com/benletchford/systemless/issues/7159)) ([97c21c8](https://github.com/benletchford/systemless/commit/97c21c86d88c38eb9a89fa42e9b7164bf6ff2578))
+
+
+### Performance Improvements
+
+* **idle:** reduce virtual-idle recording and batch-watch overhead ([3f517ab](https://github.com/benletchford/systemless/commit/3f517aba6a3adcef46fbb5ff7c0f54a3fe0d38c1))
+* **idle:** void a write probe after too many stores ([bfde9c4](https://github.com/benletchford/systemless/commit/bfde9c4710f8c0126b885dcacfaf56b6df7605cc))
+* **ppc:** stop repainting the idle Standard File save dialog ([#7173](https://github.com/benletchford/systemless/issues/7173)) ([b7da57f](https://github.com/benletchford/systemless/commit/b7da57feffbbdf36db1edb15f949893300079280))
+
 ## [0.131.0](https://github.com/benletchford/systemless/compare/v0.130.0...v0.131.0) (2026-12-07)
 
 
