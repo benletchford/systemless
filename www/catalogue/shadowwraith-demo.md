@@ -64,6 +64,7 @@ compatibility:
     evidence: https://github.com/benletchford/systemless/issues/6123
 runtime:
   executable_path: ShadowWraith_Demo.cpt/ShadowWraith/ShadowWraith Demo
+  screen_depth: 8
 artifacts:
 - id: archive
   role: archive
@@ -119,11 +120,10 @@ ShadowWraith's original two-level demo sends a fighter through a network of
 rooms, keys, enemies and teleporters. This is the promotional demo, with saving
 disabled, rather than the full retail game.
 
-The original 68K application has verified native movement. Confirm its normal
-quit-other-applications prompt, click past the story screen, then choose
-**New Game**. The PowerPC path also asks to change to 256 colors before its
-initialization error. The default keypad controls use **8** to move forward,
-**5** to reverse, **4/6** to rotate and **7/9** to strafe. Browser play remains
-pending.
+Native movement is verified on 68K and PowerPC. The demo starts in the 256-color
+mode it requires. Confirm the quit-other-applications prompt, click past the
+story screen, then choose **New Game**. On the keypad, use **8** to move
+forward, **5** to reverse, **4/6** to rotate and **7/9** to strafe. Browser play
+remains pending.
 
 ![ShadowWraith demo gameplay](https://assets.systemless.org/catalogue/media/sha256/75/75fe4669e599e411506699e9fe993782e787bbe54b91d711156203c93182f2c2.png)
