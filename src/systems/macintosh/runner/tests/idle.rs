@@ -689,8 +689,8 @@ fn volume_query_idle_proof_tracks_working_directory_changes() {
     let mounted = IdleCycleHostSnapshot::capture(&runner.dispatcher);
     runner.dispatcher.vfs_volumes.with_mut(|volumes| volumes[0].free_blocks -= 1);
     assert_ne!(mounted, IdleCycleHostSnapshot::capture(&runner.dispatcher));
-    assert!(idle_cycle_trap_is_journal_complete(0xA007, true, true, true, 0, false));
-    assert!(!idle_cycle_trap_is_journal_complete(0xA407, true, true, true, 0, false));
+    assert!(idle_cycle_trap_is_journal_complete(0xA007, true, true, true, 0, false, false));
+    assert!(!idle_cycle_trap_is_journal_complete(0xA407, true, true, true, 0, false, false));
 }
 
 #[test]
@@ -3752,16 +3752,16 @@ fn changing_menu_clear_cancels_an_idle_probe_before_it_can_park() {
     assert!(runner.idle_cycle_probe.is_none());
     assert!(runner.idle_cycle_sleep.is_none());
     assert!(!idle_cycle_trap_is_journal_complete(
-        0xA938, true, true, true, 0, false
+        0xA938, true, true, true, 0, false, false
     ));
     assert!(!idle_cycle_trap_is_journal_complete(
-        0xAD38, true, true, true, 0, false
+        0xAD38, true, true, true, 0, false, false
     ));
     assert!(idle_cycle_trap_is_journal_complete(
-        0xA938, true, true, true, 0, true
+        0xA938, true, true, true, 0, true, false
     ));
     assert!(idle_cycle_trap_is_journal_complete(
-        0xAD38, true, true, true, 0, true
+        0xAD38, true, true, true, 0, true, false
     ));
 }
 
@@ -4173,12 +4173,12 @@ fn virtual_pass_with_unbounded_trap_respects_browser_slice_boundaries() {
 #[test]
 fn sound_status_idle_snapshot_tracks_queued_work_and_callbacks() {
     for selector in [0x0010_0008, 0x0510_0008] {
-        assert!(!idle_cycle_trap_is_journal_complete(0xA800, true, true, true, selector, false));
+        assert!(!idle_cycle_trap_is_journal_complete(0xA800, true, true, true, selector, false, false));
         assert!(virtual_idle_trap_is_journal_complete(0xA800, true, true, true, selector, false));
         assert!(!virtual_idle_trap_is_journal_complete(0xA800, true, true, true, selector, true));
     }
     for selector in [0x0014_0008, 0x0510_0009, 0x0000_0008] {
-        assert!(!idle_cycle_trap_is_journal_complete(0xA800, true, true, true, selector, false));
+        assert!(!idle_cycle_trap_is_journal_complete(0xA800, true, true, true, selector, false, false));
         assert!(!virtual_idle_trap_is_journal_complete(0xA800, true, true, true, selector, false));
     }
     let runner = FixtureRunner::new(1024 * 1024, FixtureRunnerConfig::default());
@@ -5570,4 +5570,197 @@ fn track_control_custom_cdef_released_global_start_point_hits_local_part() {
     assert_eq!(runner.bus.read_word(sp + 12), 42, "released click must select the part");
     assert_eq!(runner.bus.read_byte(pointer + 17), 0);
     assert_eq!(runner.m68k.cpu.read_reg(Register::A7), sp + 12);
+}
+
+fn self_posted_event_poll_loop(
+    event_mask: u16,
+    post_trap: u16,
+    post_what: u16,
+) -> FixtureRunner {
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let code = 0x0002_0000u32;
+    let event = 0x0021_0100u32;
+    // loop:
+    //   CLR.W -(A7)              ; result slot
+    //   MOVE.W #event_mask, -(A7)
+    //   PEA event
+    //   CLR.L -(A7)              ; sleep = 0
+    //   CLR.L -(A7)              ; mouseRgn = NULL
+    //   _WaitNextEvent ($A860)
+    //   TST.W (A7)+
+    //   BNE.S loop
+    //   MOVEA.W #post_what, A0
+    //   MOVEQ #0, D0
+    //   post_trap ($A02F PostEvent or $A12F PPostEvent)
+    //   BRA.S loop
+    let mut words = vec![
+        0x4267,
+        0x3F3C,
+        event_mask,
+        0x4879,
+        (event >> 16) as u16,
+        event as u16,
+        0x42A7,
+        0x42A7,
+        0xA860,
+        0x4A5F,
+    ];
+    let bne_disp = (-(words.len() as i32 * 2 + 2)) as i8 as u8;
+    words.push(0x6600 | u16::from(bne_disp));
+    words.extend([0x307C, post_what, 0x7000, post_trap]);
+    let bra_disp = (-(words.len() as i32 * 2 + 2)) as i8 as u8;
+    words.push(0x6000 | u16::from(bra_disp));
+    for (i, word) in words.into_iter().enumerate() {
+        runner.bus.write_word(code + i as u32 * 2, word);
+    }
+    runner
+        .bus
+        .write_word(crate::memory::globals::addr::SYS_EVT_MASK, 0xFFFF);
+    runner.m68k.cpu.write_reg(Register::PC, code);
+    runner.m68k.cpu.write_reg(Register::A7, 0x0010_0000);
+    runner.set_guest_tick_for_test(100);
+    runner.bus.write_long(0x016A, 100);
+    runner.set_instructions_per_tick(100_000);
+    runner.dispatcher.set_sent_open_app_event_for_test(true);
+    runner
+}
+
+#[test]
+fn self_posted_app_event_wait_next_event_loop_parks_and_wakes_for_input() {
+    let mut runner = self_posted_event_poll_loop(0xFFFF, 0xA02F, 12);
+    runner.run_steps_internal(
+        20_000,
+        Some(100),
+        0,
+        true,
+        false,
+        FrameFinalization::Deferred,
+    );
+    assert!(
+        runner.idle_cycle_sleep.is_some(),
+        "self-pumping WaitNextEvent(null) -> PostEvent(app1Evt) -> WaitNextEvent(app1Evt) loop should park"
+    );
+    assert_eq!(runner.guest_tick(), 100);
+    assert!(runner.dispatcher.event_queue.is_empty());
+    assert!(runner.dispatcher.os_event_queue_nodes.is_empty());
+
+    // A real host event must immediately wake the parked sleep and be delivered.
+    runner.push_mouse_down(20, 30);
+    for _ in 0..32 {
+        runner.run_steps_internal(
+            8,
+            Some(100),
+            0,
+            true,
+            false,
+            FrameFinalization::Deferred,
+        );
+        if runner.bus.read_word(0x0021_0100) == 1 {
+            break;
+        }
+    }
+    assert_eq!(runner.bus.read_word(0x0021_0100), 1);
+    assert!(runner.idle_cycle_sleep.is_none());
+
+    // Input tracing must preserve every observed event without parking.
+    let mut traced = self_posted_event_poll_loop(0xFFFF, 0xA02F, 12);
+    traced.dispatcher.input_trace_enabled = true;
+    traced.run_steps_internal(
+        20_000,
+        Some(100),
+        0,
+        true,
+        false,
+        FrameFinalization::Deferred,
+    );
+    assert!(
+        traced.idle_cycle_sleep.is_none(),
+        "input tracing must disable self-posted-event idle parking"
+    );
+}
+
+#[test]
+fn self_posted_app_event_rejects_os_evt_ppost_event_patched_and_unconsumed_posts() {
+    // app4Evt (15) shares its code with MultiFinder osEvt and must not park.
+    let mut os_evt = self_posted_event_poll_loop(0xFFFF, 0xA02F, 15);
+    os_evt.run_steps_internal(
+        20_000,
+        Some(100),
+        0,
+        true,
+        false,
+        FrameFinalization::Deferred,
+    );
+    assert!(os_evt.idle_cycle_sleep.is_none());
+
+    // PPostEvent ($A12F) returns a guest queue-element pointer and must not park.
+    let mut ppost = self_posted_event_poll_loop(0xFFFF, 0xA12F, 12);
+    ppost.run_steps_internal(
+        20_000,
+        Some(100),
+        0,
+        true,
+        false,
+        FrameFinalization::Deferred,
+    );
+    assert!(ppost.idle_cycle_sleep.is_none());
+
+    // A native trap patch on PostEvent must disqualify the fast path.
+    let mut patched = self_posted_event_poll_loop(0xFFFF, 0xA02F, 12);
+    patched.m68k.cpu.write_reg(Register::A0, 12);
+    assert!(!patched.idle_query_has_unsafe_dispatch(0xA02F));
+    patched
+        .dispatcher
+        .install_trap_address(&mut patched.bus, 0xA02F, 0x0030_0000)
+        .unwrap();
+    assert!(patched.idle_query_has_unsafe_dispatch(0xA02F));
+
+    // Unconsumed posts (eventMask = 0 leaves app1Evt queued) must never park.
+    let mut unconsumed = self_posted_event_poll_loop(0x0000, 0xA02F, 12);
+    unconsumed.run_steps_internal(
+        4_000,
+        Some(100),
+        0,
+        true,
+        false,
+        FrameFinalization::Deferred,
+    );
+    assert!(unconsumed.idle_cycle_sleep.is_none());
+    assert!(!unconsumed.dispatcher.event_queue.is_empty());
+}
+
+#[test]
+fn self_posted_app_event_cancels_on_preexisting_host_app_event() {
+    let mut runner = self_posted_event_poll_loop(0xFFFF, 0xA02F, 12);
+    // Start a probe manually with a pre-existing app1Evt already in the queue
+    // (NOT recorded in `probe.self_posted_events`), then dequeue it via WNE.
+    let cpu = CpuArchitecturalSnapshot::capture(&runner.m68k.cpu.core);
+    runner.begin_idle_cycle_probe(0x0002_0010, 100, cpu);
+    runner
+        .dispatcher
+        .event_queue
+        .push_back(crate::trap::dispatch::QueuedEvent {
+            what: 12,
+            message: 0xDEAD_BEEF,
+            when: 100,
+            where_v: 0,
+            where_h: 0,
+            modifiers: 0,
+        });
+    assert!(runner.idle_cycle_probe.is_some());
+    // Execute one iteration through WaitNextEvent (which dequeues the pre-existing event).
+    runner.run_steps_internal(
+        8,
+        Some(100),
+        0,
+        true,
+        false,
+        FrameFinalization::Deferred,
+    );
+    assert!(
+        runner.idle_cycle_probe.is_none(),
+        "dequeuing an event not posted during the probe must cancel it"
+    );
+    assert_eq!(runner.bus.read_word(0x0021_0100), 12);
+    assert_eq!(runner.bus.read_long(0x0021_0102), 0xDEAD_BEEF);
 }

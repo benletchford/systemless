@@ -475,6 +475,7 @@ impl super::TrapDispatcher {
         let event = self.make_posted_event(what, message);
         self.event_queue.push_back(event);
         if (self.current_trap_word & 0x0100) == 0 {
+            self.last_posted_os_event = Some(event);
             return (0, 0);
         }
         // PPostEvent returns the element now holding the event, which the
@@ -842,6 +843,7 @@ impl super::TrapDispatcher {
                     crate::event_queue::remove_event_and_retire_earlier_autokeys(queue, idx)
                 })
                 .unwrap();
+            self.last_dequeued_os_event = Some(event);
             self.acknowledge_window_activation_event(bus, &event);
             if event.what == Self::K_HIGH_LEVEL_EVENT
                 && event.message == Self::K_CORE_EVENT_CLASS
