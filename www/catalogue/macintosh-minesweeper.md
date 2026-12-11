@@ -17,7 +17,7 @@ compatibility:
   verified:
   - date: "2026-12-12"
     tester: Catalogue maintainer
-    systemless_version: 5e1156718
+    systemless_version: "5e1156718"
     architecture: 68k
     environment: "Native headless ci-test replay of the unchanged MINESWEEPER v3(FAT).sit archive (MineSweeper v3 (FAT)) on classic 68K. Clicking Not Yet dismisses the Smith Software Insight shareware dialog to the Macintosh MINESWEEPER v3 title window; choosing File -> New Game and dismissing the second shareware reminder opens Game Board and Score Board (BOMBS LEFT: 15, BOMBS MARKED: 0); clicking cells flood-fills safe regions, reveals numbered clues (1, 2, 3), and advances TIME to 2 with zero budget-exhausted frames across 396 frontend ticks (966 guest ticks). Browser qualification, sustained play, mine flagging, and audio fidelity remain unverified."
     status: playable
@@ -29,10 +29,9 @@ artifacts:
   role: archive
   format: sit
   source:
-    type: url
-    url: https://www.vintageapplemac.com/files/games/MINESWEEPER%20v3(FAT).sit
-    expected_sha256: 8de905e1a34cc4953914081c83441659ad45597e6ccadf79520b4b02a01ce695
-    expected_size: 353756
+    type: sha256
+    sha256: 8de905e1a34cc4953914081c83441659ad45597e6ccadf79520b4b02a01ce695
+    size_bytes: 353756
   provenance:
     redistribution: permitted
     original: true
@@ -46,14 +45,15 @@ artifacts:
       permitted per the in-game Smith Software Insight shareware dialog; this is the
       unchanged original Macintosh StuffIt archive.
     notes: >-
-      Original StuffIt archive containing MineSweeper v3 (FAT) (353,756 bytes, SHA-256
-      8de905e1a34cc4953914081c83441659ad45597e6ccadf79520b4b02a01ce695).
+      Original StuffIt archive containing MineSweeper v3 (FAT) (353,756 bytes,
+      SHA-256 8de905e1a34cc4953914081c83441659ad45597e6ccadf79520b4b02a01ce695).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/macintosh-minesweeper/gameplay.png
+    type: sha256
+    sha256: 03a678615276c698bfcb8453a3506ac0ec48edd6b240fd7d4e4eb32a62282f84
+    size_bytes: 31709
   provenance:
     redistribution: permitted
     original: true
@@ -70,7 +70,7 @@ references:
 - https://github.com/benletchford/systemless/issues/7325
 ---
 
-![Macintosh Minesweeper gameplay](incoming/macintosh-minesweeper/gameplay.png)
+![Macintosh Minesweeper gameplay](https://assets.systemless.org/catalogue/media/sha256/03/03a678615276c698bfcb8453a3506ac0ec48edd6b240fd7d4e4eb32a62282f84.png)
 
 Clear a hidden minefield without triggering a bomb in **Macintosh Minesweeper**
 (v3), Shane Smith's classic Macintosh shareware take on *Minesweeper*. Reveal
