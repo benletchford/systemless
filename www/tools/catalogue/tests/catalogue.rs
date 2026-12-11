@@ -234,6 +234,21 @@ fn flight_unlimited_starts_with_256_colors() {
 }
 
 #[test]
+fn terminal_velocity_starts_with_256_colors_and_the_game_menu() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let terminal_velocity = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "terminal-velocity-demo")
+        .unwrap();
+
+    assert_eq!(terminal_velocity.runtime.screen_depth, Some(8));
+    assert!(terminal_velocity.runtime.show_menu_bar);
+}
+
+#[test]
 fn oids_starts_at_native_playfield_size_in_sixteen_colors() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = load(&root, Mode::Preview).unwrap();
