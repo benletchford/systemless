@@ -22,6 +22,8 @@ compatibility:
     environment: "The unchanged FAT shareware package launched in 68K Systemless with its companion Music files. After dismissing the shareware prompt and choosing Play, moving creatures crossed the arena. A click removed a visible creature in a matched run while the idle run retained it. The release browser fetched the original archive once, reached the same moving-target arena, and registered hits from browser clicks: the level result showed a score of 75 and five percent shot, compared with zero in an untouched browser run."
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/3818
+runtime:
+  screen_depth: 8
 artifacts:
 - id: archive
   role: archive
@@ -76,3 +78,6 @@ references:
 Choose **Not Yet** at the shareware prompt, then click **Play**. Aim and click
 at the creatures crossing the arena. The original package includes its
 required Music files.
+
+Systemless starts the game in its required 256-colour mode, so the PowerPC
+version reaches the shareware prompt instead of stopping at its monitor alert.
