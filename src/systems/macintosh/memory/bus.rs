@@ -2482,6 +2482,32 @@ impl MacMemoryBus {
         changes
     }
 
+    /// Whether a write probe journal is currently armed on this bus.
+    pub(crate) fn write_probe_active(&self) -> bool {
+        self.write_probe_original.is_some()
+    }
+
+    /// Whether the armed write probe has been voided by an out-of-RAM write or
+    /// journal overflow (or is no longer armed).
+    pub(crate) fn write_probe_is_voided(&self) -> bool {
+        self.write_probe_original.is_none()
+            || self.write_probe_invalid
+            || self.write_probe_overflowed
+    }
+
+    /// Check whether every word journaled by the armed write probe currently
+    /// holds its original pre-probe value, without closing the probe.
+    pub(crate) fn write_probe_is_unchanged(&self) -> bool {
+        let Some(original) = self.write_probe_original.as_ref() else {
+            return false;
+        };
+        !self.write_probe_invalid
+            && !self.write_probe_overflowed
+            && original
+                .iter()
+                .all(|(&word, &(value, _))| self.ram.read_long_in_bounds(word as usize) == value)
+    }
+
     pub(crate) fn finish_write_probe_unchanged(&mut self) -> bool {
         super::note_store_filter_event();
         let Some(original) = self.write_probe_original.take() else {
