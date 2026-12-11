@@ -15012,11 +15012,12 @@ fn pack6_date_and_time_formatting_evaluates_system_defaults_and_custom_intl_reco
             ..Default::default()
         });
 
+    // The 68k Pascal ABI leaves the second byte of each byte argument slot unused.
     // 1. IUDateString (0x0000): short date form (0)
     cpu.write_reg(Register::A7, sp);
     bus.write_word(sp, 0x0000);
     bus.write_long(sp + 2, result_ptr);
-    bus.write_word(sp + 6, 0);
+    bus.write_word(sp + 6, 0x00FF);
     bus.write_long(sp + 8, timestamp);
     disp.dispatch_toolbox(true, 0x1ED, &mut cpu, &mut bus)
         .unwrap()
@@ -15028,7 +15029,7 @@ fn pack6_date_and_time_formatting_evaluates_system_defaults_and_custom_intl_reco
     cpu.write_reg(Register::A7, sp);
     bus.write_word(sp, 0x0000);
     bus.write_long(sp + 2, result_ptr);
-    bus.write_word(sp + 6, 1);
+    bus.write_word(sp + 6, 0x01FF);
     bus.write_long(sp + 8, timestamp);
     disp.dispatch_toolbox(true, 0x1ED, &mut cpu, &mut bus)
         .unwrap()
@@ -15040,7 +15041,7 @@ fn pack6_date_and_time_formatting_evaluates_system_defaults_and_custom_intl_reco
     cpu.write_reg(Register::A7, sp);
     bus.write_word(sp, 0x0002);
     bus.write_long(sp + 2, result_ptr);
-    bus.write_word(sp + 6, 1);
+    bus.write_word(sp + 6, 0x01FF);
     bus.write_long(sp + 8, timestamp);
     disp.dispatch_toolbox(true, 0x1ED, &mut cpu, &mut bus)
         .unwrap()
@@ -15052,7 +15053,7 @@ fn pack6_date_and_time_formatting_evaluates_system_defaults_and_custom_intl_reco
     cpu.write_reg(Register::A7, sp);
     bus.write_word(sp, 0x0002);
     bus.write_long(sp + 2, result_ptr);
-    bus.write_word(sp + 6, 0);
+    bus.write_word(sp + 6, 0x00FF);
     bus.write_long(sp + 8, timestamp);
     disp.dispatch_toolbox(true, 0x1ED, &mut cpu, &mut bus)
         .unwrap()
@@ -15076,7 +15077,7 @@ fn pack6_date_and_time_formatting_evaluates_system_defaults_and_custom_intl_reco
     bus.write_word(sp, 0x000E);
     bus.write_long(sp + 2, intl0_handle);
     bus.write_long(sp + 6, result_ptr);
-    bus.write_word(sp + 10, 0);
+    bus.write_word(sp + 10, 0x00FF);
     bus.write_long(sp + 12, timestamp);
     disp.dispatch_toolbox(true, 0x1ED, &mut cpu, &mut bus)
         .unwrap()
@@ -15089,13 +15090,30 @@ fn pack6_date_and_time_formatting_evaluates_system_defaults_and_custom_intl_reco
     bus.write_word(sp, 0x0010);
     bus.write_long(sp + 2, intl0_handle);
     bus.write_long(sp + 6, result_ptr);
-    bus.write_word(sp + 10, 1);
+    bus.write_word(sp + 10, 0x01FF);
     bus.write_long(sp + 12, timestamp);
     disp.dispatch_toolbox(true, 0x1ED, &mut cpu, &mut bus)
         .unwrap()
         .unwrap();
     assert_eq!(cpu.read_reg(Register::A7), sp + 16);
     assert_eq!(bus.read_pstring(result_ptr), b"13:05:09");
+
+    let long_date_ptr = bus.alloc(8);
+    bus.write_long(long_date_ptr, 0);
+    bus.write_long(long_date_ptr + 4, timestamp);
+    for (selector, expected) in [(0x0014, &b"2/29/24"[..]), (0x0016, &b"1:05 PM"[..])] {
+        cpu.write_reg(Register::A7, sp);
+        bus.write_word(sp, selector);
+        bus.write_long(sp + 2, 0);
+        bus.write_long(sp + 6, result_ptr);
+        bus.write_word(sp + 10, 0x00FF);
+        bus.write_long(sp + 12, long_date_ptr);
+        disp.dispatch_toolbox(true, 0x1ED, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cpu.read_reg(Register::A7), sp + 16);
+        assert_eq!(bus.read_pstring(result_ptr), expected);
+    }
 }
 
 // Pack6 / Intl Utilities ($A9ED) — IUGetIntl selector $0006.
