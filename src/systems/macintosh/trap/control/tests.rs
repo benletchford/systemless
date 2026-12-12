@@ -1,4 +1,4 @@
-use super::super::test_helpers::{setup, setup_with_port};
+use super::super::test_helpers::{MockCpu, setup, setup_with_port};
 use crate::cpu::{CpuOps, Register};
 use crate::memory::{MacMemoryBus, MemoryBus};
 use crate::trap::menu::{Menu, MenuItem};
@@ -419,6 +419,38 @@ fn newcontrol_creates_aux_record_and_getauxctl_returns_true() {
 }
 
 #[test]
+fn getauxctl_with_nil_returns_the_shared_default_record() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let aux_out = bus.alloc(4);
+    let sp = 0x300100;
+    let get_default = |disp: &mut TrapDispatcher, cpu: &mut MockCpu, bus: &mut MacMemoryBus| {
+        cpu.write_reg(Register::A7, sp);
+        bus.write_long(sp, aux_out);
+        bus.write_long(sp + 4, 0);
+        bus.write_word(sp + 8, 0);
+        assert!(disp.dispatch_quickdraw(true, 0x244, cpu, bus).unwrap().is_ok());
+        assert_eq!(cpu.read_reg(Register::A7), sp + 8);
+        assert_eq!(bus.read_word(sp + 8), 0x0100);
+        bus.read_long(aux_out)
+    };
+
+    let default_handle = get_default(&mut disp, &mut cpu, &mut bus);
+    assert_ne!(default_handle, 0);
+    let default_record = bus.read_long(default_handle);
+    assert_eq!(bus.read_long(default_record), 0);
+    assert_eq!(bus.read_long(default_record + 4), 0);
+    let default_table = bus.read_long(default_record + 8);
+    assert_ne!(default_table, 0);
+
+    let window_ptr = bus.alloc(200);
+    let control = new_control_handle(&mut disp, &mut cpu, &mut bus, window_ptr, false, 0);
+    let control_record = bus.read_long(disp.control_aux_state(control).unwrap().handle);
+    assert_eq!(bus.read_long(control_record), default_handle);
+    assert_eq!(bus.read_long(control_record + 8), default_table);
+    assert_eq!(get_default(&mut disp, &mut cpu, &mut bus), default_handle);
+}
+
+#[test]
 fn setctlcolor_reuses_aux_record_and_getauxctl_reports_custom_colors() {
     let (mut disp, mut cpu, mut bus) = setup();
     let window_ptr = bus.alloc(200);
@@ -523,8 +555,8 @@ fn disposecontrol_releases_aux_record_and_repairs_auxctl_chain() {
     );
     assert_eq!(
         bus.read_long(second_aux_ptr),
-        0,
-        "DisposeControl should repair the acNext chain when unlinking a non-head aux record"
+        disp.control_aux_state(0).unwrap().handle,
+        "DisposeControl should retain the default tail when unlinking a non-head aux record"
     );
     assert_eq!(
         bus.get_alloc_size(first_state.handle),

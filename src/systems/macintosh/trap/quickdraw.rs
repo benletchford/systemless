@@ -13517,13 +13517,15 @@ impl super::TrapDispatcher {
             // non-NIL AuxCtlHandle for freshly created controls. Systemless
             // mirrors that caller-observable contract for HLE-created
             // controls, while still returning NIL/FALSE for untracked or
-            // already-disposed handles.
+            // already-disposed handles. A NIL control requests the system
+            // default record, whose color table can be compared by identity.
             (true, 0x244) => {
                 let sp = cpu.read_reg(Register::A7);
                 let ctrl_handle = bus.read_long(sp + 4);
                 let aux_ptr = bus.read_long(sp);
                 let aux_handle = match self.control_aux_state(ctrl_handle) {
                     Some(state) => state.handle,
+                    None if ctrl_handle == 0 => self.ensure_control_aux_record(bus, 0),
                     // A native (PowerPC) process creates its controls in its
                     // own heap, so they were never tracked here. A 68K CDEF
                     // it calls through Mixed Mode still asks for their
