@@ -4755,3 +4755,47 @@ fn setctlmax_redraws_a_scroll_bar_when_its_range_grows() {
         "an active range must redraw the scroll bar with its thumb"
     );
 }
+
+#[test]
+fn standard_control_titles_use_the_owning_ports_text_only_with_use_w_font() {
+    let render = |proc_id: i16, size: u16, face: u16| {
+        let (mut disp, mut cpu, mut bus) = setup_with_port();
+        let window = bus.read_long(bus.read_long(cpu.read_reg(Register::A5)));
+        let screen_base = bus.read_long(window + 2);
+        disp.set_screen_mode_for_test(screen_base, 64, 512, 342, 1);
+        clear_1bpp_screen(&mut bus, screen_base, 64, 342);
+        let handle = new_control_handle(&mut disp, &mut cpu, &mut bus, window, false, proc_id);
+        let ctrl_ptr = bus.read_long(handle);
+        TrapDispatcher::set_control_title_bytes(&mut bus, ctrl_ptr, b"M");
+        bus.write_long(window + 48, 0x0030_0040);
+        bus.write_word(window + 70, face);
+        bus.write_word(window + 72, 2);
+        bus.write_word(window + 74, size);
+        disp.set_current_port_state(&mut bus, &mut cpu, window, None);
+        let clip = bus.read_long(window + 28);
+
+        let sp = 0x300000;
+        cpu.write_reg(Register::A7, sp);
+        bus.write_long(sp, handle);
+        disp.dispatch_control(true, 0x157, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(bus.read_long(window + 28), clip);
+        assert_eq!(bus.read_long(window + 48), 0x0030_0040);
+        assert_eq!(bus.read_word(window + 70), face);
+        assert_eq!(bus.read_word(window + 72), 2);
+        assert_eq!(bus.read_word(window + 74), size);
+        assert_eq!(
+            disp.standard_testcontrol_part_code(ctrl_ptr),
+            if proc_id & 7 == 0 { 10 } else { 11 },
+        );
+        bus.read_bytes(screen_base, 64 * 342)
+    };
+
+    for proc_id in 0..=2 {
+        assert_eq!(render(proc_id, 12, 0), render(proc_id, 24, 0x0100));
+        assert_ne!(render(proc_id + 8, 12, 0), render(proc_id + 8, 24, 0));
+        assert_ne!(render(proc_id + 8, 24, 0), render(proc_id + 8, 24, 0x0100));
+    }
+}

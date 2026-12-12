@@ -2977,6 +2977,7 @@ impl super::TrapDispatcher {
         style: QuickDrawTextStyle,
         pixel_index_override: Option<u8>,
         black: bool,
+        clip: (i16, i16, i16, i16),
     ) -> i16 {
         let (font_id, style_bits) =
             crate::quickdraw::fonts::styled_face(font_id, font_size, style.bits());
@@ -3002,6 +3003,25 @@ impl super::TrapDispatcher {
         // exactly the glyph bitmap; on an 8-bit screen let the row painter
         // write it instead of building the set.
         if pixel_size == 8 && !style.has_per_glyph_effect() {
+            if clip != (0, 0, screen_height, screen_width) {
+                let index = pixel_index_override.unwrap_or_else(|| {
+                    if black {
+                        Self::logical_black_pixel_index(bus)
+                    } else {
+                        Self::logical_white_pixel_index(bus)
+                    }
+                });
+                Self::fb_blit_glyph_rows_8bpp(
+                    bus,
+                    (screen_base, row_bytes, screen_width, screen_height),
+                    (x + glyph.origin_x as i16, y + glyph.origin_y as i16),
+                    glyph,
+                    data,
+                    clip,
+                    index,
+                );
+                return glyph.advance as i16;
+            }
             Self::fb_draw_glyph_bitmap_with_slant(
                 bus,
                 screen_base,
@@ -3037,8 +3057,8 @@ impl super::TrapDispatcher {
                         Self::logical_white_pixel_index(bus)
                     }
                 });
-                for py in top.max(0)..bottom.min(i32::from(screen_height)) {
-                    for px in left.max(0)..right.min(i32::from(screen_width)) {
+                for py in top.max(i32::from(clip.0))..bottom.min(i32::from(clip.2)) {
+                    for px in left.max(i32::from(clip.1))..right.min(i32::from(clip.3)) {
                         let lanes = u32::from(pixel_size / 8);
                         for lane in 0..lanes {
                             bus.outline_glyph_pixel(
@@ -3065,6 +3085,9 @@ impl super::TrapDispatcher {
 
         let Some(smear_max) = style.smear_max() else {
             for (px, py) in base_pixels.iter().copied() {
+                if !Self::point_in_rect(py, px, clip) {
+                    continue;
+                }
                 Self::fb_set_styled_text_pixel(
                     bus,
                     screen_base,
@@ -3093,8 +3116,8 @@ impl super::TrapDispatcher {
         let min_y = base_pixels.iter().map(|(_, py)| *py).min().unwrap_or(y) - 1;
         let max_y = base_pixels.iter().map(|(_, py)| *py).max().unwrap_or(y) + smear_max;
 
-        for py in min_y..=max_y {
-            for px in min_x..=max_x {
+        for py in min_y.max(clip.0)..=max_y.min(clip.2.saturating_sub(1)) {
+            for px in min_x.max(clip.1)..=max_x.min(clip.3.saturating_sub(1)) {
                 if base_pixels.contains(&(px, py)) {
                     continue;
                 }
@@ -3332,6 +3355,7 @@ impl super::TrapDispatcher {
             style,
             None,
             true,
+            (0, 0, screen_height, screen_width),
         )
     }
 
@@ -3365,6 +3389,7 @@ impl super::TrapDispatcher {
             style,
             None,
             black,
+            (0, 0, screen_height, screen_width),
         )
     }
 
@@ -3398,10 +3423,11 @@ impl super::TrapDispatcher {
             style,
             Some(pixel_index),
             true,
+            (0, 0, screen_height, screen_width),
         )
     }
 
-    fn fb_draw_string_styled_with_index(
+    pub(super) fn fb_draw_string_styled_with_index(
         bus: &mut MacMemoryBus,
         screen_base: u32,
         row_bytes: u32,
@@ -3416,8 +3442,15 @@ impl super::TrapDispatcher {
         style: u8,
         pixel_index_override: Option<u8>,
         black: bool,
+        clip: (i16, i16, i16, i16),
     ) -> i16 {
         let style = QuickDrawTextStyle::from_bits(style);
+        let clip = (
+            clip.0.max(0),
+            clip.1.max(0),
+            clip.2.min(screen_height),
+            clip.3.min(screen_width),
+        );
         let mut cx = x;
         for ch in s.chars() {
             cx += Self::fb_draw_char_styled(
@@ -3435,49 +3468,26 @@ impl super::TrapDispatcher {
                 style,
                 pixel_index_override,
                 black,
+                clip,
             );
         }
 
-        if style.underline() && cx > x {
+        let underline_left = x.max(clip.1);
+        let underline_right = cx.min(clip.3);
+        if style.underline() && underline_right > underline_left {
             let thickness = get_underline_thickness(font_id, font_size).max(1);
-            for dy in 1..=thickness {
+            for underline_y in (y + 1).max(clip.0)..=(y + thickness).min(clip.2.saturating_sub(1)) {
                 if let Some(pixel_index) = pixel_index_override {
-                    Self::fb_set_pixel_index(
-                        bus,
-                        screen_base,
-                        row_bytes,
-                        pixel_size,
-                        screen_width,
-                        screen_height,
-                        x,
-                        y + dy,
-                        pixel_index,
-                    );
-                    for underline_x in (x + 1)..cx {
+                    for underline_x in underline_left..underline_right {
                         Self::fb_set_pixel_index(
-                            bus,
-                            screen_base,
-                            row_bytes,
-                            pixel_size,
-                            screen_width,
-                            screen_height,
-                            underline_x,
-                            y + dy,
-                            pixel_index,
+                            bus, screen_base, row_bytes, pixel_size, screen_width, screen_height,
+                            underline_x, underline_y, pixel_index,
                         );
                     }
                 } else {
                     Self::fb_hline(
-                        bus,
-                        screen_base,
-                        row_bytes,
-                        pixel_size,
-                        screen_width,
-                        screen_height,
-                        y + dy,
-                        x,
-                        cx,
-                        black,
+                        bus, screen_base, row_bytes, pixel_size, screen_width, screen_height,
+                        underline_y, underline_left, underline_right, black,
                     );
                 }
             }
