@@ -36,6 +36,7 @@ runtime:
     adaptive_min_cpu_mhz: 25
     cpu_mhz: 60
   screen_depth: 8
+  screen_size: [640, 480]
 artifacts:
 - id: archive
   role: archive
