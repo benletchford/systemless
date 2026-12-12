@@ -8950,6 +8950,10 @@ impl super::TrapDispatcher {
         is_default: bool,
         enabled: bool,
     ) {
+        // Some dialogs keep unused buttons as empty DITL rectangles.
+        if top >= bottom || left >= right {
+            return;
+        }
         if !self.draw_theme_push_button_chrome(
             bus, top, left, bottom, right, enabled, false, is_default,
         ) {
@@ -9252,6 +9256,9 @@ impl super::TrapDispatcher {
         highlighted: bool,
     ) {
         let (top, left, bottom, right) = rect;
+        if top >= bottom || left >= right {
+            return;
+        }
         if self.draw_theme_push_button_chrome(
             bus,
             top,
