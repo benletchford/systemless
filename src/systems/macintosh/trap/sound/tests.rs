@@ -15,6 +15,33 @@ use crate::sound::{
 use crate::trap::test_helpers::{setup, TEST_SP};
 
 #[test]
+fn get_sound_output_info_writes_the_requested_scalar_and_pops_arguments() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let info = 0x500;
+    for (selector, device, ptr, expected_error, expected_value) in [
+        (*b"srat", 0, info, 0, crate::sound::OUTPUT_RATE << 16),
+        (*b"ssiz", 0, info, 0, 0x0008_CDEF),
+        (*b"xxxx", 0, info, -231, 0x89AB_CDEF),
+        (*b"srat", 0, 0, -50, 0x89AB_CDEF),
+        (*b"ssiz", 1, info, -50, 0x89AB_CDEF),
+    ] {
+        bus.write_long(info, 0x89AB_CDEF);
+        bus.write_long(TEST_SP, ptr);
+        bus.write_long(TEST_SP + 4, u32::from_be_bytes(selector));
+        bus.write_long(TEST_SP + 8, device);
+        bus.write_word(TEST_SP + 12, 123);
+        cpu.write_reg(Register::A7, TEST_SP);
+        cpu.write_reg(Register::D0, 0x0644_0018);
+
+        disp.dispatch(0xA800, &mut cpu, &mut bus).unwrap();
+
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 12);
+        assert_eq!(bus.read_word(TEST_SP + 12) as i16, expected_error);
+        assert_eq!(bus.read_long(info), expected_value);
+    }
+}
+
+#[test]
 fn sound_dispatch_generated_routes_preserve_exact_long_values() {
     assert_eq!(super::SOUND_DISPATCH_OPERATION_ROUTES.len(), 54);
     assert!(super::SOUND_DISPATCH_OPERATION_ROUTES

@@ -661,6 +661,29 @@ impl super::TrapDispatcher {
                     return Some(Ok(()));
                 }
                 match routine {
+                    // GetSoundOutputInfo(Component, OSType, void *).
+                    // Sound.h uses $06440018 and NIL selects the default output.
+                    0x44 if selector == 0x0644_0018 => {
+                        let info_ptr = bus.read_long(sp);
+                        let info_type = bus.read_long(sp + 4).to_be_bytes();
+                        let device = bus.read_long(sp + 8);
+                        let err: i16 = match &info_type {
+                            _ if device != 0 || info_ptr == 0 => -50, // paramErr
+                            b"srat" if bus.is_guest_address_writable(info_ptr, 4) => {
+                                bus.write_long(info_ptr, crate::sound::OUTPUT_RATE << 16);
+                                0
+                            }
+                            b"ssiz" if bus.is_guest_address_writable(info_ptr, 2) => {
+                                bus.write_word(info_ptr, 8);
+                                0
+                            }
+                            b"srat" | b"ssiz" => -50, // paramErr
+                            _ => -231,               // siUnknownInfoType
+                        };
+                        bus.write_word(sp + param_bytes, err as u16);
+                        cpu.write_reg(Register::A7, sp + param_bytes);
+                    }
+
                     // SndSoundManagerVersion and UnsignedFixedMulDiv share
                     // routine byte $0C across different selector families.
                     0x0C => {
