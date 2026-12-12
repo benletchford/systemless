@@ -2496,6 +2496,8 @@ pub struct TrapDispatcher {
     /// been replaced by typed input. Keyed by (dialog_ptr, 1-based item number)
     /// so ModalDialog re-entry keeps appending instead of replacing again.
     pub(crate) dialog_edit_text_modified_items: HashSet<(u32, i16)>,
+    /// Picture items changed after the dialog's last manager-owned draw.
+    pub(crate) dialog_replaced_pictures: HashMap<u32, HashSet<i16>>,
     /// Visible dialogs whose initial NewDialog/GetNewDialog draw was deferred
     /// because one or more in-bounds userItem draw procs had not yet been
     /// installed. If such a dialog is disposed before DrawDialog/ModalDialog
@@ -4481,6 +4483,7 @@ impl TrapDispatcher {
             dialog_cdef_draw_pending_snapshot: HashSet::default(),
             dialog_cdefs_initially_drawn: HashSet::default(),
             dialog_edit_text_modified_items: HashSet::default(),
+            dialog_replaced_pictures: HashMap::default(),
             dialog_initial_draw_deferred: HashSet::default(),
             modeless_dialog_draw_proc_queue: VecDeque::new(),
             modeless_dialog_cdef_draw_queue: VecDeque::new(),

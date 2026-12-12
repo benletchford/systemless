@@ -9528,6 +9528,71 @@
     }
 
     #[test]
+    fn modal_dialog_draws_replaced_picture_without_repainting_other_items() {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let screen = bus.alloc(800 * 600);
+        bus.write_long(0x0824, screen);
+        disp.set_screen_mode_for_test(screen, 800, 800, 600, 8);
+        let bounds = (100, 100, 180, 260);
+        let rect = (8, 8, 24, 24);
+        let item_type = 0x80 | super::DIALOG_ITEM_PICTURE;
+        let mut dlog = build_test_dlog(bounds, 1711, 0);
+        dlog[10] = 1;
+        let ditl = build_test_ditl_items(&[(item_type, rect, &128i16.to_be_bytes())]);
+        disp.install_test_resource(&mut bus, *b"DLOG", 1710, &dlog);
+        disp.install_test_resource(&mut bus, *b"DITL", 1711, &ditl);
+        let mut placeholder = solid_fill_pict_resource(16, 16);
+        placeholder[13..21].fill(0);
+        disp.install_test_resource(&mut bus, *b"PICT", 128, &placeholder);
+
+        bus.write_long(TEST_SP, u32::MAX);
+        bus.write_long(TEST_SP + 4, 0);
+        bus.write_word(TEST_SP + 8, 1710);
+        disp.dispatch_dialog(true, 0x17C, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        let dialog_ptr = bus.read_long(TEST_SP + 10);
+        assert!(disp.dialog_visible_snapshots.contains_key(&dialog_ptr));
+        let picture_pixel = screen + 116 * 800 + 116;
+        assert_eq!(bus.read_byte(picture_pixel), 0);
+
+        let replacement = solid_fill_pict_resource(16, 16);
+        let replacement_ptr = bus.alloc(replacement.len() as u32);
+        bus.write_bytes(replacement_ptr, &replacement);
+        let replacement_handle = bus.alloc(4);
+        bus.write_long(replacement_handle, replacement_ptr);
+        let box_ptr = bus.alloc(8);
+        for (offset, coordinate) in [(0, rect.0), (2, rect.1), (4, rect.2), (6, rect.3)] {
+            bus.write_word(box_ptr + offset, coordinate as u16);
+        }
+
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, box_ptr);
+        bus.write_long(TEST_SP + 4, replacement_handle);
+        bus.write_word(TEST_SP + 8, u16::from(item_type));
+        bus.write_word(TEST_SP + 10, 1);
+        bus.write_long(TEST_SP + 12, dialog_ptr);
+        disp.dispatch_dialog(true, 0x18E, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+
+        let separate_artwork = screen + 140 * 800 + 140;
+        bus.write_byte(separate_artwork, 0x42);
+        disp.refresh_visible_dialog_snapshot_region_for_port(&bus, dialog_ptr, (140, 140, 141, 141));
+
+        cpu.write_reg(Register::A7, TEST_SP);
+        let item_hit_ptr = bus.alloc(2);
+        bus.write_long(TEST_SP, item_hit_ptr);
+        bus.write_long(TEST_SP + 4, 0);
+        disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(bus.read_byte(picture_pixel), 255);
+        assert_eq!(bus.read_byte(separate_artwork), 0x42);
+    }
+
+    #[test]
     fn dialog_picture_items_clip_without_rescaling_the_destination() {
         for theme in [UiThemeId::ClassicSystem7, UiThemeId::SystemlessDefault] {
             let (mut disp, _cpu, mut bus) = setup();

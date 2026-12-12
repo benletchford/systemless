@@ -4895,6 +4895,7 @@ impl super::TrapDispatcher {
         self.dialogs_drawn_by_app.remove(&dialog_ptr);
         self.dialog_default_outlines.remove(&dialog_ptr);
         self.dialog_items.remove(&dialog_ptr);
+        self.dialog_replaced_pictures.remove(&dialog_ptr);
         self.dialog_item_handles
             .retain(|_, (dlg, _)| *dlg != dialog_ptr);
         self.dialog_control_handles
@@ -6585,9 +6586,9 @@ impl super::TrapDispatcher {
         // Restored user-item backgrounds can overlap manager-owned picture
         // items. DrawDialog must still render those items (MTE 1992, 6-142).
         if !skip_pictures && !user_item_backups.is_empty() {
-            for item in items {
+            for (index, item) in items.iter().enumerate() {
                 if item.is_picture() {
-                    self.draw_dialog_picture_item(bus, bounds, item, dialog_ptr);
+                    self.draw_dialog_picture_item(bus, bounds, item, dialog_ptr, (index + 1) as i16);
                 }
             }
         }
@@ -6776,12 +6777,30 @@ impl super::TrapDispatcher {
         }
     }
 
+    fn redraw_replaced_dialog_pictures(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        bounds: (i16, i16, i16, i16),
+        items: &[DialogItem],
+        dialog_ptr: u32,
+    ) {
+        if let Some(replacements) = self.dialog_replaced_pictures.remove(&dialog_ptr) {
+            for (index, item) in items.iter().enumerate() {
+                let item_no = (index + 1) as i16;
+                if item.is_picture() && replacements.contains(&item_no) {
+                    self.draw_dialog_picture_item(bus, bounds, item, dialog_ptr, item_no);
+                }
+            }
+        }
+    }
+
     fn draw_dialog_picture_item(
         &mut self,
         bus: &mut MacMemoryBus,
         bounds: (i16, i16, i16, i16),
         item: &DialogItem,
         dialog_ptr: u32,
+        item_no: i16,
     ) {
         let (top, left, bottom, right) = bounds;
         let (_, _, screen_width, screen_height, _) = self.get_screen_params();
@@ -6789,8 +6808,26 @@ impl super::TrapDispatcher {
         let abs_left = left + item.rect.1;
         let abs_bottom = top + item.rect.2;
         let abs_right = left + item.rect.3;
-        if let Some((_, pic_ptr)) = self.find_or_load_resource_any(bus, *b"PICT", item.resource_id)
-        {
+        // SetDItem can replace the picture handle after the DITL is loaded.
+        let pic_ptr = match Self::dialog_item_handle_addr(bus, dialog_ptr, item_no) {
+            Some(addr) => {
+                let handle = bus.read_long(addr);
+                let ptr = if handle == 0 { 0 } else { bus.read_long(handle) };
+                if ptr != 0 {
+                    Some(ptr)
+                } else {
+                    self.resource_record_for_handle(handle)
+                        .and_then(|(refnum, kind, id)| {
+                            self.find_or_load_resource_in_file(bus, refnum, kind, id)
+                        })
+                        .map(|(_, ptr)| ptr)
+                }
+            }
+            None => self
+                .find_or_load_resource_any(bus, *b"PICT", item.resource_id)
+                .map(|(_, ptr)| ptr),
+        };
+        if let Some(pic_ptr) = pic_ptr {
             // Draw PICT into the item's display rectangle.
             // DrawPicture must map against the port's logical
             // ColorTable (or stable color_manager_clut), NOT
@@ -7300,7 +7337,7 @@ impl super::TrapDispatcher {
                     // Items reaching here overlap the dialog rect (the
                     // fully-outside clip happens above the match).
                     if !skip_pictures {
-                        self.draw_dialog_picture_item(bus, bounds, item, dialog_ptr);
+                        self.draw_dialog_picture_item(bus, bounds, item, dialog_ptr, item_num);
                     }
                 }
                 // userItem (0) and unknown: skip
@@ -7537,6 +7574,9 @@ impl super::TrapDispatcher {
                 }
                 _ => {}
             }
+        }
+        if !skip_pictures {
+            self.dialog_replaced_pictures.remove(&dialog_ptr);
         }
         self.capture_gui_frame(bus, &format!("draw_dialog_{:08X}", dialog_ptr));
     }
@@ -13024,6 +13064,13 @@ impl super::TrapDispatcher {
                     }
                 }
 
+                if base_type == DIALOG_ITEM_PICTURE && previous_handle != params.item_handle() {
+                    self.dialog_replaced_pictures
+                        .entry(params.dialog_ptr())
+                        .or_default()
+                        .insert(params.item_no());
+                }
+
                 if let Some(pending) = self.pending_dialog_popup_menu {
                     if pending.dialog_ptr == params.dialog_ptr() && pending.item_no == params.item_no() {
                         if base_type == DIALOG_ITEM_USER_ITEM
@@ -13170,7 +13217,9 @@ impl super::TrapDispatcher {
                     }
                 }
                 if let Some(ref tracking) = self.dialog_tracking {
-                    if !tracking.rendered_pixels_final {
+                    if !tracking.rendered_pixels_final
+                        || self.dialog_replaced_pictures.contains_key(&tracking.dialog_ptr)
+                    {
                         let bounds = tracking.bounds;
                         let items = tracking.items.clone();
                         let default_item = tracking.default_item;
@@ -13193,6 +13242,7 @@ impl super::TrapDispatcher {
                                 None,
                             );
                         }
+                        self.redraw_replaced_dialog_pictures(bus, bounds, &items, dialog_ptr);
                         self.redraw_dialog_popup_controls(bus, &popup_draws);
                         let rendered = self.save_dialog_pixels(bus, bounds);
                         let t = self.dialog_tracking.as_mut().unwrap();
@@ -14316,6 +14366,11 @@ impl super::TrapDispatcher {
                                 bus, bounds, &items, dialog_ptr,
                             );
                         }
+
+                        // GetNewDialog may have captured the original PICTs before
+                        // SetDItem replaced them. Update those items without erasing
+                        // application drawing elsewhere in the retained dialog.
+                        self.redraw_replaced_dialog_pictures(bus, bounds, &items, dialog_ptr);
 
                         // HLE-draw popup controls for type-0 userItems that were
                         // associated with MENU resources via the InsertMenu → GetDItem
