@@ -1575,7 +1575,7 @@ fn qd_random_seed_weak_setter_updates_live_globals_and_random_sequence() {
 #[test]
 fn get_caret_time_reads_original_low_memory_interval_without_clobbering_arguments() {
     for library in ["CarbonLib", "InterfaceLib"] {
-        for symbol in ["GetCaretTime", "getcarettime"] {
+        for symbol in ["GetCaretTime", "getcarettime", "LMGetCaretTime"] {
             let pef = super::mixed_mode::relocated_dialog_upp_test_pef(
                 library.as_bytes(),
                 symbol.as_bytes(),
