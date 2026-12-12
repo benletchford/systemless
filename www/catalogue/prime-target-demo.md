@@ -35,6 +35,7 @@ compatibility:
     status: boots
     evidence: https://github.com/benletchford/systemless/issues/5927
 runtime:
+  screen_size: [640, 480]
   executable_path: Prime Target/Prime Target
   show_menu_bar: true
 artifacts:

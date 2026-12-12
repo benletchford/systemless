@@ -382,6 +382,21 @@ fn quake_demo_fits_its_doubled_playfield_on_a_640_by_480_display() {
 }
 
 #[test]
+fn prime_target_demo_fills_a_640_by_480_display() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let prime_target = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "prime-target-demo")
+        .unwrap();
+
+    assert_eq!(prime_target.runtime.screen_size, Some((640, 480)));
+    assert!(prime_target.runtime.show_menu_bar);
+}
+
+#[test]
 fn terminal_velocity_demo_fits_its_playfield_below_the_menu_bar() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = load(&root, Mode::Preview).unwrap();
