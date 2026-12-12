@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.136.0](https://github.com/benletchford/systemless/compare/v0.135.0...v0.136.0) (2026-12-12)
+
+
+### Features
+
+* **catalogue:** add Classic Gin Rummy 3.0 ([#7383](https://github.com/benletchford/systemless/issues/7383)) ([e3b44bc](https://github.com/benletchford/systemless/commit/e3b44bc8c04e46a9bcd9c068104d2d14dc3c244f))
+* **catalogue:** add Crafty Chess 9.30 ([#7368](https://github.com/benletchford/systemless/issues/7368)) ([81fc966](https://github.com/benletchford/systemless/commit/81fc966f69aa7c7f9fe5725682be1642f81218a6))
+* **catalogue:** add Galactic Empire 2.03 ([#7385](https://github.com/benletchford/systemless/issues/7385)) ([e1c4751](https://github.com/benletchford/systemless/commit/e1c47519d90947135325e49373cd5434027164da))
+* **catalogue:** add Reversi Unlimited 1.0.0 ([#7379](https://github.com/benletchford/systemless/issues/7379)) ([6a49039](https://github.com/benletchford/systemless/commit/6a49039b07456ef3df9bd8746dbf3e642870dd27))
+* **catalogue:** add SCS Snake 1.3.1 ([#7377](https://github.com/benletchford/systemless/issues/7377)) ([02eebdf](https://github.com/benletchford/systemless/commit/02eebdfeb7b26ba58a6665bd70bb30456978bc9a))
+* **catalogue:** add Star Chaos 1.3 ([#7371](https://github.com/benletchford/systemless/issues/7371)) ([e5dd850](https://github.com/benletchford/systemless/commit/e5dd850c385aa7a753fc78ca0ca654873c580c9c))
+
+
+### Bug Fixes
+
+* **68k:** clip classic control titles to their bounds ([59f77fe](https://github.com/benletchford/systemless/commit/59f77fe3a26fb5274afc90cbe357e0628cd319f5))
+* **68k:** repaint window pictures when updates are masked ([be916ae](https://github.com/benletchford/systemless/commit/be916ae303dc4d6cde238668e9b9934b43778a5d))
+* **catalogue:** fit Gorilla Warfare Demo to a 640x480 display ([df9d882](https://github.com/benletchford/systemless/commit/df9d882edfc3e0633383c3d51237350baa3378b2))
+* **catalogue:** fit Prime Target Demo to a 640x480 display ([1d3dbbf](https://github.com/benletchford/systemless/commit/1d3dbbfa4eb5f3d54daac91070189674429f5ffd))
+* **catalogue:** fit StuntCopter to its playfield and menu bar ([c0937af](https://github.com/benletchford/systemless/commit/c0937afd3acea217810e5c05ef11d725988ad498))
+* **catalogue:** fit Terminal Velocity Demo to its playfield and menu bar ([6a8d195](https://github.com/benletchford/systemless/commit/6a8d1950e173f9b99b4481fa990395a7c8e04f48))
+
 ## [0.135.0](https://github.com/benletchford/systemless/compare/v0.134.0...v0.135.0) (2026-12-12)
 
 
