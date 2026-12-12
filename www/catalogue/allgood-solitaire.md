@@ -3,10 +3,9 @@ id: allgood-solitaire
 kind: game
 title: Allgood Solitaire 3.1
 summary: >-
-  Classic Macintosh PowerPC shareware solitaire collection by Mike Perry
-  (Allgood Software) featuring 65 solitaire variations including Klondike,
-  Pyramid, Canfield, Will O Wisp, and Monte Carlo, with undo/redo, pile
-  peeking, and statistics.
+  Classic Macintosh PowerPC shareware solitaire collection by Mike Perry (Allgood
+  Software) featuring 65 solitaire variations including Klondike, Pyramid,
+  Canfield, Will O Wisp, and Monte Carlo, with undo/redo, pile peeking, and statistics.
 developer: Mike Perry
 publisher: Allgood Software
 year: 2003
@@ -24,12 +23,12 @@ compatibility:
     architecture: ppc
     environment: >-
       Native headless ci-test replay of the unchanged Allgood Solitaire 3.1 BinHex
-      archive (Allgood Solitaire 3.1/Allgood Solitaire v3.1) on PowerPC. Dismisses
-      the shareware registration dialog and Tip of the Day window, clicks the stock
-      pile to deal three cards (Jack of Diamonds, 5 of Clubs, 4 of Clubs) to the
-      waste pile, and drags the Queen of Spades onto the King of Diamonds,
-      automatically flipping the underlying 5 of Hearts face-up across 535 frontend
-      ticks (535 guest ticks) with zero budget-exhausted frames.
+      archive (Allgood Solitaire 3.1/Allgood Solitaire v3.1) on PowerPC. Dismisses the
+      shareware registration dialog and Tip of the Day window, clicks the stock pile to
+      deal three cards (Jack of Diamonds, 5 of Clubs, 4 of Clubs) to the waste pile, and
+      drags the Queen of Spades onto the King of Diamonds, automatically flipping the
+      underlying 5 of Hearts face-up across 535 frontend ticks (535 guest ticks) with
+      zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7432
 runtime:
@@ -42,10 +41,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/allgood-solitaire-31.hqx
-    expected_sha256: 382cd22a3e14e36ee117e3e68022861da736ee31f7767afd2fc2ede6cadc3df0
-    expected_size: 2265853
+    type: sha256
+    sha256: 382cd22a3e14e36ee117e3e68022861da736ee31f7767afd2fc2ede6cadc3df0
+    size_bytes: 2265853
   provenance:
     redistribution: permitted
     original: true
@@ -54,20 +52,18 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/7432
     license: Shareware
     rights_holder: Mike Perry / Allgood Software
-    permission: >-
-      Author-submitted shareware in the original Info-Mac distribution
-      (allgood-solitaire-31.hqx, From: Mike Perry <trick@allgoodsw.com>),
-      submitted for free public redistribution on the Info-Mac archive.
+    permission: "Author-submitted shareware in the original Info-Mac distribution (allgood-solitaire-31.hqx, From: Mike Perry <trick@allgoodsw.com>), submitted for free public redistribution on the Info-Mac archive."
     notes: >-
-      Original BinHex-encoded StuffIt archive containing Allgood Solitaire v3.1
-      and Register (2,265,853 bytes, SHA-256
+      Original BinHex-encoded StuffIt archive containing Allgood Solitaire v3.1 and
+      Register (2,265,853 bytes, SHA-256
       382cd22a3e14e36ee117e3e68022861da736ee31f7767afd2fc2ede6cadc3df0).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/allgood-solitaire/gameplay.png
+    type: sha256
+    sha256: 619cad6f4e0e82af499cb7b44eb7b200d9abab6b8c8f579524e0d2e5c890ea53
+    size_bytes: 94738
   provenance:
     redistribution: permitted
     original: true
@@ -76,19 +72,19 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/7432
     rights_holder: Mike Perry / Allgood Software
     permission: >-
-      Fresh Systemless capture from the freely redistributable Allgood Solitaire
-      3.1 Macintosh shareware application.
+      Fresh Systemless capture from the freely redistributable Allgood Solitaire 3.1
+      Macintosh shareware application.
     notes: >-
       634-by-438 content-only PowerPC gameplay capture showing a Klondike game in
-      progress on the green felt table with dealt waste cards, foundation Ace of
-      Clubs, and Queen of Spades moved onto King of Diamonds, excluding the Classic
-      Mac menu bar, window title bar, and host UI.
+      progress on the green felt table with dealt waste cards, foundation Ace of Clubs,
+      and Queen of Spades moved onto King of Diamonds, excluding the Classic Mac menu
+      bar, window title bar, and host UI.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/allgood-solitaire-31.hqx
 - https://github.com/benletchford/systemless/issues/7432
 ---
 
-![Allgood Solitaire 3.1 gameplay](incoming/allgood-solitaire/gameplay.png)
+![Allgood Solitaire 3.1 gameplay](https://assets.systemless.org/catalogue/media/sha256/61/619cad6f4e0e82af499cb7b44eb7b200d9abab6b8c8f579524e0d2e5c890ea53.png)
 
 Play **Allgood Solitaire 3.1** (2003), **Mike Perry's** classic Macintosh PowerPC
 shareware solitaire collection from **Allgood Software**, featuring 65 solitaire
