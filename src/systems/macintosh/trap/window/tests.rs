@@ -6627,7 +6627,7 @@ fn checkupdate_redraws_window_picture_and_continues_to_next_update() {
 }
 
 #[test]
-fn toolbox_events_deliver_front_update_before_redrawing_back_window_picture() {
+fn toolbox_events_redraw_window_pictures_when_updates_are_masked() {
     // Event Manager update scans use the same front-to-back CheckUpdate
     // ordering: stop at the first ordinary dirty window, then redraw a
     // pictured window behind it on the following scan.
@@ -6688,15 +6688,15 @@ fn toolbox_events_deliver_front_update_before_redrawing_back_window_picture() {
         "CheckUpdate must stop before redrawing a pictured window behind an ordinary update"
     );
 
-    disp.begin_update_window(&mut bus, ordinary_front);
-    disp.end_update_window(&mut bus, ordinary_front);
-    let (what, _, _, _, _, _, has_event) =
-        disp.dequeue_toolbox_event(&mut cpu, &mut bus, 1u16 << 6);
+    // A mouse/key-only poll still services window pictures behind a dirty
+    // ordinary window.
+    let (what, _, _, _, _, _, has_event) = disp.dequeue_toolbox_event(&mut cpu, &mut bus, 0x000A);
     assert!(!has_event);
     assert_eq!(what, 0);
+    assert!(disp.window_has_pending_update(&bus, ordinary_front));
     assert!(
         !disp.window_has_pending_update(&bus, pictured_back),
-        "the following scan should redraw and clear the pictured window"
+        "masking update events should still redraw and clear the pictured window"
     );
     assert_eq!(
         bus.read_byte(screen_base),

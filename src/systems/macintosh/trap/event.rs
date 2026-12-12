@@ -748,9 +748,7 @@ impl super::TrapDispatcher {
             event_mask,
             bus.read_word(crate::memory::globals::addr::KEY_REP_THRESH),
         );
-        if Self::event_matches_mask(event_mask, 6) {
-            self.service_window_picture_updates(cpu, bus);
-        }
+        self.service_window_picture_updates(cpu, bus, Self::event_matches_mask(event_mask, 6));
         let pending_menu = self.peek_pending_native_menu_event(event_mask);
         let first = self.matching_toolbox_event(event_mask);
         let first_idx = first.map(|(index, _)| index);

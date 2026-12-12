@@ -3675,7 +3675,8 @@ impl super::TrapDispatcher {
 
     /// Redraw dirty visible windows that have a picture installed through
     /// SetWindowPic, then leave ordinary dirty windows for update-event
-    /// delivery.
+    /// delivery. Picture redraws are internal to the Window Manager, so
+    /// they also run when the application masks ordinary update events.
     ///
     /// CheckUpdate ($A911)
     /// Scans windows from front to back; it redraws a dirty window whose
@@ -3687,6 +3688,7 @@ impl super::TrapDispatcher {
         &mut self,
         cpu: &mut C,
         bus: &mut MacMemoryBus,
+        stops_at_ordinary_update: bool,
     ) -> Option<u32> {
         let windows = self.window_list.to_vec();
         for window in windows {
@@ -3695,7 +3697,10 @@ impl super::TrapDispatcher {
             }
             let picture = bus.read_long(window + Self::WINDOW_PIC_OFFSET);
             if picture == 0 || bus.read_long(picture) == 0 {
-                return Some(window);
+                if stops_at_ordinary_update {
+                    return Some(window);
+                }
+                continue;
             }
 
             let old_port = *self.current_port;
@@ -7215,7 +7220,7 @@ impl super::TrapDispatcher {
             (true, 0x111) => {
                 let sp = cpu.read_reg(Register::A7);
                 let event_ptr = bus.read_long(sp);
-                let next_window = self.service_window_picture_updates(cpu, bus);
+                let next_window = self.service_window_picture_updates(cpu, bus, true);
                 let event = next_window
                     .and_then(|window| {
                         self.event_queue
