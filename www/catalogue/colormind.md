@@ -23,25 +23,23 @@ compatibility:
     architecture: 68k
     environment: >-
       Native headless ci-test replay of the unchanged ColorMind 1.0 BinHex/StuffIt
-      archive (ColorMind) on Classic 68K at 800x600. Launches directly into the
-      512x342 Mastermind board, cycles peg colors using the arrow buttons, submits
-      two distinct 4-color guesses via My Guess!, and records both guesses with
-      red/black/white feedback pegs on the Score board across 460 frontend ticks
-      (1060 guest ticks) with zero budget-exhausted frames.
+      archive (ColorMind) on Classic 68K at 800x600. Launches directly into the 512x342
+      Mastermind board, cycles peg colors using the arrow buttons, submits two distinct
+      4-color guesses via My Guess!, and records both guesses with red/black/white
+      feedback pegs on the Score board across 460 frontend ticks (1060 guest ticks) with
+      zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7408
 runtime:
   executable_path: ColorMind
-  show_menu_bar: false
 artifacts:
 - id: archive
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/color-mind-10.hqx
-    expected_sha256: 8b397aeed57d5706b41767e6d12f32262c6143f2f05a4544632eab98f0bb0313
-    expected_size: 1842862
+    type: sha256
+    sha256: 8b397aeed57d5706b41767e6d12f32262c6143f2f05a4544632eab98f0bb0313
+    size_bytes: 1842862
   provenance:
     redistribution: permitted
     original: true
@@ -50,10 +48,7 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/7408
     license: Shareware (freely redistributable)
     rights_holder: Patrice Mallette
-    permission: >-
-      Author-granted redistribution in the original Info-Mac distribution abstract
-      (color-mind-10.hqx): "Feel free to distribute this shareware and include it on
-      your commercial CD-ROM."
+    permission: "Author-granted redistribution in the original Info-Mac distribution abstract (color-mind-10.hqx): \"Feel free to distribute this shareware and include it on your commercial CD-ROM.\""
     notes: >-
       Original BinHex-encoded StuffIt archive containing ColorMind 1.0 (1,842,862
       bytes, SHA-256 8b397aeed57d5706b41767e6d12f32262c6143f2f05a4544632eab98f0bb0313).
@@ -61,8 +56,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/colormind/gameplay.png
+    type: sha256
+    sha256: 3b82a964aa12ea870caec289e7501bd9b3e4f797c6090ec5142ad52f4b42c046
+    size_bytes: 42150
   provenance:
     redistribution: permitted
     original: true
@@ -82,7 +78,7 @@ references:
 - https://github.com/benletchford/systemless/issues/7408
 ---
 
-![ColorMind 1.0 gameplay](incoming/colormind/gameplay.png)
+![ColorMind 1.0 gameplay](https://assets.systemless.org/catalogue/media/sha256/3b/3b82a964aa12ea870caec289e7501bd9b3e4f797c6090ec5142ad52f4b42c046.png)
 
 Play **ColorMind 1.0** (1997), **Patrice Mallette's** classic Macintosh
 Mastermind-style code-breaking board game featuring seven colors, a ten-row score
