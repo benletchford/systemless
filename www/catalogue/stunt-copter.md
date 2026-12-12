@@ -30,6 +30,8 @@ compatibility:
       behaviour remain unverified.
     status: boots
     evidence: https://github.com/benletchford/systemless/issues/4041
+runtime:
+  screen_size: [512, 345]
 artifacts:
 - id: archive
   role: archive

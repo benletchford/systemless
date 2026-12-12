@@ -324,6 +324,20 @@ fn age_of_empires_demo_explains_the_macintosh_move_order() {
 }
 
 #[test]
+fn stunt_copter_fits_the_playfield_and_menu_bar() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let stunt_copter = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "stunt-copter")
+        .unwrap();
+
+    assert_eq!(stunt_copter.runtime.screen_size, Some((512, 345)));
+}
+
+#[test]
 fn icebreaker_demo_fits_the_playfield_and_menu_bar() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = load(&root, Mode::Preview).unwrap();
