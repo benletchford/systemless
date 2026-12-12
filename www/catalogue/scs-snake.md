@@ -21,7 +21,13 @@ compatibility:
     tester: Catalogue maintainer
     systemless_version: 1d3dbbfa4
     architecture: 68k
-    environment: "Native headless ci-test replay of the unchanged SCS Snake 1.3.1.sit archive (SCS Snake 1.3.1/SCS Snake 1.3.1 [FAT]) on classic 68K at 800x600. Renders the splash screen and playfield, supports key rebinding in File -> Options..., starts a game via File -> New Game, and steers the snake cleanly down and left across the grid with zero budget-exhausted frames across 580 frontend ticks (1,112 guest ticks)."
+    environment: >-
+      Native headless ci-test replay of the unchanged SCS Snake 1.3.1.sit archive
+      (SCS Snake 1.3.1/SCS Snake 1.3.1 [FAT]) on classic 68K at 800x600. Renders the
+      splash screen and playfield, supports key rebinding in File -> Options..., starts a
+      game via File -> New Game, and steers the snake cleanly down and left across the
+      grid with zero budget-exhausted frames across 580 frontend ticks (1,112 guest
+      ticks).
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7376
 runtime:
@@ -31,10 +37,9 @@ artifacts:
   role: archive
   format: sit
   source:
-    type: url
-    url: https://www.vintageapplemac.com/files/games/SCS%20Snake%201.3.1.sit
-    expected_sha256: acfc33a0433e2a511350ff354a4a57d4e0dd48bb9ac13584d48fcb419399bd24
-    expected_size: 335792
+    type: sha256
+    sha256: acfc33a0433e2a511350ff354a4a57d4e0dd48bb9ac13584d48fcb419399bd24
+    size_bytes: 335792
   provenance:
     redistribution: permitted
     original: true
@@ -52,8 +57,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/scs-snake/gameplay.png
+    type: sha256
+    sha256: 396a2c2e563a7c5dea7ead2b597500d849f33ddafe66fa1f44a9d822ccaa4fae
+    size_bytes: 948
   provenance:
     redistribution: permitted
     original: true
@@ -65,15 +71,15 @@ artifacts:
       Fresh Systemless capture from the freely redistributable SCS Snake 1.3.1
       Macintosh application.
     notes: >-
-      243-by-243 content-only classic 68K gameplay capture showing the bordered
-      grid, green snake, and target star, excluding the window title bar, Classic
-      Mac menu bar, and host UI.
+      243-by-243 content-only classic 68K gameplay capture showing the bordered grid,
+      green snake, and target star, excluding the window title bar, Classic Mac menu
+      bar, and host UI.
 references:
 - https://www.vintageapplemac.com/software/games/s/
 - https://github.com/benletchford/systemless/issues/7376
 ---
 
-![SCS Snake 1.3.1 gameplay](incoming/scs-snake/gameplay.png)
+![SCS Snake 1.3.1 gameplay](https://assets.systemless.org/catalogue/media/sha256/39/396a2c2e563a7c5dea7ead2b597500d849f33ddafe66fa1f44a9d822ccaa4fae.png)
 
 Guide the snake around the grid in **SCS Snake 1.3.1** (1995), Aaron Davidson's
 classic Macintosh arcade game from Silicon Creek Software. Collect targets to
