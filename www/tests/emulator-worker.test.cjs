@@ -15,6 +15,7 @@ function worker(steps = () => 1, frameTicks = 6, cloneTransfers = false, options
   let running = true;
   let uiTracking = false;
   const stub = {
+    takeDiscChanges: () => undefined,
     saveFilesVersion: () => "0",
     saveFiles: () => [],
     keyDown: key => keys.add(key),
@@ -424,4 +425,32 @@ test('a runtime without GPU compute support releases the compute worker', async 
   assert.equal(w.workers[0].terminated, true);
   assert.deepEqual(w.messages.map(m => [m.type, m.state, m.message]),
     [['gpuCompute', 'failed', 'Runtime does not support GPU compute']]);
+});
+
+test('disc commands publish the mounted list and busy removal leaves the guest running', async () => {
+  const w = worker();
+  const mounted = [[-2, 'Disc 1']];
+  let changes;
+  w.override({
+    takeDiscChanges() { const result = changes; changes = undefined; return result; },
+    insertDisc(bytes) {
+      assert.deepEqual([...bytes], [10, 20]);
+      changes = JSON.stringify(mounted);
+    },
+    removeDisc(reference) { assert.equal(reference, -2); throw new Error('volume is busy'); },
+  });
+  await w.send('insertDisc', { bytes: new Uint8Array([10, 20]).buffer });
+  await w.send('removeDisc', { reference: -2 });
+  await w.send('frame');
+  assert.deepEqual(JSON.parse(w.messages[0].discs), mounted);
+  assert.equal(w.messages[0].completed, true);
+  assert.equal(w.messages[1].fatal, false);
+  assert.match(w.messages[1].message, /volume is busy$/);
+  assert.equal(w.messages[2].type, 'frame');
+
+  changes = '[]'; // The guest unmounts the disc between host requests.
+  await w.send('frame');
+  assert.deepEqual(JSON.parse(w.messages[3].discs), []);
+  assert.equal(w.messages[3].completed, undefined);
+  assert.equal(w.messages[4].type, 'frame');
 });

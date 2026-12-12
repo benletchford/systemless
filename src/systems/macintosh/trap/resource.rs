@@ -4903,26 +4903,15 @@ impl super::TrapDispatcher {
             //   EXTERN_API(OSErr) PBUnmountVolImmed(ParmBlkPtr paramBlock)
             //                                       ONEWORDINLINE(0xA20E);
             //
-            // Systemless HLE compromise: the single-volume VFS has no
-            // volume table to unmount from; the boot volume is
-            // permanently mounted and any other vRefNum is silently
-            // a no-op. The trap collapses to writing noErr (0) into
-            // both D0 and pb.ioResult unconditionally. BasiliskII
-            // dispatches the real ROM PB trap and is expected to
-            // return nsvErr (-35) or paramErr (-50) for an ioVRefNum
-            // that does not appear in the VCB queue. The absolute
-            // OSErr value therefore differs between the two; the
-            // behavioral invariants are (a) the dispatcher convention
-            // writing the same OSErr into both D0 and ioResult, and
-            // (b) the register-only OS-bit FUNCTION calling convention
-            // preserving A7.
-            //
-            // Regression coverage:
-            //   pbunmountvol_writes_same_oserr_to_d0_and_ioresult_preserving_stack
+            // Unmount releases a closed removable volume. Its working
+            // directories remain allocated until PBCloseWD.
             (false, 0x0E) => {
                 let pb = cpu.read_reg(Register::A0);
-                bus.write_word(pb + 16, 0); // noErr
-                cpu.write_reg(Register::D0, 0);
+                let name = Self::read_pb_filename(bus, bus.read_long(pb + 18));
+                let reference = bus.read_word(pb + 22) as i16;
+                let result = self.unmount_volume_spec(&name, reference);
+                bus.write_word(pb + 16, result as u16);
+                cpu.write_reg(Register::D0, result as i32 as u32);
                 Ok(())
             }
 

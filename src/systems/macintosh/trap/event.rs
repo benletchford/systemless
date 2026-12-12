@@ -319,6 +319,17 @@ impl super::TrapDispatcher {
         }
     }
 
+    pub(crate) fn post_disk_insertion(&mut self, drive: u16, system_event_mask: u16) -> bool {
+        const DISK_EVT: u16 = 7;
+        if !Self::posted_event_is_enabled(system_event_mask, DISK_EVT) {
+            return false;
+        }
+        // Low word: drive number. High word: mount result (noErr).
+        let event = self.make_posted_event(DISK_EVT, u32::from(drive));
+        self.event_queue.push_back(event);
+        true
+    }
+
     /// Events that live in the Operating System event queue, as opposed to
     /// update and activate events the Toolbox generates and high-level events
     /// in the per-process queue (Inside Macintosh Volume I, I-246).
