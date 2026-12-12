@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.134.0](https://github.com/benletchford/systemless/compare/v0.133.0...v0.134.0) (2026-12-12)
+
+
+### Features
+
+* **catalogue:** add Connect 4 ([#7334](https://github.com/benletchford/systemless/issues/7334)) ([270ae27](https://github.com/benletchford/systemless/commit/270ae2759ce1c3b9174ade1c0eac1a38c20e110d))
+* **catalogue:** add Glypha III ([#7332](https://github.com/benletchford/systemless/issues/7332)) ([7e50064](https://github.com/benletchford/systemless/commit/7e50064da094bcb6c28f3c469489cf93954a1c51))
+* **catalogue:** add Lites Out ([#7323](https://github.com/benletchford/systemless/issues/7323)) ([5e11567](https://github.com/benletchford/systemless/commit/5e11567185983173a83afef036b1f06e25d9daf1))
+* **catalogue:** add Macintosh Minesweeper ([#7326](https://github.com/benletchford/systemless/issues/7326)) ([f7deab5](https://github.com/benletchford/systemless/commit/f7deab576a51a9f219db0198e3da988ab5001276))
+* **catalogue:** add PacMac Deluxe ([#7342](https://github.com/benletchford/systemless/issues/7342)) ([144d737](https://github.com/benletchford/systemless/commit/144d73715ae2a8e5fcab4e618152e43aa40526f5))
+* **catalogue:** add Space Debris ([#7344](https://github.com/benletchford/systemless/issues/7344)) ([1be70e1](https://github.com/benletchford/systemless/commit/1be70e11e5e6f84d385f90f84402ed2c051cc72c))
+
+
+### Bug Fixes
+
+* **68k:** apply port colors to masked bitmaps ([4477104](https://github.com/benletchford/systemless/commit/4477104acba562da4d8daed95293ba0738c9d995))
+* **68k:** preserve artwork behind untitled dialog controls ([3babcdc](https://github.com/benletchford/systemless/commit/3babcdce60f68114639468607ece58782f206639))
+* **68k:** report the default sound output format ([#7348](https://github.com/benletchford/systemless/issues/7348)) ([f55a1ec](https://github.com/benletchford/systemless/commit/f55a1ecdc7b4b1574f790a7ad22967c08c698cdd))
+* **68k:** skip redundant QuickDraw color table reads ([0abc5eb](https://github.com/benletchford/systemless/commit/0abc5eb9c0dac2abec8f91a036c021491bf93c0c))
+* **catalogue:** fit Icebreaker Demo to its playfield and menu bar ([480e0fc](https://github.com/benletchford/systemless/commit/480e0fc0d63aaf2909c37e1e6228c84d1e2a77ce))
+* **catalogue:** fit Lode Runner 2 Demo to its playfield and menu bar ([9b70370](https://github.com/benletchford/systemless/commit/9b70370e85343af08cfd632eb10a79be082d709f))
+* **catalogue:** start ShadowWraith Demo in 256 colors ([79df281](https://github.com/benletchford/systemless/commit/79df281a235e4b821f78a7fd7a1d6aaaa9dfa2b5))
+* **ppc:** resolve LMGetCaretTime import ([#7340](https://github.com/benletchford/systemless/issues/7340)) ([af0454c](https://github.com/benletchford/systemless/commit/af0454ca3b7c44704ba552b66e22559197d37955))
+
 ## [0.133.0](https://github.com/benletchford/systemless/compare/v0.132.0...v0.133.0) (2026-12-11)
 
 
