@@ -1262,8 +1262,9 @@ impl super::TrapDispatcher {
         bus: &mut MacMemoryBus,
         ctrl_handle: u32,
     ) -> u32 {
-        if ctrl_handle == 0 {
-            return 0;
+        // The default record is the tail of AuxCtlHead and has no owner.
+        if ctrl_handle != 0 && self.control_aux_head == 0 {
+            self.ensure_control_aux_record(bus, 0);
         }
 
         let default_ctab = self.default_control_color_table_handle(bus);
