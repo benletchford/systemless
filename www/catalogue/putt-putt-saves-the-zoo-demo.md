@@ -61,6 +61,8 @@ compatibility:
     evidence: https://github.com/benletchford/systemless/issues/6040
 runtime:
   executable_path: Puttzoo Demo/Puttzoo Demo
+  screen_size: [640, 480]
+  screen_depth: 8
 artifacts:
 - id: archive
   role: archive
@@ -125,6 +127,5 @@ references:
 Explore a small part of the zoo with Putt-Putt and Pep. Point at characters and scenery, collect useful objects, and use inventory items to solve the demo’s puzzles.
 
 The complete original publisher demo and its readme are preserved. Choose
-**Set to 256 Colors** in the opening dialog, then **OK** on the publisher
-screen. Allow the CD-ROM test and introduction to finish. The opening dialog
-can have missing explanatory text, while its buttons remain readable.
+**OK** on the publisher screen and allow the CD-ROM test and introduction
+to finish.
