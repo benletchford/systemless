@@ -16573,13 +16573,14 @@ impl super::TrapDispatcher {
                         }
 
                         // Capture font params to avoid borrowing self in closures
-                        let font_id = self.tx_font;
                         let glyph_font = self.text_glyph_font();
                         let font_size = self.tx_size;
                         let advance_extra = self.advance_extra();
                         let missing_advance = self.missing_glyph_advance();
 
-                        let metrics = crate::quickdraw::text::get_font_metrics(font_id, font_size);
+                        // The transient TextEdit record uses GetFontInfo's
+                        // metrics, including the original font's leading.
+                        let metrics = self.reported_font_info();
                         let line_height = metrics.ascent + metrics.descent + metrics.leading;
                         let box_width = box_right - box_left;
 
