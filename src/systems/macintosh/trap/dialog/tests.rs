@@ -12190,6 +12190,47 @@
     }
 
     #[test]
+    fn te_text_box_uses_classic_geneva_line_spacing() {
+        let (mut disp, mut cpu, mut bus) = setup_with_port();
+        let port = 0x181000;
+        disp.current_port.with_mut(|current_port| *current_port = port);
+        disp.tx_font = 3;
+        disp.tx_face = 1;
+        disp.tx_size = 10;
+        bus.write_word(port + 68, 3);
+        bus.write_byte(port + 70, 1);
+        bus.write_word(port + 74, 10);
+
+        let screen_base = bus.read_long(0x0824);
+        disp.set_screen_mode_for_test(screen_base, 64, 512, 342, 1);
+        let text = bus.alloc(13);
+        let rect = bus.alloc(8);
+        bus.write_bytes(text, b"A\rA\rA\rA\rA\rA\rA");
+        bus.write_word(rect + 4, 91);
+        bus.write_word(rect + 6, 24);
+        let sp = TEST_SP - 14;
+        cpu.write_reg(Register::A7, sp);
+        bus.write_word(sp, 0);
+        bus.write_long(sp + 2, rect);
+        bus.write_long(sp + 6, 13);
+        bus.write_long(sp + 10, text);
+        disp.dispatch_dialog(true, 0x1CE, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+
+        // Bold Geneva 10 uses a 13-pixel line height. The seventh glyph
+        // should match the first, shifted down by six lines.
+        let first: Vec<_> = (0..13)
+            .flat_map(|row| bus.read_bytes(screen_base + row * 64, 3))
+            .collect();
+        let last: Vec<_> = (78..91)
+            .flat_map(|row| bus.read_bytes(screen_base + row * 64, 3))
+            .collect();
+        assert!(first.iter().any(|&byte| byte != 0));
+        assert_eq!(last, first);
+    }
+
+    #[test]
     fn te_text_box_erases_box_for_zero_length_text() {
         // Inside Macintosh: Text 1993, p. 2-88: the erase precedes text
         // drawing and is not conditional on the text length.
