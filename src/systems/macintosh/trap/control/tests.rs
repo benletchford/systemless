@@ -4539,6 +4539,60 @@ fn setctlvalue_preserves_updated_checkbox_in_visible_dialog_snapshot() {
     assert_eq!(bus.read_byte(base + 300 * row_bytes + 60), 0xA5);
 }
 #[test]
+fn classic_indicator_titles_are_clipped_to_the_control_bounds() {
+    for proc_id in [1, 2] {
+        let (mut disp, mut cpu, mut bus) = setup_with_port();
+        let screen = bus.alloc(180 * 100);
+        disp.set_screen_mode_for_test(screen, 180, 180, 100, 8);
+        disp.device_clut.replace([[0xffff, 0xffff, 0xffff]; 256]);
+        disp.device_clut.set_entry(255, [0, 0, 0]);
+        bus.write_long(0x0824, screen);
+        bus.write_word(0x0828, 180);
+        for offset in 0..18000 {
+            bus.write_byte(screen + offset, 0);
+        }
+        let owner = *disp.current_port;
+        bus.write_word(owner + 8, 0);
+        bus.write_word(owner + 10, 0);
+        bus.write_word(owner + 16, 0);
+        bus.write_word(owner + 18, 0);
+        bus.write_word(owner + 20, 100);
+        bus.write_word(owner + 22, 180);
+        let control = bus.alloc(296);
+        disp.initialize_control_record(
+            &mut bus,
+            control,
+            owner,
+            (20, 20, 40, 55),
+            b"Radio Button",
+            true,
+            0,
+            0,
+            1,
+            proc_id,
+            0,
+        );
+        disp.draw_control(&mut cpu, &mut bus, control);
+        for (top, is_dialog) in [(20i16, false), (50i16, true)] {
+            if is_dialog {
+                match proc_id {
+                    1 => disp.draw_checkbox(&mut bus, top, 20, top + 20, 55, "Radio Button", false),
+                    2 => disp.draw_radio(&mut bus, top, 20, top + 20, 55, "Radio Button", false),
+                    _ => unreachable!(),
+                }
+            }
+            let has_ink = |left: u32, right: u32| {
+                (top as u32..(top + 20) as u32).any(|y| {
+                    (left..right).any(|x| bus.read_byte(screen + y * 180 + x) == 255)
+                })
+            };
+            assert!(has_ink(38, 55), "the part of the title within the control is visible");
+            assert!(!has_ink(55, 140), "the title cannot draw over neighboring dialog items");
+        }
+    }
+}
+
+#[test]
 fn multiline_control_titles_draw_two_separate_text_bands() {
     for proc_id in [0, 1, 2] {
         let (mut disp, mut cpu, mut bus) = setup_with_port();

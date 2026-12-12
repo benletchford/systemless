@@ -9561,6 +9561,7 @@ impl super::TrapDispatcher {
             );
             return;
         }
+        let clip = (label_top, label_left, label_bottom, label_right);
         let (screen_base, row_bytes, screen_width, screen_height, pixel_size) =
             self.get_screen_params();
         if inactive && pixel_size == 8 {
@@ -9569,7 +9570,7 @@ impl super::TrapDispatcher {
             // Control Manager rendering; itemDisable alone stays visually
             // active in classic dialogs.
             let ink = self.inactive_control_title_index();
-            Self::fb_draw_string_styled_index(
+            Self::fb_draw_string_clipped_with_index(
                 bus,
                 screen_base,
                 row_bytes,
@@ -9581,13 +9582,13 @@ impl super::TrapDispatcher {
                 title,
                 font_id,
                 font_size,
-                0,
-                ink,
+                clip,
+                Some(ink),
             );
             return;
         }
 
-        Self::fb_draw_string(
+        Self::fb_draw_string_clipped(
             bus,
             screen_base,
             row_bytes,
@@ -9599,6 +9600,7 @@ impl super::TrapDispatcher {
             title,
             font_id,
             font_size,
+            clip,
         );
         if inactive || dim_disabled_title {
             self.dim_rect(bus, label_top, label_left, label_bottom, label_right);
