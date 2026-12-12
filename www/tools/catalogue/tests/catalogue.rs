@@ -382,6 +382,20 @@ fn quake_demo_fits_its_doubled_playfield_on_a_640_by_480_display() {
 }
 
 #[test]
+fn postal_demo_uses_the_original_640_by_480_video_mode() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let postal = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "postal-demo")
+        .unwrap();
+
+    assert_eq!(postal.runtime.screen_size, Some((640, 480)));
+}
+
+#[test]
 fn gorilla_warfare_demo_fills_a_640_by_480_display() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = load(&root, Mode::Preview).unwrap();
