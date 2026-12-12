@@ -11,6 +11,7 @@ year: 1997
 architectures:
 - 68k
 default_architecture: 68k
+launch_enabled: true
 category: Role-Playing
 compatibility:
   status: playable
