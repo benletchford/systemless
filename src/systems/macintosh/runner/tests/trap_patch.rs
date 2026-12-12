@@ -252,3 +252,102 @@ fn multiple_application_head_patches_execute_their_saved_old_chain() {
         .dispatcher
         .has_native_trap_patch(&runner.bus, TRAP_WORD));
 }
+
+#[test]
+fn pascal_popping_toolbox_native_patch_retires_when_returning_with_unwound_sp() {
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    const TRAP_PC: u32 = 0x0020_0000;
+    const HANDLER: u32 = 0x0020_0100;
+    const SP: u32 = 0x007F_FF00;
+
+    // _UnloadSeg(routineAddr: Ptr) pops its 4-byte Pascal argument before returning.
+    runner.bus.write_word(TRAP_PC, 0xA9F1);
+    runner.bus.write_word(TRAP_PC + 2, 0x4E71); // NOP after return
+    runner.bus.write_word(HANDLER, 0x205F); // MOVEA.L (A7)+, A0
+    runner.bus.write_word(HANDLER + 2, 0x588F); // ADDQ.L #4, A7
+    runner.bus.write_word(HANDLER + 4, 0x4ED0); // JMP (A0)
+    runner.bus.write_long(SP, 0x0020_1234);
+    runner
+        .dispatcher
+        .install_trap_address(&mut runner.bus, 0xA9F1, HANDLER)
+        .unwrap();
+    runner.m68k.cpu.write_reg(Register::PC, TRAP_PC);
+    runner.m68k.cpu.write_reg(Register::A7, SP);
+
+    let (steps, running) = runner.run_steps(4, None);
+
+    assert_eq!(steps, 4);
+    assert!(running);
+    assert_eq!(runner.m68k.cpu.read_reg(Register::PC), TRAP_PC + 2);
+    assert_eq!(runner.m68k.cpu.read_reg(Register::A7), SP + 4);
+    assert!(
+        runner.dispatcher.pending_native_trap_calls.is_empty(),
+        "Pascal callee-pop Toolbox patch must retire at return_pc with unwound SP"
+    );
+    let mut watch = Vec::new();
+    runner
+        .dispatcher
+        .append_pending_native_trap_return_pcs(&mut watch);
+    assert!(watch.is_empty());
+}
+
+#[test]
+fn self_patching_loadseg_native_handler_retires_once_jump_table_is_rewritten() {
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    const JT_ENTRY: u32 = 0x0020_0000;
+    const HANDLER: u32 = 0x0020_0200;
+    const TARGET: u32 = 0x0020_0300;
+    const CALLER_RET: u32 = 0x0020_0400;
+    const SP: u32 = 0x007F_FF00;
+
+    // Standard 8-byte unloaded jump-table entry:
+    //   [offset(2), 3F3C(2), seg#(2), A9F0(2)]  (entered at JT_ENTRY+2)
+    runner.bus.write_word(JT_ENTRY, 0x0000);
+    runner.bus.write_word(JT_ENTRY + 2, 0x3F3C);
+    runner.bus.write_word(JT_ENTRY + 4, 0x0001);
+    runner.bus.write_word(JT_ENTRY + 6, 0xA9F0);
+
+    // Native _LoadSeg patch rewrites JT_ENTRY to loaded form
+    //   [seg#(2), 4EF9(2), TARGET(4)]
+    // pops return_pc (4) + seg# (2), and jumps directly to TARGET without ever
+    // executing JT_ENTRY+8.
+    runner.bus.write_word(HANDLER, 0x33FC); // MOVE.W #$4EF9, (JT_ENTRY+2).L
+    runner.bus.write_word(HANDLER + 2, 0x4EF9);
+    runner.bus.write_long(HANDLER + 4, JT_ENTRY + 2);
+    runner.bus.write_word(HANDLER + 8, 0x23FC); // MOVE.L #TARGET, (JT_ENTRY+4).L
+    runner.bus.write_long(HANDLER + 10, TARGET);
+    runner.bus.write_long(HANDLER + 14, JT_ENTRY + 4);
+    runner.bus.write_word(HANDLER + 18, 0x5C8F); // ADDQ.L #6, A7
+    runner.bus.write_word(HANDLER + 20, 0x4EF9); // JMP TARGET
+    runner.bus.write_long(HANDLER + 22, TARGET);
+
+    runner.bus.write_word(TARGET, 0x4E71); // NOP
+    runner.bus.write_word(TARGET + 2, 0x4E75); // RTS
+    runner.bus.write_long(SP, CALLER_RET);
+
+    runner
+        .dispatcher
+        .install_trap_address(&mut runner.bus, 0xA9F0, HANDLER)
+        .unwrap();
+    runner.m68k.cpu.write_reg(Register::PC, JT_ENTRY + 2);
+    runner.m68k.cpu.write_reg(Register::A7, SP);
+
+    // Step through MOVE.W + _LoadSeg into HANDLER: stub is still unloaded so
+    // the pending call remains retained while inside the patch.
+    let (steps, running) = runner.run_steps(2, None);
+    assert_eq!(steps, 2);
+    assert!(running);
+    assert_eq!(runner.m68k.cpu.read_reg(Register::PC), HANDLER);
+    assert_eq!(runner.dispatcher.pending_native_trap_call_count(), 1);
+
+    // Step through the patch rewriting the jump-table entry and jumping to TARGET.
+    let (steps, running) = runner.run_steps(5, None);
+    assert_eq!(steps, 5);
+    assert!(running);
+    assert_eq!(runner.m68k.cpu.read_reg(Register::PC), TARGET + 2);
+    assert_eq!(runner.m68k.cpu.read_reg(Register::A7), SP);
+    assert!(
+        runner.dispatcher.pending_native_trap_calls.is_empty(),
+        "self-patching native _LoadSeg must retire once its jump-table stub is rewritten"
+    );
+}

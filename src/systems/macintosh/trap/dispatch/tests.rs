@@ -909,7 +909,7 @@
 
                     cpu.write_reg(Register::PC, RETURN_PC);
                     cpu.write_reg(Register::A7, argument_sp);
-                    dispatcher.retire_returned_native_trap_call(&mut cpu);
+                    dispatcher.retire_returned_native_trap_call(&mut cpu, &bus);
                     assert!(
                         dispatcher.pending_native_trap_calls.is_empty(),
                         "{profile:?} retired ${raw_word:04X}"
@@ -998,7 +998,7 @@
                 assert_eq!(cpu.read_reg(Register::PC), raw_patch);
                 cpu.write_reg(Register::PC, RETURN_PC);
                 cpu.write_reg(Register::A7, SP);
-                dispatcher.retire_returned_native_trap_call(&mut cpu);
+                dispatcher.retire_returned_native_trap_call(&mut cpu, &bus);
                 assert!(dispatcher.pending_native_trap_calls.is_empty());
 
                 bus.write_long(raw_entry, initial_raw);
@@ -1100,6 +1100,7 @@
                     return_pc: 0x0020_2000,
                     argument_sp: 0x003f_ff00,
                     os_dispatch_frame: None,
+                    loadseg_stub: None,
                     preserved_d_regs: [1; 5],
                     preserved_a_regs: [2; 5],
                 },
@@ -1483,6 +1484,7 @@
                 return_pc: 0x0023_0000,
                 argument_sp: 0x003F_FF00,
                 os_dispatch_frame: None,
+                loadseg_stub: None,
                 preserved_d_regs: [1; 5],
                 preserved_a_regs: [2; 5],
             },
@@ -1519,6 +1521,7 @@
                 return_pc: 0x0024_0000,
                 argument_sp: 0x003F_FE00,
                 os_dispatch_frame: None,
+                loadseg_stub: None,
                 preserved_d_regs: [3; 5],
                 preserved_a_regs: [4; 5],
             },
@@ -2113,7 +2116,7 @@
             cpu.write_reg(Register::PC, return_pc);
             cpu.write_reg(Register::A7, sp);
             cpu.set_ccr(0x1F);
-            dispatcher.retire_returned_native_trap_call(&mut cpu);
+            dispatcher.retire_returned_native_trap_call(&mut cpu, &bus);
 
             assert!(dispatcher.pending_native_trap_calls.is_empty());
             assert_eq!(cpu.read_reg(Register::D0), 0xCAFE_8000);
@@ -2246,7 +2249,7 @@
         cpu.write_reg(Register::A7, sp);
         cpu.write_reg(Register::PC, return_pc);
         cpu.set_ccr(0x1F);
-        dispatcher.retire_returned_native_trap_call(&mut cpu);
+        dispatcher.retire_returned_native_trap_call(&mut cpu, &bus);
 
         assert!(dispatcher.pending_native_trap_calls.is_empty());
         assert_eq!(cpu.read_reg(Register::D0), 0xCAFE_8000);
@@ -3690,6 +3693,7 @@
                     return_pc: targets[i % targets.len()],
                     argument_sp: 0x0010_0000 - 4 * i as u32,
                     os_dispatch_frame: None,
+                    loadseg_stub: None,
                     preserved_d_regs: [0; 5],
                     preserved_a_regs: [0; 5],
                 },
@@ -3731,6 +3735,7 @@
             return_pc,
             argument_sp: 0x003f_ff00,
             os_dispatch_frame: None,
+            loadseg_stub: None,
             preserved_d_regs: [0; 5],
             preserved_a_regs: [0; 5],
         };
