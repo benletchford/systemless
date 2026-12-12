@@ -36,8 +36,8 @@ compatibility:
     tester: Catalogue maintainer
     systemless_version: 1285257185892f593f30d83599def53e7a005a1b native candidate
     architecture: ppc
-    environment: Original fat PowerPC slice, default depth. Halts at unsupported InterfaceLib:InitPack
-      before completing the first frontend tick. No gameplay. Use 68K.
+    environment: Original fat PowerPC slice, default depth. At this revision it halts at
+      unsupported InterfaceLib:InitPack before completing the first frontend tick.
     status: broken
     evidence: https://github.com/benletchford/systemless/issues/5790
   - date: '2026-11-08'
@@ -89,13 +89,29 @@ compatibility:
       The earlier pacing failures and different-opening pair remain recorded;
       no relaxed gate, hidden gameplay warmup or seed/strategy changes are used.
       Full games, final scoring, persistence, sound fidelity and released public
-      play remain unverified. The PowerPC slice remains broken at startup.
+      play remain unverified. The PowerPC slice still halted at startup on this runtime.
       Private build Wasm is 17941207 bytes, SHA-256
       6371f176bea1bfab1f7e95885e18bc2439a097c30b624e8cec3000bae6d2ddf2.
       The runtime is c796d054, refreshed to 6387bdb8 with identical runtime/build/
       test code; only the already-merged Morpion catalogue entry differs.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/5790
+  - date: '2026-12-13'
+    tester: Catalogue maintainer
+    systemless_version: 87efc1de1 native
+    architecture: ppc
+    environment: >-
+      Original checksum-matched HQX, PowerPC slice of Domain (FAT), 800×600 at 8-bit,
+      default partition and isolated fresh saves. After the InitPack import fix,
+      dismissing the title and choosing New Game reaches the board. Selecting the
+      upper-left red piece and clicking its adjacent cell clones it and triggers
+      a computer reply. The board and counters show three red and four green pieces.
+      An equal-clock run that omits the destination click retains two red and
+      three green pieces. Both runs pass eight pixel checks in 860 frontend ticks
+      with zero instruction-budget exhaustions. Full games and PowerPC browser
+      play remain unverified.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/pull/6441
 runtime:
   executable_path: Domain 1.0/Domain (FAT)
   screen_depth: 8
@@ -151,4 +167,4 @@ Click to dismiss the title, then choose New Game from the File menu. Select one 
 
 **Qualification hold:** the active browser run exceeds the unchanged worker-frame limit (51.7 ms versus 50 ms), so browser launch remains disabled.
 
-**Known limitation:** side counters can stay stale after moves. The 68K Systemless replay and a Mac OS 8.1 replay in Basilisk II both showed updated pieces with stale counters after legal moves. A separate Systemless browser replay showed updated counts. Final scoring remains unverified. Use the 68K version; the PowerPC version currently stops during startup.
+**Known limitation:** side counters can stay stale after moves. The 68K Systemless replay and a Mac OS 8.1 replay in Basilisk II both showed updated pieces with stale counters after legal moves. A separate Systemless browser replay showed updated counts. Final scoring remains unverified.
