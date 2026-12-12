@@ -3,9 +3,9 @@ id: colorfall
 kind: game
 title: ColorFall 1.11
 summary: >-
-  Classic Macintosh color-matching falling-block puzzle game by John V. Holder where
-  four-color squares drop down the playfield to form lines, diagonals, or boxes of
-  four or more matching colors.
+  Classic Macintosh color-matching falling-block puzzle game by John V. Holder
+  where four-color squares drop down the playfield to form lines, diagonals, or boxes
+  of four or more matching colors.
 developer: John V. Holder
 publisher: John V. Holder
 year: 1996
@@ -23,12 +23,11 @@ compatibility:
     architecture: 68k
     environment: >-
       Native headless ci-test replay of the unchanged ColorFall 1.11 .sit archive
-      (ColorFall (1.11)/ColorFall) on 68K at 800x600. Starts a new game via File ->
-      New Game..., moves and drops falling 2x2 color blocks with keyboard input,
-      lands blocks on the playfield, clears a 4-in-a-row match advancing SCORE from
-      0000000 to 0000009, and spawns subsequent pieces with updated Next Piece
-      preview across 1,745 frontend ticks (2,312 guest ticks) with zero
-      budget-exhausted frames.
+      (ColorFall (1.11)/ColorFall) on 68K at 800x600. Starts a new game via File -> New
+      Game..., moves and drops falling 2x2 color blocks with keyboard input, lands blocks
+      on the playfield, clears a 4-in-a-row match advancing SCORE from 0000000 to
+      0000009, and spawns subsequent pieces with updated Next Piece preview across 1,745
+      frontend ticks (2,312 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7392
 runtime:
@@ -38,8 +37,9 @@ artifacts:
   role: archive
   format: sit
   source:
-    type: incoming
-    path: catalogue/incoming/colorfall/colorfall-1.11.sit
+    type: sha256
+    sha256: e98a95c1c2b867e4b448e46cecedab917947696aa4f8b20f422ec9c45390b661
+    size_bytes: 113595
   provenance:
     redistribution: permitted
     original: true
@@ -48,11 +48,7 @@ artifacts:
     - https://www.vintageapplemac.com/files/games/ColorFall%20(1.11).sit
     - https://github.com/benletchford/systemless/issues/7392
     rights_holder: John V. Holder
-    permission: >-
-      Unchanged original Macintosh StuffIt archive of ColorFall 1.11 (1994-1996).
-      The bundled ColorFall Help resource states under Distribution: "It's OK to
-      upload this program to any BBS (or place on CD's) as long as the two documents
-      accompany the game and I am sent a copy of the CD."
+    permission: "Unchanged original Macintosh StuffIt archive of ColorFall 1.11 (1994-1996). The bundled ColorFall Help resource states under Distribution: \"It's OK to upload this program to any BBS (or place on CD's) as long as the two documents accompany the game and I am sent a copy of the CD.\""
     notes: >-
       Original StuffIt archive containing ColorFall, ColorFall - Help Manual,
       ColorFall - Read Me!, and Registration (open me!) (113,595 bytes, SHA-256
@@ -61,8 +57,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/colorfall/gameplay.png
+    type: sha256
+    sha256: cc8b163419dccf91c6e53b28d5d26941ee2d91e98868fc9e9cbe3df308e43be5
+    size_bytes: 1506
   provenance:
     redistribution: permitted
     original: true
