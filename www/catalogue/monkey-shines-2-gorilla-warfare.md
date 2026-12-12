@@ -12,6 +12,8 @@ category: Arcade
 launch_enabled: false
 compatibility:
   status: unknown
+runtime:
+  screen_size: [640, 480]
 artifacts:
 - id: archive
   role: archive

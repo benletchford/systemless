@@ -382,6 +382,20 @@ fn quake_demo_fits_its_doubled_playfield_on_a_640_by_480_display() {
 }
 
 #[test]
+fn gorilla_warfare_demo_fills_a_640_by_480_display() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let gorilla_warfare = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "monkey-shines-2-gorilla-warfare")
+        .unwrap();
+
+    assert_eq!(gorilla_warfare.runtime.screen_size, Some((640, 480)));
+}
+
+#[test]
 fn prime_target_demo_fills_a_640_by_480_display() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = load(&root, Mode::Preview).unwrap();
