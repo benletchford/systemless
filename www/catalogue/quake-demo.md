@@ -83,6 +83,7 @@ compatibility:
     evidence: https://github.com/benletchford/systemless/issues/5924
 runtime:
   executable_path: Quake Demo/Quake Demo
+  screen_size: [640, 480]
   show_menu_bar: true
 artifacts:
 - id: archive

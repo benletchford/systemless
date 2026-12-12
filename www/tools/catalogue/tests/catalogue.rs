@@ -353,6 +353,21 @@ fn lode_runner_2_demo_fits_its_playfield_below_the_menu_bar() {
 }
 
 #[test]
+fn quake_demo_fits_its_doubled_playfield_on_a_640_by_480_display() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let quake = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "quake-demo")
+        .unwrap();
+
+    assert!(quake.runtime.show_menu_bar);
+    assert_eq!(quake.runtime.screen_size, Some((640, 480)));
+}
+
+#[test]
 fn myth_ii_demo_starts_at_its_native_display_size() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = load(&root, Mode::Preview).unwrap();
