@@ -4,8 +4,8 @@ kind: game
 title: PacMac Deluxe
 summary: >-
   Guide PacMac through 3D-rendered mazes, eat every dot, swallow power pills to
-  turn the tables on four chasing ghosts, and groove to tracker music in
-  DAPPSoft's classic Macintosh arcade shareware game.
+  turn the tables on four chasing ghosts, and groove to tracker music in DAPPSoft's
+  classic Macintosh arcade shareware game.
 developer: DAPPSoft
 publisher: DAPPSoft
 year: 1996
@@ -20,16 +20,7 @@ compatibility:
     tester: Catalogue maintainer
     systemless_version: d11df7b0c
     architecture: ppc
-    environment: >-
-      Native headless ci-test replay of the unchanged PacMac Deluxe.sit archive
-      (PacMac Deluxe/PacMac Deluxe) on PowerPC with the LMGetCaretTime import fix
-      (#7339). Launches cleanly through the 256-color depth prompt and shareware
-      dialog to the full-screen 800x600 title menu; clicking Play The Game starts
-      Level 1 ("Pac Levels"), arrow keys move PacMac through the maze and eat dots
-      (Food: 090%, Score: 0000120), and ghosts actively pursue with zero
-      budget-exhausted frames across 752 frontend ticks (781 guest ticks). Browser
-      qualification, audio fidelity, and classic 68K execution (blocked by SoundTool
-      initialization error -5) remain unverified.
+    environment: "Native headless ci-test replay of the unchanged PacMac Deluxe.sit archive (PacMac Deluxe/PacMac Deluxe) on PowerPC with the LMGetCaretTime import fix (#7339). Launches cleanly through the 256-color depth prompt and shareware dialog to the full-screen 800x600 title menu; clicking Play The Game starts Level 1 (\"Pac Levels\"), arrow keys move PacMac through the maze and eat dots (Food: 090%, Score: 0000120), and ghosts actively pursue with zero budget-exhausted frames across 752 frontend ticks (781 guest ticks). Browser qualification, audio fidelity, and classic 68K execution (blocked by SoundTool initialization error -5) remain unverified."
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7341
 runtime:
@@ -40,10 +31,9 @@ artifacts:
   role: archive
   format: sit
   source:
-    type: url
-    url: https://www.vintageapplemac.com/files/games/PacMac%20Deluxe.sit
-    expected_sha256: 5ea0c5a658632ee122925a71919eedf8a82fa78a9f4cbc82a9d75ef939810119
-    expected_size: 1051505
+    type: sha256
+    sha256: 5ea0c5a658632ee122925a71919eedf8a82fa78a9f4cbc82a9d75ef939810119
+    size_bytes: 1051505
   provenance:
     redistribution: permitted
     original: true
@@ -52,23 +42,18 @@ artifacts:
     - https://www.vintageapplemac.com/files/games/PacMac%20Deluxe.sit
     - https://github.com/benletchford/systemless/issues/7341
     rights_holder: DAPPSoft
-    permission: >-
-      Unchanged original Macintosh StuffIt archive of PacMac Deluxe v1.1. The
-      bundled PacMac Deluxe Read Me (Shareware Issues) explicitly permits
-      redistribution: "You may distribute this program in any way you wish, but
-      you have to keep this documentation file with the program. The package must
-      be distributed totally unaltered."
+    permission: "Unchanged original Macintosh StuffIt archive of PacMac Deluxe v1.1. The bundled PacMac Deluxe Read Me (Shareware Issues) explicitly permits redistribution: \"You may distribute this program in any way you wish, but you have to keep this documentation file with the program. The package must be distributed totally unaltered.\""
     notes: >-
       Original StuffIt archive containing PacMac Deluxe v1.1, levels, sprites,
-      sounds, tracker music, Register DAPPSoft, and PacMac Deluxe Read Me
-      (1,051,505 bytes, SHA-256
-      5ea0c5a658632ee122925a71919eedf8a82fa78a9f4cbc82a9d75ef939810119).
+      sounds, tracker music, Register DAPPSoft, and PacMac Deluxe Read Me (1,051,505 bytes,
+      SHA-256 5ea0c5a658632ee122925a71919eedf8a82fa78a9f4cbc82a9d75ef939810119).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/pacmac-deluxe/gameplay.png
+    type: sha256
+    sha256: 971cb612a60357accf15635210610b5620c8d741a69a219c2ed2e7b98bd6bad3
+    size_bytes: 131932
   provenance:
     redistribution: permitted
     original: true
@@ -79,16 +64,13 @@ artifacts:
     permission: >-
       Fresh Systemless capture from the original Macintosh game. The game artwork
       remains DAPPSoft's copyright.
-    notes: >-
-      Full 800-by-600 content-only PowerPC guest framebuffer captured mid-game on
-      Level 1 ("Pac Levels") after moving through the maze and eating 12 dots
-      (Food: 090%, Score: 0000120), excluding any Classic Mac menu bar or host UI.
+    notes: "Full 800-by-600 content-only PowerPC guest framebuffer captured mid-game on Level 1 (\"Pac Levels\") after moving through the maze and eating 12 dots (Food: 090%, Score: 0000120), excluding any Classic Mac menu bar or host UI."
 references:
 - https://www.vintageapplemac.com/software/games/p/
 - https://github.com/benletchford/systemless/issues/7341
 ---
 
-![PacMac Deluxe gameplay](incoming/pacmac-deluxe/gameplay.png)
+![PacMac Deluxe gameplay](https://assets.systemless.org/catalogue/media/sha256/97/971cb612a60357accf15635210610b5620c8d741a69a219c2ed2e7b98bd6bad3.png)
 
 Chomp your way through 3D-rendered mazes in **PacMac Deluxe** (v1.1, 1996),
 DAPPSoft's classic Macintosh arcade take on Pac-Man. Eat every dot on the board
