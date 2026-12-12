@@ -7457,7 +7457,10 @@ impl super::TrapDispatcher {
                         if self.control_uses_application_def_proc(bus, ctrl_ptr) {
                             continue;
                         }
-                        let proc_id_ctrl = self.control_manager.proc_id(ctrl_ptr);
+                        let (proc_id_ctrl, use_window_font) =
+                            crate::control_manager::standard_control_kind(
+                                self.control_manager.proc_id(ctrl_ptr),
+                            );
                         let value = self
                             .dialog_control_values
                             .get(&(dialog_ptr, item_num))
@@ -7466,7 +7469,9 @@ impl super::TrapDispatcher {
                         let min = bus.read_word(ctrl_ptr + 20) as i16;
                         let max = bus.read_word(ctrl_ptr + 22) as i16;
                         let hilite = bus.read_byte(ctrl_ptr + 17);
-                        let title = decode_mac_roman(&Self::control_title_bytes(bus, ctrl_ptr));
+                        let title_bytes = Self::control_title_bytes(bus, ctrl_ptr);
+                        let title = decode_mac_roman(&title_bytes);
+                        let standard_title = if use_window_font { "" } else { &title };
 
                         match proc_id_ctrl {
                             0 => self.draw_button_with_enabled(
@@ -7475,7 +7480,7 @@ impl super::TrapDispatcher {
                                 abs_left,
                                 abs_bottom,
                                 abs_right,
-                                &title,
+                                standard_title,
                                 auto_default_outline && item_num == default_item,
                                 enabled,
                             ),
@@ -7486,7 +7491,7 @@ impl super::TrapDispatcher {
                                 abs_left,
                                 abs_bottom,
                                 abs_right,
-                                &title,
+                                standard_title,
                                 value != 0,
                                 enabled,
                                 hilite == 255,
@@ -7498,7 +7503,7 @@ impl super::TrapDispatcher {
                                 abs_left,
                                 abs_bottom,
                                 abs_right,
-                                &title,
+                                standard_title,
                                 value != 0,
                                 enabled,
                                 hilite == 255,
@@ -7558,6 +7563,16 @@ impl super::TrapDispatcher {
                                     enabled,
                                 );
                             }
+                        }
+                        if use_window_font {
+                            self.draw_window_font_control_title(
+                                bus,
+                                dialog_ptr,
+                                proc_id_ctrl,
+                                (abs_top, abs_left, abs_bottom, abs_right),
+                                &title_bytes,
+                                !enabled || hilite == 255,
+                            );
                         }
                     } else {
                         self.draw_button_with_enabled(
@@ -7732,7 +7747,10 @@ impl super::TrapDispatcher {
                         if self.control_uses_application_def_proc(bus, ctrl_ptr) {
                             continue;
                         }
-                        let proc_id_ctrl = self.control_manager.proc_id(ctrl_ptr);
+                        let (proc_id_ctrl, use_window_font) =
+                            crate::control_manager::standard_control_kind(
+                                self.control_manager.proc_id(ctrl_ptr),
+                            );
                         let value = self
                             .dialog_control_values
                             .get(&(dialog_ptr, item_num))
@@ -7741,7 +7759,9 @@ impl super::TrapDispatcher {
                         let min = bus.read_word(ctrl_ptr + 20) as i16;
                         let max = bus.read_word(ctrl_ptr + 22) as i16;
                         let hilite = bus.read_byte(ctrl_ptr + 17);
-                        let title = decode_mac_roman(&Self::control_title_bytes(bus, ctrl_ptr));
+                        let title_bytes = Self::control_title_bytes(bus, ctrl_ptr);
+                        let title = decode_mac_roman(&title_bytes);
+                        let standard_title = if use_window_font { "" } else { &title };
                         match proc_id_ctrl {
                             0 => self.draw_button_with_enabled(
                                 bus,
@@ -7749,7 +7769,7 @@ impl super::TrapDispatcher {
                                 abs_left,
                                 abs_bottom,
                                 abs_right,
-                                &title,
+                                standard_title,
                                 auto_default_outline && item_num == default_item,
                                 enabled,
                             ),
@@ -7769,7 +7789,7 @@ impl super::TrapDispatcher {
                                     abs_left,
                                     abs_bottom,
                                     abs_right,
-                                    &title,
+                                    standard_title,
                                     value != 0,
                                     enabled,
                                     hilite == 255,
@@ -7791,7 +7811,7 @@ impl super::TrapDispatcher {
                                     abs_left,
                                     abs_bottom,
                                     abs_right,
-                                    &title,
+                                    standard_title,
                                     value != 0,
                                     enabled,
                                     hilite == 255,
@@ -7851,6 +7871,16 @@ impl super::TrapDispatcher {
                                     enabled,
                                 );
                             }
+                        }
+                        if use_window_font {
+                            self.draw_window_font_control_title(
+                                bus,
+                                dialog_ptr,
+                                proc_id_ctrl,
+                                (abs_top, abs_left, abs_bottom, abs_right),
+                                &title_bytes,
+                                !enabled || hilite == 255,
+                            );
                         }
                     } else {
                         self.draw_button_with_enabled(

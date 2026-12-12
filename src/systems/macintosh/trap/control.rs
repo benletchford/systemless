@@ -313,7 +313,8 @@ impl super::TrapDispatcher {
     }
 
     pub(crate) fn control_uses_application_def_proc(&self, bus: &MacMemoryBus, ctrl_ptr: u32) -> bool {
-        let proc_id = self.control_manager.proc_id(ctrl_ptr);
+        let (proc_id, _) =
+            crate::control_manager::standard_control_kind(self.control_manager.proc_id(ctrl_ptr));
         let proc_addr = Self::control_def_proc_addr(bus, ctrl_ptr);
         let callable = Self::control_def_entry_looks_callable(bus, proc_addr);
         if trace_controls_enabled() && !matches!(proc_id, 0 | 1 | 2 | 16) {
@@ -737,7 +738,9 @@ impl super::TrapDispatcher {
     }
 
     fn standard_testcontrol_part_code(&self, ctrl_ptr: u32) -> u16 {
-        match self.control_manager.proc_id(ctrl_ptr) {
+        match crate::control_manager::standard_control_kind(self.control_manager.proc_id(ctrl_ptr))
+            .0
+        {
             1 | 2 => 11, // inCheckBox for checkbox and radio-button variants
             _ => 10,     // inButton for push buttons and the current fallback path
         }
@@ -1656,7 +1659,8 @@ impl super::TrapDispatcher {
         let title_bytes = Self::control_title_bytes(bus, ctrl_ptr);
         let title = decode_mac_roman(&title_bytes);
 
-        let proc_id = self.control_manager.proc_id(ctrl_ptr);
+        let (proc_id, use_window_font) =
+            crate::control_manager::standard_control_kind(self.control_manager.proc_id(ctrl_ptr));
 
         // Save pen state, set to defaults (PenNormal)
         let saved_pn_size = self.pn_size;
@@ -1690,7 +1694,16 @@ impl super::TrapDispatcher {
             0 => {
                 // pushButProc — push button
                 self.draw_push_button_control(
-                    cpu, bus, &r, abs_top, abs_left, abs_bottom, abs_right, hilite, &title,
+                    cpu,
+                    bus,
+                    &r,
+                    abs_top,
+                    abs_left,
+                    abs_bottom,
+                    abs_right,
+                    hilite,
+                    &title,
+                    use_window_font.then_some(ctrl_ptr),
                 );
             }
             1 => {
@@ -1744,19 +1757,27 @@ impl super::TrapDispatcher {
                         metrics.descent,
                     )
                     .1;
-                self.draw_control_label_text(
-                    bus,
-                    abs_top,
-                    scr_left + box_left + box_size + 1,
-                    abs_bottom,
-                    abs_right,
-                    text_x,
-                    text_y,
-                    &title,
-                    font_id,
-                    font_size,
-                    hilite == 255,
-                );
+                if use_window_font {
+                    self.draw_window_font_control_title(
+                        bus, window_ptr, proc_id,
+                        (abs_top, abs_left, abs_bottom, abs_right),
+                        &title_bytes, hilite == 255,
+                    );
+                } else {
+                    self.draw_control_label_text(
+                        bus,
+                        abs_top,
+                        scr_left + box_left + box_size + 1,
+                        abs_bottom,
+                        abs_right,
+                        text_x,
+                        text_y,
+                        &title,
+                        font_id,
+                        font_size,
+                        hilite == 255,
+                    );
+                }
 
                 if self.ui_theme_id() == crate::ui_theme::UiThemeId::ClassicSystem7 && hilite == 1 {
                     // Pressed: invert the checkbox box area
@@ -1820,19 +1841,27 @@ impl super::TrapDispatcher {
                         metrics.descent,
                     )
                     .1;
-                self.draw_control_label_text(
-                    bus,
-                    abs_top,
-                    scr_left + circle_left + circle_size + 1,
-                    abs_bottom,
-                    abs_right,
-                    text_x,
-                    text_y,
-                    &title,
-                    font_id,
-                    font_size,
-                    hilite == 255,
-                );
+                if use_window_font {
+                    self.draw_window_font_control_title(
+                        bus, window_ptr, proc_id,
+                        (abs_top, abs_left, abs_bottom, abs_right),
+                        &title_bytes, hilite == 255,
+                    );
+                } else {
+                    self.draw_control_label_text(
+                        bus,
+                        abs_top,
+                        scr_left + circle_left + circle_size + 1,
+                        abs_bottom,
+                        abs_right,
+                        text_x,
+                        text_y,
+                        &title,
+                        font_id,
+                        font_size,
+                        hilite == 255,
+                    );
+                }
 
                 if self.ui_theme_id() == crate::ui_theme::UiThemeId::ClassicSystem7 && hilite == 1 {
                     // Pressed: invert the circle area
@@ -1910,6 +1939,7 @@ impl super::TrapDispatcher {
                 ) {
                     self.draw_push_button_control(
                         cpu, bus, &r, abs_top, abs_left, abs_bottom, abs_right, hilite, &title,
+                        None,
                     );
                 }
             }
@@ -2005,6 +2035,7 @@ impl super::TrapDispatcher {
         abs_right: i16,
         hilite: u8,
         title: &str,
+        window_font_title: Option<u32>,
     ) {
         if self.draw_theme_push_button_chrome(
             bus,
@@ -2016,7 +2047,15 @@ impl super::TrapDispatcher {
             hilite == 1,
             false,
         ) {
-            self.draw_control_text(bus, abs_top, abs_left, abs_bottom, abs_right, title);
+            if let Some(ctrl_ptr) = window_font_title {
+                let owner = bus.read_long(ctrl_ptr + 4);
+                let title = Self::control_title_bytes(bus, ctrl_ptr);
+                self.draw_window_font_control_title(
+                    bus, owner, 0, (abs_top, abs_left, abs_bottom, abs_right), &title, false,
+                );
+            } else {
+                self.draw_control_text(bus, abs_top, abs_left, abs_bottom, abs_right, title);
+            }
             if hilite == 255 {
                 self.dim_rect(bus, abs_top, abs_left, abs_bottom, abs_right);
             }
@@ -2091,7 +2130,15 @@ impl super::TrapDispatcher {
         self.draw_round_rect(cpu, bus, r, oval, oval, ShapeOp::Frame);
         slot.finish_rounded_control(detail, |address| bus.read_byte(address));
 
-        self.draw_control_text(bus, abs_top, abs_left, abs_bottom, abs_right, title);
+        if let Some(ctrl_ptr) = window_font_title {
+            let owner = bus.read_long(ctrl_ptr + 4);
+            let title = Self::control_title_bytes(bus, ctrl_ptr);
+            self.draw_window_font_control_title(
+                bus, owner, 0, (abs_top, abs_left, abs_bottom, abs_right), &title, false,
+            );
+        } else {
+            self.draw_control_text(bus, abs_top, abs_left, abs_bottom, abs_right, title);
+        }
 
         if hilite == 1 {
             // Pressed: invert the interior.
@@ -2106,6 +2153,77 @@ impl super::TrapDispatcher {
         } else if hilite == 255 {
             // Inactive: dim by clearing every other pixel to white.
             self.dim_rect(bus, abs_top, abs_left, abs_bottom, abs_right);
+        }
+    }
+
+    pub(super) fn draw_window_font_control_title(
+        &self,
+        bus: &mut MacMemoryBus,
+        owner: u32,
+        kind: i16,
+        rect: (i16, i16, i16, i16),
+        title: &[u8],
+        inactive: bool,
+    ) {
+        if title.is_empty() || owner == 0 {
+            return;
+        }
+        // useWFont is a CDEF 0 variant. In particular, resource controls
+        // can use an application-installed font whose bytes encode symbols.
+        let font = bus.read_word(owner + 68) as i16;
+        let face = bus.read_byte(owner + 70);
+        let size = bus.read_word(owner + 74) as i16;
+        let (glyph_font, synthesized_face) = crate::quickdraw::fonts::styled_face(font, size, face);
+        let style = crate::quickdraw::text::QuickDrawTextStyle::from_bits(synthesized_face);
+        let metrics = get_font_metrics(font, size);
+        let screen = self.get_screen_params();
+        let ink = (screen.4 == 8).then(|| {
+            if inactive {
+                self.inactive_control_title_index()
+            } else {
+                super::pict::closest_clut_index(0, 0, 0, &self.device_clut)
+            }
+        });
+        let (clip_left, text_left) = match kind {
+            1 => {
+                let layout = crate::control_manager::standard_checkbox_layout(rect);
+                (layout.indicator.3.saturating_add(1), layout.label_left)
+            }
+            2 => {
+                let layout = crate::control_manager::standard_radio_button_layout(rect);
+                (layout.indicator.3.saturating_add(1), layout.label_left)
+            }
+            _ => (rect.1, rect.1),
+        };
+        let clip = (rect.0, clip_left, rect.2, rect.3);
+        let lines: Vec<String> = title
+            .split(|&byte| byte == b'\r')
+            .map(|line| line.iter().copied().map(char::from).collect())
+            .collect();
+        let widths: Vec<_> = lines
+            .iter()
+            .map(|line| {
+                line.chars().fold(0i16, |width, ch| {
+                    let advance = crate::quickdraw::text::get_glyph(glyph_font, size, ch)
+                        .map_or(6, |(glyph, _)| {
+                            style.glyph_advance(i32::from(glyph.advance)) as i16
+                        });
+                    width.saturating_add(advance)
+                })
+            })
+            .collect();
+        let text_rect = (rect.0, text_left, rect.2, rect.3);
+        let origins = crate::control_manager::control_title_line_origins(
+            text_rect, &widths, metrics.ascent, metrics.descent, metrics.leading, kind == 0,
+        );
+        for (line, (x, y)) in lines.iter().zip(origins) {
+            Self::fb_draw_string_styled_with_index(
+                bus, screen.0, screen.1, screen.4, screen.2, screen.3,
+                x, y, line, font, size, face, ink, true, clip,
+            );
+        }
+        if inactive && screen.4 < 8 {
+            self.dim_rect(bus, clip.0, clip.1, clip.2, clip.3);
         }
     }
 
@@ -4476,7 +4594,11 @@ impl super::TrapDispatcher {
                                 // mouse is already up; scripted callers that
                                 // model a real mouse-down take the refire path.
                                 if self.input_state.mouse_button_pressed()
-                                    && (matches!(proc_id, 0 | 1 | 2) || (action_proc == 0 && Self::is_popup_menu_proc_id(proc_id)))
+                                    && (matches!(
+                                        crate::control_manager::standard_control_kind(proc_id).0,
+                                        0 | 1 | 2
+                                    ) || (action_proc == 0
+                                        && Self::is_popup_menu_proc_id(proc_id)))
                                 {
                                     let part = self.standard_testcontrol_part_code(ctrl_ptr);
                                     let window_ptr = bus.read_long(ctrl_ptr + 4);

@@ -24454,6 +24454,50 @@
     }
 
     #[test]
+    fn resource_button_uses_its_dialog_font_on_initial_and_retained_draws() {
+        let (mut disp, _cpu, mut bus) = setup();
+        let screen_base = 0x300000;
+        let bounds = (40, 40, 120, 220);
+        disp.set_screen_mode_for_test(screen_base, 64, 512, 342, 1);
+        let dialog = bus.alloc(170);
+        let control = bus.alloc(296);
+        let handle = bus.alloc(4);
+        bus.write_long(handle, control);
+        bus.write_long(control + 4, dialog);
+        bus.write_byte(control + 16, 0xff);
+        bus.write_byte(control + 40, 1);
+        bus.write_byte(control + 41, b'M');
+        disp.dialog_control_handles.insert(handle, (dialog, 1));
+        let items = [DialogItem {
+            item_type: 7,
+            rect: (10, 10, 50, 45),
+            text: String::new(),
+            resource_id: 1,
+            proc_ptr: 0,
+            sel_start: 0,
+            sel_end: 0,
+        }];
+
+        let mut render = |retained, proc_id, size| {
+            disp.control_manager.set_proc_id(control, proc_id);
+            bus.write_word(dialog + 74, size);
+            bus.fill_bytes(screen_base, 64 * 342, 0);
+            if retained {
+                disp.redraw_standard_dialog_items(
+                    &mut bus, bounds, &items, 0, "", 0, dialog, None,
+                );
+            } else {
+                disp.draw_dialog_items(&mut bus, bounds, 1, &items, 0, "", 0, false, dialog);
+            }
+            bus.read_bytes(screen_base, 64 * 342)
+        };
+        for retained in [false, true] {
+            assert_eq!(render(retained, 0, 12), render(retained, 0, 24));
+            assert_ne!(render(retained, 8, 12), render(retained, 8, 24));
+        }
+    }
+
+    #[test]
     fn dialog_application_cdef_drawing_preserves_underlying_content() {
         for retained in [false, true] {
             for (proc_id, callable) in [(16032, true), (16032, false), (0, true)] {

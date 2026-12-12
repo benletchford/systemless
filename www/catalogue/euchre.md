@@ -89,6 +89,6 @@ bidding, and customizable options.
 ## Controls
 
 - **Deal** — Deal a new hand of five cards to each player
-- **E / Pass / Alone** — Order up the turned-up trump suit, pass, or go alone
+- **Suit button / Pass / Alone** — Order up the turned-up trump suit, pass, or go alone
 - **Click cards** — Lead and follow suit during each trick
 - **Play / Hands / Options / Help menus** — Adjust game rules, sound, and display options
