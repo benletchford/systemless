@@ -11,6 +11,7 @@ year: 1996
 architectures:
 - ppc
 default_architecture: ppc
+launch_enabled: true
 category: Strategy
 compatibility:
   status: playable

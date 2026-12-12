@@ -13,6 +13,7 @@ architectures:
 - 68k
 - ppc
 default_architecture: ppc
+launch_enabled: true
 category: Puzzle
 compatibility:
   status: playable

@@ -13,6 +13,7 @@ architectures:
 - ppc
 - 68k
 default_architecture: ppc
+launch_enabled: true
 category: Strategy
 compatibility:
   status: playable

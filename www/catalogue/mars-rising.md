@@ -11,6 +11,7 @@ year: 1998
 architectures:
 - ppc
 default_architecture: ppc
+launch_enabled: true
 category: Arcade
 compatibility:
   status: playable

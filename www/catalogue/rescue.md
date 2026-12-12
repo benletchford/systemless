@@ -12,6 +12,7 @@ year: 1994
 architectures:
 - 68k
 default_architecture: 68k
+launch_enabled: true
 category: Strategy
 compatibility:
   status: playable
