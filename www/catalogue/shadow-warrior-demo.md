@@ -37,6 +37,7 @@ compatibility:
 runtime:
   executable_path: Shadow Warrior Demo/Shadow Warrior (Demo)
   screen_depth: 8
+  screen_size: [640, 520]
   show_menu_bar: true
 artifacts:
 - id: archive
