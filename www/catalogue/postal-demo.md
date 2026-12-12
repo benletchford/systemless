@@ -57,6 +57,7 @@ compatibility:
     evidence: https://github.com/benletchford/systemless/issues/6188
 runtime:
   executable_path: Postal™ Demo Folder/Postal™
+  screen_size: [640, 480]
 artifacts:
 - id: archive
   role: archive
