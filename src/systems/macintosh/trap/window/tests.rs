@@ -5061,6 +5061,64 @@ fn redraw_chrome_reads_front_window_title_handle() {
 }
 
 #[test]
+fn draw_grow_icon_respects_the_target_windows_local_clip_region() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let screen_base = bus.alloc(800 * 600);
+    disp.screen_mode = (screen_base, 800, 800, 600, 8);
+    let window = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus,
+        &mut cpu,
+        window,
+        screen_base,
+        50,
+        60,
+        150,
+        260,
+        "Grow",
+        0,
+        true,
+        false,
+        false,
+        0,
+    );
+    bus.write_byte(
+        window + super::super::TrapDispatcher::WINDOW_HILITED_OFFSET,
+        1,
+    );
+
+    let clip = bus.read_long(window + 28);
+    let clip_data = bus.read_long(clip);
+    for (offset, value) in [(2, 85), (4, 185), (6, 100), (8, 200)] {
+        bus.write_word(clip_data + offset, value);
+    }
+
+    let scroll_lines = [
+        screen_base + 70 * 800 + 245,
+        screen_base + 135 * 800 + 100,
+    ];
+    let size_box_corner = screen_base + 135 * 800 + 245;
+    let size_box_interior = screen_base + 136 * 800 + 246;
+    for pixel in scroll_lines
+        .into_iter()
+        .chain([size_box_corner, size_box_interior])
+    {
+        bus.write_byte(pixel, 0x7B);
+    }
+
+    let sp = TEST_SP - 4;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, window);
+    disp.dispatch(0xA904, &mut cpu, &mut bus).unwrap();
+
+    for pixel in scroll_lines {
+        assert_eq!(bus.read_byte(pixel), 0x7B);
+    }
+    assert_eq!(bus.read_byte(size_box_corner), 255);
+    assert_eq!(bus.read_byte(size_box_interior), 0);
+}
+
+#[test]
 fn direct_chrome_redraw_does_not_paint_back_window_through_front_content() {
     // The Window Manager clips a back window's frame to windows above it.
     // Redrawing raw framebuffer chrome without that clip can leave stale

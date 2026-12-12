@@ -5731,7 +5731,8 @@ impl super::TrapDispatcher {
         }
         let active = bus.read_byte(window_ptr + Self::WINDOW_HILITED_OFFSET) != 0;
         // DrawGrowIcon uses the Window Manager port and is clipped by the
-        // structure regions of windows above the target. The HLE renderer
+        // structure regions of windows above the target and the target port's
+        // clipRgn. The HLE renderer
         // writes screen pixels directly, so preserve those occluded pixels.
         // Macintosh Toolbox Essentials (1992), pp. 4-106 and 4-111--4-112.
         let content = (content_top, content_left, content_bottom, content_right);
@@ -5743,33 +5744,36 @@ impl super::TrapDispatcher {
             .into_iter()
             .filter_map(|rect| self.save_screen_rect_pixels(bus, rect))
             .collect();
-        Self::fb_fill_rect(
-            bus,
-            screen_base,
-            row_bytes,
-            pixel_size,
-            screen_width,
-            screen_height,
-            icon.background.0,
-            icon.background.1,
-            icon.background.2,
-            icon.background.3,
-            false,
-        );
-        for (top, left, bottom, right) in icon.ink {
-            Self::fb_fill_rect(
-                bus,
-                screen_base,
-                row_bytes,
-                pixel_size,
-                screen_width,
-                screen_height,
-                top,
-                left,
-                bottom,
-                right,
-                true,
-            );
+        let clip = bus.read_long(window_ptr + 28);
+        let clip_cache = Self::build_region_membership_cache(bus, clip, port_top, port_bottom);
+        let white = Self::logical_white_pixel_index(bus);
+        let black = Self::logical_black_pixel_index(bus);
+        for ((top, left, bottom, right), color) in std::iter::once((icon.background, white))
+            .chain(icon.ink.into_iter().map(|rect| (rect, black)))
+        {
+            for y in top.max(0)..bottom.min(screen_height) {
+                for x in left.max(0)..right.min(screen_width) {
+                    if Self::region_contains_point_cached(
+                        bus,
+                        clip,
+                        clip_cache.as_ref(),
+                        y.saturating_sub(scr_top),
+                        x.saturating_sub(scr_left),
+                    ) {
+                        Self::fb_set_pixel_index(
+                            bus,
+                            screen_base,
+                            row_bytes,
+                            pixel_size,
+                            screen_width,
+                            screen_height,
+                            x,
+                            y,
+                            color,
+                        );
+                    }
+                }
+            }
         }
         for (top, left, width, height, pixels) in preserved_front_pixels {
             self.restore_screen_rect_pixels(bus, top, left, width, height, &pixels);
