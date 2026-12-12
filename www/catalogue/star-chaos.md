@@ -4,8 +4,8 @@ kind: game
 title: Star Chaos 1.3
 summary: >-
   Fast-paced classic Macintosh Space Invaders-style arcade shooter by Richard
-  Bannister with mouse-controlled ship movement, shields, crystal upgrades, and
-  fat 68K/PowerPC support.
+  Bannister with mouse-controlled ship movement, shields, crystal upgrades, and fat
+  68K/PowerPC support.
 developer: Richard Bannister
 publisher: Titan Software
 year: 1996
@@ -22,26 +22,14 @@ compatibility:
     tester: Catalogue maintainer
     systemless_version: 81fc966f6
     architecture: ppc
-    environment: >-
-      Native headless ci-test replay of the unchanged Star Chaos 1.3 FAT.sit archive
-      (Star Chaos 1.3 FAT/Star Chaos v1.3 FAT) on PowerPC at 800x600. Dismisses the
-      SmartShareware dialog via Not Yet, starts a game via File -> New game, renders
-      the HUD, starfield, enemy formation, and player ship, responds to mouse movement
-      and firing, and destroys enemies (Score: 180), with zero budget-exhausted frames
-      across 512 frontend ticks (504 guest ticks).
+    environment: "Native headless ci-test replay of the unchanged Star Chaos 1.3 FAT.sit archive (Star Chaos 1.3 FAT/Star Chaos v1.3 FAT) on PowerPC at 800x600. Dismisses the SmartShareware dialog via Not Yet, starts a game via File -> New game, renders the HUD, starfield, enemy formation, and player ship, responds to mouse movement and firing, and destroys enemies (Score: 180), with zero budget-exhausted frames across 512 frontend ticks (504 guest ticks)."
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7370
   - date: "2026-12-12"
     tester: Catalogue maintainer
     systemless_version: 81fc966f6
     architecture: 68k
-    environment: >-
-      Native headless ci-test replay of the unchanged Star Chaos 1.3 FAT.sit archive
-      (Star Chaos 1.3 FAT/Star Chaos v1.3 FAT) on classic 68K at 800x600. Dismisses the
-      SmartShareware dialog via Not Yet, starts a game via File -> New game, renders
-      the HUD, starfield, enemy formation, and player ship, responds to mouse movement
-      and firing, and destroys enemies (Score: 180), with zero budget-exhausted frames
-      across 782 frontend ticks (1,356 guest ticks).
+    environment: "Native headless ci-test replay of the unchanged Star Chaos 1.3 FAT.sit archive (Star Chaos 1.3 FAT/Star Chaos v1.3 FAT) on classic 68K at 800x600. Dismisses the SmartShareware dialog via Not Yet, starts a game via File -> New game, renders the HUD, starfield, enemy formation, and player ship, responds to mouse movement and firing, and destroys enemies (Score: 180), with zero budget-exhausted frames across 782 frontend ticks (1,356 guest ticks)."
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7370
 runtime:
@@ -51,10 +39,9 @@ artifacts:
   role: archive
   format: sit
   source:
-    type: url
-    url: https://www.vintageapplemac.com/files/games/Star%20Chaos%201.3%20FAT.sit
-    expected_sha256: c81999d648f62caeb2c59960d936c9d22929dfa2f1d74a4cab17525c24b75f2b
-    expected_size: 512415
+    type: sha256
+    sha256: c81999d648f62caeb2c59960d936c9d22929dfa2f1d74a4cab17525c24b75f2b
+    size_bytes: 512415
   provenance:
     redistribution: permitted
     original: true
@@ -72,8 +59,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/star-chaos/gameplay.png
+    type: sha256
+    sha256: 392719a9c010026aad782183987c7743394a418d95d0669e6e43743c0d618d0c
+    size_bytes: 12454
   provenance:
     redistribution: permitted
     original: true
@@ -85,15 +73,15 @@ artifacts:
       Fresh Systemless capture from the freely redistributable Star Chaos 1.3
       Macintosh application.
     notes: >-
-      800-by-600 content-only PowerPC fullscreen gameplay capture showing the
-      Star Chaos HUD, starfield, enemy formation, projectile, and player
-      spaceship, excluding the Classic Mac menu bar and host UI.
+      800-by-600 content-only PowerPC fullscreen gameplay capture showing the Star
+      Chaos HUD, starfield, enemy formation, projectile, and player spaceship, excluding
+      the Classic Mac menu bar and host UI.
 references:
 - https://www.vintageapplemac.com/software/games/s/
 - https://github.com/benletchford/systemless/issues/7370
 ---
 
-![Star Chaos 1.3 gameplay](incoming/star-chaos/gameplay.png)
+![Star Chaos 1.3 gameplay](https://assets.systemless.org/catalogue/media/sha256/39/392719a9c010026aad782183987c7743394a418d95d0669e6e43743c0d618d0c.png)
 
 Defend the galaxy in **Star Chaos 1.3** (1996), Richard Bannister's fast-action
 Space Invaders-style arcade shooter for classic Macintosh. Pilot your ship with
