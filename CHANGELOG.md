@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.135.0](https://github.com/benletchford/systemless/compare/v0.134.0...v0.135.0) (2026-12-12)
+
+
+### Features
+
+* **catalogue:** add Beached II ([#7350](https://github.com/benletchford/systemless/issues/7350)) ([607e601](https://github.com/benletchford/systemless/commit/607e60150e9d23ae4c2022fab69497f64ab3a701))
+* **catalogue:** add GnuChessMac 4.0 ([#7357](https://github.com/benletchford/systemless/issues/7357)) ([14272db](https://github.com/benletchford/systemless/commit/14272db1a7aae5bca36cf56b78852dc250a21e51))
+* **catalogue:** add MacPipes 2.2.3 ([#7359](https://github.com/benletchford/systemless/issues/7359)) ([f1e9981](https://github.com/benletchford/systemless/commit/f1e99812db649ef80eda9ecc8972bcbd5863ed0f))
+* **catalogue:** add Rescue! ([#7353](https://github.com/benletchford/systemless/issues/7353)) ([d7b8c6f](https://github.com/benletchford/systemless/commit/d7b8c6f36019b5cef400dd63ebf8bb32a532d97b))
+* **catalogue:** enable MacPipes 2.2.3 browser launch ([#7366](https://github.com/benletchford/systemless/issues/7366)) ([cc132dd](https://github.com/benletchford/systemless/commit/cc132ddb0107d0c1e83ffb9ab4adf42371277c10))
+
+
+### Bug Fixes
+
+* **68k:** use classic TextEdit box line metrics ([1460a24](https://github.com/benletchford/systemless/commit/1460a242a4f245deb998cbf3095b64a09840470b))
+* **catalogue:** enable browser launch for 21 recent additions ([#7365](https://github.com/benletchford/systemless/issues/7365)) ([bf53304](https://github.com/benletchford/systemless/commit/bf5330479ba8d874ce18cba2d05fc9b4f3ae42df))
+* **catalogue:** fit Quake Demo to a 640x480 display ([24f7c57](https://github.com/benletchford/systemless/commit/24f7c57404c1ffbad2487fa2d574c25100ca4bd2))
+
 ## [0.134.0](https://github.com/benletchford/systemless/compare/v0.133.0...v0.134.0) (2026-12-12)
 
 
