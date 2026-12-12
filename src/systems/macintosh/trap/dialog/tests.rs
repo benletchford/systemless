@@ -11120,6 +11120,28 @@
         assert!(label_ink, "disabled labels should use device-gray ink");
     }
 
+    #[test]
+    fn empty_push_buttons_leave_splash_artwork_untouched() {
+        let (mut disp, _cpu, mut bus) = setup();
+        let base = bus.alloc(320 * 200);
+        disp.set_screen_mode_for_test(base, 320, 320, 200, 8);
+        let row = [211; 320];
+        for y in 0..200 {
+            bus.write_bytes(base + y * 320, &row);
+        }
+
+        // Blackjack Deluxe puts a zero-area Cancel control over its splash.
+        disp.draw_button_state(&mut bus, 70, 130, 70, 130, "Cancel", false, false);
+        disp.draw_button_state(&mut bus, 80, 130, 80, 165, "OK", true, false);
+        disp.draw_button_state(&mut bus, 90, 130, 105, 130, "OK", false, true);
+
+        for y in 0..200 {
+            for x in 0..320 {
+                assert_eq!(bus.read_byte(base + y * 320 + x), 211, "({x}, {y})");
+            }
+        }
+    }
+
     // At 1 bit there is no gray ink: a disabled push button's title is drawn
     // and then dimmed with the gray pattern, half its ink cleared, as the
     // multi-line titles already are.
