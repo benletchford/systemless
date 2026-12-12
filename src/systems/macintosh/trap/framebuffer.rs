@@ -5915,7 +5915,7 @@ impl super::TrapDispatcher {
         erase(ct.max(st), cr.max(sl), cb.min(sb), sr);
     }
 
-    fn window_occluded_paint_rects(
+    pub(super) fn window_occluded_paint_rects(
         &self,
         bus: &MacMemoryBus,
         window_ptr: u32,
@@ -9703,6 +9703,47 @@ mod redraw_chrome_tests {
             0x77,
             "a retained snapshot must not overwrite pixels painted after DrawDialog"
         );
+    }
+
+    #[test]
+    fn drawing_a_background_dialog_preserves_the_overlapping_foreground() {
+        let (mut disp, _cpu, mut bus) = setup_with_port();
+        let screen_base = bus.alloc(64 * 64);
+        disp.screen_mode = (screen_base, 64, 64, 64, 8);
+        bus.write_long(0x0824, screen_base);
+        let dialog = bus.alloc(256);
+        let front = bus.alloc(256);
+        set_window_structure_rect(&mut bus, dialog, (9, 9, 43, 53));
+        set_window_structure_rect(&mut bus, front, (20, 24, 35, 44));
+        bus.write_byte(dialog + 110, 0xFF);
+        bus.write_byte(front + 110, 0xFF);
+        disp.window_list.replace(vec![front, dialog]);
+        disp.front_window = front;
+        for y in 20..35 {
+            for x in 24..44 {
+                bus.write_byte(screen_base + y * 64 + x, 0x77);
+            }
+        }
+
+        let item = super::super::dispatch::DialogItem {
+            item_type: 4,
+            rect: (10, 4, 25, 36),
+            text: "Play".to_owned(),
+            resource_id: 0,
+            proc_ptr: 0,
+            sel_start: 0,
+            sel_end: 0,
+        };
+        disp.draw_dialog(
+            &mut bus, (10, 10, 40, 50), 3, "", &[item], 0, "", 0, false, dialog,
+        );
+
+        for y in 20..35 {
+            for x in 24..44 {
+                assert_eq!(bus.read_byte(screen_base + y * 64 + x), 0x77);
+            }
+        }
+        assert_eq!(bus.read_byte(screen_base + 20 * 64 + 20), 0xFF);
     }
 
     #[test]
