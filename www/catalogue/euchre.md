@@ -3,8 +3,8 @@ id: euchre
 kind: game
 title: Euchre 5.4
 summary: >-
-  Classic Macintosh Euchre card game by Andrew H. Kim with three computer-controlled
-  opponents, color playing cards, trump bidding, and customizable options.
+  Classic Macintosh Euchre card game by Andrew H. Kim with three
+  computer-controlled opponents, color playing cards, trump bidding, and customizable options.
 developer: Andrew H. Kim
 publisher: Digital Games
 year: 1997
@@ -22,11 +22,11 @@ compatibility:
     architecture: 68k
     environment: >-
       Native headless ci-test replay of the unchanged Euchre 5.4 BinHex/StuffIt
-      archive (Euchre 5.4ƒ/Euchre 5.4) on Classic 68K at 800x600. Deals a hand
-      to all four players, turns up the Jack of Diamonds, orders up Diamonds as
-      trump, sorts the player's hand with the Left Bower (Jack of Hearts) first,
-      and plays through the first trick across 432 frontend ticks (1032 guest
-      ticks) with zero budget-exhausted frames.
+      archive (Euchre 5.4ƒ/Euchre 5.4) on Classic 68K at 800x600. Deals a hand to all four
+      players, turns up the Jack of Diamonds, orders up Diamonds as trump, sorts the
+      player's hand with the Left Bower (Jack of Hearts) first, and plays through the
+      first trick across 432 frontend ticks (1032 guest ticks) with zero budget-exhausted
+      frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7416
 runtime:
@@ -39,10 +39,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/euchre-54.hqx
-    expected_sha256: 780a8e62c3d239c840287ff887b272af7ca06bafd56a5cbdfa0eedd60c7342fe
-    expected_size: 109599
+    type: sha256
+    sha256: 780a8e62c3d239c840287ff887b272af7ca06bafd56a5cbdfa0eedd60c7342fe
+    size_bytes: 109599
   provenance:
     redistribution: permitted
     original: true
@@ -51,9 +50,7 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/7416
     license: Shareware (freely redistributable)
     rights_holder: Andrew H. Kim
-    permission: >-
-      Author-submitted shareware in the original Info-Mac distribution
-      (euchre-54.hqx, From: (Andrew H. Kim) andrewk@digitalgames.com).
+    permission: "Author-submitted shareware in the original Info-Mac distribution (euchre-54.hqx, From: (Andrew H. Kim) andrewk@digitalgames.com)."
     notes: >-
       Original BinHex-encoded StuffIt archive containing Euchre 5.4 (109,599 bytes,
       SHA-256 780a8e62c3d239c840287ff887b272af7ca06bafd56a5cbdfa0eedd60c7342fe).
@@ -61,8 +58,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/euchre/gameplay.png
+    type: sha256
+    sha256: 0e0d92315fda7b7171dc98de1dcca9785c7d106c962bfd213c58553673dcfbaa
+    size_bytes: 4616
   provenance:
     redistribution: permitted
     original: true
@@ -75,14 +73,14 @@ artifacts:
       application.
     notes: >-
       512-by-322 content-only 68K gameplay capture showing the green felt table,
-      ordered trump (Diamonds), and active trick play after leading the Left Bower
-      (Jack of Hearts), excluding the Classic Mac menu bar and host UI.
+      ordered trump (Diamonds), and active trick play after leading the Left Bower (Jack of
+      Hearts), excluding the Classic Mac menu bar and host UI.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/euchre-54.hqx
 - https://github.com/benletchford/systemless/issues/7416
 ---
 
-![Euchre 5.4 gameplay](incoming/euchre/gameplay.png)
+![Euchre 5.4 gameplay](https://assets.systemless.org/catalogue/media/sha256/0e/0e0d92315fda7b7171dc98de1dcca9785c7d106c962bfd213c58553673dcfbaa.png)
 
 Play **Euchre 5.4** (1997), **Andrew H. Kim's** classic Macintosh Euchre card
 game featuring three computer-controlled players, color playing cards, trump
