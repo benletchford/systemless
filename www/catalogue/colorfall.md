@@ -79,6 +79,8 @@ references:
 - https://github.com/benletchford/systemless/issues/7392
 ---
 
+![ColorFall 1.11 gameplay](https://assets.systemless.org/catalogue/media/sha256/cc/cc8b163419dccf91c6e53b28d5d26941ee2d91e98868fc9e9cbe3df308e43be5.png)
+
 Play **ColorFall 1.11** (1996), John V. Holder's classic Macintosh shareware
 falling-block puzzle game. Position and rotate falling four-color squares to match
 four or more identical colors horizontally, vertically, diagonally, or in a 2×2 box
