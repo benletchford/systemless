@@ -5311,7 +5311,7 @@ pub(crate) fn dispatcher_target_for_import(
         ("InterfaceLib", "GetTime") => PpcImportDispatcherTarget::GetTime,
         ("InterfaceLib", "Delay") => PpcImportDispatcherTarget::Delay,
         ("InterfaceLib", "GetDblTime") => PpcImportDispatcherTarget::GetDblTime,
-        ("InterfaceLib", "GetCaretTime" | "getcarettime") => {
+        ("InterfaceLib" | "CarbonLib", "GetCaretTime" | "getcarettime" | "LMGetCaretTime") => {
             PpcImportDispatcherTarget::GetCaretTime
         }
         ("InterfaceLib", "LMGetTime") => PpcImportDispatcherTarget::LMGetTime,
