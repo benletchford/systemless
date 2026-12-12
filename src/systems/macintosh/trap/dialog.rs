@@ -6977,6 +6977,35 @@ impl super::TrapDispatcher {
         let game_managed = Self::dialog_is_game_managed(bounds, items);
         let app_painted = self.dialogs_drawn_by_app.contains(&dialog_ptr);
         let clear_background = erase_content && (!game_managed || !app_painted);
+        let themed_frame = match proc_id & 0x0F {
+            1 => (
+                top - Self::DBOX_FRAME_MARGIN,
+                left - Self::DBOX_FRAME_MARGIN,
+                bottom + Self::DBOX_FRAME_MARGIN,
+                right + Self::DBOX_FRAME_MARGIN,
+            ),
+            2 => (top - 1, left - 1, bottom + 1, right + 1),
+            3 => (top - 1, left - 1, bottom + 3, right + 3),
+            _ => (top, left, bottom + 2, right + 2),
+        };
+        // The HLE frame and item painters write directly to the screen.
+        // Preserve portions covered by higher windows, as QuickDraw's
+        // visible region does for drawing through the dialog port.
+        let preserved_front_pixels: Vec<_> = if dialog_ptr != 0
+            && self.window_list.contains_window(dialog_ptr)
+        {
+            let frame = if matches!(proc_id & 0x0F, 0 | 4 | 5) {
+                self.window_structure_rect(bus, dialog_ptr).unwrap_or(themed_frame)
+            } else {
+                themed_frame
+            };
+            self.window_occluded_paint_rects(bus, dialog_ptr, &[frame])
+                .into_iter()
+                .filter_map(|rect| self.save_screen_rect_pixels(bus, rect))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let content_color = self.window_semantic_color(bus, dialog_ptr, 0);
         if clear_background {
             if let Some((red, green, blue)) = content_color {
@@ -7007,17 +7036,6 @@ impl super::TrapDispatcher {
                 items.len()
             );
         }
-        let themed_frame = match proc_id & 0x0F {
-            1 => (
-                top - Self::DBOX_FRAME_MARGIN,
-                left - Self::DBOX_FRAME_MARGIN,
-                bottom + Self::DBOX_FRAME_MARGIN,
-                right + Self::DBOX_FRAME_MARGIN,
-            ),
-            2 => (top - 1, left - 1, bottom + 1, right + 1),
-            3 => (top - 1, left - 1, bottom + 3, right + 3),
-            _ => (top, left, bottom + 2, right + 2),
-        };
         if !self.draw_theme_dialog_frame(
             bus,
             (top, left, bottom, right),
@@ -7115,6 +7133,9 @@ impl super::TrapDispatcher {
             skip_pictures,
             dialog_ptr,
         );
+        for (top, left, width, height, pixels) in preserved_front_pixels {
+            self.restore_screen_rect_pixels(bus, top, left, width, height, &pixels);
+        }
     }
 
     /// The dialog port's txFont, txFace and txSize, in which its items are
