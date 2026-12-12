@@ -37,8 +37,8 @@ compatibility:
       Native headless ci-test replay of the unchanged Crafty Chess (FAT).sit archive
       (Crafty Chess (FAT)/Crafty (fat)) on classic 68K at 8-bit depth (800x600). Boots
       to the Crafty 9.30 console window, accepts 1. e4, replies 1... c5 from the
-      bundled book.bin opening book, and begins pondering, with zero budget-exhausted
-      frames across 502 frontend ticks (1,102 guest ticks).
+      bundled book.bin opening book, and begins pondering, with zero budget-exhausted frames
+      across 502 frontend ticks (1,102 guest ticks).
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7367
 runtime:
@@ -48,10 +48,9 @@ artifacts:
   role: archive
   format: sit
   source:
-    type: url
-    url: https://www.vintageapplemac.com/files/games/Crafty%20Chess%20%28FAT%29.sit
-    expected_sha256: 8a6569815bf97e97b5bcc514a5055680b96debca2e2bcf3f4809a335c26ea7ca
-    expected_size: 885473
+    type: sha256
+    sha256: 8a6569815bf97e97b5bcc514a5055680b96debca2e2bcf3f4809a335c26ea7ca
+    size_bytes: 885473
   provenance:
     redistribution: permitted
     original: true
@@ -69,8 +68,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/crafty-chess/gameplay.png
+    type: sha256
+    sha256: 1e43dd082354a93a4e918d9330ef164c2a9d989bac1af1c672b17aaf09a18111
+    size_bytes: 2602
   provenance:
     redistribution: permitted
     original: true
@@ -82,15 +82,15 @@ artifacts:
       Fresh Systemless capture from the freely redistributable Crafty Chess 9.30
       Macintosh application.
     notes: >-
-      Cropped 428-by-293 content-only PowerPC guest window showing Crafty v9.30
-      after playing 1. e4 e5 from its opening book and displaying the board,
-      excluding the Classic Mac menu bar and host UI.
+      Cropped 428-by-293 content-only PowerPC guest window showing Crafty v9.30 after
+      playing 1. e4 e5 from its opening book and displaying the board, excluding the
+      Classic Mac menu bar and host UI.
 references:
 - https://www.vintageapplemac.com/software/games/c/
 - https://github.com/benletchford/systemless/issues/7367
 ---
 
-![Crafty Chess 9.30 gameplay](incoming/crafty-chess/gameplay.png)
+![Crafty Chess 9.30 gameplay](https://assets.systemless.org/catalogue/media/sha256/1e/1e43dd082354a93a4e918d9330ef164c2a9d989bac1af1c672b17aaf09a18111.png)
 
 Challenge **Crafty Chess 9.30** (1996), Lloyd Lim's classic Macintosh port of
 Robert M. Hyatt's renowned Crafty chess engine. Includes a bundled opening book,
