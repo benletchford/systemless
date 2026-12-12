@@ -338,6 +338,21 @@ fn icebreaker_demo_fits_the_playfield_and_menu_bar() {
 }
 
 #[test]
+fn lode_runner_2_demo_fits_its_playfield_below_the_menu_bar() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let lode_runner = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "lode-runner-2-demo")
+        .unwrap();
+
+    assert!(lode_runner.runtime.show_menu_bar);
+    assert_eq!(lode_runner.runtime.screen_size, Some((640, 500)));
+}
+
+#[test]
 fn myth_ii_demo_starts_at_its_native_display_size() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = load(&root, Mode::Preview).unwrap();

@@ -54,6 +54,7 @@ compatibility:
     evidence: https://github.com/benletchford/systemless/issues/5934
 runtime:
   executable_path: LR2 Demo/LR2 Demo
+  screen_size: [640, 500]
   show_menu_bar: true
 artifacts:
 - id: archive
