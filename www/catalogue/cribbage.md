@@ -4,8 +4,8 @@ kind: game
 title: Cribbage 2.6
 summary: >-
   Classic Macintosh Cribbage card game by Chris Christensen featuring color
-  playing cards, a pegging cribbage board, built-in online help, and computer
-  opponent play.
+  playing cards, a pegging cribbage board, built-in online help, and computer opponent
+  play.
 developer: Chris Christensen
 publisher: Elegant Solutions
 year: 1994
@@ -23,12 +23,12 @@ compatibility:
     architecture: 68k
     environment: >-
       Native headless ci-test replay of the unchanged Cribbage 2.6 BinHex/StuffIt
-      archive (Cribbage 2.6) on Classic 68K at 800x600. Starts a new game from
-      the File menu, deals six cards each, lays away two cards to the crib, turns
-      up the starter card (5 of Diamonds), and plays through the pegging phase
-      (Mac leads Ace of Diamonds, player plays 3 of Hearts, Mac responds with
-      Jack of Hearts for 14 points played) across 480 frontend ticks (1047 guest
-      ticks) with zero budget-exhausted frames.
+      archive (Cribbage 2.6) on Classic 68K at 800x600. Starts a new game from the File
+      menu, deals six cards each, lays away two cards to the crib, turns up the starter
+      card (5 of Diamonds), and plays through the pegging phase (Mac leads Ace of
+      Diamonds, player plays 3 of Hearts, Mac responds with Jack of Hearts for 14 points
+      played) across 480 frontend ticks (1047 guest ticks) with zero budget-exhausted
+      frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7410
 runtime:
@@ -41,10 +41,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/cribbage-26.hqx
-    expected_sha256: cee5065267442de4acda17fd2f18fd8165515b969f8f3b244362a7c43846767c
-    expected_size: 163113
+    type: sha256
+    sha256: cee5065267442de4acda17fd2f18fd8165515b969f8f3b244362a7c43846767c
+    size_bytes: 163113
   provenance:
     redistribution: permitted
     original: true
@@ -53,19 +52,17 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/7410
     license: Shareware (freely redistributable)
     rights_holder: Chris Christensen
-    permission: >-
-      Author-submitted shareware in the original Info-Mac distribution
-      (cribbage-26.hqx, From: christensen@newton.apple.com) and bundled Help
-      dialog ("This version is being made available as shareware.").
+    permission: "Author-submitted shareware in the original Info-Mac distribution (cribbage-26.hqx, From: christensen@newton.apple.com) and bundled Help dialog (\"This version is being made available as shareware.\")."
     notes: >-
-      Original BinHex-encoded StuffIt archive containing Cribbage 2.6 (163,113
-      bytes, SHA-256 cee5065267442de4acda17fd2f18fd8165515b969f8f3b244362a7c43846767c).
+      Original BinHex-encoded StuffIt archive containing Cribbage 2.6 (163,113 bytes,
+      SHA-256 cee5065267442de4acda17fd2f18fd8165515b969f8f3b244362a7c43846767c).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/cribbage/gameplay.png
+    type: sha256
+    sha256: 2030e5406d8f13ac4dcb48d0d046e5fbe75bb092a36294b224c3ee568219a459
+    size_bytes: 5231
   provenance:
     redistribution: permitted
     original: true
@@ -74,18 +71,18 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/7410
     rights_holder: Chris Christensen
     permission: >-
-      Fresh Systemless capture from the freely redistributable Cribbage 2.6
-      Macintosh application.
+      Fresh Systemless capture from the freely redistributable Cribbage 2.6 Macintosh
+      application.
     notes: >-
       512-by-342 content-only 68K gameplay capture showing the cribbage board,
-      starter card (5 of Diamonds), and active pegging phase after laying away
-      to the crib and playing cards, excluding letterbox framing and host UI.
+      starter card (5 of Diamonds), and active pegging phase after laying away to the crib
+      and playing cards, excluding letterbox framing and host UI.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/cribbage-26.hqx
 - https://github.com/benletchford/systemless/issues/7410
 ---
 
-![Cribbage 2.6 gameplay](incoming/cribbage/gameplay.png)
+![Cribbage 2.6 gameplay](https://assets.systemless.org/catalogue/media/sha256/20/2030e5406d8f13ac4dcb48d0d046e5fbe75bb092a36294b224c3ee568219a459.png)
 
 Play **Cribbage 2.6** (1994), **Chris Christensen's** classic Macintosh
 Cribbage card game featuring color playing cards, a pegging cribbage board,
