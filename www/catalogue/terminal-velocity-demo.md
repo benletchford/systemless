@@ -37,6 +37,7 @@ compatibility:
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/6147
 runtime:
+  screen_size: [640, 520]
   screen_depth: 8
   show_menu_bar: true
   executable_path: Terminal Velocity (PPC)/Terminal Velocity Demo (PPC)

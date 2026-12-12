@@ -368,6 +368,22 @@ fn quake_demo_fits_its_doubled_playfield_on_a_640_by_480_display() {
 }
 
 #[test]
+fn terminal_velocity_demo_fits_its_playfield_below_the_menu_bar() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let terminal_velocity = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "terminal-velocity-demo")
+        .unwrap();
+
+    assert_eq!(terminal_velocity.runtime.screen_size, Some((640, 520)));
+    assert_eq!(terminal_velocity.runtime.screen_depth, Some(8));
+    assert!(terminal_velocity.runtime.show_menu_bar);
+}
+
+#[test]
 fn myth_ii_demo_starts_at_its_native_display_size() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = load(&root, Mode::Preview).unwrap();
