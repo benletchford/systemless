@@ -5571,3 +5571,111 @@ fn track_control_custom_cdef_released_global_start_point_hits_local_part() {
     assert_eq!(runner.bus.read_byte(pointer + 17), 0);
     assert_eq!(runner.m68k.cpu.read_reg(Register::A7), sp + 12);
 }
+
+#[test]
+fn counted_idle_loop_skips_unaligned_long_counter_adjacent_to_read_only_field() {
+    // A 2-byte-aligned 32-bit counter at $00030002..$00030006 (`ADDQ.L #1`)
+    // shares its low aligned word $00030004 with an adjacent read-only 16-bit
+    // field at $00030006..$00030008. Reads of the adjacent field must not
+    // reject skipping.
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.virtual_idle_enabled = false;
+    let code = 0x0002_0000u32;
+    let counter_addr = 0x0003_0002u32;
+    let adjacent_addr = 0x0003_0006u32;
+    runner.bus.write_long(counter_addr, 0x0000_0100);
+    runner.bus.write_word(adjacent_addr, 0x0028);
+    let mut words: Vec<u16> = vec![
+        0x42A7, // CLR.L -(A7)
+        0xA975, // _TickCount
+        0x588F, // ADDQ.L #4, A7
+        // Read adjacent 16-bit field at counter_addr + 4 into D0 (does not touch counter)
+        0x3039,
+        (adjacent_addr >> 16) as u16,
+        adjacent_addr as u16,
+        // ADDQ.L #1, (counter_addr).L
+        0x52B9,
+        (counter_addr >> 16) as u16,
+        counter_addr as u16,
+        0x6000, // BRA.W loop_top
+    ];
+    words.push((-(words.len() as i32 * 2) as i16) as u16);
+    for (i, word) in words.into_iter().enumerate() {
+        runner.bus.write_word(code + i as u32 * 2, word);
+    }
+    runner.m68k.cpu.write_reg(Register::PC, code);
+    runner.m68k.cpu.write_reg(Register::A7, 0x0010_0000);
+    runner.bus.write_long(0x016A, 100);
+    runner.set_guest_tick_for_test(100);
+    runner.set_instructions_per_tick(50_000);
+    runner.dispatcher.set_sent_open_app_event_for_test(true);
+
+    let mut total_steps = 0usize;
+    for _ in 0..200 {
+        let (steps, running) = runner.run_gui_cpu_slice_until_host_work(2_000, 100);
+        assert!(running);
+        total_steps += steps;
+        if runner.tick_budget < 2_000 {
+            break;
+        }
+    }
+    let final_count = runner.bus.read_long(counter_addr);
+    assert!(
+        final_count > 0x0000_0500,
+        "counted skip must advance counter well past executed passes (final={final_count:#x}, steps={total_steps})"
+    );
+    assert!(
+        total_steps < 500,
+        "counted skip must advance counter without executing thousands of steps (steps={total_steps})"
+    );
+    assert_eq!(runner.bus.read_word(adjacent_addr), 0x0028);
+}
+
+#[test]
+fn counted_idle_loop_rejects_read_of_unaligned_long_counters_unchanged_high_word() {
+    // Reading the unchanged high word of a 2-byte-aligned 32-bit counter at
+    // $00030002 must be caught by the wider access watch and reject skipping.
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    runner.virtual_idle_enabled = false;
+    let code = 0x0002_0000u32;
+    let counter_addr = 0x0003_0002u32;
+    runner.bus.write_long(counter_addr, 0x0000_0100);
+    let mut words: Vec<u16> = vec![
+        0x42A7, // CLR.L -(A7)
+        0xA975, // _TickCount
+        0x588F, // ADDQ.L #4, A7
+        // Read the counter's unchanged high word at counter_addr (2 bytes below changed word)
+        0x3039,
+        (counter_addr >> 16) as u16,
+        counter_addr as u16,
+        // ADDQ.L #1, (counter_addr).L
+        0x52B9,
+        (counter_addr >> 16) as u16,
+        counter_addr as u16,
+        0x6000, // BRA.W loop_top
+    ];
+    words.push((-(words.len() as i32 * 2) as i16) as u16);
+    for (i, word) in words.into_iter().enumerate() {
+        runner.bus.write_word(code + i as u32 * 2, word);
+    }
+    runner.m68k.cpu.write_reg(Register::PC, code);
+    runner.m68k.cpu.write_reg(Register::A7, 0x0010_0000);
+    runner.bus.write_long(0x016A, 100);
+    runner.set_guest_tick_for_test(100);
+    runner.set_instructions_per_tick(50_000);
+    runner.dispatcher.set_sent_open_app_event_for_test(true);
+
+    let mut total_steps = 0usize;
+    for _ in 0..40 {
+        let (steps, running) = runner.run_gui_cpu_slice_until_host_work(200, 100);
+        assert!(running);
+        total_steps += steps;
+    }
+    let passes = runner.bus.read_long(counter_addr) - 0x0000_0100;
+    // Each unskipped pass executes 6 instructions; if skipping had fired,
+    // passes would jump to thousands.
+    assert!(
+        passes <= (total_steps as u32 / 5) + 2,
+        "high-word read must reject counted skip (passes={passes}, steps={total_steps})"
+    );
+}
