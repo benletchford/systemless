@@ -67,6 +67,7 @@ compatibility:
     evidence: https://github.com/benletchford/systemless/issues/6778
 runtime:
   screen_depth: 8
+  show_menu_bar: true
 artifacts:
 - id: archive
   role: archive

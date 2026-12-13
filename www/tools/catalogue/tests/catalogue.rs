@@ -704,7 +704,7 @@ fn ferazels_wand_starts_at_its_recommended_resolution() {
 }
 
 #[test]
-fn gridz_starts_with_256_colors() {
+fn gridz_starts_with_256_colors_and_accessible_controls_menu() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = load(&root, Mode::Preview).unwrap();
     let games = compiled(&source);
@@ -715,6 +715,7 @@ fn gridz_starts_with_256_colors() {
         .unwrap();
 
     assert_eq!(gridz.runtime.screen_depth, Some(8));
+    assert!(gridz.runtime.show_menu_bar);
 }
 
 #[test]
