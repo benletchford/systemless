@@ -31,6 +31,9 @@ compatibility:
     evidence: https://github.com/benletchford/systemless/issues/2573
 runtime:
   screen_depth: 8
+  screen_size:
+  - 640
+  - 480
 artifacts:
 - id: archive
   role: archive
