@@ -6747,8 +6747,8 @@ impl super::TrapDispatcher {
                     let (it, il, ib, ir) = button.rect;
                     let rect = (top + it, left + il, top + ib, left + ir);
                     let item = tracking.items.get(button.item_no.saturating_sub(1) as usize);
-                    if item.is_some_and(|item| item.is_checkbox() || item.is_radio()) {
-                        self.invert_dialog_choice_mark(bus, rect);
+                    if let Some(choice) = item.filter(|item| item.is_checkbox() || item.is_radio()) {
+                        self.invert_dialog_choice_mark(bus, rect, choice.is_radio());
                     } else {
                         self.draw_dialog_button_highlight_state(
                             bus, rect, &button.title, button.is_default, button.highlighted,

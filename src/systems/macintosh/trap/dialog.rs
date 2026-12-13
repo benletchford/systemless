@@ -9253,11 +9253,22 @@ impl super::TrapDispatcher {
         &self,
         bus: &mut MacMemoryBus,
         (top, left, bottom, _): (i16, i16, i16, i16),
+        radio: bool,
     ) {
         let size = Self::STANDARD_CONTROL_MARK_SIZE;
         let y = top + (bottom - top - size) / 2;
         let x = left + Self::STANDARD_CONTROL_MARK_LEFT_INSET;
-        self.invert_rect_exact(bus, y, x, y + size, x + size);
+        if radio && self.ui_theme_id() == UiThemeId::ClassicSystem7 {
+            // Invert each span including the outline, leaving the dialog
+            // background outside the circle untouched.
+            for (row, mask) in Self::CLASSIC_RADIO_OUTLINE_12.iter().enumerate() {
+                let inset = mask.find('#').unwrap() as i16;
+                let line = y + row as i16;
+                self.invert_rect_exact(bus, line, x + inset, line + 1, x + size - inset);
+            }
+        } else {
+            self.invert_rect_exact(bus, y, x, y + size, x + size);
+        }
     }
 
     pub(super) fn draw_dialog_button_highlight_state(
@@ -11686,7 +11697,11 @@ impl super::TrapDispatcher {
             let pressed = release.is_none() && self.input_state.mouse_button_pressed();
             let armed = pressed && inside;
             if highlighted != armed {
-                self.invert_dialog_choice_mark(bus, (top, left, bottom, right));
+                self.invert_dialog_choice_mark(
+                    bus,
+                    (top, left, bottom, right),
+                    dialog_item_base_type(item_type) == DIALOG_ITEM_RADIO,
+                );
             }
             let tracking = self.dialog_tracking.as_mut().unwrap();
             if pressed {
