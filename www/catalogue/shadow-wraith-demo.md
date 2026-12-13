@@ -33,6 +33,8 @@ compatibility:
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7498
 runtime:
+  screen_size: [640, 480]
+  screen_depth: 8
   executable_path: ShadowWraith_Demo.cpt/ShadowWraith/ShadowWraith Demo
 artifacts:
 - id: archive
@@ -94,4 +96,4 @@ collect keys and weapon upgrades, and fight through two playable demo levels.
 ## Controls
 
 - **Numpad / Keyboard** — Pilot and rotate your ship (configurable in Preferences)
-- **Click `Change` -> `No` -> `NEW GAME`** — Enter Level 1
+- **Choose `No` in Quit Other Applications, click past the story, then choose `NEW GAME`** — Enter Level 1
