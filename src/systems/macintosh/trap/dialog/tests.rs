@@ -17929,6 +17929,13 @@
                     rect: (20, 30, 60, 110),
                     ..Default::default()
                 });
+                let (base, stride, _, _, depth) = disp.get_screen_params();
+                assert_eq!(depth, 8);
+                let mark = base + 140 * stride + 238;
+                let label = base + 140 * stride + 260;
+                bus.write_byte(mark, 17);
+                bus.write_byte(label, 37);
+                tracking.rendered_pixels = disp.save_dialog_pixels(&bus, tracking.bounds);
                 disp.dialog_tracking = Some(tracking);
                 let down = crate::trap::dispatch::QueuedEvent {
                     what: 1, message: 0, when: 0, where_v: 130, where_h: 240, modifiers: 0,
@@ -17939,6 +17946,13 @@
                 disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus).unwrap().unwrap();
                 assert_eq!(bus.read_word(result), 0);
                 assert!(disp.dialog_tracking.is_some());
+                // Repainting a held choice over the snapshot must preserve
+                // application artwork throughout the clickable label area.
+                for _ in 0..2 {
+                    disp.redraw_chrome(&mut bus);
+                    assert_eq!(bus.read_byte(label), 37, "kind {kind} overwrote the label");
+                    assert_eq!(bus.read_byte(mark), if disabled { 17 } else { 238 });
+                }
                 let release_h = if release_inside { 240 } else { 320 };
                 disp.input_state.set_mouse_button_for_test(false);
                 disp.event_queue.push_back(crate::trap::dispatch::QueuedEvent {

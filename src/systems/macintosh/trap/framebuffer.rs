@@ -6745,10 +6745,15 @@ impl super::TrapDispatcher {
                 if let Some(button) = tracking.active_button.as_ref().filter(|button| button.highlighted) {
                     let (top, left, _, _) = tracking.bounds;
                     let (it, il, ib, ir) = button.rect;
-                    self.draw_dialog_button_highlight_state(
-                        bus, (top + it, left + il, top + ib, left + ir),
-                        &button.title, button.is_default, button.highlighted,
-                    );
+                    let rect = (top + it, left + il, top + ib, left + ir);
+                    let item = tracking.items.get(button.item_no.saturating_sub(1) as usize);
+                    if item.is_some_and(|item| item.is_checkbox() || item.is_radio()) {
+                        self.invert_dialog_choice_mark(bus, rect);
+                    } else {
+                        self.draw_dialog_button_highlight_state(
+                            bus, rect, &button.title, button.is_default, button.highlighted,
+                        );
+                    }
                 }
 
                 if let Some(ref popup) = tracking.active_popup {
