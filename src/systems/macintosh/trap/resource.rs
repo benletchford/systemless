@@ -3153,13 +3153,21 @@ impl super::TrapDispatcher {
                             && bus.read_word(trap_addr + 2) == 0x0000
                     });
                 let native_old_trap_standard = native_call.as_ref().is_some_and(|call| {
-                    bus.read_word(call.return_pc.wrapping_sub(6)) == 0x3F3C
-                        && (bus.read_word(call.return_pc.wrapping_sub(2)) & !0x0400u16) == 0xA9F0
+                    matches!(
+                        call.loadseg_stub.map(|stub| stub.kind),
+                        Some(super::dispatch::LoadSegStubKind::Standard { .. })
+                    ) || (bus.read_word(call.return_pc.wrapping_sub(6)) == 0x3F3C
+                        && (bus.read_word(call.return_pc.wrapping_sub(2)) & !0x0400u16) == 0xA9F0)
                 });
                 let native_old_trap_think = native_call.as_ref().is_some_and(|call| {
-                    let trap_addr = call.return_pc.wrapping_sub(2);
-                    (bus.read_word(trap_addr) & !0x0400u16) == 0xA9F0
-                        && bus.read_word(trap_addr + 2) == 0x0000
+                    matches!(
+                        call.loadseg_stub.map(|stub| stub.kind),
+                        Some(super::dispatch::LoadSegStubKind::ThinkC { .. })
+                    ) || {
+                        let trap_addr = call.return_pc.wrapping_sub(2);
+                        (bus.read_word(trap_addr) & !0x0400u16) == 0xA9F0
+                            && bus.read_word(trap_addr + 2) == 0x0000
+                    }
                 });
 
                 let word_before_seg = bus.read_word(a9f0_addr.wrapping_sub(4));
@@ -3188,7 +3196,12 @@ impl super::TrapDispatcher {
                 } else if native_old_trap_think {
                     let call = native_call.as_ref().unwrap();
                     let entry = call.return_pc.wrapping_sub(2);
-                    let sn = bus.read_word(entry + 6) as i16;
+                    let sn = match call.loadseg_stub.map(|stub| stub.kind) {
+                        Some(super::dispatch::LoadSegStubKind::ThinkC {
+                            initial_alt_tail, ..
+                        }) => (initial_alt_tail & 0xFFFF) as u16 as i16,
+                        _ => bus.read_word(entry + 6) as i16,
+                    };
                     cpu.write_reg(Register::A7, call.argument_sp);
                     Self::restore_native_toolbox_nonvolatile(cpu, call);
                     (sn, Some(entry), "thinkc-native-oldtrap", true)

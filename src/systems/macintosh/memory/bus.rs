@@ -2475,6 +2475,14 @@ impl MacMemoryBus {
         }
     }
 
+    /// Read a big-endian 32-bit longword from guest RAM or a foreign address
+    /// space without invoking read observers or access watches.
+    pub(crate) fn peek_long(&self, address: u32) -> Option<u32> {
+        let hi = self.peek_word(address)?;
+        let lo = self.peek_word(address.wrapping_add(2))?;
+        Some((u32::from(hi) << 16) | u32::from(lo))
+    }
+
     /// Whether guest addresses in RAM are RAM offsets, so a journaled word
     /// can be rewritten through the ordinary guest store path.
     pub(crate) fn guest_ram_is_identity_mapped(&self) -> bool {
