@@ -23,12 +23,12 @@ compatibility:
     architecture: 68k
     environment: >-
       Native headless ci-test replay of the unchanged Burning Rubber 1.2.3 FAT
-      BinHex/StuffIt archive (Burning Rubber/Burning Rubber 1.2.3) on Classic
-      68K. Dismisses the shareware notice after the countdown, clicks START,
-      waits for the traffic light to turn green, accelerates with KP 8 and
-      steers with KP 6 along the scrolling highway past traffic with the
-      speedometer, timer, lives, and score HUD rendering cleanly across 653
-      frontend ticks (1,253 guest ticks) with zero budget-exhausted frames.
+      BinHex/StuffIt archive (Burning Rubber/Burning Rubber 1.2.3) on Classic 68K. Dismisses
+      the shareware notice after the countdown, clicks START, waits for the traffic
+      light to turn green, accelerates with KP 8 and steers with KP 6 along the scrolling
+      highway past traffic with the speedometer, timer, lives, and score HUD rendering
+      cleanly across 653 frontend ticks (1,253 guest ticks) with zero budget-exhausted
+      frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7452
   - date: "2026-12-13"
@@ -37,11 +37,10 @@ compatibility:
     architecture: ppc
     environment: >-
       Native headless ci-test replay of the unchanged Burning Rubber 1.2.3 FAT
-      BinHex/StuffIt archive (Burning Rubber/Burning Rubber 1.2.3) on PowerPC.
-      Completes the same 653-frontend-tick (653-guest-tick) startup,
-      traffic-light countdown, acceleration, steering, and scoring sequence with
-      zero budget-exhausted frames; Classic 68K is selected as default for
-      cleaner sprite and speedometer rendering.
+      BinHex/StuffIt archive (Burning Rubber/Burning Rubber 1.2.3) on PowerPC. Completes the
+      same 653-frontend-tick (653-guest-tick) startup, traffic-light countdown,
+      acceleration, steering, and scoring sequence with zero budget-exhausted frames; Classic
+      68K is selected as default for cleaner sprite and speedometer rendering.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7452
 runtime:
@@ -54,10 +53,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/burning-rubber-123.hqx
-    expected_sha256: 5b039010f223193baf15ac684e98560b9231993bbd7f37a6650b40cb792f3594
-    expected_size: 871700
+    type: sha256
+    sha256: 5b039010f223193baf15ac684e98560b9231993bbd7f37a6650b40cb792f3594
+    size_bytes: 871700
   provenance:
     redistribution: permitted
     original: true
@@ -68,15 +66,16 @@ artifacts:
     rights_holder: Jonas Echterhoff
     permission: "Author-submitted shareware in the original Info-Mac distribution (burning-rubber-123.hqx, From: joni@kagi.com, Jonas Echterhoff), submitted for free public redistribution on the Info-Mac archive."
     notes: >-
-      Original BinHex-encoded StuffIt archive containing Burning Rubber 1.2.3
-      (FAT) and Register (871,700 bytes, SHA-256
+      Original BinHex-encoded StuffIt archive containing Burning Rubber 1.2.3 (FAT)
+      and Register (871,700 bytes, SHA-256
       5b039010f223193baf15ac684e98560b9231993bbd7f37a6650b40cb792f3594).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/burning-rubber/gameplay.png
+    type: sha256
+    sha256: 29f553480a40f71d592afaab61eee079f8476a368caf03c995d1ea9bd5d81b65
+    size_bytes: 19277
   provenance:
     redistribution: permitted
     original: true
@@ -85,19 +84,18 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/7452
     rights_holder: Jonas Echterhoff
     permission: >-
-      Fresh Systemless capture from the freely redistributable Burning Rubber
-      1.2.3 Macintosh shareware application.
+      Fresh Systemless capture from the freely redistributable Burning Rubber 1.2.3
+      Macintosh shareware application.
     notes: >-
-      620-by-482 content-only Classic 68K gameplay capture showing the red
-      player car steering along the scrolling highway past oncoming traffic with
-      the speedometer, Lives, Time, and Score HUD, excluding the Classic Mac
-      menu bar and host UI.
+      620-by-482 content-only Classic 68K gameplay capture showing the red player car
+      steering along the scrolling highway past oncoming traffic with the speedometer,
+      Lives, Time, and Score HUD, excluding the Classic Mac menu bar and host UI.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/burning-rubber-123.hqx
 - https://github.com/benletchford/systemless/issues/7452
 ---
 
-![Burning Rubber 1.2.3 gameplay](incoming/burning-rubber/gameplay.png)
+![Burning Rubber 1.2.3 gameplay](https://assets.systemless.org/catalogue/media/sha256/29/29f553480a40f71d592afaab61eee079f8476a368caf03c995d1ea9bd5d81b65.png)
 
 Play **Burning Rubber 1.2.3** (1996), **Jonas Echterhoff's** classic Macintosh
 fat-binary shareware top-down highway arcade racing game inspired by SpyHunter.
