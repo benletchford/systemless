@@ -8585,6 +8585,7 @@ impl FixtureRunner {
             }
             self.dispatcher
                 .append_pending_native_trap_return_pcs(&mut watch_buf);
+            let batch_max = self.dispatcher.native_trap_batch_limit(batch_max);
             watch_buf.extend(self.debug_m68k_breakpoint_addresses());
             if self.pass_recorder.is_some() && self.active_interrupt_callback.is_some() {
                 // Interrupt code is no part of the observed cycle.
@@ -10010,6 +10011,7 @@ impl FixtureRunner {
             }
             self.dispatcher
                 .append_pending_native_trap_return_pcs(&mut watch_buf);
+            let batch_max = self.dispatcher.native_trap_batch_limit(batch_max);
             watch_buf.extend(self.debug_m68k_breakpoint_addresses());
             self.bus.set_powerpc_region_anchors(
                 self.m68k.cpu.read_reg(Register::PC),

@@ -483,8 +483,12 @@ fn loadseg_native_handler_chaining_after_patching_stub_preserves_saved_frame() {
         runner.bus.write_long(HANDLER + 14, JT_ENTRY + 4);
         runner.bus.write_word(HANDLER + 18, 0x263C); // MOVE.L #$DEAD_BEEF, D3
         runner.bus.write_long(HANDLER + 20, 0xDEAD_BEEF);
-        runner.bus.write_word(HANDLER + 24, 0x4EF9); // JMP (old_loadseg).L
-        runner.bus.write_long(HANDLER + 26, old_loadseg);
+        // A helper near TARGET is still part of the handler.
+        runner.bus.write_word(HANDLER + 24, 0x4EB9); // JSR helper
+        runner.bus.write_long(HANDLER + 26, SEG_ADDR + 0x80);
+        runner.bus.write_word(SEG_ADDR + 0x80, 0x4E75); // RTS
+        runner.bus.write_word(HANDLER + 30, 0x4EF9); // JMP (old_loadseg).L
+        runner.bus.write_long(HANDLER + 32, old_loadseg);
 
         runner.bus.write_long(SP, CALLER_RET);
         runner
@@ -533,6 +537,13 @@ fn loadseg_native_handler_chaining_after_patching_stub_preserves_saved_frame() {
         assert_eq!(runner.m68k.cpu.read_reg(Register::D3), 0xDEAD_BEEF, "{mode}");
         assert_eq!(runner.dispatcher.pending_native_trap_call_count(), 1, "{mode}");
 
+        step_runner_one(&mut runner, single_step);
+        assert_eq!(runner.m68k.cpu.read_reg(Register::PC), SEG_ADDR + 0x80);
+        assert_eq!(runner.dispatcher.pending_native_trap_call_count(), 1, "{mode}: inside helper");
+        step_runner_one(&mut runner, single_step);
+        assert_eq!(runner.m68k.cpu.read_reg(Register::PC), HANDLER + 30);
+        assert_eq!(runner.dispatcher.pending_native_trap_call_count(), 1, "{mode}: after helper");
+
         // JMP old_loadseg
         step_runner_one(&mut runner, single_step);
         assert_eq!(runner.m68k.cpu.read_reg(Register::PC), old_loadseg, "{mode}");
@@ -564,8 +575,8 @@ fn loadseg_native_handler_chaining_after_patching_stub_preserves_saved_frame() {
 
     // Multi-instruction batched run through patching, chaining, and TARGET's NOP.
     let (mut runner, _) = setup();
-    let (steps, running) = runner.run_steps(9, None);
-    assert_eq!(steps, 9);
+    let (steps, running) = runner.run_steps(11, None);
+    assert_eq!(steps, 11);
     assert!(running);
     assert_eq!(runner.m68k.cpu.read_reg(Register::PC), TARGET + 2);
     assert_eq!(runner.m68k.cpu.read_reg(Register::A7), SP);

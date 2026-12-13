@@ -1288,9 +1288,7 @@ impl LoadSegStubKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LoadSegStubState {
     pub kind: LoadSegStubKind,
-    pub handler_addr: u32,
     pub caller_return_pc: Option<u32>,
-    pub observed_target: Option<u32>,
 }
 
 impl LoadSegStubState {
@@ -1298,15 +1296,12 @@ impl LoadSegStubState {
         bus: &MacMemoryBus,
         return_pc: u32,
         argument_sp: u32,
-        handler_addr: u32,
     ) -> Option<Self> {
         let kind = LoadSegStubKind::detect(bus, return_pc)?;
         let caller_return_pc = bus.peek_long(kind.unwound_sp(argument_sp));
         Some(Self {
             kind,
-            handler_addr,
             caller_return_pc,
-            observed_target: None,
         })
     }
 
@@ -1319,8 +1314,6 @@ impl LoadSegStubState {
         sp: u32,
         max_unwind_bytes: u32,
     ) -> bool {
-        const MAX_LOADSEG_HANDLER_BYTES: u32 = 0x4000;
-        const MAX_LOADSEG_TARGET_FALLTHROUGH_BYTES: u32 = 0x8000;
         if bus
             .system_trap_gateway(0xA9F0)
             .is_some_and(|gw| pc == gw || pc == gw.wrapping_add(2))
@@ -1335,21 +1328,7 @@ impl LoadSegStubState {
         }
         let unwound_sp = self.kind.unwound_sp(argument_sp);
         let sp_unwound = sp.wrapping_sub(unwound_sp) <= max_unwind_bytes;
-        if sp_unwound && (pc == target || self.caller_return_pc == Some(pc)) {
-            return true;
-        }
-        let d_handler = pc.wrapping_sub(self.handler_addr);
-        let d_target = pc.wrapping_sub(target);
-        if sp_unwound {
-            d_target < d_handler || d_handler >= MAX_LOADSEG_HANDLER_BYTES
-        } else {
-            // A batched run without a pre-armed watch on `target` may transfer
-            // into `target` and execute its prologue (e.g. `LINK A6, #-N`,
-            // lowering `A7` below `unwound_sp`) before the batch ends. Accept
-            // that only when `pc` is past `target` inside the loaded routine
-            // rather than inside the handler.
-            pc != target && d_target < MAX_LOADSEG_TARGET_FALLTHROUGH_BYTES && d_target < d_handler
-        }
+        sp_unwound && (pc == target || self.caller_return_pc == Some(pc))
     }
 }
 
@@ -8621,14 +8600,20 @@ impl TrapDispatcher {
                 pcs.push(return_pc);
             }
         }
-        if let Some(calls) = self.pending_native_trap_calls.get(&0xA9F0) {
-            for call in calls {
-                if let Some(target) = call.loadseg_stub.and_then(|stub| stub.observed_target) {
-                    if !pcs.contains(&target) {
-                        pcs.push(target);
-                    }
-                }
-            }
+    }
+
+    /// A loader can rewrite the jump target and enter its prologue in one
+    /// batch. Observe the actual transfer before the prologue changes A7.
+    #[inline]
+    pub(crate) fn native_trap_batch_limit(&self, limit: u32) -> u32 {
+        if !self.pending_native_trap_calls.is_empty()
+            && self.pending_native_trap_calls.get(&0xA9F0)
+                .and_then(|calls| calls.last())
+                .is_some_and(|call| call.loadseg_stub.is_some())
+        {
+            limit.min(1)
+        } else {
+            limit
         }
     }
 
@@ -8700,20 +8685,6 @@ impl TrapDispatcher {
                         returned.then_some(trap_word)
                     });
             let Some(returned_trap) = returned_trap else {
-                // If a native `_LoadSeg` handler already finished writing the
-                // loaded `JMP target` stub (e.g. before calling a post-patch
-                // trap such as `_FlushInstructionCache`), arm a watch on
-                // `target` so the next batch stops at the exact transfer
-                // boundary before `target` pushes its own stack frame.
-                if let Some(calls) = self.pending_native_trap_calls.get_mut(&0xA9F0) {
-                    if let Some(call) = calls.last_mut() {
-                        if let Some(stub) = call.loadseg_stub.as_mut() {
-                            if let Some(target) = stub.kind.loaded_target(bus, call.return_pc) {
-                                stub.observed_target = Some(target);
-                            }
-                        }
-                    }
-                }
                 break;
             };
             let Some(call) = self.take_latest_native_trap_call(returned_trap) else {
@@ -9667,7 +9638,7 @@ impl TrapDispatcher {
                 let return_pc = saved_return_addr.unwrap_or_else(|| cpu.read_reg(Register::PC));
                 let sp = cpu.read_reg(Register::A7);
                 let loadseg_stub = (base_trap == 0xA9F0)
-                    .then(|| LoadSegStubState::detect(bus, return_pc, sp, handler_addr))
+                    .then(|| LoadSegStubState::detect(bus, return_pc, sp))
                     .flatten();
                 self.retain_native_trap_call(
                     base_trap,

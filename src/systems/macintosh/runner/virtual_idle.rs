@@ -777,10 +777,8 @@ impl FixtureRunner {
     fn replay_idle_steps(&mut self, mut steps: u64) {
         while steps > 0 && !self.halted {
             let previous_mouse = self.bus.read_long(crate::memory::globals::addr::MOUSE_LOC2);
-            let batch = self
-                .m68k
-                .cpu
-                .run_batch(&mut self.bus, steps.min(u64::from(u32::MAX)) as u32, &[0]);
+            let limit = self.dispatcher.native_trap_batch_limit(steps.min(u64::from(u32::MAX)) as u32);
+            let batch = self.m68k.cpu.run_batch(&mut self.bus, limit, &[0]);
             self.sync_guest_mouse_position(previous_mouse);
             self.dispatcher
                 .retire_returned_native_trap_call(&mut self.m68k.cpu, &self.bus);
