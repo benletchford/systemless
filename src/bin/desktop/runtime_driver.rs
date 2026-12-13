@@ -509,10 +509,22 @@ impl GuiDriver {
         }
     }
 
+    pub(super) fn finish_guest_exit(&mut self) {
+        if self.guest_exit_reported {
+            return;
+        }
+        self.sync_save_files(true);
+        if let Some(reason) = self.runner.as_ref().and_then(super::guest_exit) {
+            eprintln!(
+                "[SYSTEMLESS] Guest exit {reason:?}. Total instructions: {}",
+                self.total_instructions
+            );
+        }
+        self.guest_exit_reported = true;
+    }
+
     pub(super) fn guest_requested_exit(&self) -> bool {
-        self.runner
-            .as_ref()
-            .is_some_and(FixtureRunner::halted_by_exit_to_shell)
+        self.runner.as_ref().and_then(super::guest_exit).is_some()
     }
 
     /// Wall-clock origin such that `tick_due_at(origin, now)` equals `guest_tick`.
