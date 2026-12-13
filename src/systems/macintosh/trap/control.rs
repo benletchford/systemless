@@ -2037,6 +2037,10 @@ impl super::TrapDispatcher {
         title: &str,
         window_font_title: Option<u32>,
     ) {
+        // Pair Picker uses HiliteControl(254) for unavailable buttons. On
+        // Mac OS 8.1 their titles dim while the frames retain full contrast.
+        // State 255 still dims the entire button after painting.
+        let dim_title = hilite == 254 && self.get_screen_params().4 == 8;
         if self.draw_theme_push_button_chrome(
             bus,
             abs_top,
@@ -2051,10 +2055,17 @@ impl super::TrapDispatcher {
                 let owner = bus.read_long(ctrl_ptr + 4);
                 let title = Self::control_title_bytes(bus, ctrl_ptr);
                 self.draw_window_font_control_title(
-                    bus, owner, 0, (abs_top, abs_left, abs_bottom, abs_right), &title, false,
+                    bus,
+                    owner,
+                    0,
+                    (abs_top, abs_left, abs_bottom, abs_right),
+                    &title,
+                    dim_title,
                 );
             } else {
-                self.draw_control_text(bus, abs_top, abs_left, abs_bottom, abs_right, title);
+                self.draw_control_text(
+                    bus, abs_top, abs_left, abs_bottom, abs_right, title, dim_title,
+                );
             }
             if hilite == 255 {
                 self.dim_rect(bus, abs_top, abs_left, abs_bottom, abs_right);
@@ -2134,10 +2145,17 @@ impl super::TrapDispatcher {
             let owner = bus.read_long(ctrl_ptr + 4);
             let title = Self::control_title_bytes(bus, ctrl_ptr);
             self.draw_window_font_control_title(
-                bus, owner, 0, (abs_top, abs_left, abs_bottom, abs_right), &title, false,
+                bus,
+                owner,
+                0,
+                (abs_top, abs_left, abs_bottom, abs_right),
+                &title,
+                dim_title,
             );
         } else {
-            self.draw_control_text(bus, abs_top, abs_left, abs_bottom, abs_right, title);
+            self.draw_control_text(
+                bus, abs_top, abs_left, abs_bottom, abs_right, title, dim_title,
+            );
         }
 
         if hilite == 1 {
@@ -2279,6 +2297,7 @@ impl super::TrapDispatcher {
         abs_bottom: i16,
         abs_right: i16,
         title: &str,
+        dim_title: bool,
     ) {
         if title.contains('\r') {
             self.draw_multiline_control_title(
@@ -2288,7 +2307,7 @@ impl super::TrapDispatcher {
                 0,
                 12,
                 true,
-                false,
+                dim_title,
             );
             return;
         }
@@ -2318,7 +2337,11 @@ impl super::TrapDispatcher {
             // inverse table is derived from its own palette, which
             // low-level `cscSetEntries` palette animation does not update.
             // For a screen-backed draw the hardware CLUT is the authority.
-            let ink = super::pict::closest_clut_index(0, 0, 0, &self.device_clut);
+            let ink = if dim_title {
+                self.inactive_control_title_index()
+            } else {
+                super::pict::closest_clut_index(0, 0, 0, &self.device_clut)
+            };
             Self::fb_draw_string_styled_index(
                 bus,
                 screen_base,
