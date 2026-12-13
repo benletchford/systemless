@@ -15,7 +15,7 @@ pub(super) struct PpcFontDispatchContext<'a> {
     pub(super) quickdraw_fore_indices: &'a HashMap<u32, u8>,
     pub(super) quickdraw_pen_h: &'a mut i16,
     pub(super) quickdraw_pen_v: &'a mut i16,
-    pub(super) vfs_resources: &'a mut Vec<PpcVfsResourceRecord>,
+    pub(super) vfs_resources: &'a mut ProcessVfsResourceRecords,
     pub(super) process_memory_manager: &'a mut ProcessNativeMemoryManager,
     pub(super) heap_cursor: &'a mut u32,
     pub(super) heap_limit: u32,

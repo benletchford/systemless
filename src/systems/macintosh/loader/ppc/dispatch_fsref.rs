@@ -115,7 +115,7 @@ pub(super) struct PpcFsRefContext<'a> {
     pub(super) deleted_vfs_file_paths: &'a mut Vec<String>,
     pub(super) vfs_resource_files: &'a mut ProcessVfsResourceFileRecords,
     pub(super) resource_files: &'a mut Vec<PpcResourceFileRecord>,
-    pub(super) vfs_resources: &'a mut Vec<PpcVfsResourceRecord>,
+    pub(super) vfs_resources: &'a mut ProcessVfsResourceRecords,
     pub(super) next_file_ref_num: &'a mut i16,
     pub(super) default_dir_id: u32,
     pub(super) vfs_volumes: &'a [PpcVfsVolumeRecord],

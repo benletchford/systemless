@@ -13,7 +13,7 @@ pub(super) struct PpcMemoryDispatchContext<'a> {
     pub(super) last_mem_error: &'a mut i16,
     pub(super) handles: &'a mut Vec<PpcHandleRecord>,
     pub(super) aliases: &'a mut Vec<PpcAliasRecord>,
-    pub(super) vfs_resources: &'a mut Vec<PpcVfsResourceRecord>,
+    pub(super) vfs_resources: &'a mut ProcessVfsResourceRecords,
     pub(super) toolbox_startup: &'a mut PpcToolboxStartupState,
 }
 
@@ -922,7 +922,7 @@ fn ppc_dispose_handle(
     last_mem_error: &mut i16,
     handles: &mut Vec<PpcHandleRecord>,
     aliases: &mut Vec<PpcAliasRecord>,
-    vfs_resources: &mut [PpcVfsResourceRecord],
+    vfs_resources: &mut ProcessVfsResourceRecords,
     toolbox_startup: &mut PpcToolboxStartupState,
 ) {
     let disposed = process_memory_manager.dispose_process_handle_from_native_import(memory, handle);
@@ -936,7 +936,5 @@ fn ppc_dispose_handle(
         .indexed_screen_ctables
         .retain(|pixmap_handle, ctable_handle| *pixmap_handle != handle && *ctable_handle != handle);
     aliases.retain(|record| record.handle != handle);
-    for resource in vfs_resources.iter_mut().filter(|record| record.handle == handle) {
-        resource.handle = 0;
-    }
+    vfs_resources.clear_handle(handle);
 }

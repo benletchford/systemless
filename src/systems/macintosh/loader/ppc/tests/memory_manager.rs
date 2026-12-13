@@ -199,7 +199,7 @@ fn resource_disposal_is_immediately_process_owned() {
     let heap_limit = allocator.heap.heap_limit;
     let mut last_mem_error = allocator.heap.last_mem_error;
     let mut handles = memory_manager.native_handle_records().to_vec();
-    let mut resources = [PpcVfsResourceRecord {
+    let resources = [PpcVfsResourceRecord {
         ref_num: 1,
         path: "Test App".to_string(),
         res_type: u32::from_be_bytes(*b"TEST"),
@@ -214,6 +214,7 @@ fn resource_disposal_is_immediately_process_owned() {
     let mut last_resource_error = PPC_RES_NOT_FOUND_ERR;
     native.cpu.gpr[3] = handle;
 
+    let mut resources = ProcessVfsResourceRecords::from(resources.to_vec());
     ppc_release_resource(
         &mut native.cpu,
         &mut memory_manager,

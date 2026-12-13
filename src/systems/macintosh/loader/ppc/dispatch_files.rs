@@ -19,7 +19,7 @@ pub(super) struct PpcFileDispatchContext<'a> {
     pub(super) deleted_vfs_file_paths: &'a mut Vec<String>,
     pub(super) vfs_resource_files: &'a mut ProcessVfsResourceFileRecords,
     pub(super) resource_files: &'a mut Vec<PpcResourceFileRecord>,
-    pub(super) vfs_resources: &'a mut Vec<PpcVfsResourceRecord>,
+    pub(super) vfs_resources: &'a mut ProcessVfsResourceRecords,
     pub(super) next_file_ref_num: &'a mut i16,
     pub(super) current_resource_refnum: &'a mut i16,
     pub(super) last_resource_error: &'a mut i16,

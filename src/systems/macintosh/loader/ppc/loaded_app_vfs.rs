@@ -129,7 +129,7 @@ impl PpcLoadedApp {
             file_system.deleted_vfs_file_paths.clear();
             file_system.with_resource_manager_mut(|resource_manager| {
                 resource_manager.vfs_resource_files.replace(resource_files);
-                resource_manager.vfs_resources = resources;
+                resource_manager.vfs_resources.replace(resources);
                 ppc_publish_resource_fork_bytes(
                     &mut resource_manager.vfs_resource_files,
                     &resource_manager.vfs_resources,

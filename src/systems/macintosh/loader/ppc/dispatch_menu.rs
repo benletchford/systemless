@@ -12,7 +12,7 @@ pub(super) struct PpcMenuDispatchContext<'a> {
     pub(super) last_mem_error: &'a mut i16,
     pub(super) last_resource_error: &'a mut i16,
     pub(super) handles: &'a mut Vec<PpcHandleRecord>,
-    pub(super) vfs_resources: &'a mut Vec<PpcVfsResourceRecord>,
+    pub(super) vfs_resources: &'a mut ProcessVfsResourceRecords,
     pub(super) current_resource_refnum: i16,
     pub(super) resource_policy: &'a SharedProcessResourcePolicy,
     pub(super) toolbox_startup: &'a mut PpcToolboxStartupState,

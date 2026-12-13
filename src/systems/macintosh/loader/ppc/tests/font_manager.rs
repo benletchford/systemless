@@ -443,7 +443,7 @@ fn font_swap_selects_real_fond_bitmap_strikes_in_documented_size_order() {
     fond.data[56..58].copy_from_slice(&1u16.to_be_bytes());
     fond.data[60..62].copy_from_slice(&12u16.to_be_bytes());
     fond.data[62..64].copy_from_slice(&2u16.to_be_bytes());
-    loaded.seed_vfs_files_and_resources(Vec::new(), Vec::new(), style_resources);
+    loaded.seed_vfs_files_and_resources(Vec::new(), Vec::new(), style_resources.to_vec());
     loaded.memory.write_u16_be(input + 2, 12).unwrap();
     loaded.memory.write_u8(input + 4, 3).unwrap(); // bold + italic
     loaded.cpu.pc = loaded.entry_pc;

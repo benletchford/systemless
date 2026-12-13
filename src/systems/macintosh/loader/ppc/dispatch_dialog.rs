@@ -194,7 +194,7 @@ pub(super) struct PpcDialogDispatchContext<'a> {
     pub(super) toolbox_startup: &'a mut PpcToolboxStartupState,
     pub(super) event_queue: &'a mut EventQueue,
     pub(super) dialog_callback_stack: &'a mut Vec<PpcDialogCallbackState>,
-    pub(super) vfs_resources: &'a mut [PpcVfsResourceRecord],
+    pub(super) vfs_resources: &'a mut ProcessVfsResourceRecords,
     pub(super) current_resource_refnum: i16,
     pub(super) last_resource_error: &'a mut i16,
     pub(super) param_text: &'a SharedProcessDialogText,

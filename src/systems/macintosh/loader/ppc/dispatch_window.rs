@@ -146,7 +146,7 @@ pub(super) struct PpcWindowDispatchContext<'a> {
     pub(super) input: PpcInputSnapshot,
     pub(super) tick_count: u32,
     pub(super) event_queue: &'a mut EventQueue,
-    pub(super) vfs_resources: &'a mut [PpcVfsResourceRecord],
+    pub(super) vfs_resources: &'a mut ProcessVfsResourceRecords,
     pub(super) current_resource_refnum: i16,
     pub(super) last_resource_error: &'a mut i16,
 }
