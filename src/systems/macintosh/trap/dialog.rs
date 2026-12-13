@@ -9581,6 +9581,13 @@ impl super::TrapDispatcher {
             );
             // Radio buttons are small circles, with a dot when selected
             // (IM:I I-312; MTE 1992 pp. 5-5..5-6; HIG 1992 pp. 209..210).
+            // HiliteControl(255) dims the indicator even on untitled radios.
+            // A disabled DITL item alone does not change the control hilite.
+            let ink = if inactive && pixel_size == 8 {
+                self.inactive_control_title_index()
+            } else {
+                Self::logical_black_pixel_index(bus)
+            };
             self.draw_control_mask_12(
                 bus,
                 screen_base,
@@ -9590,6 +9597,7 @@ impl super::TrapDispatcher {
                 screen_height,
                 mark_left,
                 mark_top,
+                ink,
                 &Self::CLASSIC_RADIO_OUTLINE_12,
             );
             if selected {
@@ -9602,6 +9610,7 @@ impl super::TrapDispatcher {
                     screen_height,
                     mark_left,
                     mark_top,
+                    ink,
                     &Self::CLASSIC_RADIO_DOT_12,
                 );
             }
@@ -9715,12 +9724,13 @@ impl super::TrapDispatcher {
         screen_height: i16,
         left: i16,
         top: i16,
+        ink: u8,
         mask: &[&str; 12],
     ) {
         for (dy, row) in mask.iter().enumerate() {
             for (dx, pixel) in row.as_bytes().iter().enumerate() {
                 if *pixel == b'#' {
-                    Self::fb_set_pixel(
+                    Self::fb_set_pixel_index(
                         bus,
                         screen_base,
                         row_bytes,
@@ -9729,7 +9739,7 @@ impl super::TrapDispatcher {
                         screen_height,
                         left + dx as i16,
                         top + dy as i16,
-                        true,
+                        ink,
                     );
                 }
             }

@@ -10219,6 +10219,45 @@
     }
 
     #[test]
+    fn inactive_dialog_radio_uses_device_gray_for_outline_and_dot() {
+        let (mut disp, _cpu, mut bus) = setup();
+        let base = bus.alloc(320 * 240);
+        disp.set_screen_mode_for_test(base, 320, 320, 240, 8);
+        disp.device_clut.set_entry(42, [0x7FFF; 3]);
+        let bounds = (40, 40, 120, 220);
+        let dialog = bus.alloc(170);
+        let control = bus.alloc(296);
+        let handle = bus.alloc(4);
+        bus.write_long(handle, control);
+        bus.write_byte(control + 16, 255);
+        bus.write_byte(control + 17, 255);
+        bus.write_word(control + 18, 1);
+        disp.dialog_control_handles.insert(handle, (dialog, 1));
+        disp.dialog_control_values.insert((dialog, 1), 1);
+        let items = [DialogItem {
+            item_type: DIALOG_ITEM_RADIO,
+            rect: (20, 20, 40, 160),
+            text: String::new(),
+            resource_id: 0,
+            proc_ptr: 0,
+            sel_start: 0,
+            sel_end: 0,
+        }];
+        let outline = base + 64 * 320 + 66;
+        let dot = base + 69 * 320 + 67;
+        disp.draw_dialog(&mut bus, bounds, 1, "", &items, 0, "", 0, false, dialog);
+        assert_eq!(bus.read_byte(outline), 42);
+        assert_eq!(bus.read_byte(dot), 42);
+
+        for (hilite, ink) in [(0, 255), (255, 42)] {
+            bus.write_byte(control + 17, hilite);
+            disp.redraw_standard_dialog_items(&mut bus, bounds, &items, 0, "", 0, dialog, None);
+            assert_eq!(bus.read_byte(outline), ink);
+            assert_eq!(bus.read_byte(dot), ink);
+        }
+    }
+
+    #[test]
     fn setctlvalue_reaches_drawdialog_and_retained_radio_composition() {
         // ModalDialog refreshes its retained framebuffer by erasing and
         // redrawing standard controls. The live ControlRecord value remains
