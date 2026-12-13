@@ -40,10 +40,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/bob-121.hqx
-    expected_sha256: fcc2fc0bb83ee06c11234e16910cc0c4cc7f28df9ab4348f9ff9d741961456de
-    expected_size: 714052
+    type: sha256
+    sha256: fcc2fc0bb83ee06c11234e16910cc0c4cc7f28df9ab4348f9ff9d741961456de
+    size_bytes: 714052
   provenance:
     redistribution: permitted
     original: true
@@ -56,14 +55,15 @@ artifacts:
       Freely redistributable shareware release of Bob vs The Aliens 1.2.1 submitted
       directly by author Laurie Murphy to the Info-Mac archives.
     notes: >-
-      Original BinHex 68K archive containing Bob 1.2.1/Bob vs The Aliens (714,052 bytes,
-      SHA-256 fcc2fc0bb83ee06c11234e16910cc0c4cc7f28df9ab4348f9ff9d741961456de).
+      Original BinHex 68K archive containing Bob 1.2.1/Bob vs The Aliens (714,052
+      bytes, SHA-256 fcc2fc0bb83ee06c11234e16910cc0c4cc7f28df9ab4348f9ff9d741961456de).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/bob-vs-the-aliens/gameplay.png
+    type: sha256
+    sha256: 01603fc1429440f7c1845e88ee971fb947d08e7293cd71706b28d004215b5334
+    size_bytes: 2783
   provenance:
     redistribution: permitted
     original: true
@@ -72,18 +72,19 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/7558
     rights_holder: Laurie Murphy (Foxchange Productions)
     permission: >-
-      Fresh Systemless capture from the freely redistributable Bob vs The Aliens 1.2.1
-      Macintosh application.
+      Fresh Systemless capture from the freely redistributable Bob vs The Aliens
+      1.2.1 Macintosh application.
     notes: >-
       641-by-482 content-only gameplay capture of Bob vs The Aliens 1.2.1 Level 1 on
       Classic 68K showing Bob, two energy shots mid-flight, an alien enemy on the right
-      platform, red portals, and the orb counter with no menu bar, window frame, or host UI.
+      platform, red portals, and the orb counter with no menu bar, window frame, or
+      host UI.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/bob-121.hqx
 - https://github.com/benletchford/systemless/issues/7558
 ---
 
-![Bob vs The Aliens gameplay](incoming/bob-vs-the-aliens/gameplay.png)
+![Bob vs The Aliens gameplay](https://assets.systemless.org/catalogue/media/sha256/01/01603fc1429440f7c1845e88ee971fb947d08e7293cd71706b28d004215b5334.png)
 
 Play **Bob vs The Aliens** (1997), the classic 68K Macintosh side-scrolling action
 platformer by **Laurie Murphy** (**Foxchange Productions**). Take control of secret
