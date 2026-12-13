@@ -22,14 +22,13 @@ compatibility:
     architecture: 68k
     environment: >-
       Native headless ci-test replay of the unchanged Golf 6.0 BinHex/Compact Pro
-      archive (Golf6.0 Folder/Golf 6.0) on Classic 68K. Dismisses the About dialog
-      and clicks Play in the Scores window, dealing the full 35-card color tableau
-      (seven columns of five cards) with 17 cards in the stock pile. Clicking the
-      stock pile turns the 9 of Spades onto the waste pile (stock 16), dragging the
-      8 of Diamonds from column 6 onto the 9 of Spades reduces the tableau count to
-      34 and uncovers the Ace of Spades, and clicking the stock pile again turns
-      the 7 of Hearts (stock 15) across 545 frontend ticks (1,145 guest ticks) with
-      zero budget-exhausted frames.
+      archive (Golf6.0 Folder/Golf 6.0) on Classic 68K. Dismisses the About dialog and
+      clicks Play in the Scores window, dealing the full 35-card color tableau (seven
+      columns of five cards) with 17 cards in the stock pile. Clicking the stock pile turns
+      the 9 of Spades onto the waste pile (stock 16), dragging the 8 of Diamonds from
+      column 6 onto the 9 of Spades reduces the tableau count to 34 and uncovers the
+      Ace of Spades, and clicking the stock pile again turns the 7 of Hearts (stock 15)
+      across 545 frontend ticks (1,145 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7440
 runtime:
@@ -42,10 +41,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/golf-60.hqx
-    expected_sha256: 13a9ab185ba59bace2f831e786983aa8655a9faefffff962e62e9ae2fd8bc1b7
-    expected_size: 65089
+    type: sha256
+    sha256: 13a9ab185ba59bace2f831e786983aa8655a9faefffff962e62e9ae2fd8bc1b7
+    size_bytes: 65089
   provenance:
     redistribution: permitted
     original: true
@@ -62,8 +60,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/golf/screenshot.png
+    type: sha256
+    sha256: c392ef8df239d99c0b317ce06b9a965041886fb283bad728f85cbc65ffec9501
+    size_bytes: 5229
   provenance:
     redistribution: permitted
     original: true
@@ -76,15 +75,15 @@ artifacts:
       shareware application.
     notes: >-
       487-by-296 content-only 68K gameplay capture showing the green felt table,
-      seven-column tableau with 34 cards remaining, stock pile (15 cards), and
-      waste fan (9 of Spades, 8 of Diamonds, 7 of Hearts), excluding the Classic Mac
-      menu bar, window title bar, and host UI.
+      seven-column tableau with 34 cards remaining, stock pile (15 cards), and waste fan (9
+      of Spades, 8 of Diamonds, 7 of Hearts), excluding the Classic Mac menu bar,
+      window title bar, and host UI.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/golf-60.hqx
 - https://github.com/benletchford/systemless/issues/7440
 ---
 
-![Golf 6.0 gameplay](incoming/golf/screenshot.png)
+![Golf 6.0 gameplay](https://assets.systemless.org/catalogue/media/sha256/c3/c392ef8df239d99c0b317ce06b9a965041886fb283bad728f85cbc65ffec9501.png)
 
 Play **Golf 6.0** (1995), **Michael A. Casteel's** classic Macintosh shareware
 solitaire game—originally released in 1984 and updated with full color cards—featuring
