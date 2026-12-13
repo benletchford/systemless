@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.138.0](https://github.com/benletchford/systemless/compare/v0.137.0...v0.138.0) (2026-12-13)
+
+
+### Features
+
+* **catalogue:** add Blox Arcade 1.0.2 ([#7484](https://github.com/benletchford/systemless/issues/7484)) ([bfb056d](https://github.com/benletchford/systemless/commit/bfb056d4475decf5bf340d9b629c854fdd20d05c))
+* **catalogue:** add Columns III 1.0 ([#7490](https://github.com/benletchford/systemless/issues/7490)) ([16c2277](https://github.com/benletchford/systemless/commit/16c2277fa36ae67cde37fcf61474cd2437fec2e4))
+* **catalogue:** add Dr. Max 1.0 ([#7488](https://github.com/benletchford/systemless/issues/7488)) ([675a189](https://github.com/benletchford/systemless/commit/675a189d6c55d86cdb32e1e05c432de08db6e3e4))
+* **catalogue:** add Galaxus 1.0.5 ([#7477](https://github.com/benletchford/systemless/issues/7477)) ([f8eea45](https://github.com/benletchford/systemless/commit/f8eea4535c184a0cea5901ff982cb2f8b2a2d42d))
+
+
+### Bug Fixes
+
+* **68k:** dim unavailable push-button titles in 256 colors ([#7483](https://github.com/benletchford/systemless/issues/7483)) ([546e7e0](https://github.com/benletchford/systemless/commit/546e7e0f9296d9c703293948abfef724ecf54089))
+* **catalogue:** launch X-Wing Demo at 640x480 ([#7480](https://github.com/benletchford/systemless/issues/7480)) ([1604d5a](https://github.com/benletchford/systemless/commit/1604d5a9e7a9a64dec99cc07902e1f8f82dad992))
+
+
+### Performance Improvements
+
+* **www:** fetch popularity rankings before wasm loads and avoid A-Z flash ([#7486](https://github.com/benletchford/systemless/issues/7486)) ([dd2f2e9](https://github.com/benletchford/systemless/commit/dd2f2e9c5f5488d5f9d7cc8fe29885715ec4fa4b))
+
 ## [0.137.0](https://github.com/benletchford/systemless/compare/v0.136.0...v0.137.0) (2026-12-13)
 
 
