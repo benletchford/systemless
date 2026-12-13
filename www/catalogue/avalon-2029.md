@@ -4,8 +4,7 @@ kind: game
 title: Avalon 2029
 summary: >-
   Classic 1995 68K Macintosh pseudo-3D tank shoot-em-up action game by EOM
-  featuring five mission types, a bonus level, five upgradable weapons, and
-  missiles.
+  featuring five mission types, a bonus level, five upgradable weapons, and missiles.
 developer: EOM
 publisher: EOM
 year: 1995
@@ -21,14 +20,7 @@ compatibility:
     tester: Catalogue maintainer
     systemless_version: 1389facbb
     architecture: 68k
-    environment: >-
-      Native headless ci-test replay of the unchanged Avalon 2029 BinHex archive
-      (Avalon 2029/Avalon 2029) on Classic 68K at 800x600 in 8-bit color. Boots
-      cleanly through the EOM splash screen and shareware notice to the title
-      screen, starts Level 1 (Mission: Fill Kill Quota) from the File menu, and
-      enters active behind-tank arcade shooter gameplay with moving enemies,
-      weapons HUD, and missiles across 765 frontend ticks (1322 guest ticks) with
-      zero budget-exhausted frames.
+    environment: "Native headless ci-test replay of the unchanged Avalon 2029 BinHex archive (Avalon 2029/Avalon 2029) on Classic 68K at 800x600 in 8-bit color. Boots cleanly through the EOM splash screen and shareware notice to the title screen, starts Level 1 (Mission: Fill Kill Quota) from the File menu, and enters active behind-tank arcade shooter gameplay with moving enemies, weapons HUD, and missiles across 765 frontend ticks (1322 guest ticks) with zero budget-exhausted frames."
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7569
 runtime:
@@ -41,10 +33,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/avalon-2029.hqx
-    expected_sha256: 709efcd6f7f91dffeccf552fe235b92fb7a0d2f2cbaa12c06bb18da093e46547
-    expected_size: 2114914
+    type: sha256
+    sha256: 709efcd6f7f91dffeccf552fe235b92fb7a0d2f2cbaa12c06bb18da093e46547
+    size_bytes: 2114914
   provenance:
     redistribution: permitted
     original: true
@@ -54,17 +45,18 @@ artifacts:
     license: Shareware
     rights_holder: EOM
     permission: >-
-      Freely redistributable shareware release of Avalon 2029 submitted directly
-      by the author to the Info-Mac archives.
+      Freely redistributable shareware release of Avalon 2029 submitted directly by
+      the author to the Info-Mac archives.
     notes: >-
-      Original BinHex 68K archive containing Avalon 2029 (2,114,914 bytes,
-      SHA-256 709efcd6f7f91dffeccf552fe235b92fb7a0d2f2cbaa12c06bb18da093e46547).
+      Original BinHex 68K archive containing Avalon 2029 (2,114,914 bytes, SHA-256
+      709efcd6f7f91dffeccf552fe235b92fb7a0d2f2cbaa12c06bb18da093e46547).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/avalon-2029/screenshot.png
+    type: sha256
+    sha256: a261b29fa2d426a7b25d5762e4a1b434d942e7f3e22986b2cf9db173a2a00e80
+    size_bytes: 71314
   provenance:
     redistribution: permitted
     original: true
@@ -73,13 +65,13 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/7569
     rights_holder: EOM
     permission: >-
-      Fresh Systemless capture from the freely redistributable Avalon 2029
-      Macintosh application.
+      Fresh Systemless capture from the freely redistributable Avalon 2029 Macintosh
+      application.
     notes: >-
-      640-by-480 content-only gameplay capture of Avalon 2029 on Classic 68K
-      showing Level 1 with the tank turret, missile launcher, targeting crosshair,
-      running enemy, terrain, score, life meter, and weapons panel with no menu
-      bar, window frame, or host UI.
+      640-by-480 content-only gameplay capture of Avalon 2029 on Classic 68K showing
+      Level 1 with the tank turret, missile launcher, targeting crosshair, running
+      enemy, terrain, score, life meter, and weapons panel with no menu bar, window frame,
+      or host UI.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/avalon-2029.hqx
 - https://github.com/benletchford/systemless/issues/7569
@@ -90,7 +82,7 @@ Macintosh pseudo-3D arcade shoot-em-up by **EOM**. Blast waves of enemies across
 five mission types and a bonus level while collecting five different weapons,
 missiles, and power-ups.
 
-![Avalon 2029 gameplay](incoming/avalon-2029/screenshot.png)
+![Avalon 2029 gameplay](https://assets.systemless.org/catalogue/media/sha256/a2/a261b29fa2d426a7b25d5762e4a1b434d942e7f3e22986b2cf9db173a2a00e80.png)
 
 ## Getting Started
 
