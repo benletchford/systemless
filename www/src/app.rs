@@ -331,10 +331,11 @@ fn LibraryPage(
                                 <p class="library-empty">{message}</p>
                             }.into_any()
                         } else {
-                            games.into_iter().map(|game| {
+                            games.into_iter().enumerate().map(|(index, game)| {
                                 view! {
                                     <LibraryGameCard
                                         game=game
+                                        eager_thumb=index < EAGER_LIBRARY_THUMBS
                                         show_unapproved=show_unapproved
                                         set_active_game=set_active_game
                                         set_view=set_view
@@ -349,9 +350,15 @@ fn LibraryPage(
     }
 }
 
+/// Library cards whose thumbnails load eagerly: the first two rows of the
+/// widest (four-column) layout, which are visible on first paint. The rest
+/// load lazily as they approach the viewport.
+const EAGER_LIBRARY_THUMBS: usize = 8;
+
 #[component]
 fn LibraryGameCard(
     game: &'static Game,
+    eager_thumb: bool,
     show_unapproved: bool,
     set_active_game: WriteSignal<&'static Game>,
     set_view: WriteSignal<&'static str>,
@@ -378,7 +385,7 @@ fn LibraryGameCard(
                 set_document_head_for_game(game);
             }
         >
-            <span class="library-card__thumb"><GameThumb game=game/></span>
+            <span class="library-card__thumb"><GameThumb game=game eager=eager_thumb/></span>
             <span class="library-card__title">{game.title}</span>
             <span class="library-card__tags" aria-label="Game tags">
                 {game.architectures.iter().copied().map(|architecture| view! {

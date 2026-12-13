@@ -542,6 +542,10 @@ input {
   border-bottom: 1px solid var(--rule);
   color: var(--ink);
   text-decoration: none;
+  /* Skip layout and paint for off-screen cards; `auto` remembers each
+     card's rendered height once it has been on screen. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 380px;
 }
 
 .library-card:hover {
