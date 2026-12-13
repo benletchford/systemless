@@ -1130,6 +1130,54 @@ fn exact_null_event_cycle_supports_alternating_sites_headlessly() {
 }
 
 #[test]
+fn exact_null_event_cycle_releases_stale_anchor_for_inner_wait_loop() {
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let site_a = 0x0002_0000u32;
+    let site_b = 0x0002_1000u32;
+    let site_c = 0x0002_2000u32;
+    runner.m68k.cpu.write_reg(Register::PC, site_b + 2);
+    runner.m68k.cpu.core.ppc = site_b;
+    runner.m68k.cpu.core.ir = 0xA975;
+    runner.m68k.cpu.write_reg(Register::A7, 0x0010_0000);
+    runner.bus.write_long(0x016A, 100);
+    runner.set_guest_tick_for_test(100);
+
+    // One-shot pre-loop poll at site_a anchors tick 100.
+    assert!(!runner.try_exact_null_event_cycle_fastfwd(site_a, None));
+    assert_eq!(runner.idle_cycle_last_seen, Some((site_a, 100)));
+
+    // Up to 8 other-site arrivals keep site_a preserved so small alternating
+    // outer loops still close on site_a.
+    for i in 0..8 {
+        let site = if i % 2 == 0 { site_b } else { site_c };
+        assert!(!runner.try_exact_null_event_cycle_fastfwd(site, None));
+        assert_eq!(runner.idle_cycle_last_seen, Some((site_a, 100)));
+        assert!(runner.idle_cycle_probe.is_none());
+    }
+
+    // Once execution stays in an inner wait loop (site_b <-> site_c) past the
+    // cap without site_a returning, site_b takes over as the same-tick anchor.
+    assert!(!runner.try_exact_null_event_cycle_fastfwd(site_b, None));
+    assert_eq!(runner.idle_cycle_last_seen, Some((site_b, 100)));
+    assert_eq!(runner.idle_cycle_other_site_arrivals, 0);
+
+    // The inner loop preserves site_b across site_c, starts a probe on the
+    // next visit to site_b, keeps the active probe open even across many
+    // site_c arrivals, and fast-forwards to tick 101 on the closing visit.
+    assert!(!runner.try_exact_null_event_cycle_fastfwd(site_c, None));
+    assert_eq!(runner.idle_cycle_last_seen, Some((site_b, 100)));
+    assert!(!runner.try_exact_null_event_cycle_fastfwd(site_b, None));
+    assert!(runner.idle_cycle_probe.is_some());
+    for _ in 0..10 {
+        assert!(!runner.try_exact_null_event_cycle_fastfwd(site_c, None));
+        assert!(runner.idle_cycle_probe.is_some());
+    }
+    assert!(!runner.try_exact_null_event_cycle_fastfwd(site_b, None));
+    assert_eq!(runner.guest_tick(), 101);
+    assert!(runner.idle_cycle_probe.is_none());
+}
+
+#[test]
 fn exact_idle_cycle_rejects_an_architectural_cpu_change() {
     let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
     let trap_pc = 0x0002_0000u32;

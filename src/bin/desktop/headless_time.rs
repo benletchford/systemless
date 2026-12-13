@@ -50,6 +50,30 @@ fn service_sound(runner: &mut FixtureRunner, total: &mut usize, reserve_used: &m
     }
 }
 
+/// Finish an active sound callback using the remaining frame budget before
+/// mixing the next audio chunk. Without this, a refill longer than
+/// `SOUND_CALLBACK_RESERVED_INSTRUCTIONS_PER_FRAME` pauses mid-refill and
+/// mixes silence in the next chunk — at different chunk sizes depending on
+/// whether the foreground loop fast-forwarded (`AUDIO_CALLBACK_CHUNK_SAMPLES`
+/// vs `batch_audio`), drifting the doubleback callback schedule.
+fn service_sound_until_clear(
+    runner: &mut FixtureRunner,
+    total: &mut usize,
+    reserve_used: &mut usize,
+) {
+    loop {
+        let before = *total;
+        service_sound(runner, total, reserve_used);
+        if !runner.has_active_sound_callback()
+            || runner.is_halted()
+            || *total >= game::MAX_INSTRUCTIONS_PER_FRAME
+            || *total == before
+        {
+            break;
+        }
+    }
+}
+
 /// One virtual frontend tick. The frontend clock keeps moving while a menu
 /// freezes guest TickCount, just as the real host clock and audio do. A short
 /// retained-tracking slice is a yield boundary, not an invitation to re-fire
@@ -81,7 +105,7 @@ pub(super) fn frame(runner: &mut FixtureRunner, audio_samples: usize) -> FrameWo
         audio_mixed += batch_audio;
         if batch_audio > 0 {
             runner.mix_gui_audio_slice(batch_audio);
-            service_sound(runner, &mut work.instructions, &mut reserve_used);
+            service_sound_until_clear(runner, &mut work.instructions, &mut reserve_used);
         }
         if !running || runner.guest_tick() >= target || steps == 0 || runner.is_ui_tracking_active()
         {
@@ -97,14 +121,14 @@ pub(super) fn frame(runner: &mut FixtureRunner, audio_samples: usize) -> FrameWo
     // attached, but guest-visible playback and callback work still executes.
     let mut remaining_audio = audio_samples - audio_mixed;
     if remaining_audio > 0 {
-        service_sound(runner, &mut work.instructions, &mut reserve_used);
+        service_sound_until_clear(runner, &mut work.instructions, &mut reserve_used);
     }
     while remaining_audio > 0 && !runner.is_halted() {
         let chunk =
             runner.gui_audio_slice_samples(remaining_audio.min(AUDIO_CALLBACK_CHUNK_SAMPLES));
         runner.mix_gui_audio_slice(chunk);
         remaining_audio -= chunk;
-        service_sound(runner, &mut work.instructions, &mut reserve_used);
+        service_sound_until_clear(runner, &mut work.instructions, &mut reserve_used);
     }
     service_sound(runner, &mut work.instructions, &mut reserve_used);
     runner.prepare_text_presentation();

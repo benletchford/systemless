@@ -6415,6 +6415,174 @@ mod tests {
         assert_eq!(check_doubleback_between_audio_chunks(true), 1);
     }
 
+    /// When a double-buffer refill callback exceeds
+    /// `SOUND_CALLBACK_RESERVED_INSTRUCTIONS_PER_FRAME` (25,000 instructions),
+    /// fast-forwarding an idle wait loop (including one unlocked by releasing a
+    /// stale same-tick poll anchor) must preserve the exact callback schedule,
+    /// callback count, and mixed audio bytes compared to non-accelerated
+    /// execution.
+    #[test]
+    fn headless_fast_forward_preserves_budget_limited_doubleback_refill_schedule() {
+        use systemless::systems::macintosh::cpu::Register;
+        use systemless::systems::macintosh::memory::MemoryBus;
+        use systemless::systems::macintosh::sound::{DoubleBufferState, SndChannel, OUTPUT_RATE};
+
+        const REFILL_FRAMES: usize = 64;
+        const REFILL_WORK_ITERS: u16 = 16_000; // ~32,000 instructions > 25,000 reserve
+        const TEST_FRAMES: usize = 20;
+
+        let run_case = |fast_forward_loop: bool| -> (Vec<u32>, Vec<u8>, usize) {
+            let (mut runner, queued) = gui_runner_with_recording_audio();
+            configure_realtime_execution_rate(&mut runner);
+            runner.bus_mut().write_long(0x016A, 0);
+
+            let fg_pc = runner.bus_mut().alloc(64);
+            let counter_addr = runner.bus_mut().alloc(4);
+            runner.bus_mut().write_long(counter_addr, 0);
+
+            if fast_forward_loop {
+                // One-shot pre-loop TickCount at site A, then an inner two-site
+                // TickCount wait loop (site B <-> site C) that requires
+                // releasing the stale same-tick anchor to fast-forward.
+                let mut pc = fg_pc;
+                // site A: SUBQ.L #4,A7; _TickCount; ADDQ.L #4,A7
+                runner.bus_mut().write_word(pc, 0x598F);
+                runner.bus_mut().write_word(pc + 2, 0xA975);
+                runner.bus_mut().write_word(pc + 4, 0x588F);
+                pc += 6;
+                let loop_start = pc;
+                // site B: SUBQ.L #4,A7; _TickCount; ADDQ.L #4,A7
+                runner.bus_mut().write_word(pc, 0x598F);
+                runner.bus_mut().write_word(pc + 2, 0xA975);
+                runner.bus_mut().write_word(pc + 4, 0x588F);
+                pc += 6;
+                // site C: SUBQ.L #4,A7; _TickCount; ADDQ.L #4,A7
+                runner.bus_mut().write_word(pc, 0x598F);
+                runner.bus_mut().write_word(pc + 2, 0xA975);
+                runner.bus_mut().write_word(pc + 4, 0x588F);
+                pc += 6;
+                // BRA.S loop_start
+                let disp = (loop_start as i32) - ((pc + 2) as i32);
+                runner
+                    .bus_mut()
+                    .write_word(pc, 0x6000 | ((disp as u16) & 0x00FF));
+            } else {
+                // Plain spinning wait loop with no idle-cycle fast-forward.
+                runner.bus_mut().write_word(fg_pc, 0x60FE); // BRA.S *
+            }
+            runner.cpu_mut().write_reg(Register::PC, fg_pc);
+            runner.cpu_mut().write_reg(Register::A7, 0x0008_0000);
+
+            let chan_ptr = 0x0001_2340;
+            let header_ptr = runner.bus_mut().alloc(24);
+            let buf0_ptr = runner.bus_mut().alloc(16 + REFILL_FRAMES as u32);
+            let buf1_ptr = runner.bus_mut().alloc(16 + REFILL_FRAMES as u32);
+            let callback_addr = runner
+                .bus_mut()
+                .alloc((REFILL_FRAMES as u32 / 4 + 4) * 20 + 64);
+
+            runner.bus_mut().write_word(header_ptr, 1);
+            runner.bus_mut().write_word(header_ptr + 2, 8);
+            runner
+                .bus_mut()
+                .write_long(header_ptr + 8, OUTPUT_RATE << 16);
+            runner.bus_mut().write_long(header_ptr + 12, buf0_ptr);
+            runner.bus_mut().write_long(header_ptr + 16, buf1_ptr);
+            runner.bus_mut().write_long(header_ptr + 20, callback_addr);
+            runner.bus_mut().write_long(buf0_ptr, 1);
+            runner.bus_mut().write_long(buf0_ptr + 4, 0x0000_0001);
+            runner.bus_mut().write_byte(buf0_ptr + 16, 0x90);
+            runner.bus_mut().write_long(buf1_ptr, REFILL_FRAMES as u32);
+            runner.bus_mut().write_long(buf1_ptr + 4, 0);
+
+            let mut pc = callback_addr;
+            // ADDQ.L #1,(counter_addr).L
+            runner.bus_mut().write_word(pc, 0x52B9);
+            runner.bus_mut().write_long(pc + 2, counter_addr);
+            pc += 6;
+            // MOVE.W #REFILL_WORK_ITERS,D0; NOP; DBRA D0,-4
+            runner.bus_mut().write_word(pc, 0x303C);
+            runner.bus_mut().write_word(pc + 2, REFILL_WORK_ITERS);
+            runner.bus_mut().write_word(pc + 4, 0x4E71);
+            runner.bus_mut().write_word(pc + 6, 0x51C8);
+            runner.bus_mut().write_word(pc + 8, 0xFFFC);
+            pc += 10;
+            for buf_ptr in [buf0_ptr, buf1_ptr] {
+                runner.bus_mut().write_word(pc, 0x23FC); // MOVE.L #frames,abs.L
+                runner.bus_mut().write_long(pc + 2, REFILL_FRAMES as u32);
+                runner.bus_mut().write_long(pc + 6, buf_ptr);
+                pc += 10;
+                for offset in (0..REFILL_FRAMES).step_by(4) {
+                    runner.bus_mut().write_word(pc, 0x23FC); // MOVE.L #imm,abs.L
+                    runner.bus_mut().write_long(pc + 2, 0xB0B0_B0B0);
+                    runner
+                        .bus_mut()
+                        .write_long(pc + 6, buf_ptr + 16 + offset as u32);
+                    pc += 10;
+                }
+                runner.bus_mut().write_word(pc, 0x23FC); // MOVE.L #dbBufferReady,flags
+                runner.bus_mut().write_long(pc + 2, 0x0000_0001);
+                runner.bus_mut().write_long(pc + 6, buf_ptr + 4);
+                pc += 10;
+            }
+            runner.bus_mut().write_word(pc, 0x4E75); // RTS
+
+            let mut chan = SndChannel::new(chan_ptr, false);
+            chan.double_buffer = Some(DoubleBufferState {
+                header_ptr,
+                current_buffer: 0,
+                callback_addr,
+                chan_ptr,
+                sample_rate: OUTPUT_RATE << 16,
+                num_channels: 1,
+                sample_size: 8,
+                last_buffer_seen: false,
+                waiting_for_callback: false,
+                pending_callback_buffers: [false; 2],
+            });
+            systemless::systems::macintosh::trap::TrapDispatcher::load_double_buffer_samples(
+                runner.bus_mut(),
+                &mut chan,
+                buf0_ptr,
+                OUTPUT_RATE << 16,
+                1,
+                8,
+            );
+            runner.dispatcher_mut().add_sound_channel(chan);
+
+            let mut per_frame_counts = Vec::with_capacity(TEST_FRAMES);
+            let mut total_foreground = 0usize;
+            for _ in 0..TEST_FRAMES {
+                let work = headless_time::frame(&mut runner, 366);
+                total_foreground += work.foreground;
+                per_frame_counts.push(runner.bus().read_long(counter_addr));
+            }
+            let audio = queued.borrow().clone();
+            (per_frame_counts, audio, total_foreground)
+        };
+
+        let (counts_plain, audio_plain, fg_plain) = run_case(false);
+        let (counts_accel, audio_accel, fg_accel) = run_case(true);
+
+        assert!(
+            fg_accel < fg_plain / 4,
+            "stale-anchor release must accelerate the inner wait loop (accel={fg_accel}, plain={fg_plain})"
+        );
+        assert!(
+            *counts_plain.last().unwrap() >= 100,
+            "test must exercise many budget-limited refills, got {}",
+            counts_plain.last().unwrap()
+        );
+        assert_eq!(
+            counts_accel, counts_plain,
+            "per-frame SoundDoubleBack callback counts must match across fast-forward"
+        );
+        assert_eq!(
+            audio_accel, audio_plain,
+            "mixed audio stream must be bit-for-bit identical across fast-forward"
+        );
+    }
+
     /// Returns the output frame at which the refilled samples are first heard.
     fn check_doubleback_between_audio_chunks(headless: bool) -> usize {
         use systemless::systems::macintosh::cpu::Register;
