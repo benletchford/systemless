@@ -13342,6 +13342,41 @@ fn hlfs_dispatch_fspcatmove_missing_source_returns_fnferr() {
 }
 
 #[test]
+fn fspcatmove_updates_indexed_catalog_without_changing_file_identity() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let source = disp.ensure_vfs_directory("Source");
+    let target = disp.ensure_vfs_directory("Target");
+    disp.vfs.insert("Source/Factory".to_string(), vec![42]);
+    disp.set_vfs_entry_finfo("Source/Factory", u32::from_be_bytes(*b"TEXT"), 0, 0);
+    let file_id = disp.vfs_metadata.get("Source/Factory").unwrap().file_id;
+    let from = 0x300000;
+    let to = 0x300100;
+    write_fsspec(&mut bus, from, 0, source, b"Factory");
+    write_fsspec(&mut bus, to, 0, 2, b"Target");
+    assert_eq!(call_fsp_two_pointer_selector(&mut disp, &mut cpu, &mut bus, 12, from, to), 0);
+
+    // PBGetCatInfo uses index zero for a named lookup and one for the first entry.
+    let pb = 0x300200;
+    for (dir, index, expected) in [
+        (source, 0, -43), (target, 0, 0), (source, 1, -43), (target, 1, 0),
+    ] {
+        let name: &[u8] = if index == 0 { b"Factory" } else { b"" };
+        let name_ptr = setup_param_block(&mut bus, &mut cpu, pb, name);
+        bus.write_word(pb + 22, super::super::dispatch::BOOT_VOLUME_REF_NUM as u16);
+        bus.write_word(pb + 28, index);
+        bus.write_long(pb + 48, dir);
+        cpu.write_reg(Register::D0, 9);
+        call(&mut disp, false, 0x60, &mut cpu, &mut bus).unwrap();
+        assert_eq!(bus.read_word(pb + 16) as i16, expected, "dir={dir} index={index}");
+        if expected == 0 {
+            assert_eq!(bus.read_pstring(name_ptr), b"Factory");
+            assert_eq!(bus.read_long(pb + 48), file_id);
+            assert_eq!(bus.read_long(pb + 32), u32::from_be_bytes(*b"TEXT"));
+        }
+    }
+}
+
+#[test]
 fn hlfs_dispatch_fspcatmove_moves_both_forks_and_finder_info_into_directory() {
     let (mut disp, mut cpu, mut bus) = setup();
     let prefs_dir_id = disp.ensure_vfs_directory("Prefs");
@@ -13421,6 +13456,7 @@ fn hlfs_dispatch_fspcatmove_moves_directory_with_contents_keeping_its_id() {
     let data_dir_id = disp.ensure_vfs_directory("Data");
     disp.ensure_vfs_directory("Archive");
     disp.vfs.insert("Data/Level 1".to_string(), vec![9]);
+    disp.ensure_vfs_file_metadata("Data/Level 1");
     let source = 0x300000u32;
     let dest = 0x300100u32;
     write_fsspec(&mut bus, source, 0, 2, b"Data");
@@ -13430,6 +13466,7 @@ fn hlfs_dispatch_fspcatmove_moves_directory_with_contents_keeping_its_id() {
 
     assert_eq!(result, 0);
     assert_eq!(disp.vfs.get("Archive/Data/Level 1"), Some(&[9][..]));
+    assert_eq!(disp.vfs_metadata.get("Archive/Data/Level 1").unwrap().parent_dir_id, data_dir_id);
     assert_eq!(disp.directory_path_for_id(data_dir_id), Some("Archive/Data"));
 }
 
@@ -13442,6 +13479,7 @@ fn hlfs_dispatch_fsprename_renames_file_in_place() {
     disp.vfs.insert("Prefs/Old".to_string(), vec![1]);
     disp.vfs_rsrc.insert("Prefs/Old".to_string(), vec![2]);
     disp.vfs.insert("Prefs/Taken".to_string(), vec![3]);
+    disp.ensure_vfs_file_metadata("Prefs/Old");
     let prefs_dir_id = disp.ensure_vfs_directory("Prefs");
     let spec = 0x300000u32;
     let new_name = 0x300100u32;
@@ -13462,6 +13500,7 @@ fn hlfs_dispatch_fsprename_renames_file_in_place() {
     );
     assert!(!disp.vfs.contains_key("Prefs/Old"));
     assert_eq!(disp.vfs.get("Prefs/New"), Some(&[1][..]));
+    assert_eq!(disp.vfs_metadata.get("Prefs/New").unwrap().parent_dir_id, prefs_dir_id);
     assert_eq!(disp.vfs_rsrc.get("Prefs/New"), Some(&[2][..]));
 
     write_fsspec(&mut bus, spec, 0, prefs_dir_id, b"Missing");
