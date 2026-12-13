@@ -1918,6 +1918,10 @@ impl MacMemoryBus {
             powerpc_regions: None,
         };
         bus.write_word(super::globals::addr::ROM85, 0x7FFF);
+        bus.write_bytes(
+            super::globals::addr::DESK_PATTERN,
+            &crate::window_manager::STANDARD_DESKTOP_PATTERN,
+        );
         bus.write_byte(
             super::globals::addr::KBD_TYPE,
             crate::machine_profile::KEYBOARD_PHYSICAL_TYPE,
