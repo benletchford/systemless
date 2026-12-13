@@ -14358,7 +14358,7 @@ impl super::TrapDispatcher {
                 let src_bits_ptr = bus.read_long(sp + 20);
                 cpu.write_reg(Register::A7, sp + 24);
 
-                let src_info = self.resolve_copy_bitmap(bus, src_bits_ptr);
+                let mut src_info = self.resolve_copy_bitmap(bus, src_bits_ptr);
                 let mask_info = self.resolve_copy_bitmap(bus, mask_bits_ptr);
                 let dst_info = self.resolve_copy_bitmap(bus, dst_bits_ptr);
 
@@ -14384,6 +14384,28 @@ impl super::TrapDispatcher {
                 let dst_left = bus.read_word(dst_rect_ptr + 2) as i16;
                 let dst_bottom = bus.read_word(dst_rect_ptr + 4) as i16;
                 let dst_right = bus.read_word(dst_rect_ptr + 6) as i16;
+
+                // Some classic sprite sheets, including Backgammon's dice,
+                // store their width and height in reversed BitMap bounds. The
+                // row stride and requested frame identify the vertical layout.
+                let row_width = src_info.row_bytes * 8;
+                if src_info.pixel_size == 1
+                    && src_info.bounds_top == 0
+                    && src_info.bounds_left == 0
+                    && u32::try_from(src_info.bounds_bottom) == Ok(row_width)
+                    && i32::from(src_info.bounds_right) > i32::from(src_info.bounds_bottom)
+                    && src_top >= 0
+                    && src_left >= 0
+                    && src_bottom <= src_info.bounds_right
+                    && src_right <= src_info.bounds_bottom
+                    && Self::guest_range_in_ram(
+                        bus,
+                        src_info.base,
+                        src_info.row_bytes * src_info.bounds_right as u32,
+                    )
+                {
+                    std::mem::swap(&mut src_info.bounds_bottom, &mut src_info.bounds_right);
+                }
 
                 // Indexed pixels are meaningful only through their source
                 // color table. CopyMask uses that table for source color

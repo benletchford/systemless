@@ -14613,6 +14613,40 @@
     }
 
     #[test]
+    fn copymask_draws_frames_from_a_bitmap_with_transposed_bounds() {
+        let (mut d, mut cpu, mut bus) = setup();
+        let src_bits = bus.alloc(14);
+        let mask_bits = bus.alloc(14);
+        let dst_bits = bus.alloc(14);
+        let src_base = bus.alloc(192);
+        let mask_base = bus.alloc(32);
+        let dst_base = bus.alloc(32);
+        write_bitmap_1bpp(&mut bus, src_bits, src_base, 2, (0, 0, 16, 96));
+        write_bitmap_1bpp(&mut bus, mask_bits, mask_base, 2, (0, 0, 16, 16));
+        write_bitmap_1bpp(&mut bus, dst_bits, dst_base, 2, (0, 0, 16, 16));
+
+        let src_rect = bus.alloc(8);
+        let frame_rect = bus.alloc(8);
+        write_rect(&mut bus, src_rect, 80, 0, 96, 16);
+        write_rect(&mut bus, frame_rect, 0, 0, 16, 16);
+        bus.write_word(src_base + 160, 0b1010_1111_0000_0000);
+        bus.write_word(mask_base, 0b1111_0000_0000_0000);
+        bus.write_word(dst_base, 0b0101_0101_0101_0101);
+        bus.write_long(TEST_SP, frame_rect);
+        bus.write_long(TEST_SP + 4, frame_rect);
+        bus.write_long(TEST_SP + 8, src_rect);
+        bus.write_long(TEST_SP + 12, dst_bits);
+        bus.write_long(TEST_SP + 16, mask_bits);
+        bus.write_long(TEST_SP + 20, src_bits);
+
+        let result = d.dispatch_quickdraw(true, 0x017, &mut cpu, &mut bus);
+        assert!(result.unwrap().is_ok());
+        assert_eq!(bus.read_word(dst_base), 0b1010_0101_0101_0101);
+        assert_eq!(bus.read_word(src_bits + 10), 16);
+        assert_eq!(bus.read_word(src_bits + 12), 96);
+    }
+
+    #[test]
     fn copymask_scales_source_and_mask_into_destination_rect() {
         // Imaging With QuickDraw (1994), pp. 3-119..3-120: CopyMask scales the
         // source image to fit dstRect when srcRect and dstRect differ.
