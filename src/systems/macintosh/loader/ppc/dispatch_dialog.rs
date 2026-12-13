@@ -6551,7 +6551,40 @@ fn ppc_modal_dialog(
     };
     *current_gworld = dialog;
     *current_gdevice = ppc_gworld_device(gworlds, dialog).unwrap_or(*current_gdevice);
+    // ModalDialog tracks a push button until mouse-up. Invert only when
+    // crossing its boundary or releasing, so a drag out restores the face
+    // without repainting the surrounding default ring or user items.
+    let track_button = |memory: &mut PpcSectionMem, item_no: u16, pressed: bool| {
+        let inside = ppc_dialog_item_at_global_point(
+            memory, controls, &items, bounds, input.mouse_v, input.mouse_h,
+        ) == Some(item_no);
+        if pressed != (input.mouse_button && inside) {
+            let item = &items[usize::from(item_no) - 1];
+            let rect = memory
+                .read_u32_be(item.handle)
+                .filter(|&control| control != 0)
+                .and_then(|control| ppc_read_rect(memory, control.wrapping_add(PPC_CONTROL_RECT_OFFSET)))
+                .unwrap_or(item.rect);
+            let oval = crate::control_manager::STANDARD_BUTTON_OVAL;
+            let rows = ppc_round_rect_rows(rect, oval, oval);
+            ppc_invert_rows(memory, gworlds, dialog, rect.0, rows);
+        }
+        inside
+    };
     if event.is_none() {
+        if let Some((owner, item_no, pressed)) = startup.modal_dialog_button.take() {
+            if owner == dialog && usize::from(item_no) <= items.len() {
+                let inside = track_button(memory, item_no, pressed);
+                if input.mouse_button {
+                    startup.modal_dialog_button = Some((dialog, item_no, inside));
+                    return Done(PpcImportAction::Yield(u64::MAX));
+                }
+                if inside {
+                    let _ = memory.write_u16_be(params.item_hit_ptr(), item_no);
+                    return Done(PpcImportAction::ReturnPreserve);
+                }
+            }
+        }
         // A pop-up menu opened by an earlier mouse-down is still being
         // tracked; keep following it instead of reading new events.
         if let Some(action) = ppc_resume_modal_dialog_popup(
@@ -6716,6 +6749,12 @@ fn ppc_modal_dialog(
                 handled_edit_event = true;
                 None
             } else {
+                if dialog_item_base_type(item.item_type) == DIALOG_ITEM_BUTTON && input.mouse_button {
+                    let inside = track_button(memory, hit, false);
+                    startup.modal_dialog_button = Some((dialog, hit, inside));
+                    popup_action = Some(PpcImportAction::Yield(u64::MAX));
+                    return None;
+                }
                 if item.is_resource_control() {
                     // ModalDialog tracks a pop-up control with TrackControl,
                     // which opens the pop-up menu and follows the mouse until
