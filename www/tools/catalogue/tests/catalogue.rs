@@ -265,6 +265,20 @@ fn shadow_warrior_starts_with_256_colors_and_the_game_menu() {
 }
 
 #[test]
+fn king_of_dragon_pass_demo_uses_the_full_640_by_480_display() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let demo = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "king-of-dragon-pass-demo")
+        .unwrap();
+
+    assert_eq!(demo.runtime.screen_size, Some((640, 480)));
+}
+
+#[test]
 fn freddi_fish_demo_starts_at_640_by_480_in_256_colors() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = load(&root, Mode::Preview).unwrap();

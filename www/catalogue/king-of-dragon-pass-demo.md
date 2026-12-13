@@ -34,6 +34,9 @@ compatibility:
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/6067
 runtime:
+  screen_size:
+  - 640
+  - 480
   executable_path: King of Dragon Pass/Player/King of Dragon Pass demo
 artifacts:
 - id: archive
