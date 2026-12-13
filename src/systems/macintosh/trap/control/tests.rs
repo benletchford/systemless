@@ -1836,7 +1836,12 @@ fn push_button_inactive_states_preserve_title_strokes_and_reactivate() {
     disp.device_clut.set_entry(255, [0; 3]);
     bus.write_long(0x0824, base);
     bus.write_word(0x0828, 128);
-    let port = *disp.current_port;
+    let port = bus.read_long(bus.read_long(cpu.read_reg(Register::A5)));
+    disp.set_current_port_for_test(port);
+    bus.write_long(port + 2, base);
+    bus.write_word(port + 6, 128);
+    bus.write_word(port + 12, 128);
+    bus.write_word(port + 14, 128);
     for (offset, value) in [(8, 0), (10, 0), (16, 0), (18, 0), (20, 128), (22, 128)] {
         bus.write_word(port + offset, value);
     }
@@ -1858,6 +1863,14 @@ fn push_button_inactive_states_preserve_title_strokes_and_reactivate() {
     for (hilite, ink, unexpected) in [(0, 255, 42), (254, 42, 255), (255, 42, 255), (0, 255, 42)] {
         bus.write_byte(control + 17, hilite);
         disp.draw_control(&mut cpu, &mut bus, control);
+        let frame = if hilite == 255 { 42 } else { 255 };
+        for x in 16..112 {
+            assert_eq!(
+                bus.read_byte(base + 20 * 128 + x),
+                frame,
+                "hilite {hilite}, x {x}"
+            );
+        }
         let pixels = count_pixel_index(&bus, base, 128, 22, 20, 42, 108, ink);
         assert_eq!(
             pixels,

@@ -2110,6 +2110,9 @@ impl super::TrapDispatcher {
             }
             _ => u32::from(index),
         };
+        let inactive_ink = (hilite == 255 && pixel_size == 8)
+            .then(|| self.inactive_control_title_index());
+        let foreground = inactive_ink.unwrap_or(foreground);
         let foreground = color_pixel(self.fg_color, foreground);
         let background = color_pixel(self.bg_color, background);
         let port = *self.current_port;
@@ -2144,17 +2147,23 @@ impl super::TrapDispatcher {
             },
         );
         self.draw_round_rect(cpu, bus, r, oval, oval, ShapeOp::Erase);
-        self.draw_round_rect(cpu, bus, r, oval, oval, ShapeOp::Frame);
-        slot.finish_rounded_control(detail, |address| bus.read_byte(address));
-
-        // In 256 colors, stipple the inactive frame before drawing the
-        // title. Applying the pattern afterwards erases half the glyph
-        // pixels (Chinese Chess Pro's Record and Send Sound buttons).
-        let dim_frame_first = hilite == 255 && pixel_size == 8;
-        if dim_frame_first {
-            self.dim_rect(bus, abs_top, abs_left, abs_bottom, abs_right);
+        // Draw a continuous frame in the title ink. Stippling the bounding
+        // box also clears pixels outside the rounded corners and port clip.
+        if let Some(ink) = inactive_ink {
+            // QuickDraw can use either the logical RGB or the resolved port pixel.
+            let saved_rgb = self.fg_color;
+            let saved_pixel = bus.read_long(port + 80);
+            let [red, green, blue] = self.device_clut[usize::from(ink)];
+            self.fg_color = (red, green, blue);
+            bus.write_long(port + 80, u32::from(ink));
+            self.draw_round_rect(cpu, bus, r, oval, oval, ShapeOp::Frame);
+            bus.write_long(port + 80, saved_pixel);
+            self.fg_color = saved_rgb;
+        } else {
+            self.draw_round_rect(cpu, bus, r, oval, oval, ShapeOp::Frame);
         }
-        let dim_title = dim_title || dim_frame_first;
+        slot.finish_rounded_control(detail, |address| bus.read_byte(address));
+        let dim_title = dim_title || inactive_ink.is_some();
 
         if let Some(ctrl_ptr) = window_font_title {
             let owner = bus.read_long(ctrl_ptr + 4);
@@ -2183,7 +2192,7 @@ impl super::TrapDispatcher {
             };
             let inv_oval = (oval - 2).max(0);
             self.draw_round_rect(cpu, bus, &inv, inv_oval, inv_oval, ShapeOp::Invert);
-        } else if hilite == 255 && !dim_frame_first {
+        } else if hilite == 255 && inactive_ink.is_none() {
             // Other depths retain the whole-button pattern.
             self.dim_rect(bus, abs_top, abs_left, abs_bottom, abs_right);
         }
