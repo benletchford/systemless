@@ -1827,7 +1827,7 @@ fn active_button_title_uses_the_device_clut_black_index() {
 }
 
 #[test]
-fn push_button_hilite_254_dims_the_title_and_reactivates() {
+fn push_button_inactive_states_preserve_title_strokes_and_reactivate() {
     let (mut disp, mut cpu, mut bus) = setup_with_port();
     let base = bus.alloc(128 * 128);
     disp.set_screen_mode_for_test(base, 128, 128, 128, 8);
@@ -1854,10 +1854,17 @@ fn push_button_hilite_254_dims_the_title_and_reactivates() {
         0,
         0,
     );
-    for (hilite, ink, unexpected) in [(0, 255, 42), (254, 42, 255), (0, 255, 42)] {
+    let mut active_pixels = None;
+    for (hilite, ink, unexpected) in [(0, 255, 42), (254, 42, 255), (255, 42, 255), (0, 255, 42)] {
         bus.write_byte(control + 17, hilite);
         disp.draw_control(&mut cpu, &mut bus, control);
-        assert!(count_pixel_index(&bus, base, 128, 22, 20, 42, 108, ink) > 12);
+        let pixels = count_pixel_index(&bus, base, 128, 22, 20, 42, 108, ink);
+        assert_eq!(
+            pixels,
+            *active_pixels.get_or_insert(pixels),
+            "hilite {hilite}"
+        );
+        assert!(pixels > 12);
         assert_eq!(
             count_pixel_index(&bus, base, 128, 22, 20, 42, 108, unexpected),
             0
