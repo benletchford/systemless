@@ -9266,7 +9266,12 @@ impl super::TrapDispatcher {
             if let Some(rsrc) = self.vfs_rsrc.remove(old_key) {
                 self.vfs_rsrc.insert(new_key.clone(), rsrc);
             }
-            if let Some(metadata) = self.vfs_metadata.remove(old_key) {
+            if let Some(mut metadata) = self.vfs_metadata.remove(old_key) {
+                // Indexed PBGetCatInfo selects files by parent ID. File renames
+                // pass zero, and descendants keep their immediate parent.
+                if new_parent_dir_id != 0 && old_key.eq_ignore_ascii_case(old_path) {
+                    metadata.parent_dir_id = new_parent_dir_id;
+                }
                 self.vfs_metadata.insert(new_key.clone(), metadata);
             }
             if self.locked_files.remove(old_key) {
