@@ -1,5 +1,50 @@
 # Changelog
 
+## [0.137.0](https://github.com/benletchford/systemless/compare/v0.136.0...v0.137.0) (2026-12-13)
+
+
+### Features
+
+* **catalogue:** add Breaker 1.5.0 ([#7463](https://github.com/benletchford/systemless/issues/7463)) ([68347de](https://github.com/benletchford/systemless/commit/68347dee2d65df7ee29e7b126aef8c38f2a8cceb))
+* **catalogue:** add Burning Rubber 1.2.3 ([#7453](https://github.com/benletchford/systemless/issues/7453)) ([0dac60d](https://github.com/benletchford/systemless/commit/0dac60d79e714168fe918299557693c0b05021b6))
+* **catalogue:** add Chaos Galaga 1.2 ([#7460](https://github.com/benletchford/systemless/issues/7460)) ([138e300](https://github.com/benletchford/systemless/commit/138e30059892ed5913fcdd125c66df81dc86cc02))
+* **catalogue:** add Cobra Gunship 1.2 ([#7475](https://github.com/benletchford/systemless/issues/7475)) ([0ad2dfe](https://github.com/benletchford/systemless/commit/0ad2dfea073ffc7ea9bcfdde8e425ce79939f213))
+* **catalogue:** add Cyclone II 1.0.2 ([#7465](https://github.com/benletchford/systemless/issues/7465)) ([b31a6d4](https://github.com/benletchford/systemless/commit/b31a6d40602008c4b8f4ebbabff2ac943c2f0af8))
+* **catalogue:** add Eagle Strike 1.03 ([#7470](https://github.com/benletchford/systemless/issues/7470)) ([33e59ec](https://github.com/benletchford/systemless/commit/33e59ec17b84bcfaaea73d6cc82b867d7cce8a9b))
+* **catalogue:** add Tron 96 ([#7449](https://github.com/benletchford/systemless/issues/7449)) ([e452b35](https://github.com/benletchford/systemless/commit/e452b355fe359bd9e3c11f3dfc47d64470da0606))
+
+
+### Bug Fixes
+
+* **68k:** dim inactive radio indicators in 256-color dialogs ([#7472](https://github.com/benletchford/systemless/issues/7472)) ([83f9e70](https://github.com/benletchford/systemless/commit/83f9e70d01eddfaae914861ce1995bbef8cfd645))
+* **68k:** preserve background colors when revealing hidden dialogs ([#7459](https://github.com/benletchford/systemless/issues/7459)) ([c57b4c8](https://github.com/benletchford/systemless/commit/c57b4c8140c226308679f1b17a756cc48077eaac))
+* **catalogue:** launch King of Dragon Pass demo at 640x480 ([#7468](https://github.com/benletchford/systemless/issues/7468)) ([de2c7d7](https://github.com/benletchford/systemless/commit/de2c7d7458590555e59c1bfefb48ac4c1bd14aeb))
+* **catalogue:** start the PowerPC Freddi Fish demo at 640×480 in 256 colours ([#7456](https://github.com/benletchford/systemless/issues/7456)) ([179cf6d](https://github.com/benletchford/systemless/commit/179cf6dcacba43dadccfb624d0b4c128595fdf35))
+* **file:** update indexed catalog membership when moving a file ([#7451](https://github.com/benletchford/systemless/issues/7451)) ([8352e09](https://github.com/benletchford/systemless/commit/8352e092e0310342dda8f4a206699734200d3d5f))
+* **frontend:** surface guest shutdown and restart at the session boundary ([#7461](https://github.com/benletchford/systemless/issues/7461)) ([6533a7e](https://github.com/benletchford/systemless/commit/6533a7e09e548c47011cd67aeb0a9bb0e96defe9))
+* **idle:** watch full unaligned idle-counter span and ignore disjoint hits ([#7244](https://github.com/benletchford/systemless/issues/7244)) ([b20862a](https://github.com/benletchford/systemless/commit/b20862a0120e0e4e180ae14db50f4ef362e666be))
+* **quickdraw:** repaint exposed desktop pixels on SetDeskCPat ([#7454](https://github.com/benletchford/systemless/issues/7454)) ([13a1def](https://github.com/benletchford/systemless/commit/13a1defc374f696fcf7c5b9c37d7c260b3d82ab7))
+
+
+### Performance Improvements
+
+* **event:** fast-path unchanged OS event queue reconciliation ([#7154](https://github.com/benletchford/systemless/issues/7154)) ([230a9b9](https://github.com/benletchford/systemless/commit/230a9b964ef149542c089e1488d5ca726e60380a))
+* **idle:** admit QuickDraw Point ops to idle cycle journal ([#7247](https://github.com/benletchford/systemless/issues/7247)) ([d9ebb5a](https://github.com/benletchford/systemless/commit/d9ebb5af9bfecfb2dc085334b4e472c53cb4f6aa))
+* **idle:** admit same-tick no-op MoviesTask calls to exact idle-cycle proofs ([#7162](https://github.com/benletchford/systemless/issues/7162)) ([ed2f1d7](https://github.com/benletchford/systemless/commit/ed2f1d75ebdc46aabd58dab5a2f20b743efaa9de))
+* **idle:** release stale same-tick poll anchor after repeated other-site arrivals ([#7163](https://github.com/benletchford/systemless/issues/7163)) ([217be5b](https://github.com/benletchford/systemless/commit/217be5b72c05c87cad3c9e6ddfe98408604ac221))
+* **memory:** filter writable code retirement to 64-byte lines and inline PageIndex checks ([#7261](https://github.com/benletchford/systemless/issues/7261)) ([d198b4c](https://github.com/benletchford/systemless/commit/d198b4cb9442754860ad00b946f5d8098e6fd1b9))
+* **memory:** retain probe fast paths and refresh the store filter on overflow ([#7181](https://github.com/benletchford/systemless/issues/7181)) ([f1b95f3](https://github.com/benletchford/systemless/commit/f1b95f3e75449b4ecf97bc858dec7addf51ab65d))
+* **ppc:** index VFS resources by type and ID ([#7242](https://github.com/benletchford/systemless/issues/7242)) ([bb28bb0](https://github.com/benletchford/systemless/commit/bb28bb045bb8303bb50c466100e5f078f15ebb99))
+* **ppc:** iterate horizontal mask spans in indexed8-to-RGB555 CopyBits ([#7270](https://github.com/benletchford/systemless/issues/7270)) ([1e5e813](https://github.com/benletchford/systemless/commit/1e5e81394cff197591da61fe5cd549aeaacec99d))
+* **presentation:** bulk-update plain on-screen write_bytes spans ([#7249](https://github.com/benletchford/systemless/issues/7249)) ([7ae8f0b](https://github.com/benletchford/systemless/commit/7ae8f0b4688c4c7f142b5d75e9f01388b59ad90a))
+* **presentation:** fast-path plain screen runs, identity palettes, and CopyBits scratch ([#7243](https://github.com/benletchford/systemless/issues/7243)) ([9c79901](https://github.com/benletchford/systemless/commit/9c799013b6b36ee2a2664f5ee4bf7b6b4aa10385))
+* **www:** lazy-load library thumbnails and skip off-screen card rendering ([#7473](https://github.com/benletchford/systemless/issues/7473)) ([d0be9ed](https://github.com/benletchford/systemless/commit/d0be9ed3e5b349f587ec52af419287cd207fa7c5))
+
+
+### Code Refactoring
+
+* **ppc:** deduplicate QD3D typed light property accessors ([#7273](https://github.com/benletchford/systemless/issues/7273)) ([7113c03](https://github.com/benletchford/systemless/commit/7113c03407b114cc79f7b89e8f49ea3c83189e1c))
+
 ## [0.136.0](https://github.com/benletchford/systemless/compare/v0.135.0...v0.136.0) (2026-12-13)
 
 
