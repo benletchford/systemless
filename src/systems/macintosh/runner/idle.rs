@@ -273,7 +273,7 @@ pub(crate) fn verified_idle_counter(
     verified_idle_counter_in_watch(hits, changes, None, opcode_at, old_and_new_byte)
 }
 
-/// Same as [`verified_idle_counter`], additionally requiring the inferred
+/// Same as `verified_idle_counter`, additionally requiring the inferred
 /// counter `[address, address + width)` to lie completely inside `watch` so
 /// every byte of the counter (including unchanged high bytes of a 2-byte-
 /// aligned 32-bit counter) is guaranteed to have been observed.
