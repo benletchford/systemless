@@ -11,6 +11,7 @@ use m68k::core::memory::{BusFault, BusFaultKind};
 use m68k::AddressBus;
 use ppc::{PpcMemory, PpcSectionMem, PpcSectionMemSpan, try_allocate_instruction_cache_token};
 use std::cell::UnsafeCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::bus::SharedRamRegion;
@@ -192,15 +193,24 @@ thread_local! {
 /// the cache. Glyph and erase state cannot make a quiet page observed:
 /// `PresentationSlot::write_bytes` ignores stores outside the screen and the
 /// offscreen pages whatever they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PresentationPageStatus {
+    Quiet,
+    Active,
+    Unknown,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct QuietPresentationPages {
-    /// Page number plus one per slot; zero is empty.
+    /// Page number plus one per slot, with `QUIET_PRESENTATION_FLAG` set for
+    /// quiet pages and clear for observed (active) pages; zero is empty.
     pages: [u32; QUIET_PRESENTATION_SLOTS],
     events: u64,
 }
 
 const QUIET_PRESENTATION_SLOTS: usize = 64;
 const QUIET_PRESENTATION_PAGE_SHIFT: u32 = super::presentation::STORE_FILTER_PAGE_SHIFT;
+const QUIET_PRESENTATION_FLAG: u32 = 1 << 31;
 
 impl Default for QuietPresentationPages {
     fn default() -> Self {
@@ -221,12 +231,22 @@ impl QuietPresentationPages {
     }
 
     #[inline]
-    fn contains(&self, addr: u32, len: usize) -> bool {
+    fn classify(&self, addr: u32, len: usize) -> PresentationPageStatus {
         let Some(page) = Self::page(addr, len) else {
-            return false;
+            return PresentationPageStatus::Unknown;
         };
-        self.events == super::observed_page_events()
-            && self.pages[page as usize % QUIET_PRESENTATION_SLOTS] == page + 1
+        if self.events != super::observed_page_events() {
+            return PresentationPageStatus::Unknown;
+        }
+        let entry = self.pages[page as usize % QUIET_PRESENTATION_SLOTS];
+        let tag = page + 1;
+        if entry == (tag | QUIET_PRESENTATION_FLAG) {
+            PresentationPageStatus::Quiet
+        } else if entry == tag {
+            PresentationPageStatus::Active
+        } else {
+            PresentationPageStatus::Unknown
+        }
     }
 
     #[inline(never)]
@@ -239,9 +259,13 @@ impl QuietPresentationPages {
             self.pages = [0; QUIET_PRESENTATION_SLOTS];
             self.events = events;
         }
-        if !presentation.page_may_be_observed(page << QUIET_PRESENTATION_PAGE_SHIFT) {
-            self.pages[page as usize % QUIET_PRESENTATION_SLOTS] = page + 1;
-        }
+        let tag = page + 1;
+        let entry = if presentation.page_may_be_observed(page << QUIET_PRESENTATION_PAGE_SHIFT) {
+            tag
+        } else {
+            tag | QUIET_PRESENTATION_FLAG
+        };
+        self.pages[page as usize % QUIET_PRESENTATION_SLOTS] = entry;
     }
 }
 
@@ -279,16 +303,27 @@ struct GuestAddressSpaceState {
     /// bulk ranges (a mirror row is routed and then promoted), and a range
     /// spans many scalar intervals, so this cache needs its own entries.
     route_lookup: LookupCache,
+    /// Derived envelope of `executed_pages`; rejects impossible hits (such as
+    /// VRAM writes far above application code) without touching the bitmap.
+    executed_bounds: std::ops::Range<u64>,
     /// Pages we have issued a writable-code token for. A write into one of
     /// them may have rewritten a cached decode, so it retires that page's
     /// tokens; a clear bit proves the write cannot have touched executed code
     /// and costs the write path one word test.
     executed_pages: PageIndex,
+    /// Per-4-KiB-page 64-byte line masks of addresses that actually received
+    /// a writable-code token. When guest data shares a 4 KiB page with guest
+    /// code, stores to non-code lines on that page avoid retiring `code_epoch`
+    /// and forcing the JIT to re-validate every block.
+    executed_lines: HashMap<u32, u64>,
+    /// Direct-mapped cache of `executed_lines` entries keyed by `page + 1`
+    /// (zero is empty) so hot mixed-page data stores skip hashing.
+    executed_line_cache: [(u32, u64); EXECUTED_LINE_CACHE_SLOTS],
     /// Recent instruction tokens for fully mapped, unaliased pages. Calls
     /// commonly alternate between code pages; retain their mapping proofs instead of
     /// resolving each page again on every call and return. Every rotation
     /// clears the entries so a stale token cannot outlive its generation.
-    instruction_token_cache: [CodeTokenSlot; INSTRUCTION_TOKEN_CACHE_SLOTS],
+    instruction_token_cache: [InstructionTokenCacheSlot; INSTRUCTION_TOKEN_CACHE_SLOTS],
     /// Tokens issued per code page, retired by a write to that page. Guest
     /// data shares 4 KiB pages with guest code, so retiring per page keeps
     /// data traffic from invalidating every block in the process.
@@ -325,7 +360,8 @@ impl GuestAddressSpaceState {
         self.instruction_lookup.clear();
         self.data_lookup.clear();
         self.route_lookup.clear();
-        self.instruction_token_cache.fill(CodeTokenSlot::default());
+        self.instruction_token_cache
+            .fill(InstructionTokenCacheSlot::default());
         self.shared_regions.push(mapping);
     }
 
@@ -382,13 +418,86 @@ impl GuestAddressSpaceState {
         Some(token)
     }
 
+    fn mark_executed_lines(&mut self, page: u32, line_mask: u64) {
+        let entry = self.executed_lines.entry(page).or_insert(0);
+        *entry |= line_mask;
+        let updated = *entry;
+        self.executed_line_cache[(page as usize) & EXECUTED_LINE_CACHE_MASK] = (page + 1, updated);
+    }
+
+    fn mark_executed_range(&mut self, start: u64, end: u64) {
+        if end <= start {
+            return;
+        }
+        let first = (start >> CODE_PAGE_SHIFT) as usize;
+        if first >= CODE_PAGE_COUNT {
+            return;
+        }
+        let last = (((end - 1) >> CODE_PAGE_SHIFT) as usize).min(CODE_PAGE_COUNT - 1);
+        let bounds_start = (first as u64) << CODE_PAGE_SHIFT;
+        let bounds_end = ((last as u64) + 1) << CODE_PAGE_SHIFT;
+        if self.executed_bounds.is_empty() {
+            self.executed_bounds = bounds_start..bounds_end;
+        } else {
+            self.executed_bounds.start = self.executed_bounds.start.min(bounds_start);
+            self.executed_bounds.end = self.executed_bounds.end.max(bounds_end);
+        }
+        self.executed_pages.mark(start, end);
+        for page in first..=last {
+            let page = page as u32;
+            self.mark_executed_lines(page, code_line_mask_in_page(page, start, end));
+        }
+    }
+
+    #[inline]
+    fn executed_lines_for_page(&self, page: u32) -> u64 {
+        let cached = self.executed_line_cache[(page as usize) & EXECUTED_LINE_CACHE_MASK];
+        if cached.0 == page + 1 {
+            return cached.1;
+        }
+        self.executed_lines.get(&page).copied().unwrap_or(0)
+    }
+
+    #[inline(always)]
+    fn may_overlap_executed_code(&self, start: u64, end: u64) -> bool {
+        start < self.executed_bounds.end
+            && self.executed_bounds.start < end
+            && self.executed_pages.may_overlap(start, end)
+            && self.executed_lines_overlap(start, end)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn executed_lines_overlap(&self, start: u64, end: u64) -> bool {
+        if end <= start {
+            return false;
+        }
+        let first = (start >> CODE_PAGE_SHIFT) as usize;
+        if first >= CODE_PAGE_COUNT {
+            return false;
+        }
+        let last = (((end - 1) >> CODE_PAGE_SHIFT) as usize).min(CODE_PAGE_COUNT - 1);
+        if last - first >= 64 {
+            return true;
+        }
+        for page in first..=last {
+            let page = page as u32;
+            let mask = self.executed_lines_for_page(page);
+            if mask != 0 && (mask & code_line_mask_in_page(page, start, end)) != 0 {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Retire the tokens issued for the pages `start..end` touches. The next
     /// fetch from such a page mints a fresh token, so any block decoded from
     /// its previous contents can never be matched again.
     #[cold]
     fn retire_code_tokens(&mut self, start: u64, end: u64) {
         self.renew_code_epoch();
-        self.instruction_token_cache.fill(CodeTokenSlot::default());
+        self.instruction_token_cache
+            .fill(InstructionTokenCacheSlot::default());
         let Some(slots) = self.page_tokens.as_deref_mut() else {
             return;
         };
@@ -413,7 +522,8 @@ impl GuestAddressSpaceState {
     fn retire_all_code_tokens(&mut self) {
         self.renew_code_epoch();
         self.page_tokens = None;
-        self.instruction_token_cache.fill(CodeTokenSlot::default());
+        self.instruction_token_cache
+            .fill(InstructionTokenCacheSlot::default());
     }
 
     /// Report a completed write to the observers of guest memory: the
@@ -426,14 +536,20 @@ impl GuestAddressSpaceState {
                 log.push((addr, bytes.to_vec()));
             }
         });
-        if !self.quiet_presentation_pages.contains(addr, bytes.len()) {
-            self.presentation.write_bytes(addr, bytes);
-            self.quiet_presentation_pages
-                .learn(&self.presentation, addr, bytes.len());
+        match self.quiet_presentation_pages.classify(addr, bytes.len()) {
+            PresentationPageStatus::Quiet => {}
+            PresentationPageStatus::Active => {
+                self.presentation.write_bytes(addr, bytes);
+            }
+            PresentationPageStatus::Unknown => {
+                self.presentation.write_bytes(addr, bytes);
+                self.quiet_presentation_pages
+                    .learn(&self.presentation, addr, bytes.len());
+            }
         }
         let start = u64::from(addr);
         let end = start.saturating_add(bytes.len() as u64);
-        if self.executed_pages.may_overlap(start, end) {
+        if self.may_overlap_executed_code(start, end) {
             self.retire_code_tokens(start, end);
         }
     }
@@ -873,6 +989,24 @@ fn routed_byte_is_writable_state(
 /// shared-mapping filter so both sides of a write agree on what a page is.
 const CODE_PAGE_SHIFT: u32 = super::page_index::PAGE_SHIFT;
 const CODE_PAGE_COUNT: usize = super::page_index::PAGE_COUNT;
+/// Sub-page line granularity for writable-code retirement: 64 bytes per line,
+/// giving 64 lines per 4 KiB page (one `u64` mask per executed code page).
+const CODE_LINE_SHIFT: u32 = 6;
+const EXECUTED_LINE_CACHE_SLOTS: usize = 16;
+const EXECUTED_LINE_CACHE_MASK: usize = EXECUTED_LINE_CACHE_SLOTS - 1;
+
+#[inline]
+fn code_line_mask_in_page(page: u32, start: u64, end: u64) -> u64 {
+    let page_start = u64::from(page) << CODE_PAGE_SHIFT;
+    let page_end = page_start + (1u64 << CODE_PAGE_SHIFT);
+    let clamped_start = start.max(page_start) - page_start;
+    let clamped_last = (end.min(page_end) - 1) - page_start;
+    let first_line = (clamped_start >> CODE_LINE_SHIFT) as u32;
+    let last_line = (clamped_last >> CODE_LINE_SHIFT) as u32;
+    let head = u64::MAX << first_line;
+    let tail = u64::MAX >> (63 - last_line);
+    head & tail
+}
 
 /// Slots in the direct-mapped token table. Executed code occupies a handful
 /// of pages, so collisions are rare and only cost a re-decode.
@@ -916,6 +1050,14 @@ struct CodeTokenSlot {
     token: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct InstructionTokenCacheSlot {
+    page: u32,
+    writable: bool,
+    token: u64,
+    executed_lines: u64,
+}
+
 /// Answer the instruction-cache token for an address served by sparse regions.
 ///
 /// `PpcSectionMem` tokenizes only read-only regions, treating a writable one
@@ -931,13 +1073,14 @@ fn sparse_instruction_token(state: &mut GuestAddressSpaceState, addr: u32) -> Op
     let writable = state.regions.writable_span(addr, 4).is_some();
     let token = if writable {
         let start = u64::from(addr);
-        if !state.executed_pages.may_overlap(start, start + 4) {
+        let end = start + 4;
+        if !state.executed_pages.may_overlap(start, end) {
             // The page leaves the direct-write table. The JIT checks that
             // table's epoch again only when the code epoch moves.
             state.executed_generation += 1;
             state.renew_code_epoch();
         }
-        state.executed_pages.mark(start, start + 4);
+        state.mark_executed_range(start, end);
         state.writable_code_token(addr)?
     } else {
         state.regions.instruction_cache_token(addr)?
@@ -959,8 +1102,18 @@ fn sparse_instruction_token(state: &mut GuestAddressSpaceState, addr: u32) -> Op
                 .is_some()
         };
     if full_page {
+        let executed_lines = if writable {
+            state.executed_lines_for_page(page)
+        } else {
+            0
+        };
         state.instruction_token_cache[(page as usize) & INSTRUCTION_TOKEN_CACHE_MASK] =
-            CodeTokenSlot { page, token };
+            InstructionTokenCacheSlot {
+                page,
+                writable,
+                token,
+                executed_lines,
+            };
     }
     Some(token)
 }
@@ -1678,14 +1831,18 @@ impl Clone for GuestAddressSpace {
             instruction_lookup: LookupCache::default(),
             data_lookup: LookupCache::default(),
             route_lookup: LookupCache::default(),
+            executed_bounds: state.executed_bounds.clone(),
             executed_pages: state.executed_pages.clone(),
+            executed_lines: state.executed_lines.clone(),
+            executed_line_cache: state.executed_line_cache,
             // A detached clone holds independent copies of the same regions,
             // which then diverge. Inheriting its parent's tokens would let a
             // CPU that has run both reuse blocks decoded from the other's
             // memory, so the clone mints its own from the first fetch.
             page_tokens: None,
             // Detached regions are fresh allocations; let the clone re-resolve.
-            instruction_token_cache: [CodeTokenSlot::default(); INSTRUCTION_TOKEN_CACHE_SLOTS],
+            instruction_token_cache:
+                [InstructionTokenCacheSlot::default(); INSTRUCTION_TOKEN_CACHE_SLOTS],
             // The clone mints its own tokens (see `page_tokens` above).
             code_epoch: try_allocate_instruction_cache_token().unwrap_or(0),
             layout_epoch: try_allocate_instruction_cache_token().unwrap_or(0),
@@ -2133,7 +2290,7 @@ impl GuestAddressSpace {
             })?;
         }
         let start = u64::from(addr);
-        if state.executed_pages.may_overlap(start, end) {
+        if state.may_overlap_executed_code(start, end) {
             state.retire_code_tokens(start, end);
         }
         Some(())
@@ -2746,11 +2903,19 @@ impl PpcMemory for GuestAddressSpace {
         };
         let state = self.state_mut();
         let page = addr >> CODE_PAGE_SHIFT;
-        let cached = state.instruction_token_cache[(page as usize) & INSTRUCTION_TOKEN_CACHE_MASK];
+        let slot_index = (page as usize) & INSTRUCTION_TOKEN_CACHE_MASK;
+        let cached = state.instruction_token_cache[slot_index];
         if cached.token != 0
             && cached.page == page
             && (end - 1) >> CODE_PAGE_SHIFT == u64::from(page)
         {
+            if cached.writable {
+                let line_mask = code_line_mask_in_page(page, u64::from(addr), end);
+                if (cached.executed_lines & line_mask) != line_mask {
+                    state.instruction_token_cache[slot_index].executed_lines |= line_mask;
+                    state.mark_executed_lines(page, line_mask);
+                }
+            }
             return Some(cached.token);
         }
         if !state.overlaps_shared(u64::from(addr), end) {
@@ -3187,8 +3352,13 @@ mod tests {
         memory.write_u32_be(0x12000, 1).unwrap();
         assert_eq!(memory.code_epoch(), after_fetch);
         assert_eq!(memory.instruction_cache_token(0x10000), Some(token));
-        // A write to the executed page retires its token and the epoch.
+        // Data writes to an unexecuted 64-byte line on the same 4 KiB page
+        // also leave the epoch and unrelated code token intact.
         memory.write_u32_be(0x10040, 0).unwrap();
+        assert_eq!(memory.code_epoch(), after_fetch);
+        assert_eq!(memory.instruction_cache_token(0x10000), Some(token));
+        // A write to the executed 64-byte line retires its token and the epoch.
+        memory.write_u32_be(0x1003c, 0).unwrap();
         assert_ne!(memory.code_epoch(), after_fetch);
         assert_ne!(memory.instruction_cache_token(0x10000), Some(token));
 
@@ -3379,6 +3549,121 @@ mod tests {
             stats.regions_compiled <= 5,
             "regions formed again and again: {stats:?}"
         );
+    }
+
+    /// Data writes to an unexecuted 64-byte line on a mixed code+data 4 KiB
+    /// page must not bump `code_epoch` during a hot JIT loop, while a later
+    /// write to a callee line fetched via `instruction_token_cache` hit must
+    /// still retire the page token and bump `code_epoch`.
+    #[cfg(feature = "jit")]
+    #[test]
+    fn mixed_page_data_writes_preserve_code_epoch_while_code_line_writes_retire() {
+        let program: [(u32, u32); 10] = [
+            (0x10000, 0x3860_0000), // li r3, 0
+            (0x10004, 0x3cc0_0001), // lis r6, 1
+            (0x10008, 0x60c6_0800), // ori r6, r6, 0x800 (data in the code page)
+            (0x1000c, 0x38e0_0400), // li r7, 1024
+            (0x10010, 0x7ce9_03a6), // mtctr r7
+            (0x10014, 0x4800_00ed), // bl 0x10100
+            (0x10018, 0x9066_0000), // stw r3, 0(r6)
+            (0x1001c, 0x4200_fff8), // bdnz 0x10014
+            (0x10100, 0x3863_0001), // addi r3, r3, 1
+            (0x10104, 0x4e80_0020), // blr
+        ];
+        let mut memory = GuestAddressSpace::new();
+        let mut bytes = vec![0; 0x1000];
+        for (addr, word) in program {
+            let offset = (addr - 0x10000) as usize;
+            bytes[offset..offset + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        memory.add_region(0x10000, bytes);
+        let mut cpu = PpcCpu::new();
+        cpu.pc = 0x10000;
+        cpu.enable_jit(ppc::PpcJitConfig {
+            threshold: 0,
+            verify: true,
+            jitdump: false,
+            background: false,
+            hot_threshold: 8,
+        })
+        .unwrap();
+
+        // Warm up the first few iterations so both code lines (0x10000 and 0x10100)
+        // are tokenized and compiled.
+        cpu.run_with_imports(&mut memory, 200, 0x10020, 0, 0, |_, _, _| unreachable!());
+        let epoch_after_warmup = memory.code_epoch();
+        let token_after_warmup = memory.instruction_cache_token(0x10100).unwrap();
+
+        // Finish the remaining ~1000 iterations writing to 0x10800: code_epoch
+        // and the page's code token must not budge.
+        while cpu.pc != 0x10020 {
+            cpu.run_with_imports(&mut memory, 500, 0x10020, 0, 0, |_, _, _| unreachable!());
+        }
+        assert_eq!(cpu.gpr[3], 1024);
+        assert_eq!(
+            memory.code_epoch(),
+            epoch_after_warmup,
+            "data stores to an unexecuted line on a mixed page bumped code_epoch"
+        );
+        assert_eq!(
+            memory.instruction_cache_token(0x10100),
+            Some(token_after_warmup)
+        );
+
+        // Now overwrite the callee at 0x10100 (originally tokenized via cache hit
+        // on page 0x10): this MUST bump code_epoch and retire the token.
+        memory.write_u32_be(0x10100, 0x3863_0002).unwrap();
+        assert_ne!(memory.code_epoch(), epoch_after_warmup);
+        assert_ne!(
+            memory.instruction_cache_token(0x10100),
+            Some(token_after_warmup)
+        );
+    }
+
+    #[test]
+    fn quiet_presentation_cache_classifies_active_and_quiet_pages_across_installs() {
+        use super::PresentationPageStatus;
+
+        const SCREEN_BASE: u32 = 0x0001_0000;
+        const HEAP_ADDR: u32 = 0x0002_0000;
+
+        let mut bus = MacMemoryBus::new(256 * 1024);
+        let mut memory = GuestAddressSpace::new();
+        memory.add_region(SCREEN_BASE, vec![0u8; 0x20000]);
+
+        // Before a presentation is installed, both pages learn as Quiet on write.
+        PpcMemory::write_u32_be(&mut memory, SCREEN_BASE, 0x1122_3344).unwrap();
+        assert_eq!(
+            memory.state().quiet_presentation_pages.classify(SCREEN_BASE, 4),
+            PresentationPageStatus::Quiet
+        );
+
+        // Installing a presentation covering SCREEN_BASE bumps observed_page_events,
+        // invalidating the cached Quiet entry; subsequent writes classify SCREEN_BASE
+        // as Active (still updating presentation) and HEAP_ADDR as Quiet.
+        let mut palette = [[0u8; 3]; 256];
+        palette[0xAA] = [0x12, 0x34, 0x56];
+        bus.enable_outline_presentation((SCREEN_BASE, 64, 64, 16, 8), palette, 2);
+        memory.shared_view().set_presentation(bus.presentation.clone());
+        assert_eq!(
+            memory.state().quiet_presentation_pages.classify(SCREEN_BASE, 4),
+            PresentationPageStatus::Unknown
+        );
+        PpcMemory::write_u32_be(&mut memory, SCREEN_BASE, 0xAAAA_AAAA).unwrap();
+        PpcMemory::write_u32_be(&mut memory, HEAP_ADDR, 0x5555_5555).unwrap();
+        assert_eq!(
+            memory.state().quiet_presentation_pages.classify(SCREEN_BASE, 4),
+            PresentationPageStatus::Active
+        );
+        assert_eq!(
+            memory.state().quiet_presentation_pages.classify(HEAP_ADDR, 4),
+            PresentationPageStatus::Quiet
+        );
+
+        // A second write while Active must still deliver pixels to Presentation.
+        let epoch_before = bus.presentation_epoch();
+        PpcMemory::write_u32_be(&mut memory, SCREEN_BASE + 4, 0xAAAA_AAAA).unwrap();
+        assert!(bus.presentation_epoch() > epoch_before);
     }
 
     const M68K_TRACE_HEAD: u32 = 0x1000;

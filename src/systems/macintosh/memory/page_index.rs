@@ -25,7 +25,7 @@ const INDEX_WORDS: usize = PAGE_COUNT / 64;
 /// receives one stays at its default empty state.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct PageIndex {
-    words: Option<Box<[u64]>>,
+    words: Option<Box<[u64; INDEX_WORDS]>>,
 }
 
 impl PageIndex {
@@ -53,12 +53,17 @@ impl PageIndex {
         if end <= start {
             return;
         }
-        let words = self
-            .words
-            .get_or_insert_with(|| vec![0u64; INDEX_WORDS].into_boxed_slice());
         let first = (start >> PAGE_SHIFT) as usize;
-        let last = ((end - 1) >> PAGE_SHIFT) as usize;
-        let last = last.min(PAGE_COUNT - 1);
+        if first >= PAGE_COUNT {
+            return;
+        }
+        let words = self.words.get_or_insert_with(|| {
+            vec![0u64; INDEX_WORDS]
+                .into_boxed_slice()
+                .try_into()
+                .expect("INDEX_WORDS slice matches fixed array length")
+        });
+        let last = (((end - 1) >> PAGE_SHIFT) as usize).min(PAGE_COUNT - 1);
         for page in first..=last {
             words[page / 64] |= 1u64 << (page % 64);
         }
@@ -73,7 +78,7 @@ impl PageIndex {
     }
 
     /// Whether any page of `start..end` may hold a tracked range.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn may_overlap(&self, start: u64, end: u64) -> bool {
         let Some(words) = self.words.as_deref() else {
             return false;
@@ -82,19 +87,37 @@ impl PageIndex {
             return false;
         }
         let first = (start >> PAGE_SHIFT) as usize;
+        if first >= PAGE_COUNT {
+            return false;
+        }
         let last = (((end - 1) >> PAGE_SHIFT) as usize).min(PAGE_COUNT - 1);
-        let (first_word, last_word) = (first / 64, last / 64);
-        // Masks select the bits of the first and last word that the range
-        // actually reaches. Both shift amounts stay below 64.
-        let head_mask = u64::MAX << (first % 64);
-        let tail_mask = u64::MAX >> (63 - last % 64);
+        let first_word = first / 64;
+        let last_word = last / 64;
         if first_word == last_word {
             // The overwhelmingly common case: a scalar access inside one page.
+            let head_mask = u64::MAX << (first & 63);
+            let tail_mask = u64::MAX >> (63 - (last & 63));
             return words[first_word] & head_mask & tail_mask != 0;
         }
+        Self::may_overlap_multi_word(words, first, last, first_word, last_word)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn may_overlap_multi_word(
+        words: &[u64; INDEX_WORDS],
+        first: usize,
+        last: usize,
+        first_word: usize,
+        last_word: usize,
+    ) -> bool {
+        let head_mask = u64::MAX << (first & 63);
+        let tail_mask = u64::MAX >> (63 - (last & 63));
         words[first_word] & head_mask != 0
             || words[last_word] & tail_mask != 0
-            || words[first_word + 1..last_word].iter().any(|word| *word != 0)
+            || words[first_word + 1..last_word]
+                .iter()
+                .any(|word| *word != 0)
     }
 }
 
@@ -213,5 +236,14 @@ mod tests {
         let mut index = PageIndex::default();
         index.mark(16 * PAGE, 16 * PAGE);
         assert!(index.words.is_none());
+    }
+
+    #[test]
+    fn ranges_above_32bit_address_space_do_not_panic_or_overlap() {
+        let mut index = PageIndex::default();
+        index.mark(0, PAGE);
+        index.mark(1u64 << 32, (1u64 << 32) + PAGE);
+        assert!(!index.may_overlap(1u64 << 32, (1u64 << 32) + PAGE));
+        assert!(index.may_overlap(0, PAGE));
     }
 }
