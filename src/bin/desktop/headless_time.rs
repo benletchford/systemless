@@ -244,6 +244,18 @@ pub(super) fn run(
         for &sample in &captured_audio {
             audio_hash = (audio_hash ^ u64::from(sample)).wrapping_mul(0x100_0000_01b3);
         }
+        if let Some(reason) = super::guest_exit(&runner) {
+            eprintln!(
+                "[HEADLESS-TIME] Guest exit {reason:?} after {} ticks",
+                elapsed + 1
+            );
+            saves.sync_save_files_now(&mut runner);
+            save_screenshot(&runner, 9999);
+            if let Some(server) = debug_server.as_mut() {
+                super::wait_for_debug_resume(server, &mut runner);
+            }
+            return;
+        }
         if runner.is_halted() {
             eprintln!(
                 "[HEADLESS-TIME] incomplete frontend_ticks={} instructions={instructions}",

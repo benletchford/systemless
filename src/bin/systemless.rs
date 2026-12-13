@@ -3957,28 +3957,10 @@ impl ApplicationHandler for App {
             .expect("serial runtime")
             .guest_requested_exit()
         {
-            if !self
-                .driver
+            self.driver
                 .as_mut()
                 .expect("serial runtime")
-                .guest_exit_reported
-            {
-                self.driver
-                    .as_mut()
-                    .expect("serial runtime")
-                    .sync_save_files(true);
-                eprintln!(
-                    "[SYSTEMLESS] Guest exited. Total instructions: {}",
-                    self.driver
-                        .as_mut()
-                        .expect("serial runtime")
-                        .total_instructions
-                );
-                self.driver
-                    .as_mut()
-                    .expect("serial runtime")
-                    .guest_exit_reported = true;
-            }
+                .finish_guest_exit();
             if self
                 .driver
                 .as_mut()
@@ -4260,6 +4242,25 @@ fn wait_for_debug_resume(server: &mut debug_server::DebugServer, runner: &mut Fi
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum GuestExit {
+    PowerOff,
+    Restart,
+    ExitToShell,
+}
+
+fn guest_exit(runner: &FixtureRunner) -> Option<GuestExit> {
+    use systemless::systems::macintosh::trap::ShutdownRequest;
+    match runner.shutdown_request() {
+        Some(ShutdownRequest::PowerOff) => Some(GuestExit::PowerOff),
+        Some(ShutdownRequest::Restart) => Some(GuestExit::Restart),
+        None => runner
+            .halted_by_exit_to_shell()
+            .then_some(GuestExit::ExitToShell),
+    }
+}
+
 fn run_headless(
     game_path: &std::path::Path,
     mounts: &[PathBuf],
@@ -4384,7 +4385,11 @@ fn run_headless(
         }
 
         if !advance.running {
-            eprintln!("[HEADLESS] CPU stopped after {} instructions", total);
+            if let Some(reason) = guest_exit(session.runner()) {
+                eprintln!("[HEADLESS] Guest exit {reason:?} after {total} instructions");
+            } else {
+                eprintln!("[HEADLESS] CPU stopped after {} instructions", total);
+            }
             break;
         }
     }
@@ -5611,6 +5616,28 @@ mod tests {
         let driver = app.driver.as_ref().expect("serial runtime driver");
         assert_eq!(driver.mounts, mounts);
         assert!(driver.gpu);
+    }
+
+    #[test]
+    fn desktop_recognizes_shutdown_selectors_but_not_faults() {
+        use systemless::systems::macintosh::{cpu::Register, memory::MemoryBus};
+        for (selector, expected) in [(1, true), (2, true), (99, false)] {
+            let mut app = App::new(PathBuf::from("dummy"), false, true, false, 8);
+            let mut driver = app.driver.take().unwrap();
+            let mut runner = FixtureRunner::new(8 * 1024 * 1024, Default::default());
+            runner.bus_mut().write_word(0x10000, 0xA895);
+            runner.bus_mut().write_word(0x100000, selector);
+            runner.cpu_mut().write_reg(Register::PC, 0x10000);
+            runner.cpu_mut().write_reg(Register::A7, 0x100000);
+            driver.runner = Some(runner);
+            assert!(!driver.guest_requested_exit());
+            assert!(!driver.runner.as_mut().unwrap().run_steps(1, None).1);
+            assert_eq!(
+                driver.guest_requested_exit(),
+                expected,
+                "selector {selector}"
+            );
+        }
     }
 
     #[test]

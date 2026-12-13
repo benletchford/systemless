@@ -216,6 +216,21 @@ and machine-readable reports through `--play-script`. See the
 [headless play guide](.agents/skills/systemless-headless/references/headless-play.md) and the repository
 [agent skill](.agents/skills/systemless-headless/SKILL.md).
 
+### Guest shutdown
+
+The desktop saves and closes the session when the guest requests power-off
+or restart. For a restart, launch the same application again. Neither request
+changes the host computer's power state. A debugger can stay attached after
+the guest stops. An application returning to a queued launcher keeps running
+in the same session.
+
+To check a deliberate exit in a play script, use a final action such as
+`{"type":"run_until_exit","reason":"power_off","timeout_ticks":120}`.
+The other reasons are `restart` and `exit_to_shell`. The wait is bounded by
+both the timeout and the remaining script budget. The report records
+`guest_exit` even when the guest exits early or with the wrong reason.
+An unexpected exit, fault or timeout fails the scenario.
+
 ## How it works
 
 Systemless executes classic 68K code with the

@@ -23,6 +23,10 @@ struct Script {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
+    RunUntilExit {
+        reason: super::GuestExit,
+        timeout_ticks: u32,
+    },
     Run {
         ticks: u32,
     },
@@ -100,7 +104,7 @@ impl Script {
             return Err("application_partition_size must be at least 128 KiB".into());
         }
         let mut names = HashSet::new();
-        for action in &script.actions {
+        for (index, action) in script.actions.iter().enumerate() {
             match action {
                 Action::Screenshot { name } => {
                     if name.eq_ignore_ascii_case("failure")
@@ -113,7 +117,13 @@ impl Script {
                         return Err(format!("capture name must be unique and contain only letters, digits, '_' or '-': {name:?}"));
                     }
                 }
-                Action::RunUntilPixel {
+                Action::RunUntilExit { .. } if index + 1 != script.actions.len() => {
+                    return Err("run_until_exit must be the final action".into())
+                }
+                Action::RunUntilExit {
+                    timeout_ticks: 0, ..
+                }
+                | Action::RunUntilPixel {
                     timeout_ticks: 0, ..
                 }
                 | Action::AssertAudioDuring { ticks: 0, .. } => {
@@ -142,6 +152,8 @@ struct Report {
     application_partition_size: Option<u32>,
     architecture: Option<String>,
     status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    guest_exit: Option<super::GuestExit>,
     error: Option<String>,
     failed_action: Option<usize>,
     frontend_ticks: u32,
@@ -167,6 +179,14 @@ struct Execution<'a> {
 }
 impl Execution<'_> {
     fn advance(&mut self, ticks: u32) -> Result<usize, String> {
+        self.advance_with_exit(ticks, None)
+    }
+
+    fn advance_with_exit(
+        &mut self,
+        ticks: u32,
+        expected: Option<super::GuestExit>,
+    ) -> Result<usize, String> {
         if ticks > self.max_ticks.saturating_sub(self.report.frontend_ticks) {
             return Err(format!("scenario exceeds max_ticks={}", self.max_ticks));
         }
@@ -190,9 +210,22 @@ impl Execution<'_> {
             audio.clear();
             self.runner.drain_audio_into(&mut audio);
             non_silent += audio.iter().filter(|&&v| v != 128).count();
+            if let Some(reason) = super::guest_exit(&self.runner) {
+                self.report.guest_exit = Some(reason);
+                return match expected {
+                    Some(want) if want == reason => Ok(non_silent),
+                    Some(want) => Err(format!("expected {want:?}, guest exited with {reason:?}")),
+                    None => Err(format!(
+                        "guest exited with {reason:?} before scenario completed"
+                    )),
+                };
+            }
             if self.runner.is_halted() {
                 return Err("guest halted before scenario completed".into());
             }
+        }
+        if let Some(reason) = expected {
+            return Err(format!("timed out waiting for {reason:?}"));
         }
         Ok(non_silent)
     }
@@ -257,6 +290,14 @@ impl Execution<'_> {
                 continue;
             }
             match action {
+                Action::RunUntilExit {
+                    reason,
+                    timeout_ticks,
+                } => {
+                    let remaining = self.max_ticks.saturating_sub(self.report.frontend_ticks);
+                    self.advance_with_exit(remaining.min(*timeout_ticks), Some(*reason))?;
+                    self.report.assertions += 1;
+                }
                 Action::Run { ticks } => {
                     self.advance(*ticks)?;
                 }
@@ -465,6 +506,55 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scripted_exits_require_the_expected_terminal_action() {
+        use super::super::GuestExit;
+        use systemless::systems::macintosh::cpu::Register;
+        let script = |actions: &str| {
+            Script::parse(&format!(
+                r#"{{"version":1,"clock":"frontend_ticks","max_ticks":2,"actions":[{actions}]}}"#
+            ))
+        };
+        let power = r#"{"type":"run_until_exit","reason":"power_off","timeout_ticks":2}"#;
+        let run = r#"{"type":"run","ticks":1}"#;
+        assert!(script(&format!("{power},{run}")).is_err());
+        assert!(
+            script(r#"{"type":"run_until_exit","reason":"restart","timeout_ticks":0}"#).is_err()
+        );
+        for (trap, selector, actions, expected, success) in [
+            (0xA895, 1, power, Some(GuestExit::PowerOff), true),
+            (0xA895, 2, power, Some(GuestExit::Restart), false),
+            (0xA895, 1, run, Some(GuestExit::PowerOff), false),
+            (0xA895, 99, power, None, false),
+            (0xA9F4, 0, power, Some(GuestExit::ExitToShell), false),
+            (0x60fe, 0, power, None, false),
+        ] {
+            let mut runner = FixtureRunner::new(8 * 1024 * 1024, Default::default());
+            runner.bus_mut().write_word(0x10000, trap);
+            runner.bus_mut().write_word(0x100000, selector);
+            runner.cpu_mut().write_reg(Register::PC, 0x10000);
+            runner.cpu_mut().write_reg(Register::A7, 0x100000);
+            runner.set_instructions_per_tick(100);
+            let mut report = Report::default();
+            let mut execution = Execution {
+                runner,
+                mouse: HostMouseReleaseLatch::default(),
+                remainder: 0.0,
+                max_ticks: 2,
+                report: &mut report,
+            };
+            let result = execution.actions(&script(actions).unwrap(), Path::new("."), None);
+            assert_eq!(result.is_ok(), success, "{result:?}");
+            assert_eq!(report.guest_exit, expected);
+            assert_eq!(report.assertions, usize::from(success));
+            assert_eq!(report.failed_action, (!success).then_some(0));
+            if trap == 0x60fe {
+                assert!(result.unwrap_err().contains("timed out"));
+            }
+        }
+    }
+
     #[test]
     fn cli_requires_headless_and_rejects_other_replay_clocks() {
         use super::super::Cli;
