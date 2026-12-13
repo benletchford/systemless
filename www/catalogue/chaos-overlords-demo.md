@@ -37,6 +37,9 @@ compatibility:
     evidence: https://github.com/benletchford/systemless/issues/6095
 runtime:
   executable_path: Chaos Overlords Demo/Chaos Overlords DEMO
+  screen_size:
+  - 640
+  - 500
 artifacts:
 - id: archive
   role: archive
