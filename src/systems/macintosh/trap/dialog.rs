@@ -12030,19 +12030,6 @@ impl super::TrapDispatcher {
                         dialog_color_table.is_some(),
                         false,
                     );
-                    // Install any 'pltt' resource whose id matches the
-                    // dialog id onto the freshly-created window. This
-                    // mirrors what GetNewWindow / NewCWindow do in
-                    // window.rs and is what the real Window Manager
-                    // does: a Window with an associated palette gets
-                    // its palette activated when the window is created
-                    // and made active. Without this hook, a dialog
-                    // whose PICT items rely on an auto-installed
-                    // palette (e.g. EV's landing-scene dialog id 1000)
-                    // renders through whatever canonical CLUT happens
-                    // to be live, producing palette-mismatched colour
-                    // noise.  Inside Macintosh Volume VI, 20-12 to
-                    // 20-13 (palette association and activation).
                     if dlg_ptr != 0 {
                         // A 'dlgx' with the DLOG's ID carries the dialog's
                         // Appearance feature flags (Dialogs.r 'dlgx').
@@ -12054,10 +12041,17 @@ impl super::TrapDispatcher {
                         if flags & Self::DIALOG_FLAGS_USE_CONTROL_HIERARCHY != 0 {
                             self.dialog_control_hierarchy.insert(dlg_ptr);
                         }
-                        let palette = self.copy_palette_resource(bus, params.dialog_id());
-                        if palette != 0 {
-                            self.set_window_palette_association(dlg_ptr, palette, -0x2000);
-                            self.activate_palette_for_window(bus, dlg_ptr);
+                        // A hidden DLOG has no active palette. Associating a
+                        // same-ID 'pltt' here also makes ShowWindow activate
+                        // it later, recoloring unrelated background pixels.
+                        // Mac OS 8.1 preserves the title colors when Reliant
+                        // shows its initially hidden mission dialog.
+                        if visible {
+                            let palette = self.copy_palette_resource(bus, params.dialog_id());
+                            if palette != 0 {
+                                self.set_window_palette_association(dlg_ptr, palette, -0x2000);
+                                self.activate_palette_for_window(bus, dlg_ptr);
+                            }
                         }
                         self.apply_behind_parameter(bus, dlg_ptr, params.behind());
                     }
