@@ -2737,16 +2737,7 @@ impl super::TrapDispatcher {
         bus: &mut MacMemoryBus,
         rect: (i16, i16, i16, i16),
     ) {
-        // The standard WDEF toggles the close box with an XOR mask. Expanding
-        // by one feeds the exact glyph bounds through invert_button_rect,
-        // whose edge inset is otherwise intended for dialog buttons.
-        self.invert_button_rect(
-            bus,
-            rect.0.saturating_sub(1),
-            rect.1.saturating_sub(1),
-            rect.2.saturating_add(1),
-            rect.3.saturating_add(1),
-        );
+        self.invert_rect_exact(bus, rect.0, rect.1, rect.2, rect.3);
     }
 
     fn window_uses_save_under(&self, proc_id: i16) -> bool {

@@ -10402,8 +10402,38 @@ impl super::TrapDispatcher {
         }
     }
 
-    /// Invert the pixels within a button rect (for flash animation).
+    /// Invert the face without touching the frame or the dialog behind it.
     pub(crate) fn invert_button_rect(
+        &self,
+        bus: &mut MacMemoryBus,
+        top: i16,
+        left: i16,
+        bottom: i16,
+        right: i16,
+    ) {
+        let height = i32::from(bottom) - i32::from(top);
+        let width = i32::from(right) - i32::from(left);
+        if height <= 2 || width <= 2 {
+            return;
+        }
+
+        // Match draw_classic_button_outline, including its square fallback.
+        let (_, _, _, screen_height, _) = self.get_screen_params();
+        for y in (top + 1).max(0)..(bottom - 1).min(screen_height) {
+            let edge = (i32::from(y) - i32::from(top)).min(i32::from(bottom) - 1 - i32::from(y));
+            let inset = match (height, edge) {
+                _ if width < 8 || height < 8 => 1,
+                (24.., 1) => 4,
+                (24.., 2 | 3) => 2,
+                (_, 1) => 3,
+                (_, 2) => 2,
+                _ => 1,
+            };
+            self.invert_rect_exact(bus, y, left + inset, y + 1, right - inset);
+        }
+    }
+
+    pub(super) fn invert_rect_exact(
         &self,
         bus: &mut MacMemoryBus,
         top: i16,
@@ -10414,10 +10444,10 @@ impl super::TrapDispatcher {
         let (screen_base, row_bytes, screen_width, screen_height, pixel_size) =
             self.get_screen_params();
 
-        let y_start = (top as i32 + 1).clamp(0, screen_height as i32);
-        let y_end = (bottom as i32 - 1).clamp(0, screen_height as i32);
-        let x_start = (left as i32 + 1).clamp(0, screen_width as i32);
-        let x_end = (right as i32 - 1).clamp(0, screen_width as i32);
+        let y_start = (top as i32).clamp(0, screen_height as i32);
+        let y_end = (bottom as i32).clamp(0, screen_height as i32);
+        let x_start = (left as i32).clamp(0, screen_width as i32);
+        let x_end = (right as i32).clamp(0, screen_width as i32);
         if y_start >= y_end || x_start >= x_end {
             return;
         }
@@ -10443,41 +10473,6 @@ impl super::TrapDispatcher {
                         let b = bus.read_byte(addr + offset);
                         bus.write_byte(addr + offset, !b);
                     }
-                }
-            }
-        }
-    }
-
-    fn invert_rect_exact(
-        &self,
-        bus: &mut MacMemoryBus,
-        top: i16,
-        left: i16,
-        bottom: i16,
-        right: i16,
-    ) {
-        let (screen_base, row_bytes, screen_width, screen_height, pixel_size) =
-            self.get_screen_params();
-
-        let y_start = (top as i32).clamp(0, screen_height as i32);
-        let y_end = (bottom as i32).clamp(0, screen_height as i32);
-        let x_start = (left as i32).clamp(0, screen_width as i32);
-        let x_end = (right as i32).clamp(0, screen_width as i32);
-        if y_start >= y_end || x_start >= x_end {
-            return;
-        }
-
-        for y in y_start..y_end {
-            for x in x_start..x_end {
-                if pixel_size == 8 {
-                    let addr = screen_base + (y as u32) * row_bytes + (x as u32);
-                    bus.invert_screen_byte(addr);
-                } else {
-                    let byte_offset = (y as u32) * row_bytes + (x as u32 / 8);
-                    let bit = 7 - (x as u32 % 8);
-                    let addr = screen_base + byte_offset;
-                    let b = bus.read_byte(addr);
-                    bus.write_byte(addr, b ^ (1 << bit));
                 }
             }
         }
