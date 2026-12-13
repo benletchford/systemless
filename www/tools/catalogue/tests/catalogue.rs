@@ -293,6 +293,22 @@ fn x_wing_demo_uses_the_full_640_by_480_display() {
 }
 
 #[test]
+fn hoyle_board_games_fits_the_framed_board_and_game_menu() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let demo = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "hoyle-board-games-demo")
+        .unwrap();
+
+    // The fixed 640x480 board starts at (4, 42), below the menu and title bar.
+    assert_eq!(demo.runtime.screen_size, Some((648, 524)));
+    assert!(demo.runtime.show_menu_bar);
+}
+
+#[test]
 fn seismic_duck_fits_the_framed_simulation_and_file_menu() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = load(&root, Mode::Preview).unwrap();

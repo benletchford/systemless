@@ -33,6 +33,8 @@ compatibility:
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/6063
 runtime:
+  screen_size: [648, 524]
+  show_menu_bar: true
   executable_path: Hoyle Board Games Demo/Hoyle Board Games Demo
 artifacts:
 - id: archive
