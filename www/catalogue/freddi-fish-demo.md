@@ -59,6 +59,10 @@ compatibility:
       runtime source 469a0fd8, whose runtime tree matches merged 4dd4f9e1.
     evidence: https://github.com/benletchford/systemless/issues/6040
 runtime:
+  screen_depth: 8
+  screen_size:
+  - 640
+  - 480
   executable_path: Freddi Fish Demo/Freddi Demo
 artifacts:
 - id: archive
@@ -124,6 +128,7 @@ references:
 Point and click to explore an underwater mystery with Freddi Fish and Luther. This original Macintosh demo offers a small adventure from their search for the missing kelp seeds.
 
 The complete original publisher demo and its readme are preserved. Choose
-**Set to 256 Colors** in the opening dialog, then **OK** on the publisher
-screen. Allow the CD-ROM test and introduction to finish. The opening dialog
-can have missing explanatory text, while its buttons remain readable.
+**OK** on the publisher screen and allow the CD-ROM test and introduction to
+finish. If you launch at a different colour depth, choose **Set to 256 Colors**
+first. The colour dialog can have missing explanatory text, but its buttons
+remain readable.
