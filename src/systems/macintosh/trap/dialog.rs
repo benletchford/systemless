@@ -9249,16 +9249,29 @@ impl super::TrapDispatcher {
 
     /// A choice's label participates in hit testing, but only the mark
     /// changes while tracking, including after a dialog snapshot is restored.
-    pub(super) fn invert_dialog_choice_mark(
+    pub(super) fn draw_dialog_choice_tracking(
         &self,
         bus: &mut MacMemoryBus,
         (top, left, bottom, _): (i16, i16, i16, i16),
         radio: bool,
+        control: (u32, i16),
+        pressed: bool,
     ) {
         let size = Self::STANDARD_CONTROL_MARK_SIZE;
         let y = top + (bottom - top - size) / 2;
         let x = left + Self::STANDARD_CONTROL_MARK_LEFT_INSET;
-        if radio && self.ui_theme_id() == UiThemeId::ClassicSystem7 {
+        if self.ui_theme_id() != UiThemeId::ClassicSystem7 {
+            // Theme controls paint the entire mark, so redraw its actual
+            // value on drag-out and release instead of toggling pixels.
+            let selected = self.dialog_control_values.get(&control).copied().unwrap_or(0) != 0;
+            let enabled = !self.dialog_control_inactive(bus, control.0, control.1);
+            self.draw_theme_control_chrome(
+                bus,
+                if radio { ControlKind::RadioButton } else { ControlKind::Checkbox },
+                y, x, y + size, x + size,
+                enabled, pressed, selected, false,
+            );
+        } else if radio {
             // Invert each span including the outline, leaving the dialog
             // background outside the circle untouched.
             for (row, mask) in Self::CLASSIC_RADIO_OUTLINE_12.iter().enumerate() {
@@ -11697,10 +11710,12 @@ impl super::TrapDispatcher {
             let pressed = release.is_none() && self.input_state.mouse_button_pressed();
             let armed = pressed && inside;
             if highlighted != armed {
-                self.invert_dialog_choice_mark(
+                self.draw_dialog_choice_tracking(
                     bus,
                     (top, left, bottom, right),
                     dialog_item_base_type(item_type) == DIALOG_ITEM_RADIO,
+                    (dialog_ptr, item_no),
+                    armed,
                 );
             }
             let tracking = self.dialog_tracking.as_mut().unwrap();
