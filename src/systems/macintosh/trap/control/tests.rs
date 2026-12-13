@@ -1621,6 +1621,13 @@ fn inactive_checkbox_and_radio_titles_use_gray_device_index() {
         control_ptrs.push(ctrl_ptr);
     }
 
+    // HiliteControl redraws directly through the Control Manager, before
+    // the next DrawDialog. Both the 12x12 frame and its X must dim.
+    assert_eq!(
+        count_pixel_index(&bus, screen_base, row_bytes, 24, 22, 36, 34, 42),
+        44 + 20
+    );
+
     let checkbox_gray = count_pixel_index(&bus, screen_base, row_bytes, 20, 35, 40, 118, 42);
     let checkbox_black = count_pixel_index(&bus, screen_base, row_bytes, 20, 35, 40, 118, 255);
     let radio_gray = count_pixel_index(&bus, screen_base, row_bytes, 52, 35, 72, 118, 42);

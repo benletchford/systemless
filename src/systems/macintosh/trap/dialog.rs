@@ -9447,38 +9447,42 @@ impl super::TrapDispatcher {
                 box_top + box_size,
                 box_left + box_size,
             );
-            self.draw_rect_border(
-                bus,
-                box_top,
-                box_left,
-                box_top + box_size,
-                box_left + box_size,
-            );
-            if checked {
-                // Draw X inside
-                for i in 1..box_size - 1 {
-                    Self::fb_set_pixel(
-                        bus,
-                        screen_base,
-                        row_bytes,
-                        pixel_size,
-                        screen_width,
-                        screen_height,
-                        box_left + i,
-                        box_top + i,
-                        true,
-                    );
-                    Self::fb_set_pixel(
-                        bus,
-                        screen_base,
-                        row_bytes,
-                        pixel_size,
-                        screen_width,
-                        screen_height,
-                        box_left + box_size - 1 - i,
-                        box_top + i,
-                        true,
-                    );
+            if inactive && pixel_size == 8 {
+                self.draw_inactive_checkbox_indicator(bus, box_top, box_left, box_size, checked);
+            } else {
+                self.draw_rect_border(
+                    bus,
+                    box_top,
+                    box_left,
+                    box_top + box_size,
+                    box_left + box_size,
+                );
+                if checked {
+                    // Draw X inside
+                    for i in 1..box_size - 1 {
+                        Self::fb_set_pixel(
+                            bus,
+                            screen_base,
+                            row_bytes,
+                            pixel_size,
+                            screen_width,
+                            screen_height,
+                            box_left + i,
+                            box_top + i,
+                            true,
+                        );
+                        Self::fb_set_pixel(
+                            bus,
+                            screen_base,
+                            row_bytes,
+                            pixel_size,
+                            screen_width,
+                            screen_height,
+                            box_left + box_size - 1 - i,
+                            box_top + i,
+                            true,
+                        );
+                    }
                 }
             }
         }
