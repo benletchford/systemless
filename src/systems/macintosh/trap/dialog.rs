@@ -9247,6 +9247,19 @@ impl super::TrapDispatcher {
         self.fill_dialog_rect(bus, bottom - 1, left + 3, bottom, right - 3, true);
     }
 
+    /// A choice's label participates in hit testing, but only the mark
+    /// changes while tracking, including after a dialog snapshot is restored.
+    pub(super) fn invert_dialog_choice_mark(
+        &self,
+        bus: &mut MacMemoryBus,
+        (top, left, bottom, _): (i16, i16, i16, i16),
+    ) {
+        let size = Self::STANDARD_CONTROL_MARK_SIZE;
+        let y = top + (bottom - top - size) / 2;
+        let x = left + Self::STANDARD_CONTROL_MARK_LEFT_INSET;
+        self.invert_rect_exact(bus, y, x, y + size, x + size);
+    }
+
     pub(super) fn draw_dialog_button_highlight_state(
         &self,
         bus: &mut MacMemoryBus,
@@ -11678,10 +11691,7 @@ impl super::TrapDispatcher {
             let pressed = release.is_none() && self.input_state.mouse_button_pressed();
             let armed = pressed && inside;
             if highlighted != armed {
-                let size = Self::STANDARD_CONTROL_MARK_SIZE;
-                let y = top + (bottom - top - size) / 2;
-                let x = left + Self::STANDARD_CONTROL_MARK_LEFT_INSET;
-                self.invert_rect_exact(bus, y, x, y + size, x + size);
+                self.invert_dialog_choice_mark(bus, (top, left, bottom, right));
             }
             let tracking = self.dialog_tracking.as_mut().unwrap();
             if pressed {
