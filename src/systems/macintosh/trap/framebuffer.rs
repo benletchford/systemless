@@ -420,7 +420,30 @@ impl super::TrapDispatcher {
             max,
             hilite,
         );
-        self.blit_theme_bitmap_mono(bus, top, left, &bitmap);
+        // Classic 68K keeps the outer frame black but dims the arrows and
+        // dividers when scrolling is unavailable. State 254 has a blank track.
+        if self.ui_theme_id() == UiThemeId::ClassicSystem7
+            && self.screen_mode.4 == 8
+            && hilite != 254
+            && (hilite == 255 || min >= max)
+        {
+            let gray = self.inactive_control_title_index();
+            let dark = self.ui_theme().palette().frame_dark;
+            self.blit_theme_bitmap_with_ink(bus, top, left, &bitmap, |x, y, color, pixel| {
+                if color == dark
+                    && x > 0
+                    && y > 0
+                    && x + 1 < bitmap.width()
+                    && y + 1 < bitmap.height()
+                {
+                    gray
+                } else {
+                    pixel
+                }
+            });
+        } else {
+            self.blit_theme_bitmap_mono(bus, top, left, &bitmap);
+        }
         true
     }
 
@@ -930,6 +953,17 @@ impl super::TrapDispatcher {
         left: i16,
         bitmap: &ThemeBitmap,
     ) {
+        self.blit_theme_bitmap_with_ink(bus, top, left, bitmap, |_, _, _, pixel| pixel);
+    }
+
+    fn blit_theme_bitmap_with_ink(
+        &self,
+        bus: &mut MacMemoryBus,
+        top: i16,
+        left: i16,
+        bitmap: &ThemeBitmap,
+        ink: impl Fn(u32, u32, Rgb8, u8) -> u8,
+    ) {
         let (screen_base, row_bytes, screen_width, screen_height, pixel_size) =
             self.get_screen_params();
         let rgba = bitmap.rgba();
@@ -954,7 +988,7 @@ impl super::TrapDispatcher {
                     screen_height,
                     left.saturating_add(x as i16),
                     top.saturating_add(y as i16),
-                    pixel,
+                    ink(x, y, color, pixel),
                 );
             }
         }
