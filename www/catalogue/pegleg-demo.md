@@ -2,91 +2,111 @@
 id: pegleg-demo
 kind: game
 title: PegLeg Demo
-summary: Defend Earth from alien pirates in this top-down arcade shooter.
+summary: >-
+  Classic Macintosh 256-color arcade space shooter by Sean Ansorge and Changeling
+  Software. Pilot the Mach Z Battalion Blaster against waves of alien pirates across
+  fast-paced full-screen sectors on both PowerPC and 68K.
 developer: Sean Ansorge
 publisher: Changeling Software
 year: 1994
 architectures:
+- ppc
 - 68k
-default_architecture: 68k
+default_architecture: ppc
 category: Arcade
 launch_enabled: true
 compatibility:
   status: playable
   verified:
-  - date: "2026-10-01"
+  - date: "2026-12-14"
     tester: Catalogue maintainer
-    systemless_version: 4a8505e2 + local catalogue preview
+    systemless_version: 2f8563cf6
+    architecture: ppc
+    environment: >-
+      Native headless ci-test replay of the unchanged PegLeg Demo BinHex archive
+      (PegLeg Demo.sea/PegLeg Demo ƒ/PegLeg™ Demo) on PowerPC at 8-bit color depth.
+      Boots to the title screen, starts a new game via New Game, warps to Sector 1,
+      responds to mouse movement and firing, destroys an enemy (Score 100, Bonus
+      counting down), and completes 635 frontend ticks (635 guest ticks) with zero
+      budget-exhausted frames.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/7523
+  - date: "2026-12-14"
+    tester: Catalogue maintainer
+    systemless_version: 2f8563cf6
     architecture: 68k
     environment: >-
-      Release-mode Chrome preview of the unchanged StuffIt demo. Clicked New Game and
-      reached the live arcade playfield. Moving the browser mouse moved the ship from
-      the middle to the upper-left and back. One exact archive fetch. Two 10-second
-      gameplay samples measured 55.6 and 55.9 host FPS, 59.0 and 59.8 guest ticks per
-      second, maximum measured frames of 25.9 and 25.3 ms, and minimum audio queues of 121
-      and 120 ms.
+      Native headless ci-test replay of the unchanged PegLeg Demo BinHex archive
+      (PegLeg Demo.sea/PegLeg Demo ƒ/PegLeg™ Demo) on 68K at 8-bit color depth.
+      Boots to the title screen, enters Sector 1 gameplay via New Game, responds to
+      mouse movement and firing, and completes 635 frontend ticks (1,235 guest ticks)
+      with zero budget-exhausted frames.
     status: playable
-    evidence: https://github.com/benletchford/systemless/issues/3598
-  - date: "2026-10-01"
-    tester: Catalogue maintainer
-    systemless_version: 0.70.1 + deterministic play runner
-    architecture: 68k
-    environment: >-
-      Replayed the unchanged StuffIt demo, clicked New Game, reached the live
-      playfield, and observed mouse movement change the ship and playfield state.
-    status: playable
-    evidence: https://github.com/benletchford/systemless/issues/3598
+    evidence: https://github.com/benletchford/systemless/issues/7523
+runtime:
+  executable_path: PegLeg Demo.sea/PegLeg Demo ƒ/PegLeg™ Demo
+  screen_depth: 8
 artifacts:
 - id: archive
   role: archive
-  format: sit
+  format: hqx
   source:
-    type: sha256
-    sha256: 93c88cc8f63d52955258e7e9f4e1d8a802c46f02159680bbbda3d6455d2f29c8
-    size_bytes: 602217
+    type: url
+    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/com/peg-leg-demo.hqx
+    expected_sha256: cb28538eda39c40f8a8d780212a24de638731a158d521b01724f9a2842cc8b9d
+    expected_size: 1220601
   provenance:
     redistribution: permitted
     original: true
     sources:
-    - https://classicmacdemos.com/pegleg
-    - https://info-mac.org/viewtopic.php?t=5105
-    rights_holder: Changeling Software / Sean Ansorge
+    - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/com/peg-leg-demo.hqx
+    - https://github.com/benletchford/systemless/issues/7523
+    license: Demo
+    rights_holder: Sean Ansorge / Changeling Software
     permission: >-
-      The limited PegLeg demo was publicly distributed through the Info-Mac archive
-      in 1997. This is the demo application, not the retail game. No bundled Read Me or
-      additional redistribution restriction is present in this StuffIt archive.
+      Freely redistributable demonstration version of PegLeg for Macintosh,
+      submitted directly to the Info-Mac archives by author Sean Ansorge on
+      17 November 1994.
     notes: >-
-      Unchanged 602,217-byte StuffIt archive, SHA-256
-      93c88cc8f63d52955258e7e9f4e1d8a802c46f02159680bbbda3d6455d2f29c8.
+      Original BinHex archive containing PegLeg Demo.sea/PegLeg Demo ƒ/PegLeg™ Demo
+      (1,220,601 bytes, SHA-256
+      cb28538eda39c40f8a8d780212a24de638731a158d521b01724f9a2842cc8b9d).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: sha256
-    sha256: 88d8bb51048389470081b228e80908784defdd7e1156142f9e1e0da8e995c92d
-    size_bytes: 11887
+    type: incoming
+    path: catalogue/incoming/pegleg-demo/gameplay.png
   provenance:
     redistribution: permitted
     original: true
     content_only: true
     sources:
-    - https://github.com/benletchford/systemless/issues/3598
+    - https://github.com/benletchford/systemless/issues/7523
+    rights_holder: Sean Ansorge / Changeling Software
     permission: >-
-      Fresh gameplay capture made from the original demonstration archive for this
-      catalogue entry. The underlying game artwork remains its owners' property.
+      Fresh Systemless capture from the freely redistributable PegLeg Demo
+      Macintosh application.
     notes: >-
-      643-by-484 direct Chrome capture of the live arcade playfield. The crop
-      excludes website framing, Mac desktop, menu bar, and window frame. PNG SHA-256
-      88d8bb51048389470081b228e80908784defdd7e1156142f9e1e0da8e995c92d, 11,887 bytes.
+      648-by-488 content-only gameplay capture of PegLeg Demo (1994) on PowerPC in
+      256 colors showing Sector 1 active combat with the player's ship, alien enemies,
+      and HUD (Ships 4, Goomers 4, Sector 1, Score 100, Bonus 456), with no Classic
+      Mac menu bar, window title bar, or host UI.
 references:
-- https://classicmacdemos.com/pegleg
-- https://info-mac.org/viewtopic.php?t=5105
+- https://mirrors.nic.funet.fi/pub/mac/info-mac/game/com/peg-leg-demo.hqx
+- https://github.com/benletchford/systemless/issues/7523
 ---
 
-## Defend the Earth
+![PegLeg Demo gameplay](incoming/pegleg-demo/gameplay.png)
 
-![PegLeg arcade playfield](https://assets.systemless.org/catalogue/media/sha256/88/88d8bb51048389470081b228e80908784defdd7e1156142f9e1e0da8e995c92d.png)
+Play **PegLeg Demo** (1994), the classic Macintosh arcade space shooter by
+**Sean Ansorge** and **Changeling Software**. Pilot the Mach Z Battalion Blaster
+in 256-color full-screen action as you defend Earth against waves of alien
+pirates across escalating sectors.
 
-Choose **New Game** on the title screen. Move the mouse to steer your ship
-through the arcade playfield as enemies cross the screen. The status strip
-tracks your remaining ships, sector, score, and bonus.
+## Getting Started
+
+- Click **New Game** on the title screen to launch into Sector 1.
+- Move the mouse to steer your ship and hold the mouse button to fire.
+- Press **Cmd-Shift-D** from the title screen to watch the built-in self-playing
+  demo mode.
