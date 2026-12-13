@@ -1,5 +1,56 @@
 # Changelog
 
+## [0.136.0](https://github.com/benletchford/systemless/compare/v0.135.0...v0.136.0) (2026-12-13)
+
+
+### Features
+
+* **catalogue:** add Allgood Solitaire 3.1 ([#7433](https://github.com/benletchford/systemless/issues/7433)) ([45cd3d6](https://github.com/benletchford/systemless/commit/45cd3d66e23e79d45b753aa97852c8f171717516))
+* **catalogue:** add Backgammon ([#7439](https://github.com/benletchford/systemless/issues/7439)) ([f6cc9ff](https://github.com/benletchford/systemless/commit/f6cc9ffb98aea24b3563b821c249f86f13a9e1e5))
+* **catalogue:** add Battleship 2.0.2 ([#7435](https://github.com/benletchford/systemless/issues/7435)) ([743576b](https://github.com/benletchford/systemless/commit/743576b04f366b5c2b7f2db771cc6e0bdbff1089))
+* **catalogue:** add Blackjack Deluxe 2.4.3 ([#7427](https://github.com/benletchford/systemless/issues/7427)) ([2424728](https://github.com/benletchford/systemless/commit/2424728fbc4010719ca3d81996643ab4984e37ec))
+* **catalogue:** add Canfield 6.0 ([#7425](https://github.com/benletchford/systemless/issues/7425)) ([87efc1d](https://github.com/benletchford/systemless/commit/87efc1de11dddbd87fad5db00e51f19d802b645a))
+* **catalogue:** add Caribbean Stud Poker 1.0 ([#7419](https://github.com/benletchford/systemless/issues/7419)) ([b779430](https://github.com/benletchford/systemless/commit/b7794301967ae9f5a1c612a38580e06baad500db))
+* **catalogue:** add Classic Gin Rummy 3.0 ([#7383](https://github.com/benletchford/systemless/issues/7383)) ([e3b44bc](https://github.com/benletchford/systemless/commit/e3b44bc8c04e46a9bcd9c068104d2d14dc3c244f))
+* **catalogue:** add ColorFall 1.11 ([#7393](https://github.com/benletchford/systemless/issues/7393)) ([e088ba5](https://github.com/benletchford/systemless/commit/e088ba5987abb52be27b24f3625a2ec8b0b7ad10))
+* **catalogue:** add ColorMind 1.0 ([#7409](https://github.com/benletchford/systemless/issues/7409)) ([89ab426](https://github.com/benletchford/systemless/commit/89ab426b8f591c8df2b39f94a7007401eb5d1468))
+* **catalogue:** add Crafty Chess 9.30 ([#7368](https://github.com/benletchford/systemless/issues/7368)) ([81fc966](https://github.com/benletchford/systemless/commit/81fc966f69aa7c7f9fe5725682be1642f81218a6))
+* **catalogue:** add Cribbage 2.6 ([#7411](https://github.com/benletchford/systemless/issues/7411)) ([72c57d1](https://github.com/benletchford/systemless/commit/72c57d1b8a1c42c814c6bbc5f1c65000cd87c173))
+* **catalogue:** add DevilDarts 2.0 ([#7447](https://github.com/benletchford/systemless/issues/7447)) ([e71650b](https://github.com/benletchford/systemless/commit/e71650b216ecc1abf471db5a0303efe545220f2a))
+* **catalogue:** add Euchre 5.4 ([#7417](https://github.com/benletchford/systemless/issues/7417)) ([430c025](https://github.com/benletchford/systemless/commit/430c02519682a37e02be2a53033e54ca22642237))
+* **catalogue:** add Galactic Empire 2.03 ([#7385](https://github.com/benletchford/systemless/issues/7385)) ([e1c4751](https://github.com/benletchford/systemless/commit/e1c47519d90947135325e49373cd5434027164da))
+* **catalogue:** add Golf 6.0 ([#7441](https://github.com/benletchford/systemless/issues/7441)) ([bb4bc9d](https://github.com/benletchford/systemless/commit/bb4bc9dad62323444e6fe06d245c3aa2961259c5))
+* **catalogue:** add Peg Solitaire 1.11 ([#7399](https://github.com/benletchford/systemless/issues/7399)) ([a0f6b51](https://github.com/benletchford/systemless/commit/a0f6b51e68239d24f1a9377ed32abc2e9c7e4947))
+* **catalogue:** add Pentominoes 2.0 ([#7405](https://github.com/benletchford/systemless/issues/7405)) ([b054e63](https://github.com/benletchford/systemless/commit/b054e63b6c8ddd1205fc5de51b0abce45aaf6932))
+* **catalogue:** add Reversi Unlimited 1.0.0 ([#7379](https://github.com/benletchford/systemless/issues/7379)) ([6a49039](https://github.com/benletchford/systemless/commit/6a49039b07456ef3df9bd8746dbf3e642870dd27))
+* **catalogue:** add SCS Snake 1.3.1 ([#7377](https://github.com/benletchford/systemless/issues/7377)) ([02eebdf](https://github.com/benletchford/systemless/commit/02eebdfeb7b26ba58a6665bd70bb30456978bc9a))
+* **catalogue:** add Star Chaos 1.3 ([#7371](https://github.com/benletchford/systemless/issues/7371)) ([e5dd850](https://github.com/benletchford/systemless/commit/e5dd850c385aa7a753fc78ca0ca654873c580c9c))
+* **catalogue:** add Super Mac Freecell 1.5 ([#7391](https://github.com/benletchford/systemless/issues/7391)) ([0afaee2](https://github.com/benletchford/systemless/commit/0afaee260730c0770aa67d67734d119f11fa2d55))
+
+
+### Bug Fixes
+
+* **68k:** clip classic control titles to their bounds ([59f77fe](https://github.com/benletchford/systemless/commit/59f77fe3a26fb5274afc90cbe357e0628cd319f5))
+* **68k:** draw classic control titles in the owning window font ([9907b72](https://github.com/benletchford/systemless/commit/9907b722d648caf60b5d981626d179fef3650725))
+* **68k:** honor the window clip when drawing size boxes ([c95636c](https://github.com/benletchford/systemless/commit/c95636c18bb96fd1670436876dd0972d72323e09))
+* **68k:** preserve foreground windows during dialog redraws ([2846fe4](https://github.com/benletchford/systemless/commit/2846fe4d83da1460a33746e9ec097ac30cd33fce))
+* **68k:** redraw dialog pictures replaced by SetDItem ([46475ed](https://github.com/benletchford/systemless/commit/46475ed96038cb96e9537ed35baf920f00d25561))
+* **68k:** render dice from transposed bitmap bounds ([95f7853](https://github.com/benletchford/systemless/commit/95f78536f00fc7c680c3e30d4b8146a079cc557c))
+* **68k:** repaint window pictures when updates are masked ([be916ae](https://github.com/benletchford/systemless/commit/be916ae303dc4d6cde238668e9b9934b43778a5d))
+* **68k:** restore the TextEdit showcase rendering checks ([1abb84b](https://github.com/benletchford/systemless/commit/1abb84b5fdf2ad491135771332fedd84d4dc15e1))
+* **68k:** return the default auxiliary control record ([0e34d51](https://github.com/benletchford/systemless/commit/0e34d51e15d3e58a1284781072d3f75907d9c7a0))
+* **68k:** skip drawing empty dialog buttons ([8bae70a](https://github.com/benletchford/systemless/commit/8bae70aa2d2247c9f68d6b8f91286e30c6759b89))
+* **catalogue:** correct Domain PowerPC compatibility ([b915d55](https://github.com/benletchford/systemless/commit/b915d55d05b5848ea268f748760a2a00a852c660))
+* **catalogue:** fit Duke Nukem 3D Demo to its original 640x480 display ([e161a4d](https://github.com/benletchford/systemless/commit/e161a4d13b8d7f23faea3b95d5ee01c2034acffa))
+* **catalogue:** fit Flight Unlimited to its cockpit display ([37f2b3a](https://github.com/benletchford/systemless/commit/37f2b3ade58cf9b4c9c6f778fb265e2654d583b4))
+* **catalogue:** fit Gorilla Warfare Demo to a 640x480 display ([df9d882](https://github.com/benletchford/systemless/commit/df9d882edfc3e0633383c3d51237350baa3378b2))
+* **catalogue:** fit Postal Demo to its original 640x480 display ([e4124a9](https://github.com/benletchford/systemless/commit/e4124a91a730cef456011d88472b62178576bb13))
+* **catalogue:** fit Prime Target Demo to a 640x480 display ([1d3dbbf](https://github.com/benletchford/systemless/commit/1d3dbbfa4eb5f3d54daac91070189674429f5ffd))
+* **catalogue:** fit Putt-Putt Saves the Zoo Demo to its 256-color display ([#7421](https://github.com/benletchford/systemless/issues/7421)) ([9cee7d6](https://github.com/benletchford/systemless/commit/9cee7d693614a3f1adfac1ddb1580f4181b600d9))
+* **catalogue:** fit Shadow Warrior Demo below its menu bar ([ed61eb8](https://github.com/benletchford/systemless/commit/ed61eb8be7349eb27193a2333f0649f9031819ac))
+* **catalogue:** fit StuntCopter to its playfield and menu bar ([c0937af](https://github.com/benletchford/systemless/commit/c0937afd3acea217810e5c05ef11d725988ad498))
+* **catalogue:** fit Terminal Velocity Demo to its playfield and menu bar ([6a8d195](https://github.com/benletchford/systemless/commit/6a8d1950e173f9b99b4481fa990395a7c8e04f48))
+
 ## [0.135.0](https://github.com/benletchford/systemless/compare/v0.134.0...v0.135.0) (2026-12-12)
 
 
