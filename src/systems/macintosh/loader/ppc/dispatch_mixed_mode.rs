@@ -117,6 +117,56 @@ pub(super) struct PpcMixedModeDispatchContext<'a> {
     pub(super) import_run_state: &'a mut PpcImportRunState,
 }
 
+fn ppc_new_routine_descriptor_spec(
+    target: &PpcImportDispatcherTarget,
+    cpu: &PpcCpu,
+) -> Option<(u32, u8)> {
+    let proc_info = match *target {
+        PpcImportDispatcherTarget::NewRoutineDescriptor => {
+            return Some((cpu.gpr[4], cpu.gpr[5] as u8));
+        }
+        // CarbonCore/Files.h: void IOCompletionProcPtr(ParmBlkPtr).
+        // Carbon CFM UPP creation allocates a Mixed Mode descriptor;
+        // Carbon Porting Guide (2002), p. 22.
+        PpcImportDispatcherTarget::NewIOCompletionUPP => PPC_IO_COMPLETION_PROC_INFO,
+        // HIContainerViews.h: void ControlUserPaneDrawProcPtr(
+        //     ControlRef control, ControlPartCode part).
+        PpcImportDispatcherTarget::NewControlUserPaneDrawUPP => {
+            PPC_CONTROL_USER_PANE_DRAW_PROC_INFO
+        }
+        PpcImportDispatcherTarget::NewAEEventHandlerUPP => PPC_AE_EVENT_HANDLER_PROC_INFO,
+        PpcImportDispatcherTarget::NewEventHandlerUPP => PPC_EVENT_HANDLER_PROC_INFO,
+        PpcImportDispatcherTarget::NewEventLoopTimerUPP => PPC_EVENT_LOOP_TIMER_PROC_INFO,
+        PpcImportDispatcherTarget::NewQTCallBackUPP => PPC_QT_CALLBACK_PROC_INFO,
+        PpcImportDispatcherTarget::NewDMDisplayModeListIteratorUPP => {
+            PPC_DM_DISPLAY_MODE_ITERATOR_PROC_INFO
+        }
+        PpcImportDispatcherTarget::NewGrowZoneUPP => PPC_GROW_ZONE_PROC_INFO,
+        PpcImportDispatcherTarget::NewObjectSupportUPP { proc_info } => proc_info,
+        PpcImportDispatcherTarget::NewModalFilterUPP => PPC_MODAL_FILTER_PROC_INFO,
+        PpcImportDispatcherTarget::NewUserItemUPP => PPC_USER_ITEM_PROC_INFO,
+        // Appearance.h 3.4.1: Pascal void callbacks with six/four parameters.
+        PpcImportDispatcherTarget::NewThemeButtonDrawUPP => 0x0001_BEC0,
+        PpcImportDispatcherTarget::NewThemeEraseUPP => 0x0000_1BC0,
+        // Apple Sound.h: Pascal void callback, SndChannelPtr and
+        // SndCommandPtr. A real owned Mixed Mode descriptor is required.
+        PpcImportDispatcherTarget::NewSndCallBackUPP => 0x0000_03C0,
+        PpcImportDispatcherTarget::NewControlActionUPP => PPC_CONTROL_ACTION_PROC_INFO,
+        // Navigation.h uppNavEventProcInfo: C stack-based, no result,
+        // NavEventCallbackMessage, NavCBRecPtr and void * parameters.
+        PpcImportDispatcherTarget::NewNavEventUPP => 0x0000_0FC1,
+        // TextEdit.h uppTEClickLoopProcInfo: register-based, Boolean in
+        // D0, TERec pointer in A3.
+        PpcImportDispatcherTarget::NewTEClickLoopUPP => 0x0000_F812,
+        PpcImportDispatcherTarget::NewControlKeyFilterUPP => PPC_CONTROL_KEY_FILTER_PROC_INFO,
+        PpcImportDispatcherTarget::NewControlEditTextValidationUPP => {
+            PPC_CONTROL_EDIT_TEXT_VALIDATION_PROC_INFO
+        }
+        _ => return None,
+    };
+    Some((proc_info, PPC_ROUTINE_RECORD_POWERPC_ISA))
+}
+
 pub(super) fn dispatch_mixed_mode_import(
     context: PpcMixedModeDispatchContext<'_>,
 ) -> Option<Option<PpcImportAction>> {
@@ -134,254 +184,21 @@ pub(super) fn dispatch_mixed_mode_import(
         import_run_state,
     } = context;
 
+    if let Some((proc_info, isa)) = ppc_new_routine_descriptor_spec(&binding.dispatcher_target, cpu)
+    {
+        return Some(Some(PpcImportAction::Return(ppc_new_routine_descriptor(
+            cpu.gpr[3],
+            proc_info,
+            isa,
+            process_memory_manager,
+            memory,
+            heap_cursor,
+            last_mem_error,
+            &mut toolbox_startup.system_allocations,
+        ))));
+    }
+
     match binding.dispatcher_target {
-        PpcImportDispatcherTarget::NewRoutineDescriptor => {
-            Some(Some(PpcImportAction::Return(ppc_new_routine_descriptor(
-                cpu.gpr[3],
-                cpu.gpr[4],
-                cpu.gpr[5] as u8,
-                process_memory_manager,
-                memory,
-                heap_cursor,
-                last_mem_error,
-                &mut toolbox_startup.system_allocations,
-            ))))
-        }
-        PpcImportDispatcherTarget::NewIOCompletionUPP => {
-            // CarbonCore/Files.h: void IOCompletionProcPtr(ParmBlkPtr).
-            // Carbon CFM UPP creation allocates a Mixed Mode descriptor;
-            // Carbon Porting Guide (2002), p. 22.
-            Some(Some(PpcImportAction::Return(ppc_new_routine_descriptor(
-                cpu.gpr[3],
-                PPC_IO_COMPLETION_PROC_INFO,
-                PPC_ROUTINE_RECORD_POWERPC_ISA,
-                process_memory_manager,
-                memory,
-                heap_cursor,
-                last_mem_error,
-                &mut toolbox_startup.system_allocations,
-            ))))
-        }
-        PpcImportDispatcherTarget::NewControlUserPaneDrawUPP => {
-            // HIContainerViews.h: void ControlUserPaneDrawProcPtr(
-            //     ControlRef control, ControlPartCode part).
-            Some(Some(PpcImportAction::Return(ppc_new_routine_descriptor(
-                cpu.gpr[3],
-                PPC_CONTROL_USER_PANE_DRAW_PROC_INFO,
-                PPC_ROUTINE_RECORD_POWERPC_ISA,
-                process_memory_manager,
-                memory,
-                heap_cursor,
-                last_mem_error,
-                &mut toolbox_startup.system_allocations,
-            ))))
-        }
-        PpcImportDispatcherTarget::NewAEEventHandlerUPP => {
-            Some(Some(PpcImportAction::Return(ppc_new_routine_descriptor(
-                cpu.gpr[3],
-                PPC_AE_EVENT_HANDLER_PROC_INFO,
-                PPC_ROUTINE_RECORD_POWERPC_ISA,
-                process_memory_manager,
-                memory,
-                heap_cursor,
-                last_mem_error,
-                &mut toolbox_startup.system_allocations,
-            ))))
-        }
-        PpcImportDispatcherTarget::NewEventHandlerUPP => {
-            Some(Some(PpcImportAction::Return(ppc_new_routine_descriptor(
-                cpu.gpr[3],
-                PPC_EVENT_HANDLER_PROC_INFO,
-                PPC_ROUTINE_RECORD_POWERPC_ISA,
-                process_memory_manager,
-                memory,
-                heap_cursor,
-                last_mem_error,
-                &mut toolbox_startup.system_allocations,
-            ))))
-        }
-        PpcImportDispatcherTarget::NewEventLoopTimerUPP => {
-            Some(Some(PpcImportAction::Return(ppc_new_routine_descriptor(
-                cpu.gpr[3],
-                PPC_EVENT_LOOP_TIMER_PROC_INFO,
-                PPC_ROUTINE_RECORD_POWERPC_ISA,
-                process_memory_manager,
-                memory,
-                heap_cursor,
-                last_mem_error,
-                &mut toolbox_startup.system_allocations,
-            ))))
-        }
-        PpcImportDispatcherTarget::NewQTCallBackUPP => {
-            Some(Some(PpcImportAction::Return(ppc_new_routine_descriptor(
-                cpu.gpr[3],
-                PPC_QT_CALLBACK_PROC_INFO,
-                PPC_ROUTINE_RECORD_POWERPC_ISA,
-                process_memory_manager,
-                memory,
-                heap_cursor,
-                last_mem_error,
-                &mut toolbox_startup.system_allocations,
-            ))))
-        }
-        PpcImportDispatcherTarget::NewDMDisplayModeListIteratorUPP => {
-            Some(Some(PpcImportAction::Return(ppc_new_routine_descriptor(
-                cpu.gpr[3],
-                PPC_DM_DISPLAY_MODE_ITERATOR_PROC_INFO,
-                PPC_ROUTINE_RECORD_POWERPC_ISA,
-                process_memory_manager,
-                memory,
-                heap_cursor,
-                last_mem_error,
-                &mut toolbox_startup.system_allocations,
-            ))))
-        }
-        PpcImportDispatcherTarget::NewGrowZoneUPP => {
-            Some(Some(PpcImportAction::Return(ppc_new_routine_descriptor(
-                cpu.gpr[3],
-                PPC_GROW_ZONE_PROC_INFO,
-                PPC_ROUTINE_RECORD_POWERPC_ISA,
-                process_memory_manager,
-                memory,
-                heap_cursor,
-                last_mem_error,
-                &mut toolbox_startup.system_allocations,
-            ))))
-        }
-        PpcImportDispatcherTarget::NewObjectSupportUPP { proc_info } => {
-            Some(Some(PpcImportAction::Return(ppc_new_routine_descriptor(
-                cpu.gpr[3],
-                proc_info,
-                PPC_ROUTINE_RECORD_POWERPC_ISA,
-                process_memory_manager,
-                memory,
-                heap_cursor,
-                last_mem_error,
-                &mut toolbox_startup.system_allocations,
-            ))))
-        }
-        PpcImportDispatcherTarget::NewModalFilterUPP => {
-            Some(Some(PpcImportAction::Return(ppc_new_routine_descriptor(
-                cpu.gpr[3],
-                PPC_MODAL_FILTER_PROC_INFO,
-                PPC_ROUTINE_RECORD_POWERPC_ISA,
-                process_memory_manager,
-                memory,
-                heap_cursor,
-                last_mem_error,
-                &mut toolbox_startup.system_allocations,
-            ))))
-        }
-        PpcImportDispatcherTarget::NewUserItemUPP => {
-            Some(Some(PpcImportAction::Return(ppc_new_routine_descriptor(
-                cpu.gpr[3],
-                PPC_USER_ITEM_PROC_INFO,
-                PPC_ROUTINE_RECORD_POWERPC_ISA,
-                process_memory_manager,
-                memory,
-                heap_cursor,
-                last_mem_error,
-                &mut toolbox_startup.system_allocations,
-            ))))
-        }
-        PpcImportDispatcherTarget::NewThemeButtonDrawUPP
-        | PpcImportDispatcherTarget::NewThemeEraseUPP => {
-            // Appearance.h 3.4.1: Pascal void callbacks with six/four parameters.
-            let info =
-                if binding.dispatcher_target == PpcImportDispatcherTarget::NewThemeButtonDrawUPP {
-                    0x0001_BEC0
-                } else {
-                    0x0000_1BC0
-                };
-            Some(Some(PpcImportAction::Return(ppc_new_routine_descriptor(
-                cpu.gpr[3],
-                info,
-                PPC_ROUTINE_RECORD_POWERPC_ISA,
-                process_memory_manager,
-                memory,
-                heap_cursor,
-                last_mem_error,
-                &mut toolbox_startup.system_allocations,
-            ))))
-        }
-        PpcImportDispatcherTarget::NewSndCallBackUPP => {
-            // Apple Sound.h: Pascal void callback, SndChannelPtr and
-            // SndCommandPtr. A real owned Mixed Mode descriptor is required.
-            Some(Some(PpcImportAction::Return(ppc_new_routine_descriptor(
-                cpu.gpr[3],
-                0x000003C0,
-                PPC_ROUTINE_RECORD_POWERPC_ISA,
-                process_memory_manager,
-                memory,
-                heap_cursor,
-                last_mem_error,
-                &mut toolbox_startup.system_allocations,
-            ))))
-        }
-        PpcImportDispatcherTarget::NewControlActionUPP => {
-            Some(Some(PpcImportAction::Return(ppc_new_routine_descriptor(
-                cpu.gpr[3],
-                PPC_CONTROL_ACTION_PROC_INFO,
-                PPC_ROUTINE_RECORD_POWERPC_ISA,
-                process_memory_manager,
-                memory,
-                heap_cursor,
-                last_mem_error,
-                &mut toolbox_startup.system_allocations,
-            ))))
-        }
-        PpcImportDispatcherTarget::NewNavEventUPP => {
-            // Navigation.h uppNavEventProcInfo: C stack-based, no result,
-            // NavEventCallbackMessage, NavCBRecPtr and void * parameters.
-            Some(Some(PpcImportAction::Return(ppc_new_routine_descriptor(
-                cpu.gpr[3],
-                0x0000_0FC1,
-                PPC_ROUTINE_RECORD_POWERPC_ISA,
-                process_memory_manager,
-                memory,
-                heap_cursor,
-                last_mem_error,
-                &mut toolbox_startup.system_allocations,
-            ))))
-        }
-        PpcImportDispatcherTarget::NewTEClickLoopUPP => {
-            // TextEdit.h uppTEClickLoopProcInfo: register-based, Boolean in
-            // D0, TERec pointer in A3.
-            Some(Some(PpcImportAction::Return(ppc_new_routine_descriptor(
-                cpu.gpr[3],
-                0x0000_F812,
-                PPC_ROUTINE_RECORD_POWERPC_ISA,
-                process_memory_manager,
-                memory,
-                heap_cursor,
-                last_mem_error,
-                &mut toolbox_startup.system_allocations,
-            ))))
-        }
-        PpcImportDispatcherTarget::NewControlKeyFilterUPP => {
-            Some(Some(PpcImportAction::Return(ppc_new_routine_descriptor(
-                cpu.gpr[3],
-                PPC_CONTROL_KEY_FILTER_PROC_INFO,
-                PPC_ROUTINE_RECORD_POWERPC_ISA,
-                process_memory_manager,
-                memory,
-                heap_cursor,
-                last_mem_error,
-                &mut toolbox_startup.system_allocations,
-            ))))
-        }
-        PpcImportDispatcherTarget::NewControlEditTextValidationUPP => {
-            Some(Some(PpcImportAction::Return(ppc_new_routine_descriptor(
-                cpu.gpr[3],
-                PPC_CONTROL_EDIT_TEXT_VALIDATION_PROC_INFO,
-                PPC_ROUTINE_RECORD_POWERPC_ISA,
-                process_memory_manager,
-                memory,
-                heap_cursor,
-                last_mem_error,
-                &mut toolbox_startup.system_allocations,
-            ))))
-        }
         PpcImportDispatcherTarget::NewFatRoutineDescriptor => Some(Some(PpcImportAction::Return(
             ppc_new_fat_routine_descriptor(
                 cpu,
@@ -412,18 +229,13 @@ pub(super) fn dispatch_mixed_mode_import(
             // Inside Macintosh: PowerPC System Software (1994), pp. 2-21, 2-41.
             // CarbonCore/Files.h: DisposeIOCompletionUPP follows the same
             // ownership rule for descriptors made by NewIOCompletionUPP.
-            let descriptor = cpu.gpr[3];
-            if !toolbox_startup
-                .system_allocations
-                .release(descriptor)
-            {
-                let _ = process_memory_manager.dispose_native_ptr(descriptor);
-            }
-            ppc_apply_process_native_allocator(
+            ppc_release_routine_descriptor(
+                cpu.gpr[3],
                 process_memory_manager,
                 memory,
                 heap_cursor,
                 last_mem_error,
+                &mut toolbox_startup.system_allocations,
             );
             *last_mem_error = PPC_NO_ERR;
             Some(Some(PpcImportAction::ReturnPreserve))
@@ -538,6 +350,25 @@ fn ppc_untyped_universal_proc_isa(memory: &mut PpcSectionMem, pointer: u32) -> G
     }
 }
 
+fn ppc_release_routine_descriptor(
+    descriptor: u32,
+    process_memory_manager: &mut ProcessNativeMemoryManager,
+    memory: &mut PpcSectionMem,
+    heap_cursor: &mut u32,
+    last_mem_error: &mut i16,
+    pool: &mut PpcSystemAllocationPool,
+) {
+    if !pool.release(descriptor) {
+        let _ = process_memory_manager.dispose_native_ptr(descriptor);
+    }
+    ppc_apply_process_native_allocator(
+        process_memory_manager,
+        memory,
+        heap_cursor,
+        last_mem_error,
+    );
+}
+
 pub(super) fn ppc_new_routine_descriptor(
     proc_ptr: u32,
     proc_info: u32,
@@ -592,14 +423,13 @@ pub(super) fn ppc_new_routine_descriptor(
     };
     let ok = ppc_write_routine_record(memory, record, proc_info, isa, flags, proc_ptr);
     if !ok {
-        if !pool.release(descriptor) {
-            let _ = process_memory_manager.dispose_native_ptr(descriptor);
-        }
-        ppc_apply_process_native_allocator(
+        ppc_release_routine_descriptor(
+            descriptor,
             process_memory_manager,
             memory,
             heap_cursor,
             last_mem_error,
+            pool,
         );
         *last_mem_error = PPC_PARAM_ERR;
         return 0;
@@ -656,14 +486,13 @@ fn ppc_new_fat_routine_descriptor(
         powerpc_proc,
     );
     if !ok {
-        if !pool.release(descriptor) {
-            let _ = process_memory_manager.dispose_native_ptr(descriptor);
-        }
-        ppc_apply_process_native_allocator(
+        ppc_release_routine_descriptor(
+            descriptor,
             process_memory_manager,
             memory,
             heap_cursor,
             last_mem_error,
+            pool,
         );
         *last_mem_error = PPC_PARAM_ERR;
         return 0;
@@ -705,14 +534,13 @@ fn ppc_alloc_routine_descriptor(
     if ok {
         descriptor
     } else {
-        if !pool.release(descriptor) {
-            let _ = process_memory_manager.dispose_native_ptr(descriptor);
-        }
-        ppc_apply_process_native_allocator(
+        ppc_release_routine_descriptor(
+            descriptor,
             process_memory_manager,
             memory,
             heap_cursor,
             last_mem_error,
+            pool,
         );
         0
     }
@@ -753,13 +581,13 @@ fn ppc_call_universal_proc_arguments(
         PPC_PROCINFO_PASCAL_STACK_BASED
         | PPC_PROCINFO_C_STACK_BASED
         | PPC_PROCINFO_THINK_C_STACK_BASED => {
-            ppc_call_universal_proc_stack_arguments(cpu, memory, proc_info).map(Some)
+            ppc_call_universal_proc_stack_arguments(cpu, memory, proc_info, false).map(Some)
         }
         PPC_PROCINFO_D0_DISPATCHED_PASCAL_STACK_BASED
         | PPC_PROCINFO_D0_DISPATCHED_C_STACK_BASED
         | PPC_PROCINFO_D1_DISPATCHED_PASCAL_STACK_BASED
         | PPC_PROCINFO_STACK_DISPATCHED_PASCAL_STACK_BASED => {
-            ppc_call_universal_proc_dispatched_stack_arguments(cpu, memory, proc_info).map(Some)
+            ppc_call_universal_proc_stack_arguments(cpu, memory, proc_info, true).map(Some)
         }
         PPC_PROCINFO_REGISTER_BASED => {
             ppc_call_universal_proc_register_arguments(cpu, memory, proc_info).map(Some)
@@ -843,45 +671,13 @@ fn ppc_call_universal_proc_stack_arguments(
     cpu: &PpcCpu,
     memory: &mut PpcSectionMem,
     proc_info: u32,
+    dispatched: bool,
 ) -> Result<Vec<u32>, ()> {
-    let mut args = Vec::new();
-    for index in 0..PPC_PROCINFO_MAX_STACK_PARAMETERS {
-        let shift = PPC_PROCINFO_STACK_PARAMETER_PHASE
-            + u32::try_from(index).map_err(|_| ())? * PPC_PROCINFO_STACK_PARAMETER_WIDTH;
-        let size_code = (proc_info >> shift) & 0x03;
-        if size_code == PPC_PROCINFO_SIZE_NONE {
-            break;
-        }
-        let value = ppc_call_universal_proc_vararg(cpu, memory, index)?;
-        args.push(ppc_procinfo_sized_word(value, size_code));
-    }
-    Ok(args)
-}
-
-fn ppc_call_universal_proc_dispatched_stack_arguments(
-    cpu: &PpcCpu,
-    memory: &mut PpcSectionMem,
-    proc_info: u32,
-) -> Result<Vec<u32>, ()> {
-    let mut args = Vec::new();
-    let mut source_index = 0usize;
-    let selector_size = (proc_info >> PPC_PROCINFO_DISPATCHED_SELECTOR_SIZE_PHASE) & 0x03;
-    if selector_size != PPC_PROCINFO_SIZE_NONE {
-        let selector = ppc_call_universal_proc_vararg(cpu, memory, source_index)?;
-        args.push(ppc_procinfo_sized_word(selector, selector_size));
-        source_index = source_index.checked_add(1).ok_or(())?;
-    }
-
-    for index in 0..PPC_PROCINFO_MAX_DISPATCHED_STACK_PARAMETERS {
-        let shift = PPC_PROCINFO_DISPATCHED_PARAMETER_PHASE
-            + u32::try_from(index).map_err(|_| ())? * PPC_PROCINFO_STACK_PARAMETER_WIDTH;
-        let size_code = (proc_info >> shift) & 0x03;
-        if size_code == PPC_PROCINFO_SIZE_NONE {
-            break;
-        }
+    let sizes = ppc_m68k_stack_argument_sizes(proc_info, dispatched).ok_or(())?;
+    let mut args = Vec::with_capacity(sizes.len());
+    for (source_index, size_code) in sizes.into_iter().enumerate() {
         let value = ppc_call_universal_proc_vararg(cpu, memory, source_index)?;
         args.push(ppc_procinfo_sized_word(value, size_code));
-        source_index = source_index.checked_add(1).ok_or(())?;
     }
     Ok(args)
 }
@@ -1319,6 +1115,20 @@ pub(super) const PPC_MIXED_MODE_M68K_GATEWAY_SIZE: u32 = 52;
 pub(super) const PPC_MIXED_MODE_M68K_RETURN_OFFSET: u32 = 50;
 pub(super) const PPC_MIXED_MODE_M68K_STACK_SIZE: u32 = 64 * 1024;
 
+fn ppc_mixed_mode_alloc_zeroed(
+    process_memory_manager: Option<&mut ProcessNativeMemoryManager>,
+    memory: &mut PpcSectionMem,
+    heap_cursor: &mut u32,
+    heap_limit: u32,
+    size: u32,
+) -> u32 {
+    if let Some(memory_manager) = process_memory_manager {
+        ppc_process_heap_alloc(memory_manager, memory, heap_cursor, size, true)
+    } else {
+        ppc_heap_alloc(memory, heap_cursor, heap_limit, size, true)
+    }
+}
+
 pub(super) fn ppc_mixed_mode_m68k_storage(
     mut process_memory_manager: Option<&mut ProcessNativeMemoryManager>,
     memory: &mut PpcSectionMem,
@@ -1343,23 +1153,13 @@ pub(super) fn ppc_mixed_mode_m68k_storage(
         .as_deref()
         .map(ProcessNativeMemoryManager::detached_clone);
     let pair = (|| {
-        let gateway = if let Some(memory_manager) = process_memory_manager.as_deref_mut() {
-            ppc_process_heap_alloc(
-                memory_manager,
-                memory,
-                heap_cursor,
-                PPC_MIXED_MODE_M68K_GATEWAY_SIZE,
-                true,
-            )
-        } else {
-            ppc_heap_alloc(
-                memory,
-                heap_cursor,
-                heap_limit,
-                PPC_MIXED_MODE_M68K_GATEWAY_SIZE,
-                true,
-            )
-        };
+        let gateway = ppc_mixed_mode_alloc_zeroed(
+            process_memory_manager.as_deref_mut(),
+            memory,
+            heap_cursor,
+            heap_limit,
+            PPC_MIXED_MODE_M68K_GATEWAY_SIZE,
+        );
         if gateway == 0 {
             return None;
         }
@@ -1368,23 +1168,13 @@ pub(super) fn ppc_mixed_mode_m68k_storage(
             0x4e71,
         )?;
 
-        let stack_base = if let Some(memory_manager) = process_memory_manager.as_deref_mut() {
-            ppc_process_heap_alloc(
-                memory_manager,
-                memory,
-                heap_cursor,
-                PPC_MIXED_MODE_M68K_STACK_SIZE,
-                true,
-            )
-        } else {
-            ppc_heap_alloc(
-                memory,
-                heap_cursor,
-                heap_limit,
-                PPC_MIXED_MODE_M68K_STACK_SIZE,
-                true,
-            )
-        };
+        let stack_base = ppc_mixed_mode_alloc_zeroed(
+            process_memory_manager.as_deref_mut(),
+            memory,
+            heap_cursor,
+            heap_limit,
+            PPC_MIXED_MODE_M68K_STACK_SIZE,
+        );
         if stack_base == 0 {
             return None;
         }
@@ -1892,30 +1682,29 @@ fn ppc_begin_m68k_universal_proc_inner(
 
 fn ppc_m68k_stack_argument_sizes(proc_info: u32, dispatched: bool) -> Option<Vec<u32>> {
     let mut sizes = Vec::new();
-    if dispatched {
+    let (max_parameters, parameter_phase) = if dispatched {
         let selector_size = (proc_info >> PPC_PROCINFO_DISPATCHED_SELECTOR_SIZE_PHASE) & 0x03;
         if selector_size != PPC_PROCINFO_SIZE_NONE {
             sizes.push(selector_size);
         }
-        for index in 0..PPC_PROCINFO_MAX_DISPATCHED_STACK_PARAMETERS {
-            let shift = PPC_PROCINFO_DISPATCHED_PARAMETER_PHASE
-                + u32::try_from(index).ok()? * PPC_PROCINFO_STACK_PARAMETER_WIDTH;
-            let size = (proc_info >> shift) & 0x03;
-            if size == PPC_PROCINFO_SIZE_NONE {
-                break;
-            }
-            sizes.push(size);
-        }
+        (
+            PPC_PROCINFO_MAX_DISPATCHED_STACK_PARAMETERS,
+            PPC_PROCINFO_DISPATCHED_PARAMETER_PHASE,
+        )
     } else {
-        for index in 0..PPC_PROCINFO_MAX_STACK_PARAMETERS {
-            let shift = PPC_PROCINFO_STACK_PARAMETER_PHASE
-                + u32::try_from(index).ok()? * PPC_PROCINFO_STACK_PARAMETER_WIDTH;
-            let size = (proc_info >> shift) & 0x03;
-            if size == PPC_PROCINFO_SIZE_NONE {
-                break;
-            }
-            sizes.push(size);
+        (
+            PPC_PROCINFO_MAX_STACK_PARAMETERS,
+            PPC_PROCINFO_STACK_PARAMETER_PHASE,
+        )
+    };
+    for index in 0..max_parameters {
+        let shift = parameter_phase
+            + u32::try_from(index).ok()? * PPC_PROCINFO_STACK_PARAMETER_WIDTH;
+        let size = (proc_info >> shift) & 0x03;
+        if size == PPC_PROCINFO_SIZE_NONE {
+            break;
         }
+        sizes.push(size);
     }
     Some(sizes)
 }
