@@ -2519,18 +2519,26 @@ fn ppc_qt_track_metadata(data: &[u8], start: usize, end: usize) -> Option<(u32, 
 }
 
 pub(crate) fn ppc_qt_movie_first_video_track(data: &[u8]) -> Option<PpcQuickTimeVideoTrackRecord> {
-    ppc_qt_scan_movie_video_track(data, 0, data.len(), 0)
+    ppc_qt_find_atom(data, 0, data.len(), 0, b"trak", &mut ppc_qt_parse_video_track)
 }
 
 pub(crate) fn ppc_qt_movie_video_samples(
     data: &[u8],
 ) -> Option<PpcQuickTimeVideoSampleTableRecord> {
-    ppc_qt_scan_movie_video_samples(data, 0, data.len(), 0)
+    ppc_qt_find_atom(
+        data,
+        0,
+        data.len(),
+        0,
+        b"trak",
+        &mut ppc_qt_parse_video_track_samples,
+    )
 }
 
 pub(crate) fn ppc_qt_movie_first_audio_track(data: &[u8]) -> Option<PpcQuickTimeAudioTrackRecord> {
-    ppc_qt_aiff_audio_track(data)
-        .or_else(|| ppc_qt_scan_movie_audio_track(data, 0, data.len(), 0))
+    ppc_qt_aiff_audio_track(data).or_else(|| {
+        ppc_qt_find_atom(data, 0, data.len(), 0, b"trak", &mut ppc_qt_parse_audio_track)
+    })
 }
 
 // Import the source audio without inventing a moov atom or changing the file.
@@ -2658,12 +2666,13 @@ fn ppc_qt_scan_movie_bounds(
     bounds
 }
 
-fn ppc_qt_scan_movie_header<T>(
+fn ppc_qt_find_atom<T>(
     data: &[u8],
     start: usize,
     end: usize,
     depth: u8,
-    read_header: fn(&[u8], usize, usize) -> Option<T>,
+    target: &[u8; 4],
+    parse: &mut impl FnMut(&[u8], usize, usize, u8) -> Option<T>,
 ) -> Option<T> {
     if depth > 8 || start >= end || end > data.len() {
         return None;
@@ -2671,36 +2680,14 @@ fn ppc_qt_scan_movie_header<T>(
 
     let mut offset = start;
     while offset.checked_add(8)? <= end {
-        let size = u32::from_be_bytes(data.get(offset..offset + 4)?.try_into().ok()?);
-        let atom_type = data.get(offset + 4..offset + 8)?;
-        let (content_start, atom_end) = if size == 1 {
-            let extended_size =
-                u64::from_be_bytes(data.get(offset + 8..offset + 16)?.try_into().ok()?);
-            let extended_size = usize::try_from(extended_size).ok()?;
-            if extended_size < 16 {
-                return None;
-            }
-            (offset + 16, offset.checked_add(extended_size)?)
-        } else if size == 0 {
-            (offset + 8, end)
-        } else {
-            let size = usize::try_from(size).ok()?;
-            if size < 8 {
-                return None;
-            }
-            (offset + 8, offset.checked_add(size)?)
-        };
-        if atom_end > end || content_start > atom_end {
-            return None;
-        }
-
-        if atom_type == b"mvhd" {
-            if let Some(value) = read_header(data, content_start, atom_end) {
+        let (atom_type, content_start, atom_end) = ppc_qt_atom_range(data, offset, end)?;
+        if atom_type == target {
+            if let Some(value) = parse(data, content_start, atom_end, depth + 1) {
                 return Some(value);
             }
         } else if ppc_qt_is_container_atom(atom_type) {
             if let Some(value) =
-                ppc_qt_scan_movie_header(data, content_start, atom_end, depth + 1, read_header)
+                ppc_qt_find_atom(data, content_start, atom_end, depth + 1, target, parse)
             {
                 return Some(value);
             }
@@ -2712,6 +2699,44 @@ fn ppc_qt_scan_movie_header<T>(
         offset = atom_end;
     }
     None
+}
+
+fn ppc_qt_walk_atoms(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    depth: u8,
+    visit: &mut impl FnMut(&[u8], usize, usize) -> bool,
+) -> Option<()> {
+    if depth > 8 || start >= end || end > data.len() {
+        return Some(());
+    }
+
+    let mut offset = start;
+    while offset.checked_add(8)? <= end {
+        let (atom_type, content_start, atom_end) = ppc_qt_atom_range(data, offset, end)?;
+        if !visit(atom_type, content_start, atom_end) && ppc_qt_is_container_atom(atom_type) {
+            ppc_qt_walk_atoms(data, content_start, atom_end, depth + 1, visit)?;
+        }
+
+        if atom_end == end {
+            break;
+        }
+        offset = atom_end;
+    }
+    Some(())
+}
+
+fn ppc_qt_scan_movie_header<T>(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    depth: u8,
+    read_header: fn(&[u8], usize, usize) -> Option<T>,
+) -> Option<T> {
+    ppc_qt_find_atom(data, start, end, depth, b"mvhd", &mut |d, s, e, _| {
+        read_header(d, s, e)
+    })
 }
 
 #[derive(Default)]
@@ -2892,40 +2917,6 @@ pub(crate) struct PpcQuickTimeStscEntry {
     pub(crate) sample_description_id: u32,
 }
 
-fn ppc_qt_scan_movie_video_track(
-    data: &[u8],
-    start: usize,
-    end: usize,
-    depth: u8,
-) -> Option<PpcQuickTimeVideoTrackRecord> {
-    if depth > 8 || start >= end || end > data.len() {
-        return None;
-    }
-
-    let mut offset = start;
-    while offset.checked_add(8)? <= end {
-        let (atom_type, content_start, atom_end) = ppc_qt_atom_range(data, offset, end)?;
-        if atom_type == b"trak" {
-            if let Some(track) = ppc_qt_parse_video_track(data, content_start, atom_end, depth + 1)
-            {
-                return Some(track);
-            }
-        } else if ppc_qt_is_container_atom(atom_type) {
-            if let Some(track) =
-                ppc_qt_scan_movie_video_track(data, content_start, atom_end, depth + 1)
-            {
-                return Some(track);
-            }
-        }
-
-        if atom_end == end {
-            break;
-        }
-        offset = atom_end;
-    }
-    None
-}
-
 fn ppc_qt_parse_video_track(
     data: &[u8],
     start: usize,
@@ -2935,41 +2926,6 @@ fn ppc_qt_parse_video_track(
     let mut info = PpcQuickTimeTrackSampleInfo::default();
     ppc_qt_collect_track_sample_info(data, start, end, depth, &mut info)?;
     info.into_video_track(data)
-}
-
-fn ppc_qt_scan_movie_video_samples(
-    data: &[u8],
-    start: usize,
-    end: usize,
-    depth: u8,
-) -> Option<PpcQuickTimeVideoSampleTableRecord> {
-    if depth > 8 || start >= end || end > data.len() {
-        return None;
-    }
-
-    let mut offset = start;
-    while offset.checked_add(8)? <= end {
-        let (atom_type, content_start, atom_end) = ppc_qt_atom_range(data, offset, end)?;
-        if atom_type == b"trak" {
-            if let Some(samples) =
-                ppc_qt_parse_video_track_samples(data, content_start, atom_end, depth + 1)
-            {
-                return Some(samples);
-            }
-        } else if ppc_qt_is_container_atom(atom_type) {
-            if let Some(samples) =
-                ppc_qt_scan_movie_video_samples(data, content_start, atom_end, depth + 1)
-            {
-                return Some(samples);
-            }
-        }
-
-        if atom_end == end {
-            break;
-        }
-        offset = atom_end;
-    }
-    None
 }
 
 fn ppc_qt_parse_video_track_samples(
@@ -2986,40 +2942,6 @@ fn ppc_qt_parse_video_track_samples(
     ppc_qt_build_video_sample_table(data, &info)
 }
 
-fn ppc_qt_scan_movie_audio_track(
-    data: &[u8],
-    start: usize,
-    end: usize,
-    depth: u8,
-) -> Option<PpcQuickTimeAudioTrackRecord> {
-    if depth > 8 || start >= end || end > data.len() {
-        return None;
-    }
-
-    let mut offset = start;
-    while offset.checked_add(8)? <= end {
-        let (atom_type, content_start, atom_end) = ppc_qt_atom_range(data, offset, end)?;
-        if atom_type == b"trak" {
-            if let Some(track) = ppc_qt_parse_audio_track(data, content_start, atom_end, depth + 1)
-            {
-                return Some(track);
-            }
-        } else if ppc_qt_is_container_atom(atom_type) {
-            if let Some(track) =
-                ppc_qt_scan_movie_audio_track(data, content_start, atom_end, depth + 1)
-            {
-                return Some(track);
-            }
-        }
-
-        if atom_end == end {
-            break;
-        }
-        offset = atom_end;
-    }
-    None
-}
-
 fn ppc_qt_parse_audio_track(
     data: &[u8],
     start: usize,
@@ -3033,7 +2955,16 @@ fn ppc_qt_parse_audio_track(
 
 pub(crate) fn ppc_qt_movie_audio_samples(data: &[u8]) -> Option<PpcDecodedAiffData> {
     ppc_decode_aiff_samples(data)
-        .or_else(|| ppc_qt_scan_movie_audio_samples(data, 0, data.len(), 0))
+        .or_else(|| {
+            ppc_qt_find_atom(
+                data,
+                0,
+                data.len(),
+                0,
+                b"trak",
+                &mut ppc_qt_parse_audio_track_samples,
+            )
+        })
         .or_else(|| ppc_qt_scan_movie_music_samples(data, 0, data.len(), 0))
 }
 
@@ -3059,41 +2990,6 @@ fn ppc_qt_scan_movie_music_samples(
         } else if ppc_qt_is_container_atom(atom_type) {
             if let Some(samples) =
                 ppc_qt_scan_movie_music_samples(data, content_start, atom_end, depth + 1)
-            {
-                return Some(samples);
-            }
-        }
-
-        if atom_end == end {
-            break;
-        }
-        offset = atom_end;
-    }
-    None
-}
-
-fn ppc_qt_scan_movie_audio_samples(
-    data: &[u8],
-    start: usize,
-    end: usize,
-    depth: u8,
-) -> Option<PpcDecodedAiffData> {
-    if depth > 8 || start >= end || end > data.len() {
-        return None;
-    }
-
-    let mut offset = start;
-    while offset.checked_add(8)? <= end {
-        let (atom_type, content_start, atom_end) = ppc_qt_atom_range(data, offset, end)?;
-        if atom_type == b"trak" {
-            if let Some(samples) =
-                ppc_qt_parse_audio_track_samples(data, content_start, atom_end, depth + 1)
-            {
-                return Some(samples);
-            }
-        } else if ppc_qt_is_container_atom(atom_type) {
-            if let Some(samples) =
-                ppc_qt_scan_movie_audio_samples(data, content_start, atom_end, depth + 1)
             {
                 return Some(samples);
             }
@@ -3156,84 +3052,81 @@ fn ppc_qt_collect_track_sample_info(
     depth: u8,
     info: &mut PpcQuickTimeTrackSampleInfo,
 ) -> Option<()> {
-    if depth > 8 || start >= end || end > data.len() {
-        return Some(());
-    }
-
-    let mut offset = start;
-    while offset.checked_add(8)? <= end {
-        let (atom_type, content_start, atom_end) = ppc_qt_atom_range(data, offset, end)?;
-        if atom_type == b"hdlr" {
-            if let Some(subtype) = ppc_qt_hdlr_subtype(data, content_start, atom_end) {
-                if subtype == u32::from_be_bytes(*b"vide")
-                    || subtype == u32::from_be_bytes(*b"soun")
+    ppc_qt_walk_atoms(data, start, end, depth, &mut |atom_type, content_start, atom_end| {
+        match atom_type {
+            b"hdlr" => {
+                if let Some(subtype) = ppc_qt_hdlr_subtype(data, content_start, atom_end) {
+                    if subtype == u32::from_be_bytes(*b"vide")
+                        || subtype == u32::from_be_bytes(*b"soun")
+                    {
+                        info.handler_subtype = subtype;
+                    }
+                }
+            }
+            b"mdhd" => {
+                if let Some((time_scale, duration)) =
+                    ppc_qt_mvhd_duration(data, content_start, atom_end)
                 {
-                    info.handler_subtype = subtype;
+                    info.media_time_scale = time_scale;
+                    info.media_duration = duration;
                 }
             }
-        } else if atom_type == b"mdhd" {
-            if let Some((time_scale, duration)) =
-                ppc_qt_mvhd_duration(data, content_start, atom_end)
-            {
-                info.media_time_scale = time_scale;
-                info.media_duration = duration;
+            b"stsd" => {
+                if let Some(codec) = ppc_qt_stsd_first_codec(data, content_start, atom_end) {
+                    info.codec = codec;
+                }
+                if let Some((channel_count, sample_size_bits, sample_rate_fixed)) =
+                    ppc_qt_stsd_first_sound_description(data, content_start, atom_end)
+                {
+                    info.audio_channel_count = channel_count;
+                    info.audio_sample_size_bits = sample_size_bits;
+                    info.audio_sample_rate_fixed = sample_rate_fixed;
+                }
             }
-        } else if atom_type == b"stsd" {
-            if let Some(codec) = ppc_qt_stsd_first_codec(data, content_start, atom_end) {
-                info.codec = codec;
-            }
-            if let Some((channel_count, sample_size_bits, sample_rate_fixed)) =
-                ppc_qt_stsd_first_sound_description(data, content_start, atom_end)
-            {
-                info.audio_channel_count = channel_count;
-                info.audio_sample_size_bits = sample_size_bits;
-                info.audio_sample_rate_fixed = sample_rate_fixed;
-            }
-        } else if atom_type == b"stts" {
-            if let Some((sample_count, first_sample_duration)) =
-                ppc_qt_stts_sample_summary(data, content_start, atom_end)
-            {
-                info.sample_count = sample_count;
-                info.first_sample_duration = first_sample_duration;
-            }
-        } else if atom_type == b"stsc" {
-            if let Some((samples_per_chunk, sample_description_id)) =
-                ppc_qt_stsc_first_chunk(data, content_start, atom_end)
-            {
-                info.first_samples_per_chunk = samples_per_chunk;
-                info.sample_description_id = sample_description_id;
-            }
-        } else if atom_type == b"stsz" {
-            if let Some((sample_count, first_sample_size)) =
-                ppc_qt_stsz_sample_summary(data, content_start, atom_end)
-            {
-                if info.sample_count == 0 {
+            b"stts" => {
+                if let Some((sample_count, first_sample_duration)) =
+                    ppc_qt_stts_sample_summary(data, content_start, atom_end)
+                {
                     info.sample_count = sample_count;
+                    info.first_sample_duration = first_sample_duration;
                 }
-                info.first_sample_size = first_sample_size;
             }
-        } else if atom_type == b"stco" {
-            if let Some(first_chunk_offset) =
-                ppc_qt_stco_first_offset(data, content_start, atom_end)
-            {
-                info.first_chunk_offset = first_chunk_offset;
+            b"stsc" => {
+                if let Some((samples_per_chunk, sample_description_id)) =
+                    ppc_qt_stsc_first_chunk(data, content_start, atom_end)
+                {
+                    info.first_samples_per_chunk = samples_per_chunk;
+                    info.sample_description_id = sample_description_id;
+                }
             }
-        } else if atom_type == b"co64" {
-            if let Some(first_chunk_offset) =
-                ppc_qt_co64_first_offset(data, content_start, atom_end)
-            {
-                info.first_chunk_offset = first_chunk_offset;
+            b"stsz" => {
+                if let Some((sample_count, first_sample_size)) =
+                    ppc_qt_stsz_sample_summary(data, content_start, atom_end)
+                {
+                    if info.sample_count == 0 {
+                        info.sample_count = sample_count;
+                    }
+                    info.first_sample_size = first_sample_size;
+                }
             }
-        } else if ppc_qt_is_container_atom(atom_type) {
-            ppc_qt_collect_track_sample_info(data, content_start, atom_end, depth + 1, info)?;
+            b"stco" => {
+                if let Some(first_chunk_offset) =
+                    ppc_qt_stco_first_offset(data, content_start, atom_end)
+                {
+                    info.first_chunk_offset = first_chunk_offset;
+                }
+            }
+            b"co64" => {
+                if let Some(first_chunk_offset) =
+                    ppc_qt_co64_first_offset(data, content_start, atom_end)
+                {
+                    info.first_chunk_offset = first_chunk_offset;
+                }
+            }
+            _ => return false,
         }
-
-        if atom_end == end {
-            break;
-        }
-        offset = atom_end;
-    }
-    Some(())
+        true
+    })
 }
 
 fn ppc_qt_collect_video_sample_table_info(
@@ -3243,62 +3136,60 @@ fn ppc_qt_collect_video_sample_table_info(
     depth: u8,
     info: &mut PpcQuickTimeVideoSampleTableInfo,
 ) -> Option<()> {
-    if depth > 8 || start >= end || end > data.len() {
-        return Some(());
-    }
-
-    let mut offset = start;
-    while offset.checked_add(8)? <= end {
-        let (atom_type, content_start, atom_end) = ppc_qt_atom_range(data, offset, end)?;
-        if atom_type == b"hdlr" {
-            if let Some(subtype) = ppc_qt_hdlr_subtype(data, content_start, atom_end) {
-                if subtype == u32::from_be_bytes(*b"vide") {
-                    info.handler_subtype = subtype;
+    ppc_qt_walk_atoms(data, start, end, depth, &mut |atom_type, content_start, atom_end| {
+        match atom_type {
+            b"hdlr" => {
+                if let Some(subtype) = ppc_qt_hdlr_subtype(data, content_start, atom_end) {
+                    if subtype == u32::from_be_bytes(*b"vide") {
+                        info.handler_subtype = subtype;
+                    }
                 }
             }
-        } else if atom_type == b"mdhd" {
-            if let Some((time_scale, duration)) =
-                ppc_qt_mvhd_duration(data, content_start, atom_end)
-            {
-                info.media_time_scale = time_scale;
-                info.media_duration = duration;
+            b"mdhd" => {
+                if let Some((time_scale, duration)) =
+                    ppc_qt_mvhd_duration(data, content_start, atom_end)
+                {
+                    info.media_time_scale = time_scale;
+                    info.media_duration = duration;
+                }
             }
-        } else if atom_type == b"stsd" {
-            if let Some(codec) = ppc_qt_stsd_first_codec(data, content_start, atom_end) {
-                info.codec = codec;
+            b"stsd" => {
+                if let Some(codec) = ppc_qt_stsd_first_codec(data, content_start, atom_end) {
+                    info.codec = codec;
+                }
             }
-        } else if atom_type == b"stts" {
-            if let Some(sample_durations) =
-                ppc_qt_stts_sample_durations(data, content_start, atom_end)
-            {
-                info.sample_durations = sample_durations;
+            b"stts" => {
+                if let Some(sample_durations) =
+                    ppc_qt_stts_sample_durations(data, content_start, atom_end)
+                {
+                    info.sample_durations = sample_durations;
+                }
             }
-        } else if atom_type == b"stsc" {
-            if let Some(entries) = ppc_qt_stsc_entries(data, content_start, atom_end) {
-                info.stsc_entries = entries;
+            b"stsc" => {
+                if let Some(entries) = ppc_qt_stsc_entries(data, content_start, atom_end) {
+                    info.stsc_entries = entries;
+                }
             }
-        } else if atom_type == b"stsz" {
-            if let Some(sample_sizes) = ppc_qt_stsz_sample_sizes(data, content_start, atom_end) {
-                info.sample_sizes = sample_sizes;
+            b"stsz" => {
+                if let Some(sample_sizes) = ppc_qt_stsz_sample_sizes(data, content_start, atom_end)
+                {
+                    info.sample_sizes = sample_sizes;
+                }
             }
-        } else if atom_type == b"stco" {
-            if let Some(offsets) = ppc_qt_stco_offsets(data, content_start, atom_end) {
-                info.chunk_offsets = offsets;
+            b"stco" => {
+                if let Some(offsets) = ppc_qt_stco_offsets(data, content_start, atom_end) {
+                    info.chunk_offsets = offsets;
+                }
             }
-        } else if atom_type == b"co64" {
-            if let Some(offsets) = ppc_qt_co64_offsets(data, content_start, atom_end) {
-                info.chunk_offsets = offsets;
+            b"co64" => {
+                if let Some(offsets) = ppc_qt_co64_offsets(data, content_start, atom_end) {
+                    info.chunk_offsets = offsets;
+                }
             }
-        } else if ppc_qt_is_container_atom(atom_type) {
-            ppc_qt_collect_video_sample_table_info(data, content_start, atom_end, depth + 1, info)?;
+            _ => return false,
         }
-
-        if atom_end == end {
-            break;
-        }
-        offset = atom_end;
-    }
-    Some(())
+        true
+    })
 }
 
 fn ppc_qt_collect_audio_decode_info(
@@ -3308,66 +3199,62 @@ fn ppc_qt_collect_audio_decode_info(
     depth: u8,
     info: &mut PpcQuickTimeAudioDecodeInfo,
 ) -> Option<()> {
-    if depth > 8 || start >= end || end > data.len() {
-        return Some(());
-    }
-
-    let mut offset = start;
-    while offset.checked_add(8)? <= end {
-        let (atom_type, content_start, atom_end) = ppc_qt_atom_range(data, offset, end)?;
-        if atom_type == b"hdlr" {
-            if let Some(subtype) = ppc_qt_hdlr_subtype(data, content_start, atom_end) {
-                if subtype == u32::from_be_bytes(*b"soun") {
-                    info.handler_subtype = subtype;
+    ppc_qt_walk_atoms(data, start, end, depth, &mut |atom_type, content_start, atom_end| {
+        match atom_type {
+            b"hdlr" => {
+                if let Some(subtype) = ppc_qt_hdlr_subtype(data, content_start, atom_end) {
+                    if subtype == u32::from_be_bytes(*b"soun") {
+                        info.handler_subtype = subtype;
+                    }
                 }
             }
-        } else if atom_type == b"stsd" {
-            if let Some(codec) = ppc_qt_stsd_first_codec(data, content_start, atom_end) {
-                info.codec = codec;
+            b"stsd" => {
+                if let Some(codec) = ppc_qt_stsd_first_codec(data, content_start, atom_end) {
+                    info.codec = codec;
+                }
+                if let Some((channel_count, sample_size_bits, sample_rate_fixed)) =
+                    ppc_qt_stsd_first_sound_description(data, content_start, atom_end)
+                {
+                    info.channel_count = channel_count;
+                    info.sample_size_bits = sample_size_bits;
+                    info.sample_rate_fixed = sample_rate_fixed;
+                }
             }
-            if let Some((channel_count, sample_size_bits, sample_rate_fixed)) =
-                ppc_qt_stsd_first_sound_description(data, content_start, atom_end)
-            {
-                info.channel_count = channel_count;
-                info.sample_size_bits = sample_size_bits;
-                info.sample_rate_fixed = sample_rate_fixed;
-            }
-        } else if atom_type == b"stts" {
-            if let Some((sample_count, _first_sample_duration)) =
-                ppc_qt_stts_sample_summary(data, content_start, atom_end)
-            {
-                info.sample_count = sample_count;
-            }
-        } else if atom_type == b"stsz" {
-            if let Some((sample_count, _first_sample_size)) =
-                ppc_qt_stsz_sample_summary(data, content_start, atom_end)
-            {
-                if info.sample_count == 0 {
+            b"stts" => {
+                if let Some((sample_count, _first_sample_duration)) =
+                    ppc_qt_stts_sample_summary(data, content_start, atom_end)
+                {
                     info.sample_count = sample_count;
                 }
             }
-        } else if atom_type == b"stsc" {
-            if let Some(entries) = ppc_qt_stsc_entries(data, content_start, atom_end) {
-                info.stsc_entries = entries;
+            b"stsz" => {
+                if let Some((sample_count, _first_sample_size)) =
+                    ppc_qt_stsz_sample_summary(data, content_start, atom_end)
+                {
+                    if info.sample_count == 0 {
+                        info.sample_count = sample_count;
+                    }
+                }
             }
-        } else if atom_type == b"stco" {
-            if let Some(offsets) = ppc_qt_stco_offsets(data, content_start, atom_end) {
-                info.chunk_offsets = offsets;
+            b"stsc" => {
+                if let Some(entries) = ppc_qt_stsc_entries(data, content_start, atom_end) {
+                    info.stsc_entries = entries;
+                }
             }
-        } else if atom_type == b"co64" {
-            if let Some(offsets) = ppc_qt_co64_offsets(data, content_start, atom_end) {
-                info.chunk_offsets = offsets;
+            b"stco" => {
+                if let Some(offsets) = ppc_qt_stco_offsets(data, content_start, atom_end) {
+                    info.chunk_offsets = offsets;
+                }
             }
-        } else if ppc_qt_is_container_atom(atom_type) {
-            ppc_qt_collect_audio_decode_info(data, content_start, atom_end, depth + 1, info)?;
+            b"co64" => {
+                if let Some(offsets) = ppc_qt_co64_offsets(data, content_start, atom_end) {
+                    info.chunk_offsets = offsets;
+                }
+            }
+            _ => return false,
         }
-
-        if atom_end == end {
-            break;
-        }
-        offset = atom_end;
-    }
-    Some(())
+        true
+    })
 }
 
 fn ppc_qt_collect_music_decode_info(
@@ -3377,64 +3264,62 @@ fn ppc_qt_collect_music_decode_info(
     depth: u8,
     info: &mut PpcQuickTimeMusicDecodeInfo,
 ) -> Option<()> {
-    if depth > 8 || start >= end || end > data.len() {
-        return Some(());
-    }
-
-    let mut offset = start;
-    while offset.checked_add(8)? <= end {
-        let (atom_type, content_start, atom_end) = ppc_qt_atom_range(data, offset, end)?;
-        if atom_type == b"hdlr" {
-            if let Some(subtype) = ppc_qt_hdlr_subtype(data, content_start, atom_end) {
-                if subtype == u32::from_be_bytes(*b"musi") {
-                    info.handler_subtype = subtype;
+    ppc_qt_walk_atoms(data, start, end, depth, &mut |atom_type, content_start, atom_end| {
+        match atom_type {
+            b"hdlr" => {
+                if let Some(subtype) = ppc_qt_hdlr_subtype(data, content_start, atom_end) {
+                    if subtype == u32::from_be_bytes(*b"musi") {
+                        info.handler_subtype = subtype;
+                    }
                 }
             }
-        } else if atom_type == b"mdhd" {
-            if let Some((time_scale, duration)) =
-                ppc_qt_mvhd_duration(data, content_start, atom_end)
-            {
-                info.media_time_scale = time_scale;
-                info.media_duration = duration;
+            b"mdhd" => {
+                if let Some((time_scale, duration)) =
+                    ppc_qt_mvhd_duration(data, content_start, atom_end)
+                {
+                    info.media_time_scale = time_scale;
+                    info.media_duration = duration;
+                }
             }
-        } else if atom_type == b"stsd" {
-            if let Some(sample_descriptions) =
-                ppc_qt_music_sample_descriptions(data, content_start, atom_end)
-            {
-                info.sample_descriptions = sample_descriptions;
+            b"stsd" => {
+                if let Some(sample_descriptions) =
+                    ppc_qt_music_sample_descriptions(data, content_start, atom_end)
+                {
+                    info.sample_descriptions = sample_descriptions;
+                }
             }
-        } else if atom_type == b"stts" {
-            if let Some(sample_durations) =
-                ppc_qt_stts_sample_durations(data, content_start, atom_end)
-            {
-                info.sample_durations = sample_durations;
+            b"stts" => {
+                if let Some(sample_durations) =
+                    ppc_qt_stts_sample_durations(data, content_start, atom_end)
+                {
+                    info.sample_durations = sample_durations;
+                }
             }
-        } else if atom_type == b"stsz" {
-            if let Some(sample_sizes) = ppc_qt_stsz_sample_sizes(data, content_start, atom_end) {
-                info.sample_sizes = sample_sizes;
+            b"stsz" => {
+                if let Some(sample_sizes) = ppc_qt_stsz_sample_sizes(data, content_start, atom_end)
+                {
+                    info.sample_sizes = sample_sizes;
+                }
             }
-        } else if atom_type == b"stsc" {
-            if let Some(entries) = ppc_qt_stsc_entries(data, content_start, atom_end) {
-                info.stsc_entries = entries;
+            b"stsc" => {
+                if let Some(entries) = ppc_qt_stsc_entries(data, content_start, atom_end) {
+                    info.stsc_entries = entries;
+                }
             }
-        } else if atom_type == b"stco" {
-            if let Some(offsets) = ppc_qt_stco_offsets(data, content_start, atom_end) {
-                info.chunk_offsets = offsets;
+            b"stco" => {
+                if let Some(offsets) = ppc_qt_stco_offsets(data, content_start, atom_end) {
+                    info.chunk_offsets = offsets;
+                }
             }
-        } else if atom_type == b"co64" {
-            if let Some(offsets) = ppc_qt_co64_offsets(data, content_start, atom_end) {
-                info.chunk_offsets = offsets;
+            b"co64" => {
+                if let Some(offsets) = ppc_qt_co64_offsets(data, content_start, atom_end) {
+                    info.chunk_offsets = offsets;
+                }
             }
-        } else if ppc_qt_is_container_atom(atom_type) {
-            ppc_qt_collect_music_decode_info(data, content_start, atom_end, depth + 1, info)?;
+            _ => return false,
         }
-
-        if atom_end == end {
-            break;
-        }
-        offset = atom_end;
-    }
-    Some(())
+        true
+    })
 }
 
 pub(crate) fn ppc_qt_music_sample_descriptions(
@@ -6286,81 +6171,49 @@ fn ppc_qt_draw_decoded_movie_frame(
         let local_y = (dst_y - surface_top) as u32;
         let mut run_start_x: Option<u32> = None;
         for dst_x in dst_left..dst_right {
-            let Some((x, y)) = toolbox::movie_sample_point(
+            let sampled_rgb = toolbox::movie_sample_point(
                 &inverse,
                 f64::from(dst_x) + 0.5,
                 f64::from(dst_y) + 0.5,
-            ) else {
-                if let (Some(bpp), Some(start_x)) = (byte_aligned_bpp, run_start_x.take()) {
-                    if flush_qt_pixel_run(memory, front_buffer, local_y, start_x, bpp, &run_bytes) {
-                        wrote_any = true;
-                    }
-                    run_bytes.clear();
+            )
+            .and_then(|(x, y)| {
+                let x = (x - f64::from(natural.1)) / natural_width;
+                let y = (y - f64::from(natural.0)) / natural_height;
+                if !(0.0..1.0).contains(&x) || !(0.0..1.0).contains(&y) {
+                    return None;
                 }
+                let src_x = (x * frame.width as f64).floor() as usize;
+                let src_y = (y * frame.height as f64).floor() as usize;
+                let rgb_offset = src_y
+                    .checked_mul(frame.width)?
+                    .checked_add(src_x)?
+                    .checked_mul(3)?;
+                let rgb = frame.rgb.get(rgb_offset..rgb_offset.saturating_add(3))?;
+                ppc_qt_display_clip_contains(quicktime, dst_x, dst_y).then_some(rgb)
+            });
+            let Some(rgb) = sampled_rgb else {
+                flush_pending_qt_pixel_run(
+                    memory,
+                    front_buffer,
+                    local_y,
+                    byte_aligned_bpp,
+                    &mut run_start_x,
+                    &mut run_bytes,
+                    &mut wrote_any,
+                );
                 continue;
             };
-            let x = (x - f64::from(natural.1)) / natural_width;
-            let y = (y - f64::from(natural.0)) / natural_height;
-            if !(0.0..1.0).contains(&x) || !(0.0..1.0).contains(&y) {
-                if let (Some(bpp), Some(start_x)) = (byte_aligned_bpp, run_start_x.take()) {
-                    if flush_qt_pixel_run(memory, front_buffer, local_y, start_x, bpp, &run_bytes) {
-                        wrote_any = true;
-                    }
-                    run_bytes.clear();
-                }
-                continue;
-            }
-            let src_x = (x * frame.width as f64).floor() as usize;
-            let src_y = (y * frame.height as f64).floor() as usize;
-            let Some(rgb_offset) = src_y
-                .checked_mul(frame.width)
-                .and_then(|base| base.checked_add(src_x))
-                .and_then(|pixel| pixel.checked_mul(3))
-            else {
-                if let (Some(bpp), Some(start_x)) = (byte_aligned_bpp, run_start_x.take()) {
-                    if flush_qt_pixel_run(memory, front_buffer, local_y, start_x, bpp, &run_bytes) {
-                        wrote_any = true;
-                    }
-                    run_bytes.clear();
-                }
-                continue;
-            };
-            let Some(rgb) = frame.rgb.get(rgb_offset..rgb_offset.saturating_add(3)) else {
-                if let (Some(bpp), Some(start_x)) = (byte_aligned_bpp, run_start_x.take()) {
-                    if flush_qt_pixel_run(memory, front_buffer, local_y, start_x, bpp, &run_bytes) {
-                        wrote_any = true;
-                    }
-                    run_bytes.clear();
-                }
-                continue;
-            };
-            if !ppc_qt_display_clip_contains(quicktime, dst_x, dst_y) {
-                if let (Some(bpp), Some(start_x)) = (byte_aligned_bpp, run_start_x.take()) {
-                    if flush_qt_pixel_run(memory, front_buffer, local_y, start_x, bpp, &run_bytes) {
-                        wrote_any = true;
-                    }
-                    run_bytes.clear();
-                }
-                continue;
-            }
             if byte_aligned_bpp.is_some() {
                 run_start_x.get_or_insert((dst_x - surface_left) as u32);
                 match front_buffer.depth {
                     8 => {
-                        let color = PpcRgbColor {
-                            red: u16::from(rgb[0]) * 257,
-                            green: u16::from(rgb[1]) * 257,
-                            blue: u16::from(rgb[2]) * 257,
-                        };
-                        let key = usize::from(ppc_rgb_color_to_rgb555(color));
-                        if index_cache[key] == u16::MAX {
-                            index_cache[key] = u16::from(ppc_rgb_color_to_index_in_clut(
-                                color,
-                                indexed_clut.as_ref().expect("8-bit clut snapshotted"),
-                                256,
-                            ));
-                        }
-                        run_bytes.push(index_cache[key] as u8);
+                        let idx = ppc_qt_lookup_indexed_pixel(
+                            rgb,
+                            &mut index_cache,
+                            indexed_clut.as_ref().expect("8-bit clut snapshotted"),
+                            256,
+                        );
+                        run_bytes.push(idx as u8);
                     }
                     16 => {
                         let rgb555 = (u16::from(rgb[0] >> 3) << 10)
@@ -6374,37 +6227,68 @@ fn ppc_qt_draw_decoded_movie_frame(
                     _ => unreachable!(),
                 }
             } else {
-                let color = PpcRgbColor {
-                    red: u16::from(rgb[0]) * 257,
-                    green: u16::from(rgb[1]) * 257,
-                    blue: u16::from(rgb[2]) * 257,
-                };
-                let key = usize::from(ppc_rgb_color_to_rgb555(color));
-                if index_cache[key] == u16::MAX {
-                    index_cache[key] = u16::from(ppc_rgb_color_to_index_in_clut(
-                        color,
-                        indexed_clut.as_ref().expect("indexed clut snapshotted"),
-                        1usize << front_buffer.depth,
-                    ));
-                }
+                let idx = ppc_qt_lookup_indexed_pixel(
+                    rgb,
+                    &mut index_cache,
+                    indexed_clut.as_ref().expect("indexed clut snapshotted"),
+                    1usize << front_buffer.depth,
+                );
                 if ppc_qt_write_graphics_pixel(
                     memory,
                     front_buffer,
                     surface.local_point((dst_x, dst_y)),
-                    u32::from(index_cache[key]),
+                    u32::from(idx),
                 ) {
                     wrote_any = true;
                 }
             }
         }
-        if let (Some(bpp), Some(start_x)) = (byte_aligned_bpp, run_start_x.take()) {
-            if flush_qt_pixel_run(memory, front_buffer, local_y, start_x, bpp, &run_bytes) {
-                wrote_any = true;
-            }
-            run_bytes.clear();
-        }
+        flush_pending_qt_pixel_run(
+            memory,
+            front_buffer,
+            local_y,
+            byte_aligned_bpp,
+            &mut run_start_x,
+            &mut run_bytes,
+            &mut wrote_any,
+        );
     }
     Some(wrote_any)
+}
+
+fn ppc_qt_lookup_indexed_pixel(
+    rgb: &[u8],
+    index_cache: &mut [u16],
+    clut: &[[u16; 3]; 256],
+    max_entries: usize,
+) -> u16 {
+    let color = PpcRgbColor {
+        red: u16::from(rgb[0]) * 257,
+        green: u16::from(rgb[1]) * 257,
+        blue: u16::from(rgb[2]) * 257,
+    };
+    let key = usize::from(ppc_rgb_color_to_rgb555(color));
+    if index_cache[key] == u16::MAX {
+        index_cache[key] = u16::from(ppc_rgb_color_to_index_in_clut(color, clut, max_entries));
+    }
+    index_cache[key]
+}
+
+fn flush_pending_qt_pixel_run(
+    memory: &mut PpcSectionMem,
+    front_buffer: PpcFrontBuffer,
+    local_y: u32,
+    byte_aligned_bpp: Option<u32>,
+    run_start_x: &mut Option<u32>,
+    run_bytes: &mut Vec<u8>,
+    wrote_any: &mut bool,
+) {
+    if let (Some(bpp), Some(start_x)) = (byte_aligned_bpp, run_start_x.take()) {
+        if flush_qt_pixel_run(memory, front_buffer, local_y, start_x, bpp, run_bytes) {
+            *wrote_any = true;
+        }
+        run_bytes.clear();
+    }
 }
 
 fn flush_qt_pixel_run(
