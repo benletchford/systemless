@@ -17943,6 +17943,39 @@
     }
 
     #[test]
+    fn themed_choice_tracking_matches_pressed_and_resting_chrome() {
+        use crate::ui_theme::ControlKind;
+
+        let (mut disp, _, mut bus) = setup();
+        disp.set_ui_theme_id(UiThemeId::SystemlessDefault);
+        let dialog = bus.alloc(170);
+        let (base, stride, _, _, depth) = disp.get_screen_params();
+        assert_eq!(depth, 8);
+        for radio in [false, true] {
+            let kind = if radio { ControlKind::RadioButton } else { ControlKind::Checkbox };
+            for selected in [false, true] {
+                disp.dialog_control_values.insert((dialog, 1), i16::from(selected));
+                for pressed in [true, true, false] {
+                    disp.draw_dialog_choice_tracking(
+                        &mut bus, (120, 230, 160, 310), radio, (dialog, 1), pressed,
+                    );
+                    // Compare against a separate mark drawn directly by the theme.
+                    disp.draw_theme_control_chrome(
+                        &mut bus, kind, 134, 332, 146, 344, true, pressed, selected, false,
+                    );
+                    for y in 134..146 {
+                        for x in 232..244 {
+                            let addr = base + y * stride + x;
+                            assert_eq!(bus.read_byte(addr), bus.read_byte(addr + 100),
+                                "radio={radio} selected={selected} pressed={pressed} at {x},{y}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn modal_dialog_tracks_checkbox_and_radio_until_mouse_up() {
         for kind in [5, 6] {
             for (disabled, release_inside) in [(false, true), (false, false), (true, true)] {
