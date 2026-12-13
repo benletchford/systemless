@@ -31258,6 +31258,66 @@ fn copy_bits_converts_between_direct_color_depths() {
         assert_eq!(cpu.read_reg(Register::A7), sp_pre);
     }
 
+    #[test]
+    fn setdeskcpat_repaints_exposed_pixels_and_restores_binary_pattern() {
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        let (base, stride) = setup_polygon_surface(&mut d, &mut bus);
+        bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 8);
+        d.menu_bar_hidden = false;
+        d.fullscreen_locked = false;
+        d.front_window = 0;
+        d.window_list.replace(vec![]);
+        bus.fill_bytes(base, stride * 64, 42);
+        d.device_clut.replace([[0xFFFF; 3]; 256]);
+        d.device_clut.set_entry(7, [0xFFFF, 0, 0]);
+        d.device_clut.set_entry(9, [0, 0, 0]);
+        let handle = make_pixpat_handle(&mut bus, [0xAA; 8]);
+        let rgb = bus.alloc(6);
+        bus.write_long(rgb, 0xFFFF_0000);
+        bus.write_word(rgb + 4, 0);
+        bus.write_long(TEST_SP, rgb);
+        bus.write_long(TEST_SP + 4, handle);
+        d.dispatch_quickdraw(true, 0x20D, &mut cpu, &mut bus).unwrap().unwrap();
+
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, handle);
+        d.dispatch_quickdraw(true, 0x247, &mut cpu, &mut bus).unwrap().unwrap();
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 4);
+        let pixel = base + stride * 8;
+        assert_eq!(bus.read_byte(pixel - 1), 42, "menu bar");
+        assert_eq!(bus.read_word(pixel), 0x0707, "solid red desktop");
+        bus.write_word(pixel, 0);
+        d.fill_theme_desktop_rect(&mut bus, 8, 0, 9, 2);
+        assert_eq!(bus.read_word(pixel), 0x0707, "newly exposed area");
+
+        bus.write_bytes(0x0A3C, &[0x80; 8]); // DeskPattern
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, 0);
+        d.dispatch_quickdraw(true, 0x247, &mut cpu, &mut bus).unwrap().unwrap();
+        assert_eq!(bus.read_word(pixel), 0x0900, "one black bit followed by white");
+        assert_eq!(bus.read_byte(pixel - 1), 42);
+    }
+
+    #[test]
+    fn setdeskcpat_tiles_color_resource_at_screen_origin() {
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        let base = bus.alloc(8 * 4 * 8);
+        d.screen_mode = (base, 32, 8, 8, 32);
+        d.menu_bar_hidden = false;
+        d.fullscreen_locked = false;
+        d.front_window = 0;
+        d.window_list.replace(vec![]);
+        bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 1);
+        let handle = make_raw_color_pixpat_handle(&mut bus);
+        bus.write_long(TEST_SP, handle);
+        d.dispatch_quickdraw(true, 0x247, &mut cpu, &mut bus).unwrap().unwrap();
+        assert_eq!(bus.read_long(base + 32), 0x00000033);
+        assert_eq!(bus.read_long(base + 64), 0x00110000);
+        bus.write_long(base + 64 + 20, 0);
+        d.fill_theme_desktop_rect(&mut bus, 2, 5, 3, 6);
+        assert_eq!(bus.read_long(base + 64 + 20), 0x00002200);
+    }
+
     // SetDeskCPat ($AA47) — Window Manager Tool-bit Pascal PROCEDURE
     // per IM:V 1986 p. V-210. Five successive SetDeskCPat(NIL)
     // dispatches must each pop their 4-byte PixPatHandle argument and

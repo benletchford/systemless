@@ -172,6 +172,8 @@ pub mod addr {
     /// Inside Macintosh Volume III (1985), low-memory globals table;
     /// Inside Macintosh Volume V (1986), pp. V-228–V-230.
     pub const MENU_LIST: u32 = 0x0A1C;
+    pub const DESK_PATTERN: u32 = 0x0A3C; // Window Manager binary pattern
+    pub const DESK_C_PAT: u32 = 0x0CD8; // PixPatHandle
     pub const MBAR_HEIGHT: u32 = 0x0BAA; // Menu bar height in pixels (word) - Inside Macintosh V, V-245
     /// MenuFlash: number of times a selected menu item blinks.
     /// Macintosh Toolbox Essentials (1992), p. 3-142.

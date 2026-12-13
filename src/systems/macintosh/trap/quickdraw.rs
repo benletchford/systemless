@@ -13559,21 +13559,15 @@ impl super::TrapDispatcher {
             // PixPatHandle argument, trap pops it, no FUNCTION result slot.
             // Stack: SP+0: deskPixPat(4). Pop 4.
             //
-            // The absolute side effect differs from BII: BII System 7.5.3
-            // ROM honours the documented contract and redraws the desktop
-            // pixel pattern in the WMgrCPort. Systemless runs as a kiosk and
-            // never renders desktop chrome, so this arm is a true no-op
-            // (pops 4 bytes and returns). IM:V V-210 itself notes "This
-            // routine is not for use by applications, and its description is
-            // only included for informational purposes" — applications are
-            // not expected to depend on the visible desktop redraw.
-            //
-            // The shared behaviour is the Pascal PROCEDURE pop-4 calling
-            // convention: A7 is unchanged across single and 5-call
-            // SetDeskCPat(NIL) sequences.
+            // An explicit selection repaints exposed desktop even before
+            // the first window exists. NIL selects the binary DeskPattern.
             (true, 0x247) => {
                 let sp = cpu.read_reg(Register::A7);
+                let handle = bus.read_long(sp);
                 cpu.write_reg(Register::A7, sp + 4);
+                bus.write_long(crate::memory::globals::addr::DESK_C_PAT, handle);
+                self.desktop_pattern_selected = true;
+                self.restore_window_manager_desktop(bus, true);
                 Ok(())
             }
 
@@ -22547,7 +22541,15 @@ impl super::TrapDispatcher {
         rgb: [u16; 3],
         clut: Option<&[[u16; 3]; 256]>,
     ) -> Option<u32> {
-        match info.pixel_size {
+        Self::rgb_to_depth(info.pixel_size, rgb, clut)
+    }
+
+    pub(super) fn rgb_to_depth(
+        depth: u32,
+        rgb: [u16; 3],
+        clut: Option<&[[u16; 3]; 256]>,
+    ) -> Option<u32> {
+        match depth {
             1 => {
                 let white_distance = u64::from(0xFFFFu16.saturating_sub(rgb[0])).pow(2)
                     + u64::from(0xFFFFu16.saturating_sub(rgb[1])).pow(2)
@@ -25140,7 +25142,7 @@ impl super::TrapDispatcher {
         }
     }
 
-    fn pixpat_fill_pattern(
+    pub(super) fn pixpat_fill_pattern(
         &self,
         bus: &MacMemoryBus,
         pp_handle: u32,

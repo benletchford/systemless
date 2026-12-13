@@ -1182,6 +1182,68 @@ impl super::TrapDispatcher {
         false
     }
 
+    fn paint_selected_desktop(
+        &self,
+        bus: &mut MacMemoryBus,
+        top: i16,
+        left: i16,
+        bottom: i16,
+        right: i16,
+    ) {
+        use crate::memory::globals::addr;
+        let (base, stride, width, height, depth) = self.get_screen_params();
+        let handle = bus.read_long(addr::DESK_C_PAT);
+        let mut pattern = [0; 8];
+        bus.read_bytes_into(addr::DESK_PATTERN, &mut pattern);
+        let mut colors = [[0xFFFF; 3], [0; 3]];
+        let tile = if handle != 0 && handle <= bus.ram_size().saturating_sub(4)
+            && bus.read_long(handle) <= bus.ram_size().saturating_sub(28)
+        {
+            if let Some((bits, solid)) = self.pixpat_fill_pattern(bus, handle) {
+                pattern = bits;
+                if let Some((r, g, b)) = solid {
+                    colors = [[r, g, b]; 2];
+                }
+            }
+            self.decode_raw_pixpat(bus, handle)
+        } else {
+            None
+        };
+        // Resolve each used color once per fill, against the current screen
+        // palette. Pattern phase is anchored to the desktop, not the damage.
+        let mut pixels = [None; 256];
+        for y in top.max(0)..bottom.min(height) {
+            for x in left.max(0)..right.min(width) {
+                let (index, rgb) = if let Some(ref tile) = tile {
+                    let index = Self::raw_pixpat_index_at(bus, tile, y, x).unwrap_or(0) as usize;
+                    (index, tile.clut[index])
+                } else {
+                    let index = ((pattern[y as usize % 8] >> (7 - x % 8)) & 1) as usize;
+                    (index, colors[index])
+                };
+                let pixel = *pixels[index].get_or_insert_with(|| {
+                    if matches!(depth, 2 | 4 | 8) {
+                        if let Some(value) = Self::fb_main_screen_pixel_index_for_rgb_with_entry_count(
+                            bus, rgb, 1usize << depth,
+                        )
+                        {
+                            return u32::from(value);
+                        }
+                    }
+                    Self::rgb_to_depth(u32::from(depth), rgb, Some(&self.device_clut)).unwrap_or(0)
+                });
+                let row = base + y as u32 * stride;
+                match depth {
+                    16 => bus.write_word(row + x as u32 * 2, pixel as u16),
+                    32 => bus.write_long(row + x as u32 * 4, pixel),
+                    _ => Self::fb_set_pixel_index(
+                        bus, base, stride, depth, width, height, x, y, pixel as u8,
+                    ),
+                }
+            }
+        }
+    }
+
     pub(crate) fn fill_theme_desktop_rect(
         &self,
         bus: &mut MacMemoryBus,
@@ -1192,6 +1254,10 @@ impl super::TrapDispatcher {
     ) {
         let (screen_base, row_bytes, screen_width, screen_height, pixel_size) =
             self.get_screen_params();
+        if self.desktop_pattern_selected {
+            self.paint_selected_desktop(bus, top, left, bottom, right);
+            return;
+        }
         // Preserve the Window Manager DeskPattern geometry, using the theme's
         // desktop colors when the framebuffer supports color.
         // Macintosh Toolbox Essentials (1992), pp. 4-112 to 4-113.
@@ -2382,7 +2448,7 @@ impl super::TrapDispatcher {
         }
     }
 
-    fn restore_window_manager_desktop(&self, bus: &mut MacMemoryBus) {
+    pub(super) fn restore_window_manager_desktop(&self, bus: &mut MacMemoryBus, explicit: bool) {
         let (_, _, screen_width, screen_height, _) = self.get_screen_params();
         let menu_bar_height = bus.read_word(crate::memory::globals::addr::MBAR_HEIGHT) as i16;
         if self.menu_bar_hidden
@@ -2431,7 +2497,7 @@ impl super::TrapDispatcher {
                 .flat_map(|rect| Self::rect_difference_parts(rect, bounds))
                 .collect();
         }
-        if !saw_owned_surface || self.desktop_painted_by_application(bus, &desktop) {
+        if !explicit && (!saw_owned_surface || self.desktop_painted_by_application(bus, &desktop)) {
             return;
         }
 
@@ -6327,7 +6393,7 @@ impl super::TrapDispatcher {
         }
 
         self.restore_kiosk_dialog_desktop_background(bus);
-        self.restore_window_manager_desktop(bus);
+        self.restore_window_manager_desktop(bus, false);
 
         if !self.menus.is_empty() && !self.fullscreen_locked && !self.menu_bar_hidden {
             self.refresh_menus_from_memory(bus);
