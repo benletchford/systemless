@@ -4,8 +4,7 @@ kind: game
 title: Outpost Nexus
 summary: >-
   Classic 1995 68K Macintosh lunar-base defense arcade shooter by Des Courtney
-  featuring Missile Command-style turret targeting, power-ups, multipliers, and
-  mines.
+  featuring Missile Command-style turret targeting, power-ups, multipliers, and mines.
 developer: Des Courtney
 publisher: Des Courtney
 year: 1995
@@ -23,11 +22,11 @@ compatibility:
     architecture: 68k
     environment: >-
       Native headless ci-test replay of the unchanged Outpost Nexus 1.1.2 BinHex
-      archive (outpost-nexus-112.hqx/Outpost Nexus 1.1.2) on Classic 68K at
-      800x600 in 8-bit color. Boots cleanly to the full-screen starfield title
-      menu, starts active lunar-base defense gameplay on pressing P, aims the
-      crosshair with mouse movement, and fires interceptors with Z/X across 301
-      frontend ticks (901 guest ticks) with zero budget-exhausted frames.
+      archive (outpost-nexus-112.hqx/Outpost Nexus 1.1.2) on Classic 68K at 800x600 in
+      8-bit color. Boots cleanly to the full-screen starfield title menu, starts active
+      lunar-base defense gameplay on pressing P, aims the crosshair with mouse movement,
+      and fires interceptors with Z/X across 301 frontend ticks (901 guest ticks) with
+      zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7562
 runtime:
@@ -40,10 +39,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/outpost-nexus-112.hqx
-    expected_sha256: 967f07d7e8a94847439019c2c490c1465c87d18d61ddf664e2dcb57a38c16de7
-    expected_size: 501710
+    type: sha256
+    sha256: 967f07d7e8a94847439019c2c490c1465c87d18d61ddf664e2dcb57a38c16de7
+    size_bytes: 501710
   provenance:
     redistribution: permitted
     original: true
@@ -62,8 +60,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/outpost-nexus/screenshot.png
+    type: sha256
+    sha256: 7db5fe8e64aa367cccfe2131a71ca3f325a497c0ed63ea02a8d999571dff56dd
+    size_bytes: 26622
   provenance:
     redistribution: permitted
     original: true
@@ -72,13 +71,12 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/7562
     rights_holder: Des Courtney
     permission: >-
-      Fresh Systemless capture from the freely redistributable Outpost Nexus
-      1.1.2 Macintosh application.
+      Fresh Systemless capture from the freely redistributable Outpost Nexus 1.1.2
+      Macintosh application.
     notes: >-
-      531-by-340 content-only gameplay capture of Outpost Nexus 1.1.2 on Classic
-      68K showing the lunar base domes, six defense turrets, incoming alien ship,
-      targeting crosshair, and launched interceptor with no menu bar, window
-      frame, or host UI.
+      531-by-340 content-only gameplay capture of Outpost Nexus 1.1.2 on Classic 68K
+      showing the lunar base domes, six defense turrets, incoming alien ship, targeting
+      crosshair, and launched interceptor with no menu bar, window frame, or host UI.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/outpost-nexus-112.hqx
 - https://github.com/benletchford/systemless/issues/7562
@@ -89,7 +87,7 @@ arcade shooter by **Des Courtney** built with Ingemar Ragnemalm's Sprite
 Animation Toolkit. Shoot down incoming threats, collect power-ups, hit score
 multipliers, and avoid detonating mines.
 
-![Outpost Nexus 1.1.2 gameplay](incoming/outpost-nexus/screenshot.png)
+![Outpost Nexus 1.1.2 gameplay](https://assets.systemless.org/catalogue/media/sha256/7d/7db5fe8e64aa367cccfe2131a71ca3f325a497c0ed63ea02a8d999571dff56dd.png)
 
 ## Getting Started
 
