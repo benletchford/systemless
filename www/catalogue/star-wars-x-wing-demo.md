@@ -108,6 +108,9 @@ compatibility:
     evidence: https://github.com/benletchford/systemless/issues/6818
 runtime:
   executable_path: X-Wing Demo/X-Wing
+  screen_size:
+  - 640
+  - 480
 artifacts:
 - id: archive
   role: archive
