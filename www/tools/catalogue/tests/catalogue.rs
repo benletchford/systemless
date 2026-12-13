@@ -265,6 +265,21 @@ fn shadow_warrior_starts_with_256_colors_and_the_game_menu() {
 }
 
 #[test]
+fn freddi_fish_demo_starts_at_640_by_480_in_256_colors() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let freddi = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "freddi-fish-demo")
+        .unwrap();
+
+    assert_eq!(freddi.runtime.screen_size, Some((640, 480)));
+    assert_eq!(freddi.runtime.screen_depth, Some(8));
+}
+
+#[test]
 fn putt_putt_saves_the_zoo_demo_starts_at_640_by_480_in_256_colors() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = load(&root, Mode::Preview).unwrap();
