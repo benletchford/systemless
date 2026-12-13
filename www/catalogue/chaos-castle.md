@@ -4,8 +4,8 @@ kind: game
 title: Chaos Castle
 summary: >-
   Classic Macintosh multidirectional scrolling shoot-em-up by Nicky. Battle
-  through randomly generated zones and levels, collect coins and bonuses, and
-  unlock weapons ranging from fireballs and lasers to grenades.
+  through randomly generated zones and levels, collect coins and bonuses, and unlock
+  weapons ranging from fireballs and lasers to grenades.
 developer: Nicky
 publisher: Nicky
 year: 1999
@@ -21,14 +21,7 @@ compatibility:
     tester: Catalogue maintainer
     systemless_version: fa13543b5
     architecture: 68k
-    environment: >-
-      Native headless ci-test replay of the unchanged Chaos Castle BinHex
-      archive (CCastle/ChaosCastle) on 68K at 640x480 in 8-bit color depth.
-      Loads backgrounds, objects, and sounds cleanly, advances past the title
-      and Zone: Chaos / Level 1 briefing with Space, and plays active scrolling
-      shoot-em-up frames with numpad movement and Space firing, hitting an enemy
-      and incrementing score from 0 to 1 across 700 frontend ticks (1,300 guest
-      ticks) with zero budget-exhausted frames.
+    environment: "Native headless ci-test replay of the unchanged Chaos Castle BinHex archive (CCastle/ChaosCastle) on 68K at 640x480 in 8-bit color depth. Loads backgrounds, objects, and sounds cleanly, advances past the title and Zone: Chaos / Level 1 briefing with Space, and plays active scrolling shoot-em-up frames with numpad movement and Space firing, hitting an enemy and incrementing score from 0 to 1 across 700 frontend ticks (1,300 guest ticks) with zero budget-exhausted frames."
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7533
 runtime:
@@ -42,10 +35,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/chaos-castle.hqx
-    expected_sha256: 5842832819391659d2019784f0725c52a6705b062fd4ece551599f9802235a26
-    expected_size: 457839
+    type: sha256
+    sha256: 5842832819391659d2019784f0725c52a6705b062fd4ece551599f9802235a26
+    size_bytes: 457839
   provenance:
     redistribution: permitted
     original: true
@@ -55,18 +47,18 @@ artifacts:
     license: Shareware
     rights_holder: Nicky
     permission: >-
-      Freely redistributable shareware version of Chaos Castle submitted
-      directly to the Info-Mac archives by author Nicky with explicit
-      redistribution permission.
+      Freely redistributable shareware version of Chaos Castle submitted directly to
+      the Info-Mac archives by author Nicky with explicit redistribution permission.
     notes: >-
-      Original BinHex archive containing CCastle/ChaosCastle (457,839 bytes,
-      SHA-256 5842832819391659d2019784f0725c52a6705b062fd4ece551599f9802235a26).
+      Original BinHex archive containing CCastle/ChaosCastle (457,839 bytes, SHA-256
+      5842832819391659d2019784f0725c52a6705b062fd4ece551599f9802235a26).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/chaos-castle/gameplay.png
+    type: sha256
+    sha256: 882ec529907dfada6942f86706b8807df7a89d7b5a20aa135a2b6ba01ca690b0
+    size_bytes: 6253
   provenance:
     redistribution: permitted
     original: true
@@ -75,19 +67,15 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/7533
     rights_holder: Nicky
     permission: >-
-      Fresh Systemless capture from the freely redistributable Chaos Castle
-      Macintosh application.
-    notes: >-
-      640-by-460 content-only gameplay capture of Chaos Castle on 68K in 256
-      colors showing the player ship firing upward at an enemy in Zone: Chaos
-      Level 1 alongside the right-hand weapons and status HUD, with no Classic
-      Mac menu bar, window title bar, or host UI.
+      Fresh Systemless capture from the freely redistributable Chaos Castle Macintosh
+      application.
+    notes: "640-by-460 content-only gameplay capture of Chaos Castle on 68K in 256 colors showing the player ship firing upward at an enemy in Zone: Chaos Level 1 alongside the right-hand weapons and status HUD, with no Classic Mac menu bar, window title bar, or host UI."
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/chaos-castle.hqx
 - https://github.com/benletchford/systemless/issues/7533
 ---
 
-![Chaos Castle gameplay](incoming/chaos-castle/gameplay.png)
+![Chaos Castle gameplay](https://assets.systemless.org/catalogue/media/sha256/88/882ec529907dfada6942f86706b8807df7a89d7b5a20aa135a2b6ba01ca690b0.png)
 
 Play **Chaos Castle** (1999), the classic Macintosh multidirectional scrolling
 shoot-em-up by **Nicky**. Destroy everything in sight across randomly
