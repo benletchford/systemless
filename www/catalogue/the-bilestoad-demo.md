@@ -24,12 +24,11 @@ compatibility:
     architecture: ppc
     environment: >-
       Native headless ci-test replay of the unchanged Bilestoad pre-release demo
-      v0.9e BinHex archive (Bilestoad Pre-demo/Bilestoad v0.9e) on PowerPC in
-      8-bit color. Advances through the Welcome, player registration, and level
-      objective dialogs into active island arena hand-to-hand combat with
-      skeleton and Meatling fighters, axe/scythe combat, and three tactical
-      minimaps, responding to keyboard input across 556 frontend ticks (556
-      guest ticks) with zero budget-exhausted frames.
+      v0.9e BinHex archive (Bilestoad Pre-demo/Bilestoad v0.9e) on PowerPC in 8-bit color.
+      Advances through the Welcome, player registration, and level objective dialogs
+      into active island arena hand-to-hand combat with skeleton and Meatling fighters,
+      axe/scythe combat, and three tactical minimaps, responding to keyboard input
+      across 556 frontend ticks (556 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7519
 runtime:
@@ -40,10 +39,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/bilestoad-09e-demo.hqx
-    expected_sha256: 309b93590ca583b20ec36494c07ef3a430690c6f1c6870ffb00fe39af9c1a98e
-    expected_size: 3393293
+    type: sha256
+    sha256: 309b93590ca583b20ec36494c07ef3a430690c6f1c6870ffb00fe39af9c1a98e
+    size_bytes: 3393293
   provenance:
     redistribution: permitted
     original: true
@@ -63,8 +61,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/the-bilestoad-demo/gameplay.png
+    type: sha256
+    sha256: 352c6b9c3c2358be99ae4496d67446159f200a27d33d0b61366efe4f41f499d3
+    size_bytes: 158458
   provenance:
     redistribution: permitted
     original: true
@@ -77,15 +76,15 @@ artifacts:
       pre-release demo v0.9e Macintosh application.
     notes: >-
       800-by-580 content-only gameplay capture of The Bilestoad Demo (v0.9e) on
-      PowerPC showing a skeleton fighter with a scythe engaging a Meatling
-      opponent with an axe in the island arena alongside the three tactical
-      minimaps, with no Classic Mac menu bar, window title bar, or host UI.
+      PowerPC showing a skeleton fighter with a scythe engaging a Meatling opponent with an
+      axe in the island arena alongside the three tactical minimaps, with no Classic
+      Mac menu bar, window title bar, or host UI.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/bilestoad-09e-demo.hqx
 - https://github.com/benletchford/systemless/issues/7519
 ---
 
-![The Bilestoad Demo gameplay](incoming/the-bilestoad-demo/gameplay.png)
+![The Bilestoad Demo gameplay](https://assets.systemless.org/catalogue/media/sha256/35/352c6b9c3c2358be99ae4496d67446159f200a27d33d0b61366efe4f41f499d3.png)
 
 Play **The Bilestoad Demo** (v0.9e, 1995), **Marc Goodman**'s modernized
 256-color Macintosh remake of his cult-classic 1982 Apple II strategic arcade
