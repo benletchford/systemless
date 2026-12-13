@@ -94,6 +94,7 @@ compatibility:
     status: boots
     evidence: https://github.com/benletchford/systemless/issues/5962
 runtime:
+  screen_size: [640, 480]
   executable_path: The Dig Demo/The Dig Demo
 artifacts:
 - id: archive
