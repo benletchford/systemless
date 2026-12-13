@@ -4,8 +4,8 @@ kind: game
 title: Blood Bath at Red Falls Demo
 summary: >-
   Classic Macintosh digitized light-gun arcade shooter by Underworld Software.
-  Play the Graveyard Demo stage with full-screen 256-color photography, mouse
-  aiming, and PowerPC native performance.
+  Play the Graveyard Demo stage with full-screen 256-color photography, mouse aiming,
+  and PowerPC native performance.
 developer: Underworld Software
 publisher: Underworld Software
 year: 1995
@@ -24,24 +24,25 @@ compatibility:
     environment: >-
       Native headless ci-test replay of the unchanged Blood Bath 1.92 Graveyard Demo
       BinHex archive (Blood Bath 1.92 Graveyard Demo/Blood Bath Demo PPC 1.92) on
-      PowerPC at 512x384 in 8-bit color. Reaches the title screen, clicks DEMO,
-      enters the Graveyard stage, aims and fires across 615 frontend ticks (615
-      guest ticks) with zero budget-exhausted frames.
+      PowerPC at 512x384 in 8-bit color. Reaches the title screen, clicks DEMO, enters the
+      Graveyard stage, aims and fires across 615 frontend ticks (615 guest ticks) with
+      zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7509
 runtime:
-  screen_size: [512, 384]
-  screen_depth: 8
   executable_path: Blood Bath 1.92 Graveyard Demo/Blood Bath Demo PPC 1.92
+  screen_depth: 8
+  screen_size:
+  - 512
+  - 384
 artifacts:
 - id: archive
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/com/blood-bath-192-demo.hqx
-    expected_sha256: 65631fb9fd8a47fed48a0bb3ed32874a8d12deca20153c6f5658f0dd8c268ad7
-    expected_size: 2971827
+    type: sha256
+    sha256: 65631fb9fd8a47fed48a0bb3ed32874a8d12deca20153c6f5658f0dd8c268ad7
+    size_bytes: 2971827
   provenance:
     redistribution: permitted
     original: true
@@ -50,10 +51,7 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/7509
     license: Demo
     rights_holder: Underworld Software
-    permission: >-
-      Freely redistributable commercial demo submitted directly to Info-Mac by
-      Roger Kemper (Underworld Software) and explicitly marked "Demo Version:
-      Distribute Freely" on the in-game title screen.
+    permission: "Freely redistributable commercial demo submitted directly to Info-Mac by Roger Kemper (Underworld Software) and explicitly marked \"Demo Version: Distribute Freely\" on the in-game title screen."
     notes: >-
       Original BinHex archive containing the Blood Bath 1.92 Graveyard Demo for
       PowerPC and 68K (2,971,827 bytes, SHA-256
@@ -62,8 +60,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/blood-bath-at-red-falls-demo/gameplay.png
+    type: sha256
+    sha256: e4d261b3c9fb67a5642d77591a57c998bb44c025483d365c903cf05bb18b8fa9
+    size_bytes: 486608
   provenance:
     redistribution: permitted
     original: true
@@ -76,15 +75,15 @@ artifacts:
       Falls 1.92 Graveyard Demo Macintosh application.
     notes: >-
       512-by-384 content-only gameplay capture of the Blood Bath at Red Falls
-      Graveyard Demo stage showing the first-person weapon, ammo counter, health
-      badges, and bullet impact in the graveyard, with no Classic Mac menu bar,
-      window title bar, or host UI.
+      Graveyard Demo stage showing the first-person weapon, ammo counter, health badges, and
+      bullet impact in the graveyard, with no Classic Mac menu bar, window title bar, or
+      host UI.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/com/blood-bath-192-demo.hqx
 - https://github.com/benletchford/systemless/issues/7509
 ---
 
-![Blood Bath at Red Falls Demo gameplay](incoming/blood-bath-at-red-falls-demo/gameplay.png)
+![Blood Bath at Red Falls Demo gameplay](https://assets.systemless.org/catalogue/media/sha256/e4/e4d261b3c9fb67a5642d77591a57c998bb44c025483d365c903cf05bb18b8fa9.png)
 
 Play **Blood Bath at Red Falls Demo** (1995, version 1.92 Graveyard Demo), a
 classic Macintosh digitized light-gun arcade shooter by **Underworld Software**.
