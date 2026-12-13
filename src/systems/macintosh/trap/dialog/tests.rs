@@ -2447,6 +2447,47 @@
     }
 
     #[test]
+    fn showing_initially_hidden_dialog_preserves_background_palette() {
+        for visible in [false, true] {
+            let (mut disp, mut cpu, mut bus) = setup();
+            let screen_base = bus.alloc(320 * 240);
+            bus.write_long(0x0824, screen_base);
+            disp.screen_mode = (screen_base, 320, 320, 240, 8);
+            let before = *disp.device_clut;
+            let mut dlog = build_test_dlog((40, 50, 120, 250), 129, 0);
+            dlog[10] = u8::from(visible);
+            let ditl = build_test_ditl_item(8, (8, 8, 24, 80), b"Mission");
+            // One tolerant color absent from the device table.
+            let mut palette = [0u8; 32];
+            palette[1] = 1;
+            palette[16..22].copy_from_slice(&[0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC]);
+            palette[23] = 2;
+            disp.install_test_resource(&mut bus, *b"DLOG", 128, &dlog);
+            disp.install_test_resource(&mut bus, *b"DITL", 129, &ditl);
+            disp.install_test_resource(&mut bus, *b"pltt", 128, &palette);
+            bus.write_long(TEST_SP, u32::MAX);
+            bus.write_long(TEST_SP + 4, 0);
+            bus.write_word(TEST_SP + 8, 128);
+            disp.dispatch_dialog(true, 0x17C, &mut cpu, &mut bus)
+                .unwrap()
+                .unwrap();
+            let dialog = bus.read_long(TEST_SP + 10);
+            assert_ne!(dialog, 0);
+            if visible {
+                assert!(disp.window_palettes.contains_key(&dialog));
+                assert!(disp.device_clut.contains(&[0x1234, 0x5678, 0x9ABC]));
+            } else {
+                // GetNewDialog leaves its result on the stack for ShowWindow.
+                disp.dispatch_window(true, 0x115, &mut cpu, &mut bus)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(disp.front_window, dialog);
+                assert_eq!(*disp.device_clut, before);
+            }
+        }
+    }
+
+    #[test]
     fn get_new_dialog_applies_matching_dctb_before_initial_draw() {
         // A DCTab uses the WCTab layout: seed, flags, ctSize, then semantic
         // part/RGB entries. GetNewDialog must copy and associate a matching
