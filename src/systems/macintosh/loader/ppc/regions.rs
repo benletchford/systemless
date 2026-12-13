@@ -1308,6 +1308,13 @@ pub(super) fn ppc_point_in_region(memory: &mut PpcSectionMem, rgn_handle: u32, v
     ppc_point_in_region_storage(&storage, v, h)
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum PpcRegionRowIntervals<'a> {
+    All,
+    Rect(i16, i16),
+    Intervals(&'a [i16]),
+}
+
 // Reuse decoded intervals across point and row queries in a QuickDraw region.
 pub(super) struct PpcRegionRowCache<'a> {
     storage: Option<&'a [u8]>,
@@ -1352,18 +1359,18 @@ impl<'a> PpcRegionRowCache<'a> {
         self.band_rows.as_deref().map(|rows| (self.band_top, rows))
     }
 
-    pub(super) fn contains(&mut self, v: i16, h: i16) -> bool {
+    pub(super) fn row_intervals(&mut self, v: i16) -> PpcRegionRowIntervals<'_> {
         let Some(storage) = self.storage else {
-            return true;
+            return PpcRegionRowIntervals::All;
         };
         let Some((top, left, bottom, right)) = self.bbox else {
-            return false;
+            return PpcRegionRowIntervals::Intervals(&[]);
         };
-        if v < top || v >= bottom || h < left || h >= right {
-            return false;
+        if v < top || v >= bottom || left >= right {
+            return PpcRegionRowIntervals::Intervals(&[]);
         }
         if storage.len() == 10 {
-            return true;
+            return PpcRegionRowIntervals::Rect(left, right);
         }
         if self.band_rows.is_none()
             && self.fallback_rows.is_empty()
@@ -1374,18 +1381,17 @@ impl<'a> PpcRegionRowCache<'a> {
                 self.band_rows = Some(rows);
             }
         }
-        if let Some(rows) = self.band_rows.as_deref() {
-            if let Some(row) = usize::try_from(i32::from(v) - i32::from(self.band_top))
+        if let Some(offset) = self.band_rows.as_deref().and_then(|rows| {
+            usize::try_from(i32::from(v) - i32::from(self.band_top))
                 .ok()
-                .and_then(|offset| rows.get(offset))
-            {
-                return row
-                    .chunks_exact(2)
-                    .any(|interval| h >= interval[0] && h < interval[1]);
-            }
+                .filter(|&offset| offset < rows.len())
+        }) {
+            return PpcRegionRowIntervals::Intervals(
+                &self.band_rows.as_deref().unwrap()[offset],
+            );
         }
-        let row = match self.fallback_rows.binary_search_by_key(&v, |&(rv, _)| rv) {
-            Ok(index) => &self.fallback_rows[index].1,
+        let index = match self.fallback_rows.binary_search_by_key(&v, |&(rv, _)| rv) {
+            Ok(index) => index,
             Err(insert_at) => {
                 let decoded = ppc_region_rows_for_band(storage, v, v.saturating_add(1))
                     .and_then(|mut rows| {
@@ -1397,11 +1403,25 @@ impl<'a> PpcRegionRowCache<'a> {
                     })
                     .unwrap_or_default();
                 self.fallback_rows.insert(insert_at, (v, decoded));
-                &self.fallback_rows[insert_at].1
+                insert_at
             }
         };
-        row.chunks_exact(2)
-            .any(|interval| h >= interval[0] && h < interval[1])
+        PpcRegionRowIntervals::Intervals(&self.fallback_rows[index].1)
+    }
+
+    pub(super) fn contains(&mut self, v: i16, h: i16) -> bool {
+        if let Some((_, left, _, right)) = self.bbox {
+            if h < left || h >= right {
+                return false;
+            }
+        }
+        match self.row_intervals(v) {
+            PpcRegionRowIntervals::All => true,
+            PpcRegionRowIntervals::Rect(left, right) => h >= left && h < right,
+            PpcRegionRowIntervals::Intervals(row) => row
+                .chunks_exact(2)
+                .any(|interval| h >= interval[0] && h < interval[1]),
+        }
     }
 }
 
