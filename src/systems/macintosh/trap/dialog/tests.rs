@@ -10220,6 +10220,15 @@
 
     #[test]
     fn inactive_dialog_radio_uses_device_gray_for_outline_and_dot() {
+        check_inactive_dialog_indicator(DIALOG_ITEM_RADIO);
+    }
+
+    #[test]
+    fn inactive_dialog_checkbox_uses_device_gray_for_outline_and_cross() {
+        check_inactive_dialog_indicator(DIALOG_ITEM_CHECKBOX);
+    }
+
+    fn check_inactive_dialog_indicator(item_type: u8) {
         let (mut disp, _cpu, mut bus) = setup();
         let base = bus.alloc(320 * 240);
         disp.set_screen_mode_for_test(base, 320, 320, 240, 8);
@@ -10235,7 +10244,7 @@
         disp.dialog_control_handles.insert(handle, (dialog, 1));
         disp.dialog_control_values.insert((dialog, 1), 1);
         let items = [DialogItem {
-            item_type: DIALOG_ITEM_RADIO,
+            item_type,
             rect: (20, 20, 40, 160),
             text: String::new(),
             resource_id: 0,
@@ -10244,16 +10253,16 @@
             sel_end: 0,
         }];
         let outline = base + 64 * 320 + 66;
-        let dot = base + 69 * 320 + 67;
+        let center = base + 69 * 320 + 67;
         disp.draw_dialog(&mut bus, bounds, 1, "", &items, 0, "", 0, false, dialog);
         assert_eq!(bus.read_byte(outline), 42);
-        assert_eq!(bus.read_byte(dot), 42);
+        assert_eq!(bus.read_byte(center), 42);
 
         for (hilite, ink) in [(0, 255), (255, 42)] {
             bus.write_byte(control + 17, hilite);
             disp.redraw_standard_dialog_items(&mut bus, bounds, &items, 0, "", 0, dialog, None);
             assert_eq!(bus.read_byte(outline), ink);
-            assert_eq!(bus.read_byte(dot), ink);
+            assert_eq!(bus.read_byte(center), ink);
         }
     }
 

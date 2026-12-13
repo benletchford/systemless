@@ -1735,12 +1735,19 @@ impl super::TrapDispatcher {
                 ) {
                     // Erase checkbox area
                     self.draw_rect(cpu, bus, &box_r, ShapeOp::Erase);
-                    // Frame checkbox border
-                    self.draw_rect(cpu, bus, &box_r, ShapeOp::Frame);
-
-                    if checked {
-                        // Draw X inside the checkbox
-                        self.draw_checkbox_x(bus, scr_top + box_top, scr_left + box_left, box_size);
+                    if hilite == 255 && self.get_screen_params().4 == 8 {
+                        self.draw_inactive_checkbox_indicator(
+                            bus,
+                            scr_top + box_top,
+                            scr_left + box_left,
+                            box_size,
+                            checked,
+                        );
+                    } else {
+                        self.draw_rect(cpu, bus, &box_r, ShapeOp::Frame);
+                        if checked {
+                            self.draw_checkbox_x(bus, scr_top + box_top, scr_left + box_left, box_size);
+                        }
                     }
                 }
 
@@ -2447,6 +2454,37 @@ impl super::TrapDispatcher {
             // no indexed-gray device color is available, preserve the older
             // monochrome CDEF fallback by pattern-dimming only the title.
             self.dim_rect(bus, label_top, label_left, label_bottom, label_right);
+        }
+    }
+
+    /// DrawDialog and immediate HiliteControl redraws must use the same
+    /// device gray for the frame and the mark of an inactive 8-bit checkbox.
+    pub(super) fn draw_inactive_checkbox_indicator(
+        &self,
+        bus: &mut MacMemoryBus,
+        top: i16,
+        left: i16,
+        size: i16,
+        checked: bool,
+    ) {
+        let (base, row_bytes, width, height, depth) = self.get_screen_params();
+        let ink = self.inactive_control_title_index();
+        let mut plot = |x, y| {
+            Self::fb_set_pixel_index(
+                bus, base, row_bytes, depth, width, height, left + x, top + y, ink,
+            );
+        };
+        let last = size - 1;
+        for i in 0..size {
+            plot(i, 0);
+            plot(i, last);
+        }
+        for i in 1..last {
+            plot(0, i);
+            plot(last, i);
+        }
+        if checked {
+            crate::control_manager::for_each_standard_checkbox_mark_pixel(size, plot);
         }
     }
 
