@@ -6551,9 +6551,9 @@ fn ppc_modal_dialog(
     };
     *current_gworld = dialog;
     *current_gdevice = ppc_gworld_device(gworlds, dialog).unwrap_or(*current_gdevice);
-    // ModalDialog tracks a push button until mouse-up. Invert only when
+    // ModalDialog tracks standard buttons until mouse-up. Invert only when
     // crossing its boundary or releasing, so a drag out restores the face
-    // without repainting the surrounding default ring or user items.
+    // without repainting option labels, the default ring or user items.
     let track_button = |memory: &mut PpcSectionMem, item_no: u16, pressed: bool| {
         let inside = ppc_dialog_item_at_global_point(
             memory, controls, &items, bounds, input.mouse_v, input.mouse_h,
@@ -6565,9 +6565,21 @@ fn ppc_modal_dialog(
                 .filter(|&control| control != 0)
                 .and_then(|control| ppc_read_rect(memory, control.wrapping_add(PPC_CONTROL_RECT_OFFSET)))
                 .unwrap_or(item.rect);
-            let oval = crate::control_manager::STANDARD_BUTTON_OVAL;
-            let rows = ppc_round_rect_rows(rect, oval, oval);
-            ppc_invert_rows(memory, gworlds, dialog, rect.0, rows);
+            let (top, rows) = match dialog_item_base_type(item.item_type) {
+                DIALOG_ITEM_CHECKBOX => {
+                    let indicator = crate::control_manager::standard_checkbox_layout(rect).indicator;
+                    (indicator.0, ppc_round_rect_rows(indicator, 0, 0))
+                }
+                DIALOG_ITEM_RADIO => {
+                    let indicator = crate::control_manager::standard_radio_button_layout(rect).indicator;
+                    (indicator.0, ppc_oval_rows(indicator))
+                }
+                _ => {
+                    let oval = crate::control_manager::STANDARD_BUTTON_OVAL;
+                    (rect.0, ppc_round_rect_rows(rect, oval, oval))
+                }
+            };
+            ppc_invert_rows(memory, gworlds, dialog, top, rows);
         }
         inside
     };
@@ -6749,7 +6761,10 @@ fn ppc_modal_dialog(
                 handled_edit_event = true;
                 None
             } else {
-                if dialog_item_base_type(item.item_type) == DIALOG_ITEM_BUTTON && input.mouse_button {
+                if input.mouse_button && matches!(
+                    dialog_item_base_type(item.item_type),
+                    DIALOG_ITEM_BUTTON | DIALOG_ITEM_CHECKBOX | DIALOG_ITEM_RADIO
+                ) {
                     let inside = track_button(memory, hit, false);
                     startup.modal_dialog_button = Some((dialog, hit, inside));
                     popup_action = Some(PpcImportAction::Yield(u64::MAX));
