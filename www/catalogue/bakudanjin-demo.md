@@ -21,14 +21,7 @@ compatibility:
     tester: Catalogue maintainer
     systemless_version: 2f8563cf6
     architecture: 68k
-    environment: >-
-      Native headless ci-test replay of the unchanged Bakudanjin Demo 1.0.1 BinHex
-      archive (Bakudanjin Demo/Bakudanjin Demo 1.01) on 68K at 8-bit color depth.
-      Dismisses the startup shareware notice, clicks New Game, confirms Generic
-      Bakudanjin in Character Select, enters World 1: Egypt, moves down (X), drops a
-      lit bomb (S), and retreats up (W) while mummies patrol and the level timer
-      counts down from 200 to 197 across 925 frontend ticks (1,525 guest ticks) with
-      zero budget-exhausted frames.
+    environment: "Native headless ci-test replay of the unchanged Bakudanjin Demo 1.0.1 BinHex archive (Bakudanjin Demo/Bakudanjin Demo 1.01) on 68K at 8-bit color depth. Dismisses the startup shareware notice, clicks New Game, confirms Generic Bakudanjin in Character Select, enters World 1: Egypt, moves down (X), drops a lit bomb (S), and retreats up (W) while mummies patrol and the level timer counts down from 200 to 197 across 925 frontend ticks (1,525 guest ticks) with zero budget-exhausted frames."
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7525
 runtime:
@@ -39,10 +32,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/bakudanjin-demo-101.hqx
-    expected_sha256: 442fd8fabd68722b16e853b0b9b5b92865aa1387791d84746f1795974e78fbd6
-    expected_size: 2489577
+    type: sha256
+    sha256: 442fd8fabd68722b16e853b0b9b5b92865aa1387791d84746f1795974e78fbd6
+    size_bytes: 2489577
   provenance:
     redistribution: permitted
     original: true
@@ -62,8 +54,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/bakudanjin-demo/gameplay.png
+    type: sha256
+    sha256: 22c1a9815fec05f1aac41c9aec3e71fb267d22ceba52952afbe7fe7125607e94
+    size_bytes: 14765
   provenance:
     redistribution: permitted
     original: true
@@ -74,17 +67,13 @@ artifacts:
     permission: >-
       Fresh Systemless capture from the freely redistributable Bakudanjin Demo 1.0.1
       Macintosh application.
-    notes: >-
-      640-by-480 content-only gameplay capture of Bakudanjin Demo (v1.0.1) on 68K in
-      256 colors showing World 1: Egypt with the player character, a lit bomb,
-      patrolling mummies, and the bottom HUD (4 bombs, 3 lives, timer 197), with no
-      Classic Mac menu bar, window title bar, or host UI.
+    notes: "640-by-480 content-only gameplay capture of Bakudanjin Demo (v1.0.1) on 68K in 256 colors showing World 1: Egypt with the player character, a lit bomb, patrolling mummies, and the bottom HUD (4 bombs, 3 lives, timer 197), with no Classic Mac menu bar, window title bar, or host UI."
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/bakudanjin-demo-101.hqx
 - https://github.com/benletchford/systemless/issues/7525
 ---
 
-![Bakudanjin Demo gameplay](incoming/bakudanjin-demo/gameplay.png)
+![Bakudanjin Demo gameplay](https://assets.systemless.org/catalogue/media/sha256/22/22c1a9815fec05f1aac41c9aec3e71fb267d22ceba52952afbe7fe7125607e94.png)
 
 Play **Bakudanjin Demo** (v1.0.1, 1998), the classic Macintosh Bomberman-style
 action/puzzle game by **Chris Pruett** and **Dreamdawn**. Choose from three
