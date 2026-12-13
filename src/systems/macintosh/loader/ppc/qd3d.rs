@@ -8545,6 +8545,199 @@ pub fn ppc_q3_validate_typed_light_handle(
     }
 }
 
+fn ppc_q3_find_typed_light<'a>(
+    q3_objects: &[PpcQ3ObjectRecord],
+    q3_error_state: &mut PpcQ3ErrorState,
+    q3_lights: &'a [PpcQ3LightRecord],
+    light: u32,
+    light_type: u32,
+) -> Option<&'a PpcQ3LightRecord> {
+    if !ppc_q3_validate_typed_light_handle(q3_objects, q3_error_state, light, light_type) {
+        return None;
+    }
+    q3_lights.iter().find(|record| record.light == light)
+}
+
+fn ppc_q3_find_typed_light_mut<'a>(
+    q3_objects: &[PpcQ3ObjectRecord],
+    q3_error_state: &mut PpcQ3ErrorState,
+    q3_lights: &'a mut [PpcQ3LightRecord],
+    light: u32,
+    light_type: u32,
+) -> Option<&'a mut PpcQ3LightRecord> {
+    if !ppc_q3_validate_typed_light_handle(q3_objects, q3_error_state, light, light_type) {
+        return None;
+    }
+    q3_lights.iter_mut().find(|record| record.light == light)
+}
+
+fn ppc_q3_typed_light_get_u32(
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    q3_objects: &[PpcQ3ObjectRecord],
+    q3_error_state: &mut PpcQ3ErrorState,
+    q3_lights: &[PpcQ3LightRecord],
+    light_type: u32,
+    extract: fn(&PpcQ3LightKind) -> Option<u32>,
+) -> bool {
+    let light = cpu.gpr[3];
+    let out_ptr = cpu.gpr[4];
+    if out_ptr == 0 || !ppc_memory_can_write_bytes(memory, out_ptr, 4) {
+        return false;
+    }
+    let Some(record) =
+        ppc_q3_find_typed_light(q3_objects, q3_error_state, q3_lights, light, light_type)
+    else {
+        return false;
+    };
+    let Some(value) = extract(&record.kind) else {
+        return false;
+    };
+    memory.write_u32_be(out_ptr, value).is_some()
+}
+
+fn ppc_q3_typed_light_set_u32(
+    cpu: &PpcCpu,
+    q3_objects: &[PpcQ3ObjectRecord],
+    q3_error_state: &mut PpcQ3ErrorState,
+    q3_lights: &mut [PpcQ3LightRecord],
+    light_type: u32,
+    valid: fn(u32) -> bool,
+    field: fn(&mut PpcQ3LightKind) -> Option<&mut u32>,
+) -> bool {
+    let light = cpu.gpr[3];
+    let value = cpu.gpr[4];
+    if !valid(value) {
+        return false;
+    }
+    let Some(record) =
+        ppc_q3_find_typed_light_mut(q3_objects, q3_error_state, q3_lights, light, light_type)
+    else {
+        return false;
+    };
+    let Some(slot) = field(&mut record.kind) else {
+        return false;
+    };
+    *slot = value;
+    true
+}
+
+fn ppc_q3_typed_light_get_f32(
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    q3_objects: &[PpcQ3ObjectRecord],
+    q3_error_state: &mut PpcQ3ErrorState,
+    q3_lights: &[PpcQ3LightRecord],
+    light_type: u32,
+    extract: fn(&PpcQ3LightKind) -> Option<f32>,
+) -> bool {
+    let light = cpu.gpr[3];
+    let out_ptr = cpu.gpr[4];
+    if out_ptr == 0 || !ppc_memory_can_write_bytes(memory, out_ptr, 4) {
+        return false;
+    }
+    let Some(record) =
+        ppc_q3_find_typed_light(q3_objects, q3_error_state, q3_lights, light, light_type)
+    else {
+        return false;
+    };
+    let Some(value) = extract(&record.kind) else {
+        return false;
+    };
+    ppc_write_f32_be(memory, out_ptr, value).is_some()
+}
+
+fn ppc_q3_typed_light_get_vector3d(
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    q3_objects: &[PpcQ3ObjectRecord],
+    q3_error_state: &mut PpcQ3ErrorState,
+    q3_lights: &[PpcQ3LightRecord],
+    light_type: u32,
+    extract: fn(&PpcQ3LightKind) -> Option<(f32, f32, f32)>,
+) -> bool {
+    let light = cpu.gpr[3];
+    let out_ptr = cpu.gpr[4];
+    if out_ptr == 0 || !ppc_memory_can_write_bytes(memory, out_ptr, PPC_Q3_VECTOR3D_SIZE) {
+        return false;
+    }
+    let Some(record) =
+        ppc_q3_find_typed_light(q3_objects, q3_error_state, q3_lights, light, light_type)
+    else {
+        return false;
+    };
+    let Some(vector) = extract(&record.kind) else {
+        return false;
+    };
+    ppc_write_q3_vector3d(memory, out_ptr, vector).is_some()
+}
+
+fn ppc_q3_typed_light_set_vector3d(
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    q3_objects: &[PpcQ3ObjectRecord],
+    q3_error_state: &mut PpcQ3ErrorState,
+    q3_lights: &mut [PpcQ3LightRecord],
+    light_type: u32,
+    valid: fn((f32, f32, f32)) -> bool,
+    field: fn(&mut PpcQ3LightKind) -> Option<&mut (f32, f32, f32)>,
+) -> bool {
+    let light = cpu.gpr[3];
+    let vector_ptr = cpu.gpr[4];
+    if vector_ptr == 0 {
+        return false;
+    }
+    let Some(vector) = ppc_read_q3_vector3d(memory, vector_ptr) else {
+        return false;
+    };
+    if !valid(vector) {
+        return false;
+    }
+    let Some(record) =
+        ppc_q3_find_typed_light_mut(q3_objects, q3_error_state, q3_lights, light, light_type)
+    else {
+        return false;
+    };
+    let Some(slot) = field(&mut record.kind) else {
+        return false;
+    };
+    *slot = vector;
+    true
+}
+
+fn ppc_q3_typed_light_set_data(
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    q3_objects: &[PpcQ3ObjectRecord],
+    q3_error_state: &mut PpcQ3ErrorState,
+    q3_lights: &mut [PpcQ3LightRecord],
+    light_type: u32,
+    read_and_validate: fn(&mut PpcSectionMem, u32) -> Option<(PpcQ3LightData, Option<PpcQ3LightKind>)>,
+) -> bool {
+    let light = cpu.gpr[3];
+    let data_ptr = cpu.gpr[4];
+    if data_ptr == 0 {
+        return false;
+    }
+    let Some((data, kind)) = read_and_validate(memory, data_ptr) else {
+        return false;
+    };
+    if !ppc_q3_validate_typed_light_handle(q3_objects, q3_error_state, light, light_type) {
+        return false;
+    }
+    let Some(record) = q3_lights
+        .iter_mut()
+        .find(|record| record.light == light && record.light_type == light_type)
+    else {
+        return false;
+    };
+    record.data = data;
+    if let Some(kind) = kind {
+        record.kind = kind;
+    }
+    true
+}
+
 pub fn ppc_q3_ambient_light_get_data(
     cpu: &PpcCpu,
     memory: &mut PpcSectionMem,
@@ -8570,33 +8763,18 @@ pub fn ppc_q3_ambient_light_set_data(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &mut [PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let data_ptr = cpu.gpr[4];
-    if data_ptr == 0 {
-        return false;
-    }
-    let Some(data) = ppc_read_q3_light_data(memory, data_ptr) else {
-        return false;
-    };
-    if !ppc_q3_light_data_valid(data) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_set_data(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_AMBIENT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights
-        .iter_mut()
-        .find(|record| record.light == light && record.light_type == PPC_Q3_LIGHT_TYPE_AMBIENT)
-    else {
-        return false;
-    };
-    record.data = data;
-    true
+        |memory, data_ptr| {
+            let data = ppc_read_q3_light_data(memory, data_ptr)?;
+            ppc_q3_light_data_valid(data).then_some((data, None))
+        },
+    )
 }
 
 pub fn ppc_q3_directional_light_get_cast_shadows_state(
@@ -8606,26 +8784,18 @@ pub fn ppc_q3_directional_light_get_cast_shadows_state(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &[PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let casts_out_ptr = cpu.gpr[4];
-    if casts_out_ptr == 0 || !ppc_memory_can_write_bytes(memory, casts_out_ptr, 4) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_get_u32(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_DIRECTIONAL,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Directional { casts_shadows, .. } = record.kind else {
-        return false;
-    };
-    memory.write_u32_be(casts_out_ptr, casts_shadows).is_some()
+        |kind| match *kind {
+            PpcQ3LightKind::Directional { casts_shadows, .. } => Some(casts_shadows),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_directional_light_set_cast_shadows_state(
@@ -8634,31 +8804,18 @@ pub fn ppc_q3_directional_light_set_cast_shadows_state(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &mut [PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let casts_shadows = cpu.gpr[4];
-    if !ppc_q3_boolean_valid(casts_shadows) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_set_u32(
+        cpu,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_DIRECTIONAL,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter_mut().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Directional {
-        casts_shadows: record_casts_shadows,
-        ..
-    } = &mut record.kind
-    else {
-        return false;
-    };
-    *record_casts_shadows = casts_shadows;
-    true
+        ppc_q3_boolean_valid,
+        |kind| match kind {
+            PpcQ3LightKind::Directional { casts_shadows, .. } => Some(casts_shadows),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_directional_light_get_direction(
@@ -8668,28 +8825,18 @@ pub fn ppc_q3_directional_light_get_direction(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &[PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let direction_out_ptr = cpu.gpr[4];
-    if direction_out_ptr == 0
-        || !ppc_memory_can_write_bytes(memory, direction_out_ptr, PPC_Q3_VECTOR3D_SIZE)
-    {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_get_vector3d(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_DIRECTIONAL,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Directional { direction, .. } = record.kind else {
-        return false;
-    };
-    ppc_write_q3_vector3d(memory, direction_out_ptr, direction).is_some()
+        |kind| match *kind {
+            PpcQ3LightKind::Directional { direction, .. } => Some(direction),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_directional_light_set_direction(
@@ -8699,37 +8846,19 @@ pub fn ppc_q3_directional_light_set_direction(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &mut [PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let direction_ptr = cpu.gpr[4];
-    if direction_ptr == 0 {
-        return false;
-    }
-    let Some(direction) = ppc_read_q3_vector3d(memory, direction_ptr) else {
-        return false;
-    };
-    if ppc_q3_vector3d_normalized_value(direction).is_none() {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_set_vector3d(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_DIRECTIONAL,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter_mut().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Directional {
-        direction: record_direction,
-        ..
-    } = &mut record.kind
-    else {
-        return false;
-    };
-    *record_direction = direction;
-    true
+        |direction| ppc_q3_vector3d_normalized_value(direction).is_some(),
+        |kind| match kind {
+            PpcQ3LightKind::Directional { direction, .. } => Some(direction),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_directional_light_get_data(
@@ -8757,42 +8886,28 @@ pub fn ppc_q3_directional_light_set_data(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &mut [PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let data_ptr = cpu.gpr[4];
-    if data_ptr == 0 {
-        return false;
-    }
-    let Some((data, casts_shadows, direction)) =
-        ppc_read_q3_directional_light_data(memory, data_ptr)
-    else {
-        return false;
-    };
-    if !ppc_q3_light_data_valid(data)
-        || !ppc_q3_boolean_valid(casts_shadows)
-        || ppc_q3_vector3d_normalized_value(direction).is_none()
-    {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_set_data(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_DIRECTIONAL,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights
-        .iter_mut()
-        .find(|record| record.light == light && record.light_type == PPC_Q3_LIGHT_TYPE_DIRECTIONAL)
-    else {
-        return false;
-    };
-    record.data = data;
-    record.kind = PpcQ3LightKind::Directional {
-        casts_shadows,
-        direction,
-    };
-    true
+        |memory, data_ptr| {
+            let (data, casts_shadows, direction) =
+                ppc_read_q3_directional_light_data(memory, data_ptr)?;
+            (ppc_q3_light_data_valid(data)
+                && ppc_q3_boolean_valid(casts_shadows)
+                && ppc_q3_vector3d_normalized_value(direction).is_some())
+            .then_some((
+                data,
+                Some(PpcQ3LightKind::Directional {
+                    casts_shadows,
+                    direction,
+                }),
+            ))
+        },
+    )
 }
 
 pub fn ppc_q3_point_light_new(
@@ -8844,26 +8959,18 @@ pub fn ppc_q3_point_light_get_cast_shadows_state(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &[PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let casts_out_ptr = cpu.gpr[4];
-    if casts_out_ptr == 0 || !ppc_memory_can_write_bytes(memory, casts_out_ptr, 4) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_get_u32(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_POINT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Point { casts_shadows, .. } = record.kind else {
-        return false;
-    };
-    memory.write_u32_be(casts_out_ptr, casts_shadows).is_some()
+        |kind| match *kind {
+            PpcQ3LightKind::Point { casts_shadows, .. } => Some(casts_shadows),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_point_light_set_cast_shadows_state(
@@ -8872,31 +8979,18 @@ pub fn ppc_q3_point_light_set_cast_shadows_state(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &mut [PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let casts_shadows = cpu.gpr[4];
-    if !ppc_q3_boolean_valid(casts_shadows) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_set_u32(
+        cpu,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_POINT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter_mut().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Point {
-        casts_shadows: record_casts_shadows,
-        ..
-    } = &mut record.kind
-    else {
-        return false;
-    };
-    *record_casts_shadows = casts_shadows;
-    true
+        ppc_q3_boolean_valid,
+        |kind| match kind {
+            PpcQ3LightKind::Point { casts_shadows, .. } => Some(casts_shadows),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_point_light_get_attenuation(
@@ -8906,28 +9000,18 @@ pub fn ppc_q3_point_light_get_attenuation(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &[PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let attenuation_out_ptr = cpu.gpr[4];
-    if attenuation_out_ptr == 0 || !ppc_memory_can_write_bytes(memory, attenuation_out_ptr, 4) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_get_u32(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_POINT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Point { attenuation, .. } = record.kind else {
-        return false;
-    };
-    memory
-        .write_u32_be(attenuation_out_ptr, attenuation)
-        .is_some()
+        |kind| match *kind {
+            PpcQ3LightKind::Point { attenuation, .. } => Some(attenuation),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_point_light_set_attenuation(
@@ -8936,31 +9020,18 @@ pub fn ppc_q3_point_light_set_attenuation(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &mut [PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let attenuation = cpu.gpr[4];
-    if !ppc_q3_attenuation_type_valid(attenuation) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_set_u32(
+        cpu,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_POINT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter_mut().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Point {
-        attenuation: record_attenuation,
-        ..
-    } = &mut record.kind
-    else {
-        return false;
-    };
-    *record_attenuation = attenuation;
-    true
+        ppc_q3_attenuation_type_valid,
+        |kind| match kind {
+            PpcQ3LightKind::Point { attenuation, .. } => Some(attenuation),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_point_light_get_location(
@@ -8970,28 +9041,18 @@ pub fn ppc_q3_point_light_get_location(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &[PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let location_out_ptr = cpu.gpr[4];
-    if location_out_ptr == 0
-        || !ppc_memory_can_write_bytes(memory, location_out_ptr, PPC_Q3_VECTOR3D_SIZE)
-    {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_get_vector3d(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_POINT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Point { location, .. } = record.kind else {
-        return false;
-    };
-    ppc_write_q3_vector3d(memory, location_out_ptr, location).is_some()
+        |kind| match *kind {
+            PpcQ3LightKind::Point { location, .. } => Some(location),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_point_light_set_location(
@@ -9001,37 +9062,19 @@ pub fn ppc_q3_point_light_set_location(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &mut [PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let location_ptr = cpu.gpr[4];
-    if location_ptr == 0 {
-        return false;
-    }
-    let Some(location) = ppc_read_q3_vector3d(memory, location_ptr) else {
-        return false;
-    };
-    if !ppc_q3_triplet_valid(location) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_set_vector3d(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_POINT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter_mut().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Point {
-        location: record_location,
-        ..
-    } = &mut record.kind
-    else {
-        return false;
-    };
-    *record_location = location;
-    true
+        ppc_q3_triplet_valid,
+        |kind| match kind {
+            PpcQ3LightKind::Point { location, .. } => Some(location),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_point_light_get_data(
@@ -9059,40 +9102,26 @@ pub fn ppc_q3_point_light_set_data(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &mut [PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let data_ptr = cpu.gpr[4];
-    if data_ptr == 0 {
-        return false;
-    }
-    let Some((data, casts_shadows, attenuation, location)) =
-        ppc_read_q3_point_light_data(memory, data_ptr)
-    else {
-        return false;
-    };
-    if !ppc_q3_point_light_data_valid(data, casts_shadows, attenuation, location) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_set_data(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_POINT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights
-        .iter_mut()
-        .find(|record| record.light == light && record.light_type == PPC_Q3_LIGHT_TYPE_POINT)
-    else {
-        return false;
-    };
-    record.data = data;
-    record.kind = PpcQ3LightKind::Point {
-        casts_shadows,
-        attenuation,
-        location,
-    };
-    true
+        |memory, data_ptr| {
+            let (data, casts_shadows, attenuation, location) =
+                ppc_read_q3_point_light_data(memory, data_ptr)?;
+            ppc_q3_point_light_data_valid(data, casts_shadows, attenuation, location).then_some((
+                data,
+                Some(PpcQ3LightKind::Point {
+                    casts_shadows,
+                    attenuation,
+                    location,
+                }),
+            ))
+        },
+    )
 }
 
 pub fn ppc_q3_spot_light_new(
@@ -9165,26 +9194,18 @@ pub fn ppc_q3_spot_light_get_cast_shadows_state(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &[PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let casts_out_ptr = cpu.gpr[4];
-    if casts_out_ptr == 0 || !ppc_memory_can_write_bytes(memory, casts_out_ptr, 4) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_get_u32(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Spot { casts_shadows, .. } = record.kind else {
-        return false;
-    };
-    memory.write_u32_be(casts_out_ptr, casts_shadows).is_some()
+        |kind| match *kind {
+            PpcQ3LightKind::Spot { casts_shadows, .. } => Some(casts_shadows),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_spot_light_set_cast_shadows_state(
@@ -9193,31 +9214,18 @@ pub fn ppc_q3_spot_light_set_cast_shadows_state(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &mut [PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let casts_shadows = cpu.gpr[4];
-    if !ppc_q3_boolean_valid(casts_shadows) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_set_u32(
+        cpu,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter_mut().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Spot {
-        casts_shadows: record_casts_shadows,
-        ..
-    } = &mut record.kind
-    else {
-        return false;
-    };
-    *record_casts_shadows = casts_shadows;
-    true
+        ppc_q3_boolean_valid,
+        |kind| match kind {
+            PpcQ3LightKind::Spot { casts_shadows, .. } => Some(casts_shadows),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_spot_light_get_attenuation(
@@ -9227,28 +9235,18 @@ pub fn ppc_q3_spot_light_get_attenuation(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &[PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let attenuation_out_ptr = cpu.gpr[4];
-    if attenuation_out_ptr == 0 || !ppc_memory_can_write_bytes(memory, attenuation_out_ptr, 4) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_get_u32(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Spot { attenuation, .. } = record.kind else {
-        return false;
-    };
-    memory
-        .write_u32_be(attenuation_out_ptr, attenuation)
-        .is_some()
+        |kind| match *kind {
+            PpcQ3LightKind::Spot { attenuation, .. } => Some(attenuation),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_spot_light_set_attenuation(
@@ -9257,31 +9255,18 @@ pub fn ppc_q3_spot_light_set_attenuation(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &mut [PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let attenuation = cpu.gpr[4];
-    if !ppc_q3_attenuation_type_valid(attenuation) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_set_u32(
+        cpu,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter_mut().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Spot {
-        attenuation: record_attenuation,
-        ..
-    } = &mut record.kind
-    else {
-        return false;
-    };
-    *record_attenuation = attenuation;
-    true
+        ppc_q3_attenuation_type_valid,
+        |kind| match kind {
+            PpcQ3LightKind::Spot { attenuation, .. } => Some(attenuation),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_spot_light_get_location(
@@ -9291,28 +9276,18 @@ pub fn ppc_q3_spot_light_get_location(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &[PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let location_out_ptr = cpu.gpr[4];
-    if location_out_ptr == 0
-        || !ppc_memory_can_write_bytes(memory, location_out_ptr, PPC_Q3_VECTOR3D_SIZE)
-    {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_get_vector3d(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Spot { location, .. } = record.kind else {
-        return false;
-    };
-    ppc_write_q3_vector3d(memory, location_out_ptr, location).is_some()
+        |kind| match *kind {
+            PpcQ3LightKind::Spot { location, .. } => Some(location),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_spot_light_set_location(
@@ -9322,37 +9297,19 @@ pub fn ppc_q3_spot_light_set_location(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &mut [PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let location_ptr = cpu.gpr[4];
-    if location_ptr == 0 {
-        return false;
-    }
-    let Some(location) = ppc_read_q3_vector3d(memory, location_ptr) else {
-        return false;
-    };
-    if !ppc_q3_triplet_valid(location) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_set_vector3d(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter_mut().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Spot {
-        location: record_location,
-        ..
-    } = &mut record.kind
-    else {
-        return false;
-    };
-    *record_location = location;
-    true
+        ppc_q3_triplet_valid,
+        |kind| match kind {
+            PpcQ3LightKind::Spot { location, .. } => Some(location),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_spot_light_get_direction(
@@ -9362,28 +9319,18 @@ pub fn ppc_q3_spot_light_get_direction(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &[PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let direction_out_ptr = cpu.gpr[4];
-    if direction_out_ptr == 0
-        || !ppc_memory_can_write_bytes(memory, direction_out_ptr, PPC_Q3_VECTOR3D_SIZE)
-    {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_get_vector3d(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Spot { direction, .. } = record.kind else {
-        return false;
-    };
-    ppc_write_q3_vector3d(memory, direction_out_ptr, direction).is_some()
+        |kind| match *kind {
+            PpcQ3LightKind::Spot { direction, .. } => Some(direction),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_spot_light_set_direction(
@@ -9393,37 +9340,19 @@ pub fn ppc_q3_spot_light_set_direction(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &mut [PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let direction_ptr = cpu.gpr[4];
-    if direction_ptr == 0 {
-        return false;
-    }
-    let Some(direction) = ppc_read_q3_vector3d(memory, direction_ptr) else {
-        return false;
-    };
-    if ppc_q3_vector3d_normalized_value(direction).is_none() {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_set_vector3d(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter_mut().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Spot {
-        direction: record_direction,
-        ..
-    } = &mut record.kind
-    else {
-        return false;
-    };
-    *record_direction = direction;
-    true
+        |direction| ppc_q3_vector3d_normalized_value(direction).is_some(),
+        |kind| match kind {
+            PpcQ3LightKind::Spot { direction, .. } => Some(direction),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_spot_light_get_hot_angle(
@@ -9433,26 +9362,18 @@ pub fn ppc_q3_spot_light_get_hot_angle(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &[PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let angle_out_ptr = cpu.gpr[4];
-    if angle_out_ptr == 0 || !ppc_memory_can_write_bytes(memory, angle_out_ptr, 4) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_get_f32(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Spot { hot_angle, .. } = record.kind else {
-        return false;
-    };
-    ppc_write_f32_be(memory, angle_out_ptr, hot_angle).is_some()
+        |kind| match *kind {
+            PpcQ3LightKind::Spot { hot_angle, .. } => Some(hot_angle),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_spot_light_set_hot_angle(
@@ -9465,16 +9386,13 @@ pub fn ppc_q3_spot_light_set_hot_angle(
     if !ppc_q3_light_angle_valid(hot_angle) {
         return false;
     }
-    let light = cpu.gpr[3];
-    if !ppc_q3_validate_typed_light_handle(
+    let Some(record) = ppc_q3_find_typed_light_mut(
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
+        cpu.gpr[3],
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter_mut().find(|record| record.light == light) else {
+    ) else {
         return false;
     };
     let PpcQ3LightKind::Spot {
@@ -9499,26 +9417,18 @@ pub fn ppc_q3_spot_light_get_outer_angle(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &[PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let angle_out_ptr = cpu.gpr[4];
-    if angle_out_ptr == 0 || !ppc_memory_can_write_bytes(memory, angle_out_ptr, 4) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_get_f32(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Spot { outer_angle, .. } = record.kind else {
-        return false;
-    };
-    ppc_write_f32_be(memory, angle_out_ptr, outer_angle).is_some()
+        |kind| match *kind {
+            PpcQ3LightKind::Spot { outer_angle, .. } => Some(outer_angle),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_spot_light_set_outer_angle(
@@ -9531,16 +9441,13 @@ pub fn ppc_q3_spot_light_set_outer_angle(
     if !ppc_q3_light_angle_valid(outer_angle) {
         return false;
     }
-    let light = cpu.gpr[3];
-    if !ppc_q3_validate_typed_light_handle(
+    let Some(record) = ppc_q3_find_typed_light_mut(
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
+        cpu.gpr[3],
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter_mut().find(|record| record.light == light) else {
+    ) else {
         return false;
     };
     let PpcQ3LightKind::Spot {
@@ -9565,26 +9472,18 @@ pub fn ppc_q3_spot_light_get_fall_off(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &[PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let fall_off_out_ptr = cpu.gpr[4];
-    if fall_off_out_ptr == 0 || !ppc_memory_can_write_bytes(memory, fall_off_out_ptr, 4) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_get_u32(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Spot { fall_off, .. } = record.kind else {
-        return false;
-    };
-    memory.write_u32_be(fall_off_out_ptr, fall_off).is_some()
+        |kind| match *kind {
+            PpcQ3LightKind::Spot { fall_off, .. } => Some(fall_off),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_spot_light_set_fall_off(
@@ -9593,31 +9492,18 @@ pub fn ppc_q3_spot_light_set_fall_off(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &mut [PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let fall_off = cpu.gpr[4];
-    if !ppc_q3_fall_off_type_valid(fall_off) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_set_u32(
+        cpu,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights.iter_mut().find(|record| record.light == light) else {
-        return false;
-    };
-    let PpcQ3LightKind::Spot {
-        fall_off: record_fall_off,
-        ..
-    } = &mut record.kind
-    else {
-        return false;
-    };
-    *record_fall_off = fall_off;
-    true
+        ppc_q3_fall_off_type_valid,
+        |kind| match kind {
+            PpcQ3LightKind::Spot { fall_off, .. } => Some(fall_off),
+            _ => None,
+        },
+    )
 }
 
 pub fn ppc_q3_spot_light_get_data(
@@ -9645,61 +9531,48 @@ pub fn ppc_q3_spot_light_set_data(
     q3_error_state: &mut PpcQ3ErrorState,
     q3_lights: &mut [PpcQ3LightRecord],
 ) -> bool {
-    let light = cpu.gpr[3];
-    let data_ptr = cpu.gpr[4];
-    if data_ptr == 0 {
-        return false;
-    }
-    let Some((
-        data,
-        casts_shadows,
-        attenuation,
-        location,
-        direction,
-        hot_angle,
-        outer_angle,
-        fall_off,
-    )) = ppc_read_q3_spot_light_data(memory, data_ptr)
-    else {
-        return false;
-    };
-    if !ppc_q3_spot_light_data_valid(
-        data,
-        casts_shadows,
-        attenuation,
-        location,
-        direction,
-        hot_angle,
-        outer_angle,
-        fall_off,
-    ) {
-        return false;
-    }
-    if !ppc_q3_validate_typed_light_handle(
+    ppc_q3_typed_light_set_data(
+        cpu,
+        memory,
         q3_objects,
         q3_error_state,
-        light,
+        q3_lights,
         PPC_Q3_LIGHT_TYPE_SPOT,
-    ) {
-        return false;
-    }
-    let Some(record) = q3_lights
-        .iter_mut()
-        .find(|record| record.light == light && record.light_type == PPC_Q3_LIGHT_TYPE_SPOT)
-    else {
-        return false;
-    };
-    record.data = data;
-    record.kind = PpcQ3LightKind::Spot {
-        casts_shadows,
-        attenuation,
-        location,
-        direction,
-        hot_angle,
-        outer_angle,
-        fall_off,
-    };
-    true
+        |memory, data_ptr| {
+            let (
+                data,
+                casts_shadows,
+                attenuation,
+                location,
+                direction,
+                hot_angle,
+                outer_angle,
+                fall_off,
+            ) = ppc_read_q3_spot_light_data(memory, data_ptr)?;
+            ppc_q3_spot_light_data_valid(
+                data,
+                casts_shadows,
+                attenuation,
+                location,
+                direction,
+                hot_angle,
+                outer_angle,
+                fall_off,
+            )
+            .then_some((
+                data,
+                Some(PpcQ3LightKind::Spot {
+                    casts_shadows,
+                    attenuation,
+                    location,
+                    direction,
+                    hot_angle,
+                    outer_angle,
+                    fall_off,
+                }),
+            ))
+        },
+    )
 }
 
 pub fn ppc_q3_typed_light_get_data(
