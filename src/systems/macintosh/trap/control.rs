@@ -2046,7 +2046,6 @@ impl super::TrapDispatcher {
     ) {
         // Pair Picker uses HiliteControl(254) for unavailable buttons. On
         // Mac OS 8.1 their titles dim while the frames retain full contrast.
-        // State 255 still dims the entire button after painting.
         let dim_title = hilite == 254 && self.get_screen_params().4 == 8;
         if self.draw_theme_push_button_chrome(
             bus,
@@ -2148,6 +2147,15 @@ impl super::TrapDispatcher {
         self.draw_round_rect(cpu, bus, r, oval, oval, ShapeOp::Frame);
         slot.finish_rounded_control(detail, |address| bus.read_byte(address));
 
+        // In 256 colors, stipple the inactive frame before drawing the
+        // title. Applying the pattern afterwards erases half the glyph
+        // pixels (Chinese Chess Pro's Record and Send Sound buttons).
+        let dim_frame_first = hilite == 255 && pixel_size == 8;
+        if dim_frame_first {
+            self.dim_rect(bus, abs_top, abs_left, abs_bottom, abs_right);
+        }
+        let dim_title = dim_title || dim_frame_first;
+
         if let Some(ctrl_ptr) = window_font_title {
             let owner = bus.read_long(ctrl_ptr + 4);
             let title = Self::control_title_bytes(bus, ctrl_ptr);
@@ -2175,8 +2183,8 @@ impl super::TrapDispatcher {
             };
             let inv_oval = (oval - 2).max(0);
             self.draw_round_rect(cpu, bus, &inv, inv_oval, inv_oval, ShapeOp::Invert);
-        } else if hilite == 255 {
-            // Inactive: dim by clearing every other pixel to white.
+        } else if hilite == 255 && !dim_frame_first {
+            // Other depths retain the whole-button pattern.
             self.dim_rect(bus, abs_top, abs_left, abs_bottom, abs_right);
         }
     }
