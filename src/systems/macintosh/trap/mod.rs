@@ -26,7 +26,7 @@ pub(crate) mod gateways;
 pub(crate) mod manager;
 mod memory;
 pub(crate) mod menu;
-mod movie_media;
+pub(crate) mod movie_media;
 pub(crate) mod pict;
 mod pict_image;
 pub(crate) mod qtrle;
