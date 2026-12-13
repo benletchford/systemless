@@ -362,21 +362,9 @@ impl super::TrapDispatcher {
     }
 
     /// Read `(qLink, QueuedEvent)` from a 22-byte guest `EvQEl` if its `qType`
-    /// matches `EVQEL_QTYPE`. When scalar read tracing is inactive, read the
-    /// node in one contiguous bus copy to avoid 7 separate bus lookups; when
-    /// tracing is active, keep the original scalar field reads so
-    /// `SYSTEMLESS_TRACE_MEM_READ_RANGE` observes every event field on
-    /// unchanged queues.
+    /// matches `EVQEL_QTYPE`. Only used when individual reads are unobserved.
     #[inline]
     fn read_evqel_node(bus: &MacMemoryBus, ptr: u32) -> Option<(u32, super::dispatch::QueuedEvent)> {
-        if crate::memory::bus::mem_read_trace_active() {
-            if bus.read_word(ptr + 4) != Self::EVQEL_QTYPE {
-                return None;
-            }
-            let event = Self::read_evqel(bus, ptr);
-            let next = bus.read_long(ptr);
-            return Some((next, event));
-        }
         let mut raw = [0u8; 22];
         bus.read_bytes_into(ptr, &mut raw);
         let qtype = u16::from_be_bytes([raw[4], raw[5]]);
@@ -478,7 +466,9 @@ impl super::TrapDispatcher {
     #[inline(never)]
     fn reconcile_os_event_queue_fallback(&mut self, bus: &mut MacMemoryBus, host_version: u64) {
         let head = bus.read_long(Self::EVENT_QUEUE_HEADER + 2);
-        if self.os_event_queue_unchanged(bus, head) {
+        // A failed comparison would read the changed node twice. Observers
+        // need one scalar traversal, including the early stop at a bad qType.
+        if !bus.observes_individual_reads() && self.os_event_queue_unchanged(bus, head) {
             self.os_event_queue_host_version = Some(host_version);
             return;
         }

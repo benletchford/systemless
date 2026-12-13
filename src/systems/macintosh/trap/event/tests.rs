@@ -2041,7 +2041,7 @@ fn reconcile_os_event_queue_flat_ram_version_fast_path_guards_mutations_and_obse
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn reconcile_os_event_queue_emits_scalar_read_trace_for_unchanged_nonempty_queue() {
+fn reconcile_os_event_queue_traces_each_field_once_per_traversal() {
     const CHILD_ENV: &str = "SYSTEMLESS_TEST_EVQ_READ_TRACE_CHILD";
     if std::env::var_os(CHILD_ENV).is_some() {
         let (mut disp, mut cpu, mut bus) = setup();
@@ -2060,13 +2060,16 @@ fn reconcile_os_event_queue_emits_scalar_read_trace_for_unchanged_nonempty_queue
         assert!(!disp.os_event_queue_flat_ram_unchanged(&bus, disp.event_queue.events_version()));
         eprintln!("EVQ_HEAD=${head:08X}");
         disp.reconcile_os_event_queue(&mut bus);
+        bus.write_long(head + 8, 0x1234_5678);
+        eprintln!("EVQ_CHANGED");
+        disp.reconcile_os_event_queue(&mut bus);
         return;
     }
 
     let exe = std::env::current_exe().expect("test binary path");
     let output = std::process::Command::new(exe)
         .arg("--exact")
-        .arg("systems::macintosh::trap::event::tests::reconcile_os_event_queue_emits_scalar_read_trace_for_unchanged_nonempty_queue")
+        .arg("systems::macintosh::trap::event::tests::reconcile_os_event_queue_traces_each_field_once_per_traversal")
         .arg("--nocapture")
         .env(CHILD_ENV, "1")
         .env("SYSTEMLESS_TRACE_MEM_READ_RANGE", "0x0:0xFFFFFFFF")
@@ -2089,6 +2092,7 @@ fn reconcile_os_event_queue_emits_scalar_read_trace_for_unchanged_nonempty_queue
         .trim_start_matches("EVQ_HEAD=$");
     let head = u32::from_str_radix(head_hex, 16).expect("valid head address");
     let after_marker: Vec<&str> = stderr.lines().skip(marker + 1).collect();
+    let changed = after_marker.iter().position(|&line| line == "EVQ_CHANGED").unwrap();
     for (offset, width) in [
         (4u32, 2u8),
         (6, 2),
@@ -2100,10 +2104,12 @@ fn reconcile_os_event_queue_emits_scalar_read_trace_for_unchanged_nonempty_queue
         (0, 4),
     ] {
         let needle = format!("addr=${:08X} width={width}", head + offset);
-        assert!(
-            after_marker.iter().any(|line| line.contains(&needle)),
-            "expected scalar read trace containing `{needle}` after marker; got:\n{}",
-            after_marker.join("\n")
-        );
+        for reads in [&after_marker[..changed], &after_marker[changed + 1..]] {
+            assert_eq!(
+                reads.iter().filter(|line| line.contains(&needle)).count(),
+                1,
+                "expected one read of {needle}"
+            );
+        }
     }
 }
