@@ -39,10 +39,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/tubular-worlds-demo.hqx
-    expected_sha256: e31d6fc20819669b9039b40c47a33400cd9aad0a0cec6488d2450bc2750d5ca6
-    expected_size: 1606189
+    type: sha256
+    sha256: e31d6fc20819669b9039b40c47a33400cd9aad0a0cec6488d2450bc2750d5ca6
+    size_bytes: 1606189
   provenance:
     redistribution: permitted
     original: true
@@ -62,8 +61,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/tubular-worlds-demo/gameplay.png
+    type: sha256
+    sha256: f7cd3c3b00ee2be487faab704c01e3de70054689b5a9f1121b3d59c78c660a67
+    size_bytes: 22380
   provenance:
     redistribution: permitted
     original: true
@@ -84,7 +84,7 @@ references:
 - https://github.com/benletchford/systemless/issues/7513
 ---
 
-![Tubular Worlds Demo gameplay](incoming/tubular-worlds-demo/gameplay.png)
+![Tubular Worlds Demo gameplay](https://assets.systemless.org/catalogue/media/sha256/f7/f7cd3c3b00ee2be487faab704c01e3de70054689b5a9f1121b3d59c78c660a67.png)
 
 Play **Tubular Worlds Demo** (1994), a classic 256-color Macintosh
 side-scrolling arcade shoot-'em-up by **Creative Game Design** and
