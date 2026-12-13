@@ -71,6 +71,7 @@ compatibility:
 runtime:
   executable_path: Seismic Duck 1.6 ƒ/Seismic Duck 1.6
   show_menu_bar: true
+  screen_size: [648, 504]
 artifacts:
 - id: archive
   role: archive
