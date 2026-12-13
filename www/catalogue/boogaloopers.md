@@ -23,12 +23,12 @@ compatibility:
     architecture: ppc
     environment: >-
       Native headless ci-test replay of the unchanged Boogaloopers 1.2 BinHex/StuffIt
-      archive (boogaloopers 1.2 ƒ/boogaloopers) on PowerPC. Dismisses the System Options
-      dialog, renders the Stick Man Games splash and shareware Demo dialog, enters the
-      title screen, clicks Start, selects Sector 1, and enters active 256-color Void
+      archive (boogaloopers 1.2 ƒ/boogaloopers) on PowerPC. Dismisses the System
+      Options dialog, renders the Stick Man Games splash and shareware Demo dialog, enters
+      the title screen, clicks Start, selects Sector 1, and enters active 256-color Void
       gameplay with responsive mouse movement, spawning Boogas, and live HUD timer
-      countdown across 1,125 frontend ticks (1,125 guest ticks) with zero
-      budget-exhausted frames.
+      countdown across 1,125 frontend ticks (1,125 guest ticks) with zero budget-exhausted
+      frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7495
 runtime:
@@ -38,10 +38,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/boogalooper-12.hqx
-    expected_sha256: bcbf725cabaa808c5636acb1988c5fe41a5d6d802640bd0d5ee0008d42ba75bc
-    expected_size: 2552088
+    type: sha256
+    sha256: bcbf725cabaa808c5636acb1988c5fe41a5d6d802640bd0d5ee0008d42ba75bc
+    size_bytes: 2552088
   provenance:
     redistribution: permitted
     original: true
@@ -59,8 +58,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/boogaloopers/gameplay.png
+    type: sha256
+    sha256: 46e044efbb56939e00e2a83d9f77b59e3693ae50e4c436e3891449bf34df2611
+    size_bytes: 39749
   provenance:
     redistribution: permitted
     original: true
@@ -72,15 +72,15 @@ artifacts:
       Fresh Systemless capture from the freely redistributable Boogaloopers 1.2
       Macintosh shareware application.
     notes: >-
-      640-by-480 content-only gameplay capture of Boogaloopers 1.2 in Sector 1 showing
-      the 256-color Void playfield, player orb, spawning Boogas, and bottom status HUD
-      with no Classic Mac menu bar, window title bar, or host UI.
+      640-by-480 content-only gameplay capture of Boogaloopers 1.2 in Sector 1
+      showing the 256-color Void playfield, player orb, spawning Boogas, and bottom status
+      HUD with no Classic Mac menu bar, window title bar, or host UI.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/boogalooper-12.hqx
 - https://github.com/benletchford/systemless/issues/7495
 ---
 
-![Boogaloopers 1.2 gameplay](incoming/boogaloopers/gameplay.png)
+![Boogaloopers 1.2 gameplay](https://assets.systemless.org/catalogue/media/sha256/46/46e044efbb56939e00e2a83d9f77b59e3693ae50e4c436e3891449bf34df2611.png)
 
 Play **Boogaloopers 1.2** (1998), **Stick Man Games, Inc.'s** classic Macintosh
 PowerPC shareware arcade action game. Patrol the Void between the matter and
