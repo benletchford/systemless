@@ -4478,7 +4478,7 @@ fn ppc_agl_function(
             PpcImportAction::Return(if memory.write_bytes(address, &bytes).is_some() { address } else { 0 })
         }
         F::ResetLibrary => {
-            *agl = PpcAglState::default();
+            agl.reset_library();
             PpcImportAction::ReturnPreserve
         }
         F::UseFont => {

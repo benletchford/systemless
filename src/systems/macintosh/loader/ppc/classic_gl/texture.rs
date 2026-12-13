@@ -3,6 +3,10 @@
 //! (texturing).
 
 use super::consts::*;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+static NEXT_TEXTURE_ID: AtomicU64 = AtomicU64::new(1);
 
 pub const MAX_TEXTURE_DIMENSION: u32 = 2048;
 pub const MAX_LEVELS: usize = 12;
@@ -68,7 +72,11 @@ pub struct TexImage {
 
 #[derive(Debug, Clone)]
 pub struct Texture {
-    pub levels: Vec<Option<TexImage>>,
+    /// Monotonic identity for host GPU texture caches across name reuse.
+    pub id: u64,
+    /// Monotonic revision bumped whenever texel data changes.
+    pub image_revision: u64,
+    pub levels: Vec<Option<Arc<TexImage>>>,
     pub base_format: BaseFormat,
     pub internal_format: u32,
     pub min_filter: u32,
@@ -86,6 +94,8 @@ pub struct Texture {
 impl Default for Texture {
     fn default() -> Self {
         Self {
+            id: NEXT_TEXTURE_ID.fetch_add(1, Ordering::Relaxed),
+            image_revision: 0,
             levels: Vec::new(),
             base_format: BaseFormat::Rgba,
             internal_format: 1,
@@ -393,11 +403,12 @@ impl Texture {
                 .collect(),
             None => vec![[0, 0, 0, 0]; count],
         };
-        self.levels[level] = Some(TexImage {
+        self.levels[level] = Some(Arc::new(TexImage {
             width,
             height,
             texels,
-        });
+        }));
+        self.image_revision = self.image_revision.wrapping_add(1);
     }
 
     pub fn update_level(
@@ -410,12 +421,13 @@ impl Texture {
         rgba: &[[f32; 4]],
     ) -> bool {
         let base = self.base_format;
-        let Some(Some(image)) = self.levels.get_mut(level) else {
+        let Some(Some(image_arc)) = self.levels.get_mut(level) else {
             return false;
         };
-        if x + width > image.width || y + height > image.height {
+        if x + width > image_arc.width || y + height > image_arc.height {
             return false;
         }
+        let image = Arc::make_mut(image_arc);
         for row in 0..height {
             for column in 0..width {
                 let stored = base.store(rgba[(row * width + column) as usize]);
@@ -427,6 +439,7 @@ impl Texture {
                 ];
             }
         }
+        self.image_revision = self.image_revision.wrapping_add(1);
         true
     }
 
@@ -494,6 +507,39 @@ impl Texture {
             Some(Some(image)) => (image.width, image.height),
             _ => (0, 0),
         }
+    }
+
+    /// Mip levels to upload for a GPU texture matching `effective_min_filter`.
+    /// Non-mipmapped filters (including incomplete mipmap fallback) upload only
+    /// the base level. For mipmapped textures, walk the exact halving chain
+    /// matching `is_complete()` so stale higher levels left after downsizing a
+    /// texture object are never included.
+    pub fn gpu_mip_levels(&self, effective_min_filter: u32) -> Vec<Arc<TexImage>> {
+        let base = self.base_level as usize;
+        let Some(Some(base_img)) = self.levels.get(base) else {
+            return Vec::new();
+        };
+        if base_img.width == 0 || base_img.height == 0 {
+            return Vec::new();
+        }
+        if matches!(effective_min_filter, NEAREST | LINEAR) {
+            return vec![Arc::clone(base_img)];
+        }
+        let mut out = vec![Arc::clone(base_img)];
+        let (mut w, mut h) = (base_img.width, base_img.height);
+        let mut level = base;
+        while (w > 1 || h > 1) && level < self.max_level as usize {
+            w = (w / 2).max(1);
+            h = (h / 2).max(1);
+            level += 1;
+            match self.levels.get(level) {
+                Some(Some(img)) if img.width == w && img.height == h => {
+                    out.push(Arc::clone(img));
+                }
+                _ => break,
+            }
+        }
+        out
     }
 
     fn last_level(&self) -> usize {

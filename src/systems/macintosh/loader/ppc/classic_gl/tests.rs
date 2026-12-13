@@ -730,11 +730,11 @@ fn texture_attribute_snapshot_restores_bound_parameters_but_keeps_image_changes(
     for name in [7, 8, 9] {
         let texture = ctx.state.textures.get_mut(&name).unwrap();
         texture.wrap_s = CLAMP;
-        texture.levels.push(Some(texture::TexImage {
+        texture.levels.push(Some(std::sync::Arc::new(texture::TexImage {
             width: 1,
             height: 1,
             texels: vec![[255, 0, 0, 255]],
-        }));
+        })));
     }
     ctx.state.pop_attributes();
     assert_eq!(ctx.state.raster.units[0].binding_2d, 7);
@@ -905,4 +905,99 @@ fn polygon_group_restores_stipple_enable_without_restoring_line_state() {
     assert!(!ctx.state.raster.enables.polygon_stipple);
     assert!(ctx.state.raster.enables.line_stipple);
     assert_eq!(ctx.state.error, NO_ERROR);
+}
+
+#[test]
+fn agl_reset_library_preserves_gpu_slot_and_swap_flushes_gpu_batch() {
+    use super::super::classic_gl_agl::{PpcAglPixelFormatRequest, PpcAglState};
+    use super::super::PpcFrontBuffer;
+    use super::gpu::{ClassicGlGpuBatch, ClassicGlGpuFlushStats, ClassicGlGpuRenderer, ClassicGlGpuSlot};
+    use std::cell::Cell;
+
+    struct RecordingMockGpu {
+        flushes: Rc<Cell<usize>>,
+        fail_next: Rc<Cell<bool>>,
+    }
+
+    impl ClassicGlGpuRenderer for RecordingMockGpu {
+        fn execute_batch(
+            &mut self,
+            batch: &ClassicGlGpuBatch,
+            color: &mut [[u8; 4]],
+            _depth: &mut [f32],
+        ) -> Result<ClassicGlGpuFlushStats, String> {
+            self.flushes.set(self.flushes.get() + 1);
+            if self.fail_next.get() {
+                return Err("mock gpu failure".to_owned());
+            }
+            // Paint solid magenta when mock GPU succeeds so we can tell GPU ran.
+            if batch.writes_color {
+                color.fill([255, 0, 255, 255]);
+            }
+            Ok(ClassicGlGpuFlushStats::default())
+        }
+    }
+
+    let flushes = Rc::new(Cell::new(0));
+    let fail_next = Rc::new(Cell::new(false));
+    let mut agl = PpcAglState::default();
+    agl.set_gpu_slot(ClassicGlGpuSlot::new(Box::new(RecordingMockGpu {
+        flushes: Rc::clone(&flushes),
+        fail_next: Rc::clone(&fail_next),
+    })));
+    // aglResetLibrary must preserve the host GPU slot!
+    agl.reset_library();
+
+    let fmt = agl.choose_pixel_format(PpcAglPixelFormatRequest {
+        rgba: true,
+        double_buffered: true,
+        ..Default::default()
+    });
+    assert_ne!(fmt, 0);
+    let ctx_handle = agl.create_context(fmt, 0);
+    assert_ne!(ctx_handle, 0);
+    let surface = PpcFrontBuffer {
+        base_addr: 0x2000,
+        row_bytes: 8 * 4,
+        width: 8,
+        height: 8,
+        depth: 32,
+    };
+    assert!(agl.set_drawable(ctx_handle, 1, Some(surface)));
+    assert!(agl.set_current_context(ctx_handle));
+
+    // Queue a clear on GPU; should not flush until swap_buffers!
+    {
+        let ctx = agl.context_mut(ctx_handle).unwrap();
+        let mut opt = ctx.framebuffer.as_mut();
+        ctx.gl.submit(GlCall::ClearColor([0.0, 1.0, 0.0, 1.0]), &mut opt);
+        ctx.gl.submit(GlCall::Clear(COLOR_BUFFER_BIT), &mut opt);
+    }
+    assert_eq!(flushes.get(), 0);
+
+    let mut mem = PpcSectionMem::new();
+    mem.add_region(0x2000, vec![0u8; 8 * 8 * 4]);
+    assert!(agl.swap_buffers(ctx_handle, &mut mem, surface));
+    assert_eq!(flushes.get(), 1);
+    // Guest memory received the mock GPU's magenta output (xRGB8888: [0, 255, 0, 255]).
+    assert_eq!(mem.read_u8(0x2000), Some(0));
+    assert_eq!(mem.read_u8(0x2001), Some(255));
+    assert_eq!(mem.read_u8(0x2002), Some(0));
+    assert_eq!(mem.read_u8(0x2003), Some(255));
+
+    // Now force mock GPU to fail: swap_buffers must transparently replay green clear on CPU!
+    fail_next.set(true);
+    {
+        let ctx = agl.context_mut(ctx_handle).unwrap();
+        let mut opt = ctx.framebuffer.as_mut();
+        ctx.gl.submit(GlCall::ClearColor([0.0, 1.0, 0.0, 1.0]), &mut opt);
+        ctx.gl.submit(GlCall::Clear(COLOR_BUFFER_BIT), &mut opt);
+    }
+    assert!(agl.swap_buffers(ctx_handle, &mut mem, surface));
+    assert_eq!(flushes.get(), 2);
+    // Transparent CPU replay wrote green [0, 0, 255, 0] into guest RAM!
+    assert_eq!(mem.read_u8(0x2000), Some(0));
+    assert_eq!(mem.read_u8(0x2001), Some(0));
+    assert_eq!(mem.read_u8(0x2002), Some(255));
+    assert_eq!(mem.read_u8(0x2003), Some(0));
 }

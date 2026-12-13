@@ -14,6 +14,9 @@
 //! headless-only library and skip the `winit` / `softbuffer` / `cpal`
 //! link.
 
+#[path = "desktop/wgpu_classic_gl.rs"]
+mod wgpu_classic_gl;
+
 #[path = "desktop/wgpu_qd3d.rs"]
 mod wgpu_qd3d;
 
@@ -4281,6 +4284,9 @@ fn run_headless(
     let mut session = MacintoshSession::new(!addressing_24_bit, screen_depth);
     session.runner_mut().set_ui_theme(ui_theme);
     if gpu {
+        session
+            .runner_mut()
+            .set_classic_gl_gpu_renderer(Box::new(wgpu_classic_gl::ClassicGlRenderer::new()));
         session
             .runner_mut()
             .set_q3_gpu_renderer(Box::new(wgpu_qd3d::Qd3dRenderer::new()));

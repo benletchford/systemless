@@ -2102,6 +2102,7 @@ pub struct FixtureRunner {
     external_q3_renderer_enabled: bool,
     pending_q3_gpu_frame: Option<PpcQ3GpuFrame>,
     q3_gpu_renderer: Option<Box<dyn PpcQ3GpuRenderer>>,
+    classic_gl_gpu_renderer: crate::loader::ppc::ClassicGlGpuSlot,
     #[cfg(feature = "debug")]
     pub(crate) debug: crate::debug::DebuggerCoordinator,
 }
@@ -2287,6 +2288,7 @@ impl FixtureRunner {
             external_q3_renderer_enabled: false,
             pending_q3_gpu_frame: None,
             q3_gpu_renderer: None,
+            classic_gl_gpu_renderer: crate::loader::ppc::ClassicGlGpuSlot::default(),
             #[cfg(feature = "debug")]
             debug: crate::debug::DebuggerCoordinator::fresh(),
         }
@@ -2354,6 +2356,22 @@ impl FixtureRunner {
     /// Install synchronous 3D rasterization; no GPU backend exists by default.
     pub fn set_q3_gpu_renderer(&mut self, renderer: Box<dyn PpcQ3GpuRenderer>) {
         self.q3_gpu_renderer = Some(renderer);
+    }
+
+    /// Install an optional host GPU renderer for Classic OpenGL 1.2 with
+    /// synchronous readback into `ClassicGlFramebuffer`.
+    pub fn set_classic_gl_gpu_renderer(
+        &mut self,
+        renderer: Box<dyn crate::loader::ppc::ClassicGlGpuRenderer>,
+    ) {
+        let slot = crate::loader::ppc::ClassicGlGpuSlot::new(renderer);
+        self.classic_gl_gpu_renderer = slot.clone();
+        if let Some(ppc_app) = self.native.application_mut() {
+            ppc_app.agl.set_gpu_slot(slot.clone());
+        }
+        if let Some(ppc_companion) = self.native.adapter_mut(NativeEngineRole::Companion) {
+            ppc_companion.agl.set_gpu_slot(slot);
+        }
     }
 
     pub fn set_external_q3_renderer_enabled(&mut self, enabled: bool) {
@@ -5311,6 +5329,9 @@ impl FixtureRunner {
         assert!(self
             .process_context
             .install_cfm_seed(&mut ppc_companion.cfm));
+        ppc_companion
+            .agl
+            .set_gpu_slot(self.classic_gl_gpu_renderer.clone());
         self.bus
             .attach_guest_address_space(ppc_companion.memory.shared_view());
         self.native
@@ -5427,6 +5448,9 @@ impl FixtureRunner {
         self.process_context
             .shared_event_queue()
             .merge(detached_events);
+        ppc_app
+            .agl
+            .set_gpu_slot(self.classic_gl_gpu_renderer.clone());
         ppc_app.attach_unconverted_process_services(&mut self.process_context);
         self.seed_current_application_file_manager_state();
         if let Some(partition_size) = self.application_partition_size.or_else(|| {

@@ -4,10 +4,17 @@
 //! AGL/agl.h (Mac OS X 10.2.8 SDK). Capability selection happens separately.
 //! <https://github.com/phracker/MacOSX-SDKs/blob/master/MacOSX10.2.8.sdk/System/Library/Frameworks/AGL.framework/Versions/A/Headers/agl.h>
 
+use super::classic_gl::gpu::ClassicGlGpuSlot;
 use super::classic_gl::GlContext;
 use super::classic_gl_framebuffer::{ClassicGlColorBuffer, ClassicGlFramebuffer};
 use super::{PpcFrontBuffer, PpcSectionMem};
 use ppc::PpcMemory;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn classic_gl_gpu_trace_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("SYSTEMLESS_TRACE_CLASSIC_GL_GPU").is_some())
+}
 
 const MAX_ATTRIBUTE_WORDS: u32 = 64;
 const FIRST_AGL_OBJECT: u32 = 0x0500_0000;
@@ -139,6 +146,7 @@ pub struct PpcAglState {
     error: u32,
     contexts: Vec<PpcAglContext>,
     current_context: u32,
+    gpu: ClassicGlGpuSlot,
 }
 
 #[derive(Debug, Clone)]
@@ -173,11 +181,26 @@ impl Default for PpcAglState {
             error: 0,
             contexts: Vec::new(),
             current_context: 0,
+            gpu: ClassicGlGpuSlot::default(),
         }
     }
 }
 
 impl PpcAglState {
+    pub(crate) fn set_gpu_slot(&mut self, slot: ClassicGlGpuSlot) {
+        self.gpu = slot.clone();
+        for context in &mut self.contexts {
+            context.gl.set_gpu_slot(slot.clone());
+        }
+    }
+
+    /// Reset AGL library state (`aglResetLibrary`) while preserving any
+    /// host-installed GPU backend.
+    pub fn reset_library(&mut self) {
+        let gpu = self.gpu.clone();
+        *self = Self::default();
+        self.gpu = gpu;
+    }
     pub fn set_error(&mut self, error: u32) {
         if self.error == 0 {
             self.error = error;
@@ -268,7 +291,8 @@ impl PpcAglState {
         else {
             return 0;
         };
-        let gl = Box::new(GlContext::new(format.double_buffered));
+        let mut gl = Box::new(GlContext::new(format.double_buffered));
+        gl.set_gpu_slot(self.gpu.clone());
         self.contexts.push(PpcAglContext {
             handle,
             format,
@@ -351,6 +375,16 @@ impl PpcAglState {
         if handle != 0 && self.context(handle).is_none() {
             return false;
         }
+        let previous = self.current_context;
+        if previous != 0 && previous != handle {
+            if let Some(prev_ctx) = self.context_mut(previous) {
+                if let Some(framebuffer) = prev_ctx.framebuffer.as_mut() {
+                    prev_ctx.gl.flush_gpu_into(framebuffer);
+                } else {
+                    prev_ctx.gl.discard_gpu_batch();
+                }
+            }
+        }
         if handle != 0 {
             self.gather_shared_objects(handle);
         }
@@ -372,6 +406,7 @@ impl PpcAglState {
             return false;
         };
         if drawable == 0 {
+            context.gl.discard_gpu_batch();
             context.drawable = 0;
             context.fullscreen = false;
             context.offscreen = None;
@@ -388,6 +423,7 @@ impl PpcAglState {
         ) else {
             return false;
         };
+        context.gl.discard_gpu_batch();
         context.drawable = drawable;
         context.fullscreen = false;
         context.offscreen = None;
@@ -411,6 +447,7 @@ impl PpcAglState {
         ) else {
             return false;
         };
+        context.gl.discard_gpu_batch();
         context.drawable = 0;
         context.fullscreen = true;
         context.offscreen = None;
@@ -434,6 +471,7 @@ impl PpcAglState {
         ) else {
             return false;
         };
+        context.gl.discard_gpu_batch();
         context.drawable = 0;
         context.fullscreen = false;
         context.offscreen = Some(surface);
@@ -463,6 +501,7 @@ impl PpcAglState {
             ) else {
                 return false;
             };
+            context.gl.discard_gpu_batch();
             context.framebuffer = Some(framebuffer);
         }
         true
@@ -480,6 +519,11 @@ impl PpcAglState {
         let Some(framebuffer) = context.framebuffer.as_mut() else {
             return false;
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let trace_start = classic_gl_gpu_trace_enabled().then(std::time::Instant::now);
+        let gpu_stats = context.gl.flush_gpu_into(framebuffer);
+        #[cfg(not(target_arch = "wasm32"))]
+        let present_start = trace_start.map(|_| std::time::Instant::now());
         let buffer = if context.format.double_buffered {
             ClassicGlColorBuffer::Back
         } else {
@@ -488,11 +532,40 @@ impl PpcAglState {
         if !framebuffer.present(buffer, memory, surface) {
             return false;
         }
-        if context.format.double_buffered {
+        let swapped = if context.format.double_buffered {
             framebuffer.swap()
         } else {
             true
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (Some(total_start), Some(present_start)) = (trace_start, present_start) {
+            let present_us = present_start.elapsed().as_micros();
+            let total_us = total_start.elapsed().as_micros();
+            if let Some(stats) = gpu_stats {
+                eprintln!(
+                    "[CLASSIC-GL-GPU-SWAP] {}x{} encode_submit={}us readback={}us present={}us total={}us tex_uploads={} tex_bytes={} seed_color={} seed_depth={} readback_depth={}",
+                    surface.width,
+                    surface.height,
+                    stats.encode_submit_ns / 1_000,
+                    stats.readback_ns / 1_000,
+                    present_us,
+                    total_us,
+                    stats.texture_uploads,
+                    stats.texture_upload_bytes,
+                    stats.seeded_color,
+                    stats.seeded_depth,
+                    stats.readback_depth,
+                );
+            } else {
+                eprintln!(
+                    "[CLASSIC-GL-CPU-SWAP] {}x{} present={}us total={}us",
+                    surface.width, surface.height, present_us, total_us,
+                );
+            }
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = gpu_stats;
+        swapped
     }
 
     /// Present a single-buffered context's front buffer (glFlush/glFinish).
@@ -503,9 +576,10 @@ impl PpcAglState {
         if context.format.double_buffered {
             return true;
         }
-        let Some(framebuffer) = context.framebuffer.as_ref() else {
+        let Some(framebuffer) = context.framebuffer.as_mut() else {
             return false;
         };
+        context.gl.flush_gpu_into(framebuffer);
         framebuffer.present(ClassicGlColorBuffer::Front, memory, surface)
     }
 

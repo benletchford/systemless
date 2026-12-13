@@ -170,6 +170,9 @@ pub(super) fn run(
     };
     runner.set_ui_theme(theme);
     if gpu {
+        runner.set_classic_gl_gpu_renderer(Box::new(
+            super::wgpu_classic_gl::ClassicGlRenderer::new(),
+        ));
         runner.set_q3_gpu_renderer(Box::new(super::wgpu_qd3d::Qd3dRenderer::new()));
         runner.set_quickdraw_gpu_renderer(Box::new(super::wgpu_quickdraw::QuickDrawRenderer::new()));
     }
