@@ -10748,3 +10748,33 @@ fn dialog_select_tracks_popup_control_menu_until_release() {
         Some(3)
     );
 }
+
+#[test]
+fn modal_dialog_tracks_push_button_until_release_and_allows_drag_cancel() {
+    let (mut loaded, _, hit) = modal_dialog_with_filter(0);
+    let click = modal_filter_mouse_down(80, 130);
+    let step = |loaded: &mut PpcLoadedApp, mouse_button, mouse_h| {
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_button,
+            mouse_v: 80,
+            mouse_h,
+            ..PpcInputSnapshot::default()
+        });
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = PPC_HALT_PC;
+        loaded.cpu.gpr[3] = 0;
+        loaded.cpu.gpr[4] = hit;
+        loaded.run_with_hle_imports(64).result
+    };
+    loaded.set_event_queue([click]);
+    for (down, h) in [(true, 130), (true, 190), (false, 190)] {
+        assert!(matches!(step(&mut loaded, down, h), PpcRunResult::CycleLimit { .. }));
+        assert_eq!(loaded.memory.read_u16_be(hit), Some(0));
+    }
+    loaded.set_event_queue([click]);
+    for h in [130, 190, 130] {
+        assert!(matches!(step(&mut loaded, true, h), PpcRunResult::CycleLimit { .. }));
+    }
+    assert!(matches!(step(&mut loaded, false, 130), PpcRunResult::Halted { .. }));
+    assert_eq!(loaded.memory.read_u16_be(hit), Some(1));
+}
