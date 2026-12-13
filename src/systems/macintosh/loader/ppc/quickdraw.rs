@@ -4900,6 +4900,7 @@ fn ppc_copy_indexed8_rows_to_rgb555(
     clut: &[[u16; 3]; 256],
     (rows, columns): (std::ops::Range<i32>, std::ops::Range<i32>),
     (shift_x, shift_y): (i32, i32),
+    mask_storage: Option<&[u8]>,
     mask_rows: &mut regions::PpcRegionRowCache<'_>,
     skip_index: Option<u32>,
 ) -> Option<Option<usize>> {
@@ -4939,62 +4940,258 @@ fn ppc_copy_indexed8_rows_to_rgb555(
         let address = row_address(src_bits, source_columns.start, y + shift_y, 1)?;
         memory.read_bytes_into(address, bytes)?;
     }
-    let rgb555: [u16; 256] = std::array::from_fn(|index| {
+    let rgb555_be: [[u8; 2]; 256] = std::array::from_fn(|index| {
         let [red, green, blue] = clut[index];
-        ppc_rgb_color_to_rgb555(PpcRgbColor { red, green, blue })
+        ppc_rgb_color_to_rgb555(PpcRgbColor { red, green, blue }).to_be_bytes()
     });
     let detail_bytes: Option<([u8; 256], [u8; 256])> = carries_detail.then(|| {
         (
-            std::array::from_fn(|index| (rgb555[index] >> 8) as u8),
-            std::array::from_fn(|index| rgb555[index] as u8),
+            std::array::from_fn(|index| rgb555_be[index][0]),
+            std::array::from_fn(|index| rgb555_be[index][1]),
         )
     });
+    let skip_byte = skip_index.and_then(|value| u8::try_from(value).ok());
+    enum RowMaskPlan<'a> {
+        Unmasked,
+        Empty,
+        Rect((i16, i16, i16, i16)),
+        Band {
+            bbox: (i16, i16, i16, i16),
+            band_top: i16,
+            band: &'a [Vec<i16>],
+        },
+        Fallback,
+    }
+    // Extract the mask geometry once before scanning rows so rectangular and
+    // band-decoded regions iterate horizontal spans instead of testing every
+    // pixel through `mask_rows.contains`. Only tall complex regions (> 4096
+    // rows, where `band_rows()` is `None`) use the per-pixel fallback.
+    let mask_plan = match mask_storage {
+        None => RowMaskPlan::Unmasked,
+        Some(storage) => match regions::ppc_region_storage_bbox(storage) {
+            None => RowMaskPlan::Empty,
+            Some(bbox) if storage.len() == 10 => RowMaskPlan::Rect(bbox),
+            Some(bbox) => match mask_rows.band_rows() {
+                Some((band_top, band))
+                    if i32::from(band_top) <= rows.start.max(i32::from(bbox.0))
+                        && i32::from(band_top) + band.len() as i32
+                            >= rows.end.min(i32::from(bbox.2)) =>
+                {
+                    RowMaskPlan::Band {
+                        bbox,
+                        band_top,
+                        band,
+                    }
+                }
+                _ => RowMaskPlan::Fallback,
+            },
+        },
+    };
+    let flush_run = |memory: &mut PpcSectionMem,
+                     y: i32,
+                     start: i32,
+                     run: &[u8]|
+     -> Option<()> {
+        // The per-pixel loop fails at this same pixel when the address
+        // does not fit, after the runs already written.
+        let address = row_address(dst_bits, start, y, 2)?;
+        if memory.write_bytes(address, run).is_none() {
+            // Write what the per-pixel loop would have before it failed.
+            for (offset, pixel) in run.chunks_exact(2).enumerate() {
+                let pixel = u32::from(u16::from_be_bytes([pixel[0], pixel[1]]));
+                ppc_write_pixmap_raw_pixel(memory, dst_bits, start + offset as i32, y, pixel)?;
+            }
+        }
+        Some(())
+    };
+    let write_masked_span = |memory: &mut PpcSectionMem,
+                             bytes: &[u8],
+                             y: i32,
+                             span_start: i32,
+                             span_end: i32,
+                             run: &mut Vec<u8>,
+                             written: &mut usize|
+     -> Option<()> {
+        if span_start >= span_end {
+            return Some(());
+        }
+        let base_offset = (span_start - columns.start) as usize;
+        let span_bytes = &bytes[base_offset..base_offset + (span_end - span_start) as usize];
+        if let Some(skip) = skip_byte {
+            let mut cursor = 0usize;
+            while cursor < span_bytes.len() {
+                if span_bytes[cursor] == skip {
+                    cursor += 1;
+                    continue;
+                }
+                let run_start = cursor;
+                while cursor < span_bytes.len() && span_bytes[cursor] != skip {
+                    cursor += 1;
+                }
+                let slice = &span_bytes[run_start..cursor];
+                run.resize(slice.len() * 2, 0);
+                for (dst, &index) in run.chunks_exact_mut(2).zip(slice.iter()) {
+                    dst.copy_from_slice(&rgb555_be[usize::from(index)]);
+                }
+                flush_run(memory, y, span_start + run_start as i32, run)?;
+                *written += slice.len();
+            }
+        } else {
+            run.resize(span_bytes.len() * 2, 0);
+            for (dst, &index) in run.chunks_exact_mut(2).zip(span_bytes.iter()) {
+                dst.copy_from_slice(&rgb555_be[usize::from(index)]);
+            }
+            flush_run(memory, y, span_start, run)?;
+            *written += span_bytes.len();
+        }
+        Some(())
+    };
     let mut details = crate::memory::SavedPixels::<()>::default();
     let mut written = 0;
     let mut run = Vec::with_capacity(width * 2);
+    if matches!(mask_plan, RowMaskPlan::Fallback) {
+        for (bytes, y) in source.chunks(width).zip(rows) {
+            let mut x = columns.start;
+            while x < columns.end {
+                let kept = |x: i32, mask_rows: &mut regions::PpcRegionRowCache<'_>| {
+                    let index = bytes[(x - columns.start) as usize];
+                    mask_rows.contains(y as i16, x as i16) && skip_index != Some(u32::from(index))
+                };
+                if !kept(x, mask_rows) {
+                    x += 1;
+                    continue;
+                }
+                let start = x;
+                run.clear();
+                while x < columns.end && kept(x, mask_rows) {
+                    let index = bytes[(x - columns.start) as usize];
+                    run.extend_from_slice(&rgb555_be[usize::from(index)]);
+                    x += 1;
+                }
+                if flush_run(memory, y, start, &run).is_none() {
+                    return Some(None);
+                }
+                written += (x - start) as usize;
+            }
+            if let Some((high, low)) = detail_bytes.as_ref() {
+                let source_row = row_address(src_bits, source_columns.start, y + shift_y, 1)?;
+                for offset in presentation.offscreen_detail_offsets(source_row, width) {
+                    let x = columns.start + offset as i32;
+                    let index = bytes[offset];
+                    if !mask_rows.contains(y as i16, x as i16)
+                        || skip_index == Some(u32::from(index))
+                    {
+                        continue;
+                    }
+                    let Some(address) = row_address(dst_bits, x, y, 2) else {
+                        continue;
+                    };
+                    presentation.capture_detail(&mut details, 0, source_row + offset as u32, 1);
+                    presentation.restore_copy_detail(&details, 0, address, 1, Some(high));
+                    presentation.restore_copy_detail(&details, 0, address + 1, 1, Some(low));
+                }
+            }
+        }
+        return Some(Some(written));
+    }
     for (bytes, y) in source.chunks(width).zip(rows) {
-        let mut x = columns.start;
-        while x < columns.end {
-            let kept = |x: i32, mask_rows: &mut regions::PpcRegionRowCache<'_>| {
-                let index = bytes[(x - columns.start) as usize];
-                mask_rows.contains(y as i16, x as i16)
-                    && skip_index != Some(u32::from(index))
-            };
-            if !kept(x, mask_rows) {
-                x += 1;
-                continue;
+        let y_i16 = y as i16;
+        match mask_plan {
+            RowMaskPlan::Unmasked => {
+                if write_masked_span(
+                    memory,
+                    bytes,
+                    y,
+                    columns.start,
+                    columns.end,
+                    &mut run,
+                    &mut written,
+                )
+                .is_none()
+                {
+                    return Some(None);
+                }
             }
-            let start = x;
-            run.clear();
-            while x < columns.end && kept(x, mask_rows) {
-                let index = bytes[(x - columns.start) as usize];
-                run.extend_from_slice(&rgb555[usize::from(index)].to_be_bytes());
-                x += 1;
-            }
-            // The per-pixel loop fails at this same pixel when the address
-            // does not fit, after the runs already written.
-            let Some(address) = row_address(dst_bits, start, y, 2) else {
-                return Some(None);
-            };
-            if memory.write_bytes(address, &run).is_none() {
-                // Write what the per-pixel loop would have before it failed.
-                for (offset, pixel) in run.chunks(2).enumerate() {
-                    let pixel = u32::from(u16::from_be_bytes([pixel[0], pixel[1]]));
-                    if ppc_write_pixmap_raw_pixel(memory, dst_bits, start + offset as i32, y, pixel)
-                        .is_none()
+            RowMaskPlan::Empty => {}
+            RowMaskPlan::Rect((top, left, bottom, right)) => {
+                if y_i16 >= top && y_i16 < bottom {
+                    let span_start = columns.start.max(i32::from(left));
+                    let span_end = columns.end.min(i32::from(right));
+                    if write_masked_span(
+                        memory,
+                        bytes,
+                        y,
+                        span_start,
+                        span_end,
+                        &mut run,
+                        &mut written,
+                    )
+                    .is_none()
                     {
                         return Some(None);
                     }
                 }
             }
-            written += (x - start) as usize;
+            RowMaskPlan::Band {
+                bbox: (top, left, bottom, right),
+                band_top,
+                band,
+            } => {
+                if y_i16 >= top && y_i16 < bottom {
+                    let offset = (i32::from(y_i16) - i32::from(band_top)) as usize;
+                    let clip_left = columns.start.max(i32::from(left));
+                    let clip_right = columns.end.min(i32::from(right));
+                    for interval in band[offset].chunks_exact(2) {
+                        let span_start = i32::from(interval[0]).max(clip_left);
+                        let span_end = i32::from(interval[1]).min(clip_right);
+                        if write_masked_span(
+                            memory,
+                            bytes,
+                            y,
+                            span_start,
+                            span_end,
+                            &mut run,
+                            &mut written,
+                        )
+                        .is_none()
+                        {
+                            return Some(None);
+                        }
+                    }
+                }
+            }
+            RowMaskPlan::Fallback => unreachable!(),
         }
         if let Some((high, low)) = detail_bytes.as_ref() {
             let source_row = row_address(src_bits, source_columns.start, y + shift_y, 1)?;
             for offset in presentation.offscreen_detail_offsets(source_row, width) {
                 let x = columns.start + offset as i32;
                 let index = bytes[offset];
-                if !mask_rows.contains(y as i16, x as i16) || skip_index == Some(u32::from(index)) {
+                let in_mask = match mask_plan {
+                    RowMaskPlan::Unmasked => true,
+                    RowMaskPlan::Empty => false,
+                    RowMaskPlan::Rect((top, left, bottom, right)) => {
+                        let x_i16 = x as i16;
+                        y_i16 >= top && y_i16 < bottom && x_i16 >= left && x_i16 < right
+                    }
+                    RowMaskPlan::Band {
+                        bbox: (top, left, bottom, right),
+                        band_top,
+                        band,
+                    } => {
+                        let x_i16 = x as i16;
+                        if y_i16 < top || y_i16 >= bottom || x_i16 < left || x_i16 >= right {
+                            false
+                        } else {
+                            let row_idx = (i32::from(y_i16) - i32::from(band_top)) as usize;
+                            band[row_idx]
+                                .chunks_exact(2)
+                                .any(|iv| x_i16 >= iv[0] && x_i16 < iv[1])
+                        }
+                    }
+                    RowMaskPlan::Fallback => unreachable!(),
+                };
+                if !in_mask || skip_index == Some(u32::from(index)) {
                     continue;
                 }
                 let Some(address) = row_address(dst_bits, x, y, 2) else {
@@ -6262,6 +6459,7 @@ pub(crate) fn ppc_copy_bits(
                     clut,
                     (copy_top..copy_bottom, copy_left..copy_right),
                     (i32::from(src_left) - i32::from(dst_left), i32::from(src_top) - i32::from(dst_top)),
+                    mask_storage.as_deref(),
                     &mut mask_rows,
                     transparent.then_some(transparent_back_pixel),
                 )

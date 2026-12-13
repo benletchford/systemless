@@ -5223,6 +5223,85 @@ fn indexed_to_direct16_row_copies_match_the_per_pixel_loop() {
 }
 
 #[test]
+fn indexed_to_direct16_span_masks_rect_and_empty_match_per_pixel_loop() {
+    // Exercise rectangular (10-byte), empty (degenerate bbox), and complex
+    // masks across opaque (mode 0) and transparent (mode 36) transfers.
+    let rect_mask = crate::trap::test_helpers::region_storage_bytes((1, 2, 4, 10), &[]);
+    let empty_mask = crate::trap::test_helpers::region_storage_bytes((4, 2, 1, 10), &[]);
+    let complex_mask = crate::trap::test_helpers::region_storage_bytes(
+        (0, 1, 5, 11),
+        &[0, 1, 4, 6, 11, i16::MAX, 2, 2, 5, 8, 10, i16::MAX, 5, 2, 5, 8, 10, i16::MAX, i16::MAX],
+    );
+    let clut = std::array::from_fn(|i| {
+        [(i as u16) * 257, ((255 - i) as u16) * 257, ((i * 53 % 256) as u16) * 257]
+    });
+
+    for (label, storage) in [
+        ("rect", rect_mask.as_slice()),
+        ("empty", empty_mask.as_slice()),
+        ("complex", complex_mask.as_slice()),
+    ] {
+        for (mode, back_pixel) in [(0u32, Some(1u8)), (36, Some(1)), (36, Some(255))] {
+            let mut results = Vec::new();
+            for generic in [true, false] {
+                super::super::quickdraw::FORCE_GENERIC_COPY_BITS.with(|forced| forced.set(generic));
+                let mut loaded =
+                    load_pef_application(&synthetic_pef_with_import(b"CopyBits")).unwrap();
+                let base = PPC_HEAP_BASE + 0x18000;
+                loaded
+                    .memory
+                    .add_region(base, (0..0x2000).map(|i| (i * 41 + 0x33) as u8).collect());
+                let source = base;
+                let destination = base + 0x400;
+                let records = base + 0x1000;
+                ppc_write_pixmap(&mut loaded.memory, records, source, 12, 0, 0, 6, 12, 8).unwrap();
+                ppc_write_pixmap(&mut loaded.memory, records + 0x40, destination, 24, 0, 0, 6, 12, 16)
+                    .unwrap();
+                ppc_write_rect(&mut loaded.memory, records + 0x80, 0, 0, 6, 12).unwrap();
+                ppc_write_rect(&mut loaded.memory, records + 0x90, 0, 0, 6, 12).unwrap();
+                loaded.cpu.gpr[3] = records;
+                loaded.cpu.gpr[4] = records + 0x40;
+                loaded.cpu.gpr[5] = records + 0x80;
+                loaded.cpu.gpr[6] = records + 0x90;
+                loaded.cpu.gpr[7] = mode;
+                loaded.cpu.gpr[8] = records + 0xa0;
+                loaded.memory.write_u32_be(records + 0xa0, records + 0xb0).unwrap();
+                loaded.memory.write_bytes(records + 0xb0, storage).unwrap();
+                let bits = ppc_resolve_pixmap_bits(&mut loaded.memory, &[], records).unwrap();
+                for y in 0..6 {
+                    for x in 0..12 {
+                        let px = if (x + y) % 4 == 0 { 1 } else { ((x * 7 + y * 13) % 256) as u32 };
+                        ppc_write_pixmap_raw_pixel(&mut loaded.memory, bits, x, y, px).unwrap();
+                    }
+                }
+                let result = ppc_copy_bits(
+                    &mut loaded.cpu,
+                    &mut loaded.memory,
+                    &[],
+                    0,
+                    0,
+                    &loaded.toolbox_startup,
+                    &clut,
+                    PPC_RGB_BLACK,
+                    Some(3),
+                    PPC_RGB_WHITE,
+                    back_pixel,
+                    PPC_RGB_BLACK,
+                );
+                let mut pixels = vec![0; 0x2000];
+                loaded.memory.read_bytes_into(base, &mut pixels).unwrap();
+                results.push((result, pixels));
+            }
+            super::super::quickdraw::FORCE_GENERIC_COPY_BITS.with(|forced| forced.set(false));
+            assert_eq!(
+                results[0], results[1],
+                "mask={label} mode={mode} back_pixel={back_pixel:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn copy_bits_boolean_modes_follow_color_quickdraw_table() {
     // Imaging With QuickDraw (1994), Table 4-1: Boolean source modes apply
     // the foreground and background colors to black and white source
