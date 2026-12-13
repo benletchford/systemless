@@ -770,6 +770,10 @@ fn recorded_modal_filter_call(loaded: &mut PpcLoadedApp, record: u32) -> Recorde
 /// A GetNewDialog dialog with one OK button at local (12, 20, 32, 90),
 /// left with the import rebound to ModalDialog(filter, itemHit).
 fn modal_dialog_with_filter(filter: u32) -> (PpcLoadedApp, u32, u32) {
+    modal_dialog_with_button_type(filter, PPC_DIALOG_ITEM_BUTTON)
+}
+
+fn modal_dialog_with_button_type(filter: u32, item_type: u8) -> (PpcLoadedApp, u32, u32) {
     let pef = synthetic_pef_with_import(b"GetNewDialog");
     let mut loaded = load_pef_application(&pef).unwrap();
     let mut dlog = vec![0; 22];
@@ -778,7 +782,7 @@ fn modal_dialog_with_filter(filter: u32) -> (PpcLoadedApp, u32, u32) {
     }
     dlog[10] = 1;
     dlog[18..20].copy_from_slice(&128i16.to_be_bytes());
-    let ditl = make_test_ditl(&[make_test_ditl_item(12, 20, 32, 90, b"OK")]);
+    let ditl = make_test_ditl(&[make_test_ditl_item_typed(12, 20, 32, 90, item_type, b"OK")]);
     for (res_type, data) in [(*b"DLOG", dlog), (*b"DITL", ditl)] {
         let current_resource_refnum = *loaded.process_file_system.current_resource_file;
         loaded
@@ -10751,7 +10755,17 @@ fn dialog_select_tracks_popup_control_menu_until_release() {
 
 #[test]
 fn modal_dialog_tracks_push_button_until_release_and_allows_drag_cancel() {
-    let (mut loaded, _, hit) = modal_dialog_with_filter(0);
+    assert_modal_button_tracking(PPC_DIALOG_ITEM_BUTTON);
+}
+
+#[test]
+fn modal_dialog_tracks_options_until_release_and_allows_drag_cancel() {
+    assert_modal_button_tracking(PPC_DIALOG_ITEM_CHECKBOX);
+    assert_modal_button_tracking(crate::dialog_manager::DIALOG_ITEM_RADIO);
+}
+
+fn assert_modal_button_tracking(item_type: u8) {
+    let (mut loaded, _, hit) = modal_dialog_with_button_type(0, item_type);
     let click = modal_filter_mouse_down(80, 130);
     let step = |loaded: &mut PpcLoadedApp, mouse_button, mouse_h| {
         loaded.set_input_snapshot(PpcInputSnapshot {
