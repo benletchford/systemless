@@ -293,6 +293,22 @@ fn x_wing_demo_uses_the_full_640_by_480_display() {
 }
 
 #[test]
+fn seismic_duck_fits_the_framed_simulation_and_file_menu() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let duck = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "seismic-duck")
+        .unwrap();
+
+    // The 640x460 content also needs its title bar, borders and bottom shadow.
+    assert_eq!(duck.runtime.screen_size, Some((648, 504)));
+    assert!(duck.runtime.show_menu_bar);
+}
+
+#[test]
 fn chaos_overlords_demo_fits_the_city_and_menu_bar() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = load(&root, Mode::Preview).unwrap();
