@@ -11210,6 +11210,34 @@
     }
 
     #[test]
+    fn pressed_classic_button_inverts_only_the_rounded_interior() {
+        let (mut disp, _cpu, mut bus) = setup();
+        let base = bus.alloc(80 * 48);
+        disp.set_screen_mode_for_test(base, 80, 80, 48, 8);
+        for height in [20, 24] {
+            bus.write_bytes(base, &[37; 80 * 48]);
+            let bottom = 10 + height;
+            disp.draw_button_state(&mut bus, 10, 10, bottom, 70, "", false, true);
+            let before: Vec<_> = (0..80 * 48).map(|i| bus.read_byte(base + i)).collect();
+            let face = bus.read_byte(base + 20 * 80 + 40);
+            assert_ne!(face, 37);
+            for pressed in [true, false] {
+                disp.invert_button_rect(&mut bus, 10, 10, bottom, 70);
+                for (i, &pixel) in before.iter().enumerate() {
+                    let expected = if pressed && pixel == face { !pixel } else { pixel };
+                    assert_eq!(
+                        bus.read_byte(base + i as u32),
+                        expected,
+                        "height {height}, pressed {pressed}, ({}, {})",
+                        i % 80,
+                        i / 80
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn empty_push_buttons_leave_splash_artwork_untouched() {
         let (mut disp, _cpu, mut bus) = setup();
         let base = bus.alloc(320 * 200);
