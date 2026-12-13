@@ -3,9 +3,9 @@ id: hearts-deluxe-50
 kind: game
 title: Hearts Deluxe 5.0
 summary: >-
-  Classic Macintosh fat-binary (PowerPC and 68K) 3D Hearts card game by
-  Freeverse Software featuring animated opponents, variable skill levels, and a
-  built-in tutor mode.
+  Classic Macintosh fat-binary (PowerPC and 68K) 3D Hearts card game by Freeverse
+  Software featuring animated opponents, variable skill levels, and a built-in
+  tutor mode.
 developer: Freeverse Software
 publisher: Freeverse Software
 year: 1998
@@ -24,12 +24,11 @@ compatibility:
     architecture: ppc
     environment: >-
       Native headless ci-test replay of the unchanged Hearts Deluxe 5.0 BinHex
-      archive (Hearts Deluxe 5.0 ƒ/Hearts Deluxe) on PowerPC at 800x600.
-      Dismisses the splash screen, starts a new game via File -> New Game,
-      selects three cards to pass left, clicks PASS, receives three passed
-      cards, and advances into active trick play against Jen, Jet, and Hal
-      across 825 frontend ticks (789 guest ticks) with zero budget-exhausted
-      frames.
+      archive (Hearts Deluxe 5.0 ƒ/Hearts Deluxe) on PowerPC at 800x600. Dismisses the splash
+      screen, starts a new game via File -> New Game, selects three cards to pass
+      left, clicks PASS, receives three passed cards, and advances into active trick play
+      against Jen, Jet, and Hal across 825 frontend ticks (789 guest ticks) with zero
+      budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7583
   - date: "2026-12-14"
@@ -38,12 +37,11 @@ compatibility:
     architecture: 68k
     environment: >-
       Native headless ci-test replay of the unchanged Hearts Deluxe 5.0 BinHex
-      archive (Hearts Deluxe 5.0 ƒ/Hearts Deluxe) on classic 68K at 800x600.
-      Dismisses the splash screen, starts a new game via File -> New Game,
-      selects three cards to pass left, clicks PASS, receives three passed
-      cards, and advances into active trick play against Jen, Jet, and Hal
-      across 825 frontend ticks (1,389 guest ticks) with zero budget-exhausted
-      frames.
+      archive (Hearts Deluxe 5.0 ƒ/Hearts Deluxe) on classic 68K at 800x600. Dismisses the
+      splash screen, starts a new game via File -> New Game, selects three cards to pass
+      left, clicks PASS, receives three passed cards, and advances into active trick
+      play against Jen, Jet, and Hal across 825 frontend ticks (1,389 guest ticks) with
+      zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7583
 runtime:
@@ -56,10 +54,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/hearts-5.hqx
-    expected_sha256: 1c7250f17ea4cf7184226b336ae820cb8280609fb09db3db4256ccf077d3594c
-    expected_size: 2935191
+    type: sha256
+    sha256: 1c7250f17ea4cf7184226b336ae820cb8280609fb09db3db4256ccf077d3594c
+    size_bytes: 2935191
   provenance:
     redistribution: permitted
     original: true
@@ -72,15 +69,16 @@ artifacts:
       Author-submitted shareware explicitly uploaded by Freeverse Software
       (santa@freeverse.com) to the Info-Mac archive for public redistribution.
     notes: >-
-      Original BinHex-encoded StuffIt archive containing Hearts Deluxe 5.0 fat
-      binary (2,935,191 bytes, SHA-256
+      Original BinHex-encoded StuffIt archive containing Hearts Deluxe 5.0 fat binary
+      (2,935,191 bytes, SHA-256
       1c7250f17ea4cf7184226b336ae820cb8280609fb09db3db4256ccf077d3594c).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/hearts-deluxe-50/gameplay.png
+    type: sha256
+    sha256: c582f308d8f074b860268b613434d39be29082954d0200c95a8ed33e995f1ec5
+    size_bytes: 186867
   provenance:
     redistribution: permitted
     original: true
@@ -89,12 +87,12 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/7583
     rights_holder: Freeverse Software
     permission: >-
-      Fresh Systemless capture from the freely redistributable Hearts Deluxe
-      5.0 Macintosh shareware application.
+      Fresh Systemless capture from the freely redistributable Hearts Deluxe 5.0
+      Macintosh shareware application.
     notes: >-
-      576-by-360 content-only PowerPC gameplay capture showing an active trick
-      in progress at the 3D card table against Jen, Jet, and Hal, excluding the
-      Classic Mac menu bar, window border, and host UI.
+      576-by-360 content-only PowerPC gameplay capture showing an active trick in
+      progress at the 3D card table against Jen, Jet, and Hal, excluding the Classic Mac
+      menu bar, window border, and host UI.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/hearts-5.hqx
 - https://github.com/benletchford/systemless/issues/7583
@@ -106,7 +104,7 @@ from animated opponents at a 3D green-felt table, pass three cards at the start
 of each hand, and avoid taking hearts or the dreaded Queen of Spades—unless
 you're shooting the moon.
 
-![Hearts Deluxe 5.0 gameplay](incoming/hearts-deluxe-50/gameplay.png)
+![Hearts Deluxe 5.0 gameplay](https://assets.systemless.org/catalogue/media/sha256/c5/c582f308d8f074b860268b613434d39be29082954d0200c95a8ed33e995f1ec5.png)
 
 ## Getting Started
 
