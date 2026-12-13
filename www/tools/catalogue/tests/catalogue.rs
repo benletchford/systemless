@@ -279,6 +279,20 @@ fn king_of_dragon_pass_demo_uses_the_full_640_by_480_display() {
 }
 
 #[test]
+fn x_wing_demo_uses_the_full_640_by_480_display() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let demo = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "star-wars-x-wing-demo")
+        .unwrap();
+
+    assert_eq!(demo.runtime.screen_size, Some((640, 480)));
+}
+
+#[test]
 fn freddi_fish_demo_starts_at_640_by_480_in_256_colors() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = load(&root, Mode::Preview).unwrap();
