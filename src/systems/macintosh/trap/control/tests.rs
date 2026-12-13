@@ -1819,6 +1819,45 @@ fn active_button_title_uses_the_device_clut_black_index() {
     );
 }
 
+#[test]
+fn push_button_hilite_254_dims_the_title_and_reactivates() {
+    let (mut disp, mut cpu, mut bus) = setup_with_port();
+    let base = bus.alloc(128 * 128);
+    disp.set_screen_mode_for_test(base, 128, 128, 128, 8);
+    disp.device_clut.replace([[0xffff; 3]; 256]);
+    disp.device_clut.set_entry(42, [0x7fff; 3]);
+    disp.device_clut.set_entry(255, [0; 3]);
+    bus.write_long(0x0824, base);
+    bus.write_word(0x0828, 128);
+    let port = *disp.current_port;
+    for (offset, value) in [(8, 0), (10, 0), (16, 0), (18, 0), (20, 128), (22, 128)] {
+        bus.write_word(port + offset, value);
+    }
+    let control = bus.alloc(296);
+    disp.initialize_control_record(
+        &mut bus,
+        control,
+        port,
+        (20, 10, 44, 118),
+        b"Preview",
+        true,
+        0,
+        0,
+        1,
+        0,
+        0,
+    );
+    for (hilite, ink, unexpected) in [(0, 255, 42), (254, 42, 255), (0, 255, 42)] {
+        bus.write_byte(control + 17, hilite);
+        disp.draw_control(&mut cpu, &mut bus, control);
+        assert!(count_pixel_index(&bus, base, 128, 22, 20, 42, 108, ink) > 12);
+        assert_eq!(
+            count_pixel_index(&bus, base, 128, 22, 20, 42, 108, unexpected),
+            0
+        );
+    }
+}
+
 // TrackControl semantics per Macintosh Toolbox Essentials 1992, pp. 5-89 to 5-90.
 #[test]
 fn track_control_visible_active_button_hit_returns_inbutton() {
