@@ -17961,6 +17961,8 @@
                 assert_eq!(depth, 8);
                 let mark = base + 140 * stride + 238;
                 let label = base + 140 * stride + 260;
+                let corner = base + 134 * stride + 232;
+                bus.write_byte(corner, 41);
                 bus.write_byte(mark, 17);
                 bus.write_byte(label, 37);
                 tracking.rendered_pixels = disp.save_dialog_pixels(&bus, tracking.bounds);
@@ -17978,6 +17980,10 @@
                 // application artwork throughout the clickable label area.
                 for _ in 0..2 {
                     disp.redraw_chrome(&mut bus);
+                    // The top-left corner belongs to a checkbox but lies
+                    // outside a radio button, over the dialog artwork.
+                    let square = kind == DIALOG_ITEM_CHECKBOX && !disabled;
+                    assert_eq!(bus.read_byte(corner), if square { 214 } else { 41 });
                     assert_eq!(bus.read_byte(label), 37, "kind {kind} overwrote the label");
                     assert_eq!(bus.read_byte(mark), if disabled { 17 } else { 238 });
                 }
