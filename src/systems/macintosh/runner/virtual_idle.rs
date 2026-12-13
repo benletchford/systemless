@@ -63,7 +63,7 @@ pub(crate) struct VirtualIdleSiteAttempt {
 /// with the write journal (and so the slow store paths) armed.
 const VIRTUAL_IDLE_MAX_PASS_STEPS: u64 = 1 << 13;
 
-/// Traps a recorded pass may call: everything the parking prover admits,
+/// Traps a recorded pass may call: the parking prover’s set outside UI tracking,
 /// plus pure transforms and save/restore pairs whose effects are all
 /// journaled guest writes or stack results. The additions are withheld
 /// during Toolbox UI tracking, whose frames end on tracking refires rather
@@ -76,6 +76,11 @@ pub(crate) fn virtual_idle_trap_is_journal_complete(
     selector: u32,
     ui_tracking: bool,
 ) -> bool {
+    // Point operations are safe for exact parking, but the virtual recorder
+    // must still stop at them during Toolbox tracking refires.
+    if ui_tracking && matches!(canonical_trap_number(opcode), (true, 0x007E..=0x0081)) {
+        return false;
+    }
     idle_cycle_trap_is_journal_complete(
         opcode,
         null_event,

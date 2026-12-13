@@ -5646,3 +5646,11 @@ fn exact_idle_cycle_parks_across_pure_quickdraw_point_ops() {
     assert_eq!(runner.bus.read_word(pt_addr), 20);
     assert_eq!(runner.bus.read_word(pt_addr + 2), 10);
 }
+
+#[test]
+fn virtual_idle_excludes_point_ops_during_ui_tracking() {
+    for opcode in 0xA87E..=0xA881 {
+        assert!(virtual_idle_trap_is_journal_complete(opcode, false, false, false, 0, false));
+        assert!(!virtual_idle_trap_is_journal_complete(opcode, false, false, false, 0, true));
+    }
+}
