@@ -4852,3 +4852,21 @@ fn standard_control_titles_use_the_owning_ports_text_only_with_use_w_font() {
         assert_ne!(render(proc_id + 8, 24, 0), render(proc_id + 8, 24, 0x0100));
     }
 }
+
+#[test]
+fn classic_indexed_scrollbar_dims_only_inactive_interior() {
+    let (mut disp, _, mut bus) = setup_with_port();
+    let base = bus.alloc(128 * 128);
+    disp.set_screen_mode_for_test(base, 128, 128, 128, 8);
+    disp.device_clut.replace([[0x2020, 0x4040, 0x6060]; 256]);
+    disp.device_clut.set_entry(0, [0xffff; 3]);
+    disp.device_clut.set_entry(42, [0x7fff; 3]);
+    disp.device_clut.set_entry(255, [0; 3]);
+    for (max, hilite, ink) in [(0, 0, 42), (10, 255, 42), (10, 0, 255)] {
+        disp.draw_scroll_bar(&mut bus, 10, 10, 110, 26, 0, 0, max, hilite);
+        assert_eq!(bus.read_byte(base + 16 * 128 + 18), ink, "up arrow");
+        assert_eq!(bus.read_byte(base + 25 * 128 + 14), ink, "divider");
+        assert_eq!(bus.read_byte(base + 16 * 128 + 10), 255, "frame");
+        assert_eq!(bus.read_byte(base + 16 * 128 + 12), 0, "background");
+    }
+}
