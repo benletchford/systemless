@@ -9,6 +9,8 @@ extern "C" {
     pub fn start_play(canvas: &web_sys::HtmlCanvasElement, game: &str);
     #[wasm_bindgen(js_name = playHeartbeat)]
     pub fn play_heartbeat(canvas: &web_sys::HtmlCanvasElement, running: bool);
+    #[wasm_bindgen(js_name = takeEarlyPopularity)]
+    fn take_early_popularity() -> Option<js_sys::Promise>;
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -17,6 +19,14 @@ pub struct Popularity {
 }
 
 pub async fn fetch() -> Popularity {
+    // Rankings requested by index.html while the wasm was still downloading.
+    async fn early() -> Option<Popularity> {
+        let text = wasm_bindgen_futures::JsFuture::from(take_early_popularity()?)
+            .await
+            .ok()?
+            .as_string()?;
+        serde_json::from_str(&text).ok()
+    }
     async fn load() -> Option<Popularity> {
         let response = gloo_net::http::Request::get("/api/popularity")
             .send()
@@ -26,6 +36,9 @@ pub async fn fetch() -> Popularity {
             return None;
         }
         response.json().await.ok()
+    }
+    if let Some(popularity) = early().await {
+        return popularity;
     }
     load().await.unwrap_or_default()
 }

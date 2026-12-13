@@ -52,6 +52,14 @@
         document.title = "Systemless";
       }
 
+      // Start the library's popularity rankings in parallel with the wasm
+      // download; the app takes this promise on mount (see popularity.js).
+      if (/^\/(next\/?)?$/.test(location.pathname)) {
+        window.__systemlessPopularity = fetch("/api/popularity")
+          .then((response) => (response.ok ? response.text() : null))
+          .catch(() => null);
+      }
+
       if ("serviceWorker" in navigator) {
         window.addEventListener("load", () => {
           navigator.serviceWorker.register("/service-worker.js").catch(() => {});

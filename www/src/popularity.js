@@ -65,3 +65,11 @@ export function startPlay(canvas, game) {
     }).catch(() => sent.delete(key));
   }, 1000);
 }
+
+// Takes the rankings request index.html started before the wasm loaded, if
+// any. Taking it clears it so a later library visit fetches fresh rankings.
+export function takeEarlyPopularity() {
+  const early = window.__systemlessPopularity;
+  delete window.__systemlessPopularity;
+  return early ?? null;
+}
