@@ -293,6 +293,20 @@ fn x_wing_demo_uses_the_full_640_by_480_display() {
 }
 
 #[test]
+fn chaos_overlords_demo_fits_the_city_and_menu_bar() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let games = compiled(&source);
+    let demo = games
+        .entries
+        .iter()
+        .find(|entry| entry.id == "chaos-overlords-demo")
+        .unwrap();
+
+    assert_eq!(demo.runtime.screen_size, Some((640, 500)));
+}
+
+#[test]
 fn the_dig_demo_starts_at_640_by_480() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = load(&root, Mode::Preview).unwrap();
