@@ -4,8 +4,8 @@ kind: game
 title: Columns
 summary: >-
   Classic 1995 PowerPC and 68K Macintosh falling-gem puzzle game by Ron Packard
-  and Greg Whitehead featuring dragon-themed artwork, configurable gem counts,
-  and high-score tracking.
+  and Greg Whitehead featuring dragon-themed artwork, configurable gem counts, and
+  high-score tracking.
 developer: Ron Packard & Greg Whitehead
 publisher: Ron Packard & Greg Whitehead
 year: 1995
@@ -24,11 +24,10 @@ compatibility:
     architecture: ppc
     environment: >-
       Native headless ci-test replay of the unchanged Columns 1.0 BinHex archive
-      (Columns) on PowerPC at 800x600 in 8-bit color. Boots cleanly to the title
-      and High Scores window, starts a game via File -> New Game, renders the
-      dragon playfield and falling gem columns, and responds to J/L/K/Space
-      across 630 frontend ticks (607 guest ticks) with zero budget-exhausted
-      frames.
+      (Columns) on PowerPC at 800x600 in 8-bit color. Boots cleanly to the title and High
+      Scores window, starts a game via File -> New Game, renders the dragon playfield
+      and falling gem columns, and responds to J/L/K/Space across 630 frontend ticks (607
+      guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7550
   - date: "2026-12-14"
@@ -37,10 +36,10 @@ compatibility:
     architecture: 68k
     environment: >-
       Native headless ci-test replay of the unchanged Columns 1.0 BinHex archive
-      (Columns) on Classic 68K at 800x600 in 8-bit color. Boots cleanly, starts
-      a game via File -> New Game, responds to J/L/K/Space across 630 frontend
-      ticks (1206 guest ticks) with zero budget-exhausted frames, and reaches
-      Game Over and the high-score name entry dialog cleanly.
+      (Columns) on Classic 68K at 800x600 in 8-bit color. Boots cleanly, starts a game via
+      File -> New Game, responds to J/L/K/Space across 630 frontend ticks (1206 guest
+      ticks) with zero budget-exhausted frames, and reaches Game Over and the high-score
+      name entry dialog cleanly.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7550
 runtime:
@@ -53,10 +52,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/columns-ppc.hqx
-    expected_sha256: 0ea3ea2cc3b17d7c266f8d4825b2aea777b29fa3f7bf30e924e14c64e29b8eb3
-    expected_size: 256283
+    type: sha256
+    sha256: 0ea3ea2cc3b17d7c266f8d4825b2aea777b29fa3f7bf30e924e14c64e29b8eb3
+    size_bytes: 256283
   provenance:
     redistribution: permitted
     original: true
@@ -66,18 +64,18 @@ artifacts:
     license: Shareware
     rights_holder: Ron Packard & Greg Whitehead
     permission: >-
-      Freely redistributable shareware release of Columns 1.0 submitted directly
-      by authors Ron Packard and Greg Whitehead to the Info-Mac archives on
-      20 May 1995.
+      Freely redistributable shareware release of Columns 1.0 submitted directly by
+      authors Ron Packard and Greg Whitehead to the Info-Mac archives on 20 May 1995.
     notes: >-
-      Original BinHex fat-binary archive containing Columns (256,283 bytes,
-      SHA-256 0ea3ea2cc3b17d7c266f8d4825b2aea777b29fa3f7bf30e924e14c64e29b8eb3).
+      Original BinHex fat-binary archive containing Columns (256,283 bytes, SHA-256
+      0ea3ea2cc3b17d7c266f8d4825b2aea777b29fa3f7bf30e924e14c64e29b8eb3).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/columns/gameplay.png
+    type: sha256
+    sha256: 9faa95c3e8ce7d0aa943fceb8a94033c0d905f4e33888a7af77518b4399a111d
+    size_bytes: 54515
   provenance:
     redistribution: permitted
     original: true
@@ -86,18 +84,18 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/7550
     rights_holder: Ron Packard & Greg Whitehead
     permission: >-
-      Fresh Systemless capture from the freely redistributable Columns 1.0
-      Macintosh application.
+      Fresh Systemless capture from the freely redistributable Columns 1.0 Macintosh
+      application.
     notes: >-
-      452-by-418 content-only gameplay capture of Columns 1.0 on PowerPC showing
-      the dragon artwork, stacked gems, falling column, and score readout with
-      no menu bar, window frame, or host UI.
+      452-by-418 content-only gameplay capture of Columns 1.0 on PowerPC showing the
+      dragon artwork, stacked gems, falling column, and score readout with no menu bar,
+      window frame, or host UI.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/columns-ppc.hqx
 - https://github.com/benletchford/systemless/issues/7550
 ---
 
-![Columns gameplay](incoming/columns/gameplay.png)
+![Columns gameplay](https://assets.systemless.org/catalogue/media/sha256/9f/9faa95c3e8ce7d0aa943fceb8a94033c0d905f4e33888a7af77518b4399a111d.png)
 
 Play **Columns** (1995), the classic PowerPC and 68K Macintosh falling-gem
 puzzle game by **Ron Packard & Greg Whitehead**. Guide falling triplets of
