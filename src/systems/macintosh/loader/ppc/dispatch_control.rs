@@ -18,6 +18,7 @@ pub(super) struct PpcControlDispatchContext<'a> {
     pub(super) screen_clut: &'a [[u16; 3]; 256],
     pub(super) current_gworld: u32,
     pub(super) toolbox_startup: &'a mut PpcToolboxStartupState,
+    pub(super) event_queue: &'a mut EventQueue,
     pub(super) input: PpcInputSnapshot,
     pub(super) vfs_resources: &'a mut ProcessVfsResourceRecords,
     pub(super) current_resource_refnum: i16,
@@ -43,6 +44,7 @@ pub(super) fn dispatch_control_import(
         screen_clut,
         current_gworld,
         toolbox_startup,
+        event_queue,
         input,
         vfs_resources,
         current_resource_refnum,
@@ -194,6 +196,7 @@ pub(super) fn dispatch_control_import(
             gworlds,
             screen_clut,
             toolbox_startup,
+            event_queue,
             input,
             vfs_resources,
             current_resource_refnum,
@@ -509,6 +512,7 @@ pub(super) fn ppc_dispatch_legacy_control(
     gworlds: &[PpcGWorldRecord],
     screen_clut: &[[u16; 3]; 256],
     toolbox_startup: &mut PpcToolboxStartupState,
+    event_queue: &mut EventQueue,
     input: PpcInputSnapshot,
     vfs_resources: &mut [PpcVfsResourceRecord],
     current_resource_refnum: i16,
@@ -1168,10 +1172,15 @@ pub(super) fn ppc_dispatch_legacy_control(
                 .find(|record| record.handle == cpu.gpr[3])
                 .map(|record| record.proc_id);
             let is_popup = proc_id.is_some_and(crate::control_manager::is_popup_button_proc);
-            // Keep the original start point for re-entry, but follow the live
-            // pointer for push-button feedback and the final hit decision.
+            // Keep the start point for re-entry. Use live motion for feedback
+            // and the queued release point for the final hit when available.
             let handle = cpu.gpr[3];
             let tracking = toolbox_startup.tracked_button.filter(|&(h, _)| h == handle);
+            let input = if tracking.is_some() {
+                ppc_button_tracking_input(event_queue, input)
+            } else {
+                input
+            };
             if part == 10
                 && action_proc == 0
                 && (input.mouse_button || tracking.is_some())

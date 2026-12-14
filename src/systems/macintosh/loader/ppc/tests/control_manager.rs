@@ -1521,11 +1521,17 @@ fn hle_import_runner_test_control_returns_the_hit_part() {
 
 #[test]
 fn track_control_with_nil_action_returns_only_after_the_button_is_released() {
-    check_button_release(false, 10);
-    check_button_release(true, 0);
+    check_button_release(false, None, 10);
+    check_button_release(true, None, 0);
 }
 
-fn check_button_release(outside: bool, expected: u32) {
+#[test]
+fn tracked_button_uses_mouse_up_before_later_motion() {
+    check_button_release(false, Some(true), 0);
+    check_button_release(true, Some(false), 10);
+}
+
+fn check_button_release(outside: bool, release_outside: Option<bool>, expected: u32) {
     let mut loaded = load_pef_application(&synthetic_pef_with_import(b"TrackControl")).unwrap();
     let bounds = PPC_DATA_BASE + 0x1400;
     loaded.memory.add_region(bounds, vec![0; 8]);
@@ -1607,6 +1613,16 @@ fn check_button_release(outside: bool, expected: u32) {
         assert_eq!(pixel(&mut loaded.memory), face);
     }
 
+    if let Some(outside) = release_outside {
+        loaded.set_event_queue([PpcQueuedEvent {
+            what: 2,
+            message: 0,
+            when: 77,
+            where_v: global_v,
+            where_h: if outside { global_h + 80 } else { global_h },
+            modifiers: 0,
+        }]);
+    }
     loaded.set_input_snapshot(PpcInputSnapshot {
         mouse_v: global_v,
         mouse_h: if outside { global_h + 80 } else { global_h },
@@ -1615,6 +1631,7 @@ fn check_button_release(outside: bool, expected: u32) {
     let released = loaded.run_with_hle_imports(64);
     assert!(matches!(released.result, PpcRunResult::Halted { .. }));
     assert_eq!(loaded.cpu.gpr[3], expected);
+    assert!(!loaded.event_queue().iter().any(|event| event.what == 2));
     assert_eq!(pixel(&mut loaded.memory), idle);
 }
 

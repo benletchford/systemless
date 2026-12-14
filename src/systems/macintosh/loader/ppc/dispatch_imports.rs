@@ -1335,6 +1335,7 @@ pub(crate) fn dispatch_supported_import(
             screen_clut,
             current_gworld: *current_gworld,
             toolbox_startup,
+            event_queue,
             input,
             vfs_resources,
             current_resource_refnum: *current_resource_refnum,
