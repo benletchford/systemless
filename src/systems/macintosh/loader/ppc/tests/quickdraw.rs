@@ -3,6 +3,47 @@ use crate::cpu::{CpuOps, Register};
 use crate::trap::test_helpers::{setup_with_port, MockCpu, TEST_SP};
 
 #[test]
+fn function_key_glyph_draws_ink_before_the_next_character() {
+    let mut app = load_pef_application(&synthetic_pef_with_import(b"DrawString")).unwrap();
+    let port = *app.current_gworld;
+    let front = ppc_live_front_buffer_for_gworld(&mut app.memory, &app.gworlds, port).unwrap();
+    let text = PPC_DATA_BASE + 0x1000;
+    app.memory.add_region(text, vec![0; 3]);
+    app.quickdraw_text_size = 12;
+    app.quickdraw_fore_indices.insert(port, 255);
+    let mut draw = |bytes: &[u8], start: u32| {
+        for row in 0..32 {
+            for column in 0..40 {
+                assert!(ppc_quickdraw_write_raw_pixel(&mut app.memory, front, (column, row), 0));
+            }
+        }
+        app.memory.write_u8(text, bytes.len() as u8).unwrap();
+        app.memory.write_bytes(text + 1, bytes).unwrap();
+        app.cpu.gpr[3] = start;
+        app.cpu.gpr[4] = 20;
+        run_test_import(&mut app, PpcImportDispatcherTarget::MoveTo);
+        app.cpu.gpr[3] = text;
+        run_test_import(&mut app, PpcImportDispatcherTarget::DrawString);
+        (0..32).flat_map(|row| (0..40).map(move |column| (column, row)))
+            .filter(|&point| ppc_quickdraw_read_pixel(&mut app.memory, front, point) == Some(255))
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    for (byte, bearing, width, height, advance) in [(0x10, 1, 5, 10, 9), (4, 0, 4, 9, 6)] {
+        let ink = draw(&[byte], 4);
+        let left = ink.iter().map(|p| p.0).min().unwrap();
+        let right = ink.iter().map(|p| p.0).max().unwrap();
+        let top = ink.iter().map(|p| p.1).min().unwrap();
+        let bottom = ink.iter().map(|p| p.1).max().unwrap();
+        assert_eq!((left - 4, right - left + 1, bottom - top + 1), (bearing, width, height));
+        assert_eq!(ppc_text_byte_advance(byte, 12), advance);
+        let letter = draw(b"a", 4 + u32::try_from(advance).unwrap());
+        assert!(!letter.is_empty());
+        assert!(ink.is_disjoint(&letter));
+        assert_eq!(draw(&[byte, b'a'], 4), &ink | &letter);
+    }
+}
+
+#[test]
 fn draw_string_inverted_source_modes_apply_to_ink_and_character_cell() {
     let mut loaded = load_pef_application(&synthetic_pef_with_import(b"DrawString")).unwrap();
     let port = *loaded.current_gworld;
