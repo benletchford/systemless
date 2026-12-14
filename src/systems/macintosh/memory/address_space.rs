@@ -2841,7 +2841,28 @@ impl PpcMemory for GuestAddressSpace {
             return None;
         };
         let state = self.state_mut();
-        if !state.overlaps_shared(u64::from(addr), end) {
+        let start = u64::from(addr);
+        if !state.may_overlap_shared(start, end) {
+            return state.regions.read_u64_be(addr);
+        }
+        let (lookup, needs_store) = state.data_lookup.resolve(state, addr, start, end);
+        if needs_store {
+            state.data_lookup.store(lookup);
+        }
+        if lookup.covers(start, end) {
+            return match lookup {
+                SharedLookup::Gap { .. } => state.regions.read_u64_be(addr),
+                SharedLookup::Owned(run) => {
+                    let mapping = &state.shared_regions[run.index];
+                    let offset = (start - u64::from(mapping.base)) as usize;
+                    let mut bytes = [0; 8];
+                    // SAFETY: the cached span proves all 8 bytes have this owner.
+                    unsafe { mapping.region.read_into(offset, &mut bytes) }?;
+                    Some(u64::from_be_bytes(bytes))
+                }
+            };
+        }
+        if !state.overlaps_shared(start, end) {
             return state.regions.read_u64_be(addr);
         }
         match route_range_state(state, addr, 8, None) {
@@ -3055,20 +3076,52 @@ impl PpcMemory for GuestAddressSpace {
             return None;
         };
         let state = self.state_mut();
-        if !state.overlaps_shared(u64::from(addr), end) {
+        let start = u64::from(addr);
+        let bytes = value.to_be_bytes();
+        if !state.may_overlap_shared(start, end) {
             state.regions.write_u64_be(addr, value)?;
-            state.note_write(addr, &value.to_be_bytes());
+            state.note_write(addr, &bytes);
+            return Some(());
+        }
+        let (lookup, needs_store) = state.data_lookup.resolve(state, addr, start, end);
+        if needs_store {
+            state.data_lookup.store(lookup);
+        }
+        if lookup.covers(start, end) {
+            return match lookup {
+                SharedLookup::Gap { .. } => {
+                    state.regions.write_u64_be(addr, value)?;
+                    state.note_write(addr, &bytes);
+                    Some(())
+                }
+                SharedLookup::Owned(run) => {
+                    let mapping = &state.shared_regions[run.index];
+                    if !mapping.writable {
+                        return None;
+                    }
+                    let offset = (start - u64::from(mapping.base)) as usize;
+                    // SAFETY: see `read_shared_bytes`; the span proves all 8
+                    // bytes lie wholly inside this writable mapping.
+                    unsafe { mapping.region.write_from(offset, &bytes) }?;
+                    state.note_write(addr, &bytes);
+                    Some(())
+                }
+            };
+        }
+        if !state.overlaps_shared(start, end) {
+            state.regions.write_u64_be(addr, value)?;
+            state.note_write(addr, &bytes);
             return Some(());
         }
         match route_range_state(state, addr, 8, None) {
             GuestMemoryRoute::Sparse => {
                 state.regions.write_u64_be(addr, value)?;
-                state.note_write(addr, &value.to_be_bytes());
+                state.note_write(addr, &bytes);
                 Some(())
             }
             GuestMemoryRoute::Shared
             | GuestMemoryRoute::SharedReadOnly
-            | GuestMemoryRoute::Mixed => self.write_bytes(addr, &value.to_be_bytes()),
+            | GuestMemoryRoute::Mixed => self.write_bytes(addr, &bytes),
             GuestMemoryRoute::Flat | GuestMemoryRoute::Unmapped => None,
         }
     }
@@ -5941,6 +5994,130 @@ mod tests {
         assert_eq!(
             memory.shared_view().route(0x0002_0000, 0x100, None),
             GuestMemoryRoute::SharedReadOnly
+        );
+    }
+
+    #[test]
+    fn u64_data_lookup_fast_path_matches_shared_readonly_gap_mixed_and_observers() {
+        use crate::memory::bus::SharedRamRegion;
+
+        let shared_rw = SharedRamRegion::from_owned_bytes(vec![0x11; 0x1000]);
+        let shared_ro = SharedRamRegion::from_owned_bytes(vec![0x22; 0x1000]);
+        // Sub-page shared mapping on page 0x0005_0000 (upper half) so accesses
+        // to the sparse lower half pass `may_overlap_shared` and hit `SharedLookup::Gap`.
+        let shared_subpage = SharedRamRegion::from_owned_bytes(vec![0x55; 0x0800]);
+        let mut memory = GuestAddressSpace::new();
+        memory.add_region(0x0001_0000, vec![0x33; 0x1000]);
+        // Sparse backing contiguous with the end of `shared_rw` to test mixed boundary spans.
+        memory.add_region(0x0002_1000, vec![0x44; 0x1000]);
+        memory.add_region(0x0005_0000, vec![0x66; 0x0800]);
+        // SAFETY: all accesses in this test are serialized on this thread.
+        unsafe {
+            memory.add_shared_region(0x0002_0000, shared_rw);
+            memory.add_shared_readonly_region(None, 0x0003_0000, shared_ro);
+            memory.add_shared_region(0x0005_0800, shared_subpage);
+        }
+
+        let mut bus = MacMemoryBus::new(0x0004_0000);
+        let palette = std::array::from_fn(|i| [i as u8; 3]);
+        bus.enable_outline_presentation((0x0002_0000, 64, 64, 16, 8), palette, 2);
+        memory.shared_view().set_presentation(bus.presentation.clone());
+
+        // 1. Writable shared region: fast path reads, writes, and notifies Presentation observers.
+        let pres_before = bus.presentation_epoch();
+        assert_eq!(
+            PpcMemory::read_u64_be(&mut memory, 0x0002_0100),
+            Some(0x1111_1111_1111_1111)
+        );
+        assert_eq!(
+            PpcMemory::write_u64_be(&mut memory, 0x0002_0100, 0x0123_4567_89AB_CDEF),
+            Some(())
+        );
+        assert_eq!(
+            PpcMemory::read_u64_be(&mut memory, 0x0002_0100),
+            Some(0x0123_4567_89AB_CDEF)
+        );
+        assert!(
+            bus.presentation_epoch() > pres_before,
+            "shared write_u64_be fast path must notify Presentation observers"
+        );
+
+        // 2. Read-only shared region: read succeeds, write fails without modifying bytes.
+        assert_eq!(
+            PpcMemory::read_u64_be(&mut memory, 0x0003_0080),
+            Some(0x2222_2222_2222_2222)
+        );
+        assert_eq!(
+            PpcMemory::write_u64_be(&mut memory, 0x0003_0080, 0xDEAD_BEEF_CAFE_BABE),
+            None
+        );
+        assert_eq!(
+            PpcMemory::read_u64_be(&mut memory, 0x0003_0080),
+            Some(0x2222_2222_2222_2222)
+        );
+
+        // 3. Sparse region outside shared bounds (`!may_overlap_shared` early-out) and
+        //    sparse gap sharing a 4 KiB page with a shared mapping (`SharedLookup::Gap`).
+        for (addr, initial, written, label) in [
+            (
+                0x0001_0040u32,
+                0x3333_3333_3333_3333u64,
+                0xFEDC_BA98_7654_3210u64,
+                "unshared page write_u64_be fast path",
+            ),
+            (
+                0x0005_0040u32,
+                0x6666_6666_6666_6666u64,
+                0x1122_3344_5566_7788u64,
+                "SharedLookup::Gap write_u64_be fast path",
+            ),
+        ] {
+            assert!(PpcMemory::instruction_cache_token(&mut memory, addr).is_some());
+            let epoch_before = PpcMemory::code_epoch(&memory);
+            assert_eq!(PpcMemory::read_u64_be(&mut memory, addr), Some(initial));
+            assert_eq!(PpcMemory::write_u64_be(&mut memory, addr, written), Some(()));
+            assert_eq!(PpcMemory::read_u64_be(&mut memory, addr), Some(written));
+            assert_ne!(
+                PpcMemory::code_epoch(&memory),
+                epoch_before,
+                "{label} must bump code_epoch on executed lines"
+            );
+        }
+
+        // 4. Mixed boundary straddling shared_rw (0x20FFC..0x21000) and sparse (0x21000..0x21004).
+        assert_eq!(
+            PpcMemory::read_u64_be(&mut memory, 0x0002_0FFC),
+            Some(0x1111_1111_4444_4444)
+        );
+        assert_eq!(
+            PpcMemory::write_u64_be(&mut memory, 0x0002_0FFC, 0xAAAA_BBBB_CCCC_DDDD),
+            Some(())
+        );
+        assert_eq!(
+            PpcMemory::read_u64_be(&mut memory, 0x0002_0FFC),
+            Some(0xAAAA_BBBB_CCCC_DDDD)
+        );
+
+        // 5. End-to-end PPC lfd + stfd through PpcCpu into shared writable region.
+        let mut cpu = PpcCpu::new();
+        // lfd f1, 0(r3); stfd f1, 8(r3); blr
+        let code: [u32; 3] = [0xC823_0000, 0xD823_0008, 0x4E80_0020];
+        memory.add_region(
+            0x0004_0000,
+            code.into_iter().flat_map(u32::to_be_bytes).collect(),
+        );
+        cpu.pc = 0x0004_0000;
+        cpu.lr = 0;
+        cpu.gpr[3] = 0x0002_0100;
+        assert_eq!(
+            cpu.run_with_imports(&mut memory, 16, 0, 0, 0, |_, _, _| {
+                unreachable!("no imports")
+            }),
+            PpcRunResult::Halted { pc: 0, cycles: 3 }
+        );
+        assert_eq!(
+            PpcMemory::read_u64_be(&mut memory, 0x0002_0108),
+            Some(0x0123_4567_89AB_CDEF)
         );
     }
 }
