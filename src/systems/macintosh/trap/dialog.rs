@@ -11701,13 +11701,14 @@ impl super::TrapDispatcher {
         let choice = matches!(dialog_item_base_type(item_type), DIALOG_ITEM_CHECKBOX | DIALOG_ITEM_RADIO);
         // A complete click can be queued before the next guest slice. Use
         // the release event's position even if the pointer has since moved.
-        let release = choice.then(|| self.event_queue.iter().find(|e| matches!(e.what, 1 | 2)))
-            .flatten().filter(|e| e.what == 2);
+        let release = self.event_queue.iter()
+            .find(|event| matches!(event.what, 1 | 2))
+            .filter(|event| event.what == 2);
+        let pressed = release.is_none() && self.input_state.mouse_button_pressed();
         let (mouse_v, mouse_h) = release.map(|e| (e.where_v, e.where_h))
             .unwrap_or_else(|| self.input_state.mouse_position());
         let inside = mouse_v >= top && mouse_v < bottom && mouse_h >= left && mouse_h < right;
         if choice {
-            let pressed = release.is_none() && self.input_state.mouse_button_pressed();
             let armed = pressed && inside;
             if highlighted != armed {
                 self.draw_dialog_choice_tracking(
@@ -11733,7 +11734,7 @@ impl super::TrapDispatcher {
             return;
         }
 
-        if self.input_state.mouse_button_pressed() {
+        if pressed {
             if inside != highlighted {
                 self.draw_dialog_button_highlight_state(
                     bus,
