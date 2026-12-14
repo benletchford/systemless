@@ -2110,6 +2110,7 @@ pub struct TrapDispatcher {
     pub(crate) current_trap_word: u16,
     /// Whether the last event poll returned immediately with no event or host-visible work.
     pub(crate) last_null_event_poll: bool,
+    pub(crate) last_flush_events_noop: bool,
     /// Whether the last default SoundDispatch was the bounded channel-status query.
     pub(crate) last_bounded_sound_status: bool,
     /// Whether the current event scan performed host-visible work.
@@ -4359,6 +4360,7 @@ impl TrapDispatcher {
             os_event_queue_published: false,
             current_trap_word: 0,
             last_null_event_poll: false,
+            last_flush_events_noop: false,
             last_bounded_sound_status: false,
             event_poll_requires_yield: false,
             current_trap_operation: 0,
@@ -8342,15 +8344,29 @@ impl TrapDispatcher {
     }
 
     pub(crate) fn last_trap_is_bounded_query(&self, bus: &MacMemoryBus) -> bool {
-        let trap = self.current_trap_word & !0x0400;
-        // These cursor and device operations are bounded HLE work; cursor
-        // state is presented at the outer frame boundary. Patched handlers
-        // still end the batch through the default-table check below.
+        let trap = Self::canonical_trap_word(self.current_trap_word);
+        // These cursor, input, geometry, and device operations are bounded HLE
+        // work; cursor state is presented at the outer frame boundary. Patched
+        // handlers still end the batch through the default-table check below.
         (matches!(
             trap,
-            0xa853 | 0xa855 | 0xa858 | 0xa8a7 | 0xa8ad | 0xa972 | 0xa975 | 0xa97f | 0xa9b4 | 0xaa2a | 0xaa31 | 0xaa32
+            0xa853
+                | 0xa855
+                | 0xa858
+                | 0xa8a7
+                | 0xa8ad
+                | 0xa972
+                | 0xa974
+                | 0xa975
+                | 0xa976
+                | 0xa97f
+                | 0xa9b4
+                | 0xaa2a
+                | 0xaa31
+                | 0xaa32
         )
             || (matches!(trap, 0xa860 | 0xa970) && self.last_null_event_poll)
+            || (trap == 0xa032 && self.last_flush_events_noop)
             || (trap == 0xa800 && self.last_bounded_sound_status))
             && (self.trap_table_cell_is_default(bus, trap)
                 // Some profiles have a permanent come-from head. Resolve its
@@ -9115,6 +9131,7 @@ impl TrapDispatcher {
         self.trap_count += 1;
         self.current_trap_word = trap;
         self.last_null_event_poll = false;
+        self.last_flush_events_noop = false;
         self.last_bounded_sound_status = false;
         self.current_selector_operation = None;
         let pc = cpu.read_reg(Register::PC);

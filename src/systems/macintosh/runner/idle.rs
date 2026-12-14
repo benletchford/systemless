@@ -175,6 +175,7 @@ pub(crate) struct ProbeVirtualTracking {
     pub(crate) executed: u64,
     pub(crate) extra_units: Vec<(u64, i64)>,
     pub(crate) reads_event_queue: bool,
+    pub(crate) reads_toolbox_events: bool,
     pub(crate) browser_bounded: bool,
     pub(crate) native_returns: Vec<u32>,
     pub(crate) native_call_count: usize,
