@@ -11133,8 +11133,9 @@ fn drag_region_offsets_complete_geometry_and_final_release_position() {
         assert_eq!(cpu.read_reg(Register::A7), if auto_pop { sp - 4 } else { sp });
         assert_eq!(bus.read_long(sp + 22), 0xDEAD_BEEF);
 
-        // The mouse-up may carry the last position without a separate move.
+        // Motion after release must not change the returned delta or the region.
         disp.push_mouse_up(40, 60);
+        disp.set_mouse_position(140, 160);
         disp.dispatch(opcode, &mut cpu, &mut bus).unwrap();
         assert!(disp.region_tracking.is_none());
         assert_eq!(cpu.read_reg(Register::A7), sp + 22);

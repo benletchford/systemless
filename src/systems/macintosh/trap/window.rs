@@ -187,11 +187,9 @@ impl super::TrapDispatcher {
     }
 
     fn drag_region_local_mouse(
-        &self,
-        bus: &MacMemoryBus,
+        (global_v, global_h): (i16, i16),
         port_bounds_origin: (i16, i16),
     ) -> (i16, i16) {
-        let (global_v, global_h) = self.window_tracking_mouse_pos(bus);
         (
             global_v.wrapping_add(port_bounds_origin.0),
             global_h.wrapping_add(port_bounds_origin.1),
@@ -464,8 +462,13 @@ impl super::TrapDispatcher {
         use_drag_pattern: bool,
     ) -> Result<()> {
         if let Some(mut tracking) = self.region_tracking.take() {
-            let mouse = self.drag_region_local_mouse(bus, tracking.port_bounds_origin);
-            if self.window_tracking_button_down(bus) {
+            let down = self.window_tracking_button_down(bus);
+            let mut global = self.window_tracking_mouse_pos(bus);
+            if !down {
+                global = self.take_window_release_point(global);
+            }
+            let mouse = Self::drag_region_local_mouse(global, tracking.port_bounds_origin);
+            if down {
                 self.refresh_region_drag_outline(bus, &mut tracking, mouse);
                 cpu.write_reg(Register::A7, tracking.stack_ptr);
                 self.enter_drag_region_callbacks(cpu, bus, &mut tracking);
@@ -478,9 +481,6 @@ impl super::TrapDispatcher {
             }
             Self::offset_dragged_region(bus, &mut tracking, mouse);
             self.restore_window_drag_outline_pixels(bus, &tracking.outline_saved_pixels);
-            if let Some(index) = self.event_queue.iter().position(|event| event.what == 2) {
-                self.event_queue.remove(index);
-            }
             let result = if Self::point_in_rect(mouse.0, mouse.1, tracking.slop_rect) {
                 let (delta_v, delta_h) = Self::drag_region_offset(
                     mouse,
@@ -555,7 +555,7 @@ impl super::TrapDispatcher {
             last_callback_tick: None,
             outline_runs: Self::region_frame_runs(bus, region_handle, original_outline_rect),
         };
-        let mouse = self.drag_region_local_mouse(bus, port_bounds_origin);
+        let mouse = Self::drag_region_local_mouse((global_v, global_h), port_bounds_origin);
         self.refresh_region_drag_outline(bus, &mut tracking, mouse);
         self.region_tracking = Some(tracking);
         cpu.write_reg(Register::A7, sp);
@@ -2446,7 +2446,7 @@ impl super::TrapDispatcher {
         self.window_tracking_mouse_pos(bus)
     }
 
-    // DragWindow, GrowWindow and TrackBox own the release. The live pointer can
+    // Window and region trackers own the release. The live pointer can
     // already have moved again by the time the tracking trap resumes.
     fn take_window_release_point(&mut self, fallback: (i16, i16)) -> (i16, i16) {
         self.event_queue
