@@ -21,28 +21,39 @@ thread_local! {
     static ROW_COPY_PIXELS: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-struct RowCopyScratch(Vec<u8>);
+struct RowCopyScratch {
+    buf: Vec<u8>,
+    len: usize,
+}
 
 impl RowCopyScratch {
     fn take(len: usize) -> Self {
         let mut buf = ROW_COPY_PIXELS.with(|cell| cell.take());
         if buf.len() < len {
             buf.resize(len, 0);
-        } else {
-            buf.truncate(len);
         }
-        Self(buf)
+        Self { buf, len }
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        &self.buf[..self.len]
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [u8] {
+        &mut self.buf[..self.len]
     }
 
     fn into_vec(mut self) -> Vec<u8> {
-        std::mem::take(&mut self.0)
+        let mut buf = std::mem::take(&mut self.buf);
+        buf.truncate(self.len);
+        buf
     }
 }
 
 impl Drop for RowCopyScratch {
     fn drop(&mut self) {
-        if self.0.capacity() <= ROW_COPY_SCRATCH_MAX_RETAINED && !self.0.is_empty() {
-            let buf = std::mem::take(&mut self.0);
+        if self.buf.capacity() <= ROW_COPY_SCRATCH_MAX_RETAINED && !self.buf.is_empty() {
+            let buf = std::mem::take(&mut self.buf);
             ROW_COPY_PIXELS.with(|cell| {
                 let mut slot = cell.borrow_mut();
                 if buf.capacity() > slot.capacity() {
@@ -1469,7 +1480,7 @@ impl RowCopy<'_> {
             return RowCopyOutcome::ReadOrGeometryFailure;
         };
         let mut pixels = RowCopyScratch::take(pixel_count);
-        for ((source, _), row) in addresses.iter().zip(pixels.0.chunks_exact_mut(row_len)) {
+        for ((source, _), row) in addresses.iter().zip(pixels.as_mut_slice().chunks_exact_mut(row_len)) {
             if memory.read_copy_row(*source, row).is_none() {
                 return RowCopyOutcome::ReadOrGeometryFailure;
             }
@@ -1479,7 +1490,7 @@ impl RowCopy<'_> {
             let groups = (0..count as u32).map(|y| [y, y + 1]).collect();
             if let Some(output) = gpu_blit_bytes(
                 memory,
-                &pixels.0,
+                pixels.as_slice(),
                 depth,
                 pixel_width as u32,
                 columns,
@@ -1514,7 +1525,7 @@ impl RowCopy<'_> {
             }
         }
         if matches!(depth, 8 | 16 | 32)
-            && memory.copy_rows_with_detail(&addresses, &pixels.0, row_len, self.palette)
+            && memory.copy_rows_with_detail(&addresses, pixels.as_slice(), row_len, self.palette)
         {
             return RowCopyOutcome::Completed;
         }
@@ -4520,5 +4531,27 @@ mod tests {
             .execute_clipped_rows(&mut ppc, Some((0, &[vec![0, 2, 6, 8], vec![]]))),
             RowCopyOutcome::NoOp
         );
+    }
+
+    #[test]
+    fn row_copy_scratch_reuses_high_water_length_across_large_small_large_copies() {
+        {
+            let mut large = RowCopyScratch::take(2048);
+            assert_eq!(large.as_slice().len(), 2048);
+            large.as_mut_slice().fill(0xAA);
+        }
+        {
+            let mut small = RowCopyScratch::take(32);
+            assert_eq!(small.as_slice().len(), 32);
+            assert!(small.buf.len() >= 2048, "small take must retain high-water buf.len()");
+            small.as_mut_slice().fill(0x55);
+        }
+        {
+            let large_again = RowCopyScratch::take(2048);
+            assert_eq!(large_again.as_slice().len(), 2048);
+            assert!(large_again.buf.len() >= 2048);
+            let vec = large_again.into_vec();
+            assert_eq!(vec.len(), 2048);
+        }
     }
 }

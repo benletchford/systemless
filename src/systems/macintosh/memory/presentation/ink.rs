@@ -194,6 +194,18 @@ impl<'a> InkView<'a> {
         Bits(self.cell.present).map(move |sample| (sample, view.at(sample)))
     }
 
+    /// Whether every inked sample has foreground `value` over solid background `value`.
+    pub(super) fn all_solid_color(&self, value: u8) -> bool {
+        if self.cell.complex != 0 {
+            return self.iter().all(|(_, ink)| {
+                ink.foreground == value
+                    && matches!(ink.background, IndexedColor::Solid(background) if background == value)
+            });
+        }
+        let target = u32::from(value) | (u32::from(value) << 16);
+        Bits(self.cell.present).all(|sample| (self.cell.packed[sample].0 & 0x00FF_00FF) == target)
+    }
+
     /// Whether this is exactly the ink `list` (sorted by sample) describes.
     pub(super) fn eq_list(&self, list: &[(u8, Ink)]) -> bool {
         self.len() == list.len()
@@ -280,6 +292,60 @@ impl<'a> InkViewMut<'a> {
                 self.complex.insert((self.slot, sample as u8), ink);
             }
         }
+    }
+
+    /// Paint partial coverage `alpha` (`1..=254`) of `foreground` over `sample`
+    /// (whose underlying index is `background`), avoiding `Ink` construction and
+    /// drop glue in the common absent or same-foreground packed cases.
+    #[inline]
+    pub(super) fn paint_partial_sample(
+        &mut self,
+        sample: usize,
+        foreground: u8,
+        alpha: u8,
+        background: u8,
+    ) {
+        let bit = 1u16 << sample;
+        if self.cell.present & bit == 0 {
+            self.cell.present |= bit;
+            self.cell.packed[sample] = Packed(
+                u32::from(foreground) | (u32::from(alpha) << 8) | (u32::from(background) << 16),
+            );
+            return;
+        }
+        if self.cell.complex & bit == 0 {
+            let packed = self.cell.packed[sample].0;
+            if (packed as u8) == foreground {
+                let old_alpha = ((packed >> 8) & 0xFF) as u8;
+                if alpha > old_alpha {
+                    self.cell.packed[sample] =
+                        Packed((packed & !0xFF00) | (u32::from(alpha) << 8));
+                }
+                return;
+            }
+        }
+        let alpha = u32::from(alpha);
+        self.update(
+            sample,
+            || Ink {
+                foreground,
+                alpha: 0,
+                background: IndexedColor::Solid(background),
+            },
+            |ink| {
+                if ink.foreground != foreground {
+                    let previous = ink.clone();
+                    *ink = Ink {
+                        foreground,
+                        alpha: 0,
+                        background: previous
+                            .background
+                            .over(previous.foreground, previous.alpha),
+                    };
+                }
+                ink.alpha = ink.alpha.max(alpha);
+            },
+        );
     }
 
     /// Apply `change` to the ink of `sample`, starting from `ink()` when it

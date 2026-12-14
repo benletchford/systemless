@@ -16,7 +16,7 @@
 //! same `Arc`.
 
 use super::ink::{CellInk, ComplexInk, InkView, InkViewMut};
-use super::{DetailCell, IndexedColor, Ink, SampleOffsetHasher, TILE_SAMPLES};
+use super::{DetailCell, Ink, SampleOffsetHasher, TILE_SAMPLES};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::BuildHasherDefault;
@@ -118,14 +118,33 @@ impl Chunk {
     fn is_blank(&self, slot: usize) -> bool {
         let value = self.values[slot];
         let start = slot * TILE_SAMPLES;
-        self.indices[start..start + usize::from(self.lens[slot])]
-            .iter()
-            .all(|&index| index == value)
-            && (!self.may_have_ink(slot)
-                || self.slot_ink(slot).iter().all(|(_, ink)| {
-                    ink.foreground == value
-                        && matches!(ink.background, super::IndexedColor::Solid(background) if background == value)
-                }))
+        let len = usize::from(self.lens[slot]);
+        let indices_match = match len {
+            4 => {
+                let expected = u32::from_ne_bytes([value; 4]);
+                let actual = u32::from_ne_bytes([
+                    self.indices[start],
+                    self.indices[start + 1],
+                    self.indices[start + 2],
+                    self.indices[start + 3],
+                ]);
+                actual == expected
+            }
+            16 => {
+                let expected = u128::from_ne_bytes([value; 16]);
+                let actual = u128::from_ne_bytes(
+                    self.indices[start..start + 16]
+                        .try_into()
+                        .expect("TILE_SAMPLES is 16"),
+                );
+                actual == expected
+            }
+            _ => self.indices[start..start + len]
+                .iter()
+                .all(|&index| index == value),
+        };
+        indices_match
+            && (!self.may_have_ink(slot) || self.slot_ink(slot).all_solid_color(value))
     }
 
     /// Call `visit(colour, own)` for the cell's byte (`own`) and for each
@@ -274,6 +293,22 @@ impl Chunk {
             self.release_ink(slot);
         }
         self.forget_shared(slot);
+    }
+
+    /// Whether any slot in `[first, end)` holds a cell.
+    fn has_any_in(&self, first: usize, end: usize) -> bool {
+        if self.count == 0 {
+            return false;
+        }
+        for word in first / 64..end.div_ceil(64) {
+            let low = if word == first / 64 { first % 64 } else { 0 };
+            let high = if word == (end - 1) / 64 { (end - 1) % 64 + 1 } else { 64 };
+            let mask = (u64::MAX >> (64 - (high - low))) << low;
+            if self.present[word] & mask != 0 {
+                return true;
+            }
+        }
+        false
     }
 
     /// Clear every occupied slot in `[first, end)`, returning how many.
@@ -435,22 +470,7 @@ impl OffscreenCellMut<'_> {
         while bits != 0 {
             let i = bits.trailing_zeros() as usize;
             bits &= bits - 1;
-            let alpha = u32::from(alphas[i]);
-            held.update(
-                i,
-                || Ink { foreground, alpha: 0, background: IndexedColor::Solid(backgrounds[i]) },
-                |ink| {
-                    if ink.foreground != foreground {
-                        let previous = ink.clone();
-                        *ink = Ink {
-                            foreground,
-                            alpha: 0,
-                            background: previous.background.over(previous.foreground, previous.alpha),
-                        };
-                    }
-                    ink.alpha = ink.alpha.max(alpha);
-                },
-            );
+            held.paint_partial_sample(i, foreground, alphas[i], backgrounds[i]);
         }
     }
 
@@ -672,10 +692,18 @@ impl OffscreenDetail {
         };
         let mut removed = 0;
         for (_, chunk) in self.chunks.range_mut(from >> CHUNK_SHIFT..=last >> CHUNK_SHIFT) {
-            for slot in 0..CHUNK_BYTES {
-                if chunk.runs[slot] == run && chunk.has(slot) && chunk.is_blank(slot) {
-                    chunk.clear(slot);
-                    removed += 1;
+            if chunk.count == 0 {
+                continue;
+            }
+            for word in 0..MASK_WORDS {
+                let mut bits = chunk.present[word];
+                while bits != 0 {
+                    let slot = word * 64 + bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    if chunk.runs[slot] == run && chunk.is_blank(slot) {
+                        chunk.clear(slot);
+                        removed += 1;
+                    }
                 }
             }
         }
@@ -1108,12 +1136,33 @@ impl OffscreenDetail {
 
     /// Whether any cell lies in `[from, to)`.
     pub(super) fn any_in(&self, from: u32, to: u64) -> bool {
-        let mut any = false;
-        self.visit(from, to, |_, _, _| {
-            any = true;
-            false
-        });
-        any
+        let to = to.min(1 << 32);
+        if u64::from(from) >= to {
+            return false;
+        }
+        let last = (to - 1) as u32;
+        if !self.may_hold_cells(from, last) {
+            return false;
+        }
+        let first_chunk = from >> CHUNK_SHIFT;
+        let last_chunk = last >> CHUNK_SHIFT;
+        if first_chunk == last_chunk {
+            let Some(chunk) = self.chunks.get(&first_chunk) else {
+                return false;
+            };
+            let first = (from as usize) & (CHUNK_BYTES - 1);
+            let end = ((last as usize) & (CHUNK_BYTES - 1)) + 1;
+            return chunk.has_any_in(first, end);
+        }
+        for (&key, chunk) in self.chunks.range(first_chunk..=last_chunk) {
+            let base = key << CHUNK_SHIFT;
+            let first = from.saturating_sub(base).min(CHUNK_BYTES as u32) as usize;
+            let end = (u64::from(last) - u64::from(base) + 1).min(CHUNK_BYTES as u64) as usize;
+            if chunk.has_any_in(first, end) {
+                return true;
+            }
+        }
+        false
     }
 
     /// The cells in `[from, to)` in address order.
@@ -1261,18 +1310,86 @@ impl OffscreenDetail {
     /// The cell at `address`; one changed while a run draws joins the run.
     pub(super) fn cell_mut(&mut self, address: u32) -> Option<OffscreenCellMut<'_>> {
         let run = self.run;
-        if run != 0 && self.contains(address) {
-            self.note_run(address, address);
-        }
-        let (chunk, slot) = split(address);
-        let chunk = self.chunks.get_mut(&chunk)?;
+        let (key, slot) = split(address);
+        let chunk = self.chunks.get_mut(&key)?;
         if !chunk.has(slot) {
             return None;
         }
         if run != 0 {
             chunk.runs[slot] = run;
+            self.reach = Some(
+                self.reach
+                    .map_or((address, address), |(lo, hi)| (lo.min(address), hi.max(address))),
+            );
         }
         Some(OffscreenCellMut { chunk, slot })
+    }
+
+    /// Update the stored byte value of every existing cell in
+    /// `[from, from + bytes.len())`, tagging it with the current run and
+    /// reporting whether any cell existed there.
+    pub(super) fn set_glyph_values(&mut self, from: u32, bytes: &[u8]) -> bool {
+        let Some(last) = bytes
+            .len()
+            .checked_sub(1)
+            .and_then(|n| u32::try_from(n).ok())
+            .and_then(|n| from.checked_add(n))
+        else {
+            return false;
+        };
+        if !self.may_hold_cells(from, last) {
+            return false;
+        }
+        let run = self.run;
+        let first_chunk = from >> CHUNK_SHIFT;
+        let last_chunk = last >> CHUNK_SHIFT;
+        let mut hit_bounds: Option<(u32, u32)> = None;
+        let mut visit_chunk = |key: u32, chunk: &mut Chunk| {
+            if chunk.count == 0 {
+                return;
+            }
+            let base = key << CHUNK_SHIFT;
+            let first = from.saturating_sub(base).min(CHUNK_BYTES as u32) as usize;
+            let end = (u64::from(last) - u64::from(base) + 1).min(CHUNK_BYTES as u64) as usize;
+            for word in first / 64..end.div_ceil(64) {
+                let low = if word == first / 64 { first % 64 } else { 0 };
+                let high = if word == (end - 1) / 64 {
+                    (end - 1) % 64 + 1
+                } else {
+                    64
+                };
+                let mask = (u64::MAX >> (64 - (high - low))) << low;
+                let mut bits = chunk.present[word] & mask;
+                while bits != 0 {
+                    let slot = word * 64 + bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    let address = base + slot as u32;
+                    chunk.forget_shared(slot);
+                    chunk.values[slot] = bytes[(address - from) as usize];
+                    if run != 0 {
+                        chunk.runs[slot] = run;
+                    }
+                    hit_bounds = Some(hit_bounds.map_or((address, address), |(lo, hi)| {
+                        (lo.min(address), hi.max(address))
+                    }));
+                }
+            }
+        };
+        if first_chunk == last_chunk {
+            if let Some(chunk) = self.chunks.get_mut(&first_chunk) {
+                visit_chunk(first_chunk, chunk);
+            }
+        } else {
+            for (&key, chunk) in self.chunks.range_mut(first_chunk..=last_chunk) {
+                visit_chunk(key, chunk);
+            }
+        }
+        if let Some((lo, hi)) = hit_bounds {
+            self.note_run(lo, hi);
+            true
+        } else {
+            false
+        }
     }
 
     /// The cell at `address`, first creating one of `len` samples of

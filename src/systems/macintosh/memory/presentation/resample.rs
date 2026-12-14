@@ -260,7 +260,7 @@ mod tests {
                 {
                     let mut p = bus.presentation.as_mut().unwrap();
                     for i in 0..p.guest_values.len() {
-                        p.guest_values[i] = u16::from(next());
+                        p.guest_values[i] = next();
                         p.text_cells[i] = next() % 3 == 0;
                         if p.text_cells[i] {
                             for rgb in &mut p.samples.ensure(i).rgb {

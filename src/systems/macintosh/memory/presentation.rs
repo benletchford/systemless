@@ -64,9 +64,9 @@ fn screen_tiles_per_row(width: u32) -> usize {
 
 /// Offset of the first cell a plain store must touch: one whose value differs
 /// or that holds text. Scans a chunk at a time with a branch-free test.
-fn first_plain_store(held: &[u16], text: &[bool], values: &[u8]) -> Option<usize> {
+fn first_plain_store(held: &[u8], text: &[bool], values: &[u8]) -> Option<usize> {
     const CHUNK: usize = 16;
-    let needs = |((&held, &text), &value): ((&u16, &bool), &u8)| text | (held != u16::from(value));
+    let needs = |((&held, &text), &value): ((&u8, &bool), &u8)| text | (held != value);
     let chunks = held
         .chunks(CHUNK)
         .zip(text.chunks(CHUNK))
@@ -81,39 +81,26 @@ fn first_plain_store(held: &[u16], text: &[bool], values: &[u8]) -> Option<usize
 }
 
 /// Offset of the first cell whose value differs on a row known to hold no text.
-fn first_plain_diff(held: &[u16], values: &[u8]) -> Option<usize> {
-    const CHUNK: usize = 16;
-    let differs = |(&held, &value): (&u16, &u8)| held != u16::from(value);
-    for (index, (held, values)) in held.chunks(CHUNK).zip(values.chunks(CHUNK)).enumerate() {
-        if held
-            .iter()
-            .zip(values)
-            .fold(false, |any, cell| any | differs(cell))
-        {
-            return held
-                .iter()
-                .zip(values)
-                .position(differs)
-                .map(|offset| index * CHUNK + offset);
+fn first_plain_diff(held: &[u8], values: &[u8]) -> Option<usize> {
+    const CHUNK: usize = 64;
+    for (index, (h, v)) in held.chunks(CHUNK).zip(values.chunks(CHUNK)).enumerate() {
+        if h != v {
+            let offset = h.iter().zip(v).position(|(a, b)| a != b).unwrap();
+            return Some(index * CHUNK + offset);
         }
     }
     None
 }
 
 /// Offset of the last cell whose value differs; `values[0]` is known to differ.
-fn last_plain_diff(held: &[u16], values: &[u8]) -> usize {
-    const CHUNK: usize = 16;
-    let differs = |(&held, &value): (&u16, &u8)| held != u16::from(value);
+fn last_plain_diff(held: &[u8], values: &[u8]) -> usize {
+    const CHUNK: usize = 64;
     let mut offset = values.len();
-    for (held, values) in held.rchunks(CHUNK).zip(values.rchunks(CHUNK)) {
-        offset -= values.len();
-        if held
-            .iter()
-            .zip(values)
-            .fold(false, |any, cell| any | differs(cell))
-        {
-            let rev_pos = held.iter().zip(values).rev().position(differs).unwrap_or(0);
-            return offset + values.len() - 1 - rev_pos;
+    for (h, v) in held.rchunks(CHUNK).zip(values.rchunks(CHUNK)) {
+        offset -= v.len();
+        if h != v {
+            let rev_pos = h.iter().zip(v).rev().position(|(a, b)| a != b).unwrap_or(0);
+            return offset + v.len() - 1 - rev_pos;
         }
     }
     0
@@ -421,10 +408,8 @@ impl PresentationSlot {
         if let Some(mut p) = self.as_mut() {
             let end = u64::from(address) + bytes.len() as u64;
             let screen_end = u64::from(p.base) + u64::from(p.row_bytes) * u64::from(p.height);
-            if p.glyph.is_none()
-                && !p.erasing_text
-                && (end <= u64::from(p.base) || u64::from(address) >= screen_end)
-            {
+            let wholly_offscreen = end <= u64::from(p.base) || u64::from(address) >= screen_end;
+            if p.glyph.is_none() && !p.erasing_text && wholly_offscreen {
                 // Ordinary offscreen writes only invalidate existing detail.
                 // A native rectangle fill must not visit every background byte.
                 // Most such writes are ordinary heap traffic, far from any
@@ -466,6 +451,18 @@ impl PresentationSlot {
                 if removed || consumed_kept {
                     p.forget_emptied_offscreen_pages(address, end);
                 }
+            } else if p.glyph.is_some()
+                && p.superseded_write.is_none()
+                && wholly_offscreen
+                && end <= u64::from(u32::MAX) + 1
+            {
+                if !bytes.is_empty() {
+                    if p.may_have_offscreen_detail(address, end) {
+                        p.offscreen.set_glyph_values(address, bytes);
+                    }
+                    p.changed(false);
+                }
+                return;
             } else if p.write_plain_screen_bytes(address, bytes) {
                 return;
             } else if p.observes_range(address, bytes.len()) {
@@ -942,8 +939,8 @@ impl CopiedDetail {
     }
 }
 
-/// Offscreen `(address, sample)` pairs an opaque text run has inked.
-type OffscreenRunInk = HashSet<(u32, usize), BuildHasherDefault<SampleOffsetHasher>>;
+/// Offscreen sample bitmask per address inked by the active opaque text run.
+type OffscreenRunInk = HashMap<u32, u16, BuildHasherDefault<SampleOffsetHasher>>;
 
 impl Hasher for SampleOffsetHasher {
     fn finish(&self) -> u64 {
@@ -954,6 +951,10 @@ impl Hasher for SampleOffsetHasher {
         for &byte in bytes {
             self.write_usize(usize::from(byte));
         }
+    }
+
+    fn write_u32(&mut self, value: u32) {
+        self.write_usize(value as usize);
     }
 
     fn write_usize(&mut self, offset: usize) {
@@ -1168,7 +1169,7 @@ pub(crate) struct Presentation {
     pub scale: u32,
     palette: [[u8; 3]; 256],
     samples: DetailSamples,
-    guest_values: Vec<u16>,
+    guest_values: Vec<u8>,
     text_cells: Vec<bool>,
     /// Number of entries set in `text_cells`; maintained on every transition so
     /// `has_visible_outline_detail` does not rescan the whole screen.
@@ -1721,7 +1722,7 @@ impl Presentation {
                     for x in 0..self.width {
                         let cell = (y * self.width + x) as usize;
                         if !self.text_cells[cell] {
-                            emit(self.palette[self.guest_values[cell] as u8 as usize], scale);
+                            emit(self.palette[self.guest_values[cell] as usize], scale);
                             continue;
                         }
                         let samples = self.samples.get(cell);
@@ -1758,7 +1759,7 @@ impl Presentation {
                         let mut rgb = [0u8; 3];
                         for lane in 0..lanes {
                             let color = self.palette_at(x * lanes + lane)
-                                [self.guest_values[first + lane as usize] as u8 as usize];
+                                [self.guest_values[first + lane as usize] as usize];
                             for c in 0..3 {
                                 rgb[c] = rgb[c].saturating_add(color[c]);
                             }
@@ -1793,7 +1794,7 @@ impl Presentation {
                                     let color = if self.text_cells[cell] {
                                         self.samples.get(cell).rgb[(sy * self.scale + sx) as usize]
                                     } else {
-                                        self.palette_at(bx)[self.guest_values[cell] as u8 as usize]
+                                        self.palette_at(bx)[self.guest_values[cell] as usize]
                                     };
                                     for c in 0..3 {
                                         rgb[c] = rgb[c].saturating_add(color[c]);
@@ -1830,7 +1831,7 @@ impl Presentation {
                         let mut rgb = [0u8; 3];
                         for lane in 0..lanes {
                             let color = self.direct_palettes[lane as usize]
-                                [self.guest_values[first + lane as usize] as u8 as usize];
+                                [self.guest_values[first + lane as usize] as usize];
                             for channel in 0..3 {
                                 rgb[channel] = rgb[channel].saturating_add(color[channel]);
                             }
@@ -1846,7 +1847,7 @@ impl Presentation {
                             let color = if self.text_cells[cell] {
                                 self.samples.get(cell).rgb[(sy * self.scale + sx) as usize]
                             } else {
-                                self.palette_at(bx)[self.guest_values[cell] as u8 as usize]
+                                self.palette_at(bx)[self.guest_values[cell] as usize]
                             };
                             for c in 0..3 {
                                 rgb[c] = rgb[c].saturating_add(color[c]);
@@ -1873,7 +1874,7 @@ impl Presentation {
                             output.push(map([rgb[0], rgb[1], rgb[2]]));
                         }
                     } else {
-                        let color = map(self.palette[self.guest_values[cell] as u8 as usize]);
+                        let color = map(self.palette[self.guest_values[cell] as usize]);
                         output.extend(std::iter::repeat_n(color, self.scale as usize));
                     }
                 }
@@ -1902,7 +1903,7 @@ impl Presentation {
             }
         }
         let mut cell = DetailCell {
-            value: self.guest_values[(y * self.width + x) as usize] as u8,
+            value: self.guest_values[(y * self.width + x) as usize],
             indices: Vec::new(),
             ink: HashMap::default(),
             dimmed: self.shows_dimmed_text(index),
@@ -2044,22 +2045,16 @@ impl Presentation {
             return;
         };
         let start = (y * self.width + x) as usize;
-        let changed = bytes
-            .iter()
-            .enumerate()
-            .any(|(offset, &value)| self.guest_values[start + offset] != u16::from(value));
-        if !changed {
+        let cells = start..start + bytes.len();
+        if self.guest_values[cells.clone()] == *bytes {
             return;
         }
         self.changed(true);
         // One epoch for the row's tiles and one pass over each store: a mark
         // only ever asks whether a tile changed after it was taken.
-        let cells = start..start + bytes.len();
         self.touch_screen_span(x, x + bytes.len() as u32 - 1, y);
         self.detail_cache.get_mut()[cells.clone()].fill(None);
-        for (cell, &value) in self.guest_values[cells].iter_mut().zip(bytes) {
-            *cell = u16::from(value);
-        }
+        self.guest_values[cells].copy_from_slice(bytes);
     }
 
     /// Prove that the retained coverage over `[address, address + len)` is
@@ -2251,7 +2246,7 @@ impl Presentation {
     /// already knows the position and so need not derive it from an address.
     fn screen_cell_matches(&self, x: u32, y: u32, cell: &Arc<DetailCell>) -> bool {
         if !self.text_cells[(y * self.width + x) as usize]
-            || self.guest_values[(y * self.width + x) as usize] != u16::from(cell.value)
+            || self.guest_values[(y * self.width + x) as usize] != cell.value
             || cell.indices.len() != (self.scale * self.scale) as usize
         {
             return false;
@@ -2347,7 +2342,7 @@ impl Presentation {
             true,
         );
         self.detail_cache.get_mut()[index] = Some(cell.clone());
-        self.guest_values[index] = cell.value.into();
+        self.guest_values[index] = cell.value;
         let len = (self.scale * self.scale) as usize;
         ink.clear();
         let mut mask = 0u16;
@@ -2420,7 +2415,7 @@ impl Presentation {
         let cell = (y * self.width + x) as usize;
         self.forget_dim_coverage(cell);
         if !self.text_cells[cell] {
-            let index = self.guest_values[cell] as u8;
+            let index = self.guest_values[cell];
             let color = self.palette_at(x)[index as usize];
             let samples = self.samples.ensure(cell);
             samples.indices.fill(index);
@@ -2451,27 +2446,26 @@ impl Presentation {
     /// text.
     #[inline(never)]
     fn write_offscreen(&mut self, address: u32, value: u8) {
-        if self.offscreen.contains(address) || self.glyph.is_some() {
+        if self.glyph.is_some() || self.offscreen.contains(address) {
             self.changed(false);
         }
         if self.glyph.is_some() {
             if let Some(mut cell) = self.offscreen.cell_mut(address) {
                 cell.set_value(value);
             }
-        } else if self.erasing_text
-            && self
-                .offscreen_run_ink
-                .iter()
-                .any(|(addr, _)| *addr == address)
-        {
-            if let Some(mut cell) = self.offscreen.cell_mut(address) {
-                cell.set_value(value);
-                for i in 0..cell.len() {
-                    if !self.offscreen_run_ink.contains(&(address, i)) {
-                        cell.set_index(i, value);
-                        cell.remove_ink(i);
+        } else if self.erasing_text {
+            if let Some(&mask) = self.offscreen_run_ink.get(&address).filter(|&&mask| mask != 0) {
+                if let Some(mut cell) = self.offscreen.cell_mut(address) {
+                    cell.set_value(value);
+                    for i in 0..cell.len() {
+                        if mask & (1u16 << i) == 0 {
+                            cell.set_index(i, value);
+                            cell.remove_ink(i);
+                        }
                     }
                 }
+            } else {
+                self.offscreen.remove(address);
             }
         } else {
             self.offscreen.remove(address);
@@ -2573,7 +2567,7 @@ impl Presentation {
             }
         }
         if self.cpu_drawing && self.glyph.is_none() && !self.erasing_text {
-            self.observe_cpu_recolor(address, self.guest_values[cell] as u8, value);
+            self.observe_cpu_recolor(address, self.guest_values[cell], value);
         } else {
             self.finish_cpu_recolor();
         }
@@ -2584,17 +2578,17 @@ impl Presentation {
             // Such cells still need their current background preserved.
             // (`prepare_text_cell` records the change for screen marks.)
             self.prepare_text_cell(x, y);
-            self.guest_values[cell] = u16::from(value);
+            self.guest_values[cell] = value;
             return;
         }
-        if self.guest_values[cell] == u16::from(value) && !self.text_cells[cell] {
+        if self.guest_values[cell] == value && !self.text_cells[cell] {
             // Same plain pixel: no cell state changes, so no screen mark
             // moves, and a plain cell holds no cached detail to clear.
             return;
         }
         self.touch_screen(x, y);
         self.changed(true);
-        self.guest_values[cell] = u16::from(value);
+        self.guest_values[cell] = value;
         if !self.text_cells[cell] {
             // Only text cells ever hold a cached detail cell (`detail` and
             // `put_detail` fill it for text cells, and a cell leaves text
@@ -2825,7 +2819,7 @@ impl Presentation {
         self.detail_cache.get_mut()[cell] = None;
         self.touch_screen(x, y);
         self.changed(true);
-        self.guest_values[cell] = u16::from(value);
+        self.guest_values[cell] = value;
         let left = 64 - dimmed.coverage().count_ones();
         let share = (255 * left + 32) / 64;
         let cleared = dimmed.cleared_color();
@@ -2922,12 +2916,12 @@ impl Presentation {
 
     /// The first cell of a span within one screen row, if it is one.
     fn screen_row_span(&self, address: u32, len: usize) -> Option<usize> {
-        let last = u32::try_from(len.checked_sub(1)?)
-            .ok()
-            .and_then(|n| address.checked_add(n))?;
-        let ((x, y), (_, last_y)) = (self.position(address)?, self.position(last)?);
-        let end_x = x.checked_add(u32::try_from(len).ok()?)?;
-        (y == last_y && end_x <= self.width).then_some((y * self.width + x) as usize)
+        let len = u32::try_from(len).ok()?;
+        let len_minus_one = len.checked_sub(1)?;
+        address.checked_add(len_minus_one)?;
+        let (x, y) = self.position(address)?;
+        let end_x = x.checked_add(len)?;
+        (end_x <= self.width.min(self.row_bytes)).then_some((y * self.width + x) as usize)
     }
 
     /// Apply stored `bytes` at `address` exactly as one `write` per byte
@@ -2942,12 +2936,12 @@ impl Presentation {
         for (i, &value) in bytes.iter().enumerate() {
             let cell = start + i;
             let cell_x = x + i as u32;
-            if self.guest_values[cell] == u16::from(value) && !self.text_cells[cell] {
+            if self.guest_values[cell] == value && !self.text_cells[cell] {
                 continue;
             }
             self.touch_screen(cell_x, y);
             self.changed(true);
-            self.guest_values[cell] = u16::from(value);
+            self.guest_values[cell] = value;
             if self.text_cells[cell] {
                 self.clear_text_cell(cell, cell_x, value);
             }
@@ -3248,7 +3242,7 @@ impl Presentation {
             // Unchanged when the value, indices and ink already match, as
             // `put_detail`'s comparison would find.
             if self.text_cells[cell]
-                && self.guest_values[cell] == u16::from(value)
+                && self.guest_values[cell] == value
                 && self.ink_mask[cell] == mask
                 && self.samples.get(cell).indices[..samples] == copied.indices[..samples]
                 && if listed {
@@ -3277,7 +3271,7 @@ impl Presentation {
                 true,
             );
             self.detail_cache.get_mut()[cell] = None;
-            self.guest_values[cell] = u16::from(value);
+            self.guest_values[cell] = value;
             tile.indices[..samples].copy_from_slice(&copied.indices[..samples]);
             for (rgb, &index) in tile.rgb[..samples]
                 .iter_mut()
@@ -3338,13 +3332,13 @@ impl Presentation {
             for (i, &value) in values.iter().enumerate() {
                 let cell = start + i;
                 let has_text = row_has_text && self.text_cells[cell];
-                if self.guest_values[cell] == u16::from(value) && !has_text {
+                if self.guest_values[cell] == value && !has_text {
                     continue;
                 }
                 let x = x0 + i as u32;
                 self.touch_screen(x, y);
                 self.changed(true);
-                self.guest_values[cell] = u16::from(value);
+                self.guest_values[cell] = value;
                 if has_text {
                     self.clear_text_cell(cell, x, value);
                 }
@@ -3356,12 +3350,7 @@ impl Presentation {
         let last = last_plain_diff(held, values);
         self.changed(true);
         self.touch_screen_span(x0, x0 + last as u32, y);
-        for (held, &value) in self.guest_values[start..=start + last]
-            .iter_mut()
-            .zip(&values[..=last])
-        {
-            *held = u16::from(value);
-        }
+        self.guest_values[start..=start + last].copy_from_slice(&values[..=last]);
     }
 
     fn paste_offscreen_row(
@@ -3557,14 +3546,19 @@ impl Presentation {
         // background the store must not show. Elsewhere a blank cell would
         // show exactly the unchanged byte, so none is made.
         let rows = GlyphRowSamples::new((glyph, *h, *v), scale, y);
+        let mut cached_pixel = usize::MAX;
+        let mut cached_coverage: Option<[u8; TILE_SAMPLES]> = None;
         self.offscreen.selected_cells_mut_or_insert(
             address,
             backgrounds,
             samples,
             |i| {
-                let x = x0.wrapping_add((i / lanes) as i16);
-                let coverage = rows.cell(x);
-                (coverage.is_some() || stored[i / lanes] != 0).then_some(coverage)
+                let pixel = i / lanes;
+                if pixel != cached_pixel {
+                    cached_pixel = pixel;
+                    cached_coverage = rows.cell(x0.wrapping_add(pixel as i16));
+                }
+                (cached_coverage.is_some() || stored[pixel] != 0).then_some(cached_coverage)
             },
             |i, coverage, cell| {
                 if let Some(alphas) = coverage {
@@ -3674,12 +3668,44 @@ impl<'a> GlyphRowSamples<'a> {
         let mut any = 0u8;
         let rows = self.rows[..scale].iter().enumerate();
         if gx0 >= 0 && gx0 + scale as i32 <= width {
-            // Wholly inside the glyph's columns: one slice per sample row.
+            // Wholly inside the glyph's columns: copy small 1..=4 sample rows inline
+            // without calling libc memmove.
             let gx0 = gx0 as usize;
-            for (sy, row) in rows.filter(|(_, row)| !row.is_empty()) {
-                let samples = &row[gx0..gx0 + scale];
-                alphas[sy * scale..][..scale].copy_from_slice(samples);
-                any |= samples.iter().fold(0, |any, &alpha| any | alpha);
+            match scale {
+                2 => {
+                    for (sy, row) in rows.filter(|(_, row)| !row.is_empty()) {
+                        let a0 = row[gx0];
+                        let a1 = row[gx0 + 1];
+                        let dst = sy * 2;
+                        alphas[dst] = a0;
+                        alphas[dst + 1] = a1;
+                        any |= a0 | a1;
+                    }
+                }
+                4 => {
+                    for (sy, row) in rows.filter(|(_, row)| !row.is_empty()) {
+                        let a0 = row[gx0];
+                        let a1 = row[gx0 + 1];
+                        let a2 = row[gx0 + 2];
+                        let a3 = row[gx0 + 3];
+                        let dst = sy * 4;
+                        alphas[dst] = a0;
+                        alphas[dst + 1] = a1;
+                        alphas[dst + 2] = a2;
+                        alphas[dst + 3] = a3;
+                        any |= a0 | a1 | a2 | a3;
+                    }
+                }
+                _ => {
+                    for (sy, row) in rows.filter(|(_, row)| !row.is_empty()) {
+                        let dst = sy * scale;
+                        for sx in 0..scale {
+                            let a = row[gx0 + sx];
+                            alphas[dst + sx] = a;
+                            any |= a;
+                        }
+                    }
+                }
             }
         } else {
             for (sy, row) in rows.filter(|(_, row)| !row.is_empty()) {
@@ -3704,10 +3730,14 @@ fn paint_offscreen_glyph_coverage(
     (in_text_run, run_ink, address): (bool, &mut OffscreenRunInk, u32),
 ) {
     if in_text_run {
+        let mut mask = 0u16;
         for (i, &alpha) in alphas.iter().enumerate() {
             if alpha != 0 {
-                run_ink.insert((address, i));
+                mask |= 1u16 << i;
             }
+        }
+        if mask != 0 {
+            *run_ink.entry(address).or_insert(0) |= mask;
         }
     }
     cell.paint_glyph(alphas, foreground);
@@ -4869,15 +4899,25 @@ impl MacMemoryBus {
                 )
             })
         });
+        let initial_epoch = u64::from(width > 0 && height > 0);
+        let mut guest_values = vec![0u8; width as usize * height as usize];
+        for y in 0..u32::from(height) {
+            let row_start = (y * width) as usize;
+            let row_addr = base + y * row_bytes;
+            let row_end = row_start + width as usize;
+            for (i, slot) in guest_values[row_start..row_end].iter_mut().enumerate() {
+                *slot = self.read_byte(row_addr + i as u32);
+            }
+        }
         let mut presentation = Presentation {
-            revision: 0,
+            revision: initial_epoch,
             identity: next_presentation_identity(),
-            screen_epoch: 0,
+            screen_epoch: initial_epoch,
             detail_palette_epoch: 0,
-            tile_epochs: vec![0; screen_tiles_per_row(width.into()) * usize::from(height)],
+            tile_epochs: vec![initial_epoch; screen_tiles_per_row(width.into()) * usize::from(height)],
             visible_image: VisibleImageStamp {
                 identity: std::rc::Rc::new(()),
-                revision: 0,
+                revision: initial_epoch,
             },
             cpu_drawing: false,
             cpu_recolor: None,
@@ -4927,7 +4967,7 @@ impl MacMemoryBus {
             scale,
             palette,
             samples: DetailSamples::new(width as usize * height as usize),
-            guest_values: vec![256; width as usize * height as usize],
+            guest_values,
             text_cells: vec![false; width as usize * height as usize],
             text_cell_count: 0,
             text_row_counts: vec![0; height as usize],
@@ -4949,12 +4989,6 @@ impl MacMemoryBus {
             copied: CopiedDetail::default(),
             synced_rows: Vec::new(),
         };
-        for y in 0..u32::from(height) {
-            for x in 0..u32::from(width) {
-                let address = base + y * row_bytes + x;
-                presentation.write(address, self.read_byte(address));
-            }
-        }
         if let Some((offscreen, glyph_count)) = retained {
             let addresses = offscreen.addresses();
             presentation.offscreen_bounds = addresses
@@ -6473,8 +6507,8 @@ mod tests {
         // The mirror holds the whole row and nothing beside it.
         let mirrored =
             bus.presentation.as_ref().unwrap().guest_values[64 + 19..64 + 45].to_vec();
-        let expected: Vec<u16> = std::iter::once(255)
-            .chain(row.iter().map(|&value| u16::from(value)))
+        let expected: Vec<u8> = std::iter::once(255)
+            .chain(row.iter().copied())
             .chain(std::iter::once(255))
             .collect();
         assert_eq!(mirrored, expected);
@@ -9225,12 +9259,27 @@ mod tests {
 
     #[test]
     fn first_and_last_plain_diff_match_scalar_across_chunk_boundaries() {
-        for len in 1..=40usize {
-            let held = vec![0x2Au16; len];
+        for len in (1..=40usize).chain([63, 64, 65, 127, 128, 129, 140]) {
+            let held = vec![0x2Au8; len];
             let same = vec![0x2Au8; len];
             assert_eq!(first_plain_diff(&held, &same), None);
-            for first in 0..len {
-                for last in first..len {
+            let positions: Vec<usize> = if len <= 40 {
+                (0..len).collect()
+            } else {
+                let mut pts = vec![0, 1, 62, 63, 64, 65, len - 2, len - 1];
+                if len > 128 {
+                    pts.extend([126, 127, 128, 129]);
+                }
+                pts.retain(|&p| p < len);
+                pts.sort_unstable();
+                pts.dedup();
+                pts
+            };
+            for &first in &positions {
+                for &last in &positions {
+                    if last < first {
+                        continue;
+                    }
                     let mut values = same.clone();
                     values[first] = 0x7F;
                     values[last] = 0x80;
@@ -9273,5 +9322,106 @@ mod tests {
         assert!(bus.screen_rect_unchanged_since(mark_before, (1, 0, 48, 1)));
         let expected: Vec<u8> = initial.iter().map(|&b| b ^ 0x55).collect();
         assert_eq!(bus.read_bytes(0x1000, 48), expected);
+    }
+
+    #[test]
+    fn write_bytes_offscreen_glyph_matches_per_byte_write_and_honors_superseded_write() {
+        let palette = std::array::from_fn(|i| [i as u8; 3]);
+        let setup = |start: u32, superseded: Option<u32>| {
+            let mut bus = MacMemoryBus::new(1024 * 1024);
+            bus.enable_outline_presentation((0x1000, 64, 64, 8, 8), palette, 2);
+            bus.fill_bytes(start, 32, 0x11);
+            let glyph = OutlineGlyph {
+                pixels: std::sync::Arc::from(vec![0, 128, 255, 64, 0, 200, 255, 0]),
+                width: 4,
+                height: 2,
+                left: 0,
+                top: 0,
+            };
+            {
+                let mut p = bus.presentation.as_mut().unwrap();
+                p.glyph = Some((glyph, 0, 0));
+            }
+            // Populate some offscreen cells across a 256-byte chunk boundary (leaving gaps).
+            let stored = [1u8, 0, 1, 1, 0, 1, 0, 1];
+            bus.outline_glyph_span(start, (0, 0), 8, 2, 0x0000_2233, &stored);
+            bus.presentation.as_mut().unwrap().superseded_write = superseded;
+            bus
+        };
+
+        // Test both within-chunk and crossing a 256-byte chunk boundary, with and without superseded_write.
+        for start in [0x4_0010u32, 0x4_00F8] {
+            for superseded in [None, Some(start + 2)] {
+                let fast = setup(start, superseded);
+                let reference = setup(start, superseded);
+                let payload: Vec<u8> = (0..16u8).map(|i| 0xA0 + i).collect();
+                fast.presentation.write_bytes(start, &payload);
+                {
+                    let mut p = reference.presentation.as_mut().unwrap();
+                    for (i, &b) in payload.iter().enumerate() {
+                        p.write(start + i as u32, b);
+                    }
+                }
+                let pf = fast.presentation.as_ref().unwrap();
+                let pr = reference.presentation.as_ref().unwrap();
+                assert_eq!(pf.offscreen.addresses(), pr.offscreen.addresses());
+                for addr in pf.offscreen.addresses() {
+                    assert_eq!(
+                        pf.offscreen.get(addr),
+                        pr.offscreen.get(addr),
+                        "mismatch at {addr:#x} (start={start:#x}, superseded={superseded:?})"
+                    );
+                }
+                assert_eq!(pf.superseded_write, pr.superseded_write);
+            }
+        }
+    }
+
+    #[test]
+    fn offscreen_run_ink_bitmask_preserves_overhang_during_erase() {
+        let palette = std::array::from_fn(|i| [i as u8; 3]);
+        let mut bus = MacMemoryBus::new(1024 * 1024);
+        bus.enable_outline_presentation((0x1000, 64, 32, 8, 16), palette, 2);
+        let addr = 0x4_0100u32;
+        bus.fill_bytes(addr, 16, 0x10);
+        bus.presentation.begin_presentation_text_run(true);
+        // Partial coverage on samples 0 and 2 only (leaving samples 1 and 3 uninked).
+        let glyph = OutlineGlyph {
+            pixels: std::sync::Arc::from(vec![128, 0, 255, 0]),
+            width: 2,
+            height: 2,
+            left: 0,
+            top: 0,
+        };
+        bus.presentation.as_mut().unwrap().glyph = Some((glyph, 0, 0));
+        bus.outline_glyph_span(addr, (0, 0), 2, 2, 0x0000_55AA, &[1, 1]);
+        bus.presentation.as_mut().unwrap().glyph = None;
+
+        // Adjacent character's opaque erase overwrites the cell's guest byte:
+        // inked samples (0 and 2) must keep their overhang, uninked samples (1 and 3)
+        // must be cleared to the erase value 0x77.
+        bus.presentation.as_mut().unwrap().erasing_text = true;
+        bus.presentation.as_mut().unwrap().write(addr, 0x77);
+        bus.presentation.as_mut().unwrap().write(addr + 1, 0x88);
+        bus.presentation.as_mut().unwrap().erasing_text = false;
+
+        {
+            let p = bus.presentation.as_ref().unwrap();
+            let hi = p.offscreen.get(addr).expect("lane 0 cell preserved");
+            assert_eq!(hi.value, 0x77);
+            assert!(hi.ink.contains_key(&0), "sample 0 ink preserved");
+            assert_eq!(hi.indices[1], 0x77, "uninked sample 1 erased");
+            assert_eq!(hi.indices[2], 0x55, "inked full-alpha sample 2 preserved");
+            assert_eq!(hi.indices[3], 0x77, "uninked sample 3 erased");
+
+            let lo = p.offscreen.get(addr + 1).expect("lane 1 cell preserved");
+            assert_eq!(lo.value, 0x88);
+            assert!(lo.ink.contains_key(&0), "lane 1 sample 0 ink preserved");
+            assert_eq!(lo.indices[1], 0x88, "lane 1 uninked sample 1 erased");
+            assert_eq!(lo.indices[2], 0xAA, "lane 1 inked sample 2 preserved");
+            assert_eq!(lo.indices[3], 0x88, "lane 1 uninked sample 3 erased");
+        }
+        bus.presentation.end_presentation_text_run();
+        assert!(bus.presentation.as_ref().unwrap().offscreen_run_ink.is_empty());
     }
 }
