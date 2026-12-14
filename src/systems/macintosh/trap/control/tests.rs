@@ -4605,7 +4605,17 @@ fn track_control_cancels_release_outside_before_move_in() {
     check_button_release(Some(90), 110, 0);
 }
 
+#[test]
+fn track_control_finishes_first_release_during_second_press() {
+    check_button_tracking(Some(110), 90, 10, true);
+    check_button_tracking(Some(90), 110, 0, true);
+}
+
 fn check_button_release(release_h: Option<i16>, pointer_h: i16, expected_part: u16) {
+    check_button_tracking(release_h, pointer_h, expected_part, false);
+}
+
+fn check_button_tracking(release_h: Option<i16>, pointer_h: i16, expected_part: u16, press_again: bool) {
     let (mut disp, mut cpu, mut bus) = setup_with_port();
     let window = *disp.current_port;
     bus.write_word(window + 8, (-100i16) as u16);
@@ -4630,8 +4640,13 @@ fn check_button_release(release_h: Option<i16>, pointer_h: i16, expected_part: u
     } else {
         disp.input_state.set_mouse_button_for_test(false);
     }
-    disp.input_state.set_mouse_position_for_test((130, pointer_h));
-    bus.write_byte(crate::memory::globals::addr::MB_STATE, 0x80);
+    if press_again {
+        disp.push_mouse_down(130, pointer_h);
+        bus.write_byte(crate::memory::globals::addr::MB_STATE, 0);
+    } else {
+        disp.input_state.set_mouse_position_for_test((130, pointer_h));
+        bus.write_byte(crate::memory::globals::addr::MB_STATE, 0x80);
+    }
     disp.dispatch_control(true, 0x168, &mut cpu, &mut bus)
         .unwrap()
         .unwrap();
