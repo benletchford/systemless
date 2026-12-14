@@ -8570,6 +8570,8 @@ pub(super) fn ppc_dispatch_grow_window(
             ppc_restore_grow_window_outline(memory, &state);
             return PpcImportAction::Return(0);
         }
+        // Finish at mouseUp even if the pointer moved or another press began before resume.
+        let input = ppc_button_tracking_input(event_queue, input);
         if input.mouse_button {
             let mut state = startup.grow_window_tracking.take().unwrap();
             ppc_refresh_grow_window_outline(
@@ -8585,9 +8587,6 @@ pub(super) fn ppc_dispatch_grow_window(
 
         let state = startup.grow_window_tracking.take().unwrap();
         ppc_restore_grow_window_outline(memory, &state);
-        if let Some(index) = event_queue.iter().position(|event| event.what == 2) {
-            event_queue.remove(index);
-        }
         let (height, width) = crate::window_manager::grow_dimensions_from_drag(
             state.original_content,
             state.size_limits,
