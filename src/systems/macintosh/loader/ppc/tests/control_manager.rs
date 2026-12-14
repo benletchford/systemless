@@ -1521,6 +1521,11 @@ fn hle_import_runner_test_control_returns_the_hit_part() {
 
 #[test]
 fn track_control_with_nil_action_returns_only_after_the_button_is_released() {
+    check_button_release(false, 10);
+    check_button_release(true, 0);
+}
+
+fn check_button_release(outside: bool, expected: u32) {
     let mut loaded = load_pef_application(&synthetic_pef_with_import(b"TrackControl")).unwrap();
     let bounds = PPC_DATA_BASE + 0x1400;
     loaded.memory.add_region(bounds, vec![0; 8]);
@@ -1565,9 +1570,12 @@ fn track_control_with_nil_action_returns_only_after_the_button_is_released() {
     );
     assert_ne!(control_handle, 0);
     // A global start point misses the local rect; only the held mouse resolves the hit.
-    let (origin_h, origin_v) = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, window)
-        .unwrap()
-        .local_point((0, 0));
+    let surface = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, window).unwrap();
+    let (origin_h, origin_v) = surface.local_point((0, 0));
+    let pixel = |memory: &mut PpcSectionMem| {
+        ppc_quickdraw_read_pixel(memory, surface.front_buffer, surface.local_point((16, 15))).unwrap()
+    };
+    let idle = pixel(&mut loaded.memory);
     let (global_v, global_h) = (origin_v as i16 + 10, origin_h as i16 + 10);
     loaded.imports[0].dispatcher_target =
         PpcImportDispatcherTarget::LegacyControl(PpcLegacyControlOperation::TrackControl);
@@ -1585,10 +1593,29 @@ fn track_control_with_nil_action_returns_only_after_the_button_is_released() {
     assert!(!matches!(held.result, PpcRunResult::Halted { .. }));
     assert_eq!(loaded.cpu.gpr[3], control_handle);
 
-    loaded.set_input_snapshot(PpcInputSnapshot::default());
+    let pressed = pixel(&mut loaded.memory);
+    assert_ne!(pressed, idle);
+    for (offset, face) in [(80, idle), (0, pressed)] {
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_button: true,
+            mouse_v: global_v,
+            mouse_h: global_h + offset,
+            ..PpcInputSnapshot::default()
+        });
+        let drag = loaded.run_with_hle_imports(64);
+        assert!(matches!(drag.result, PpcRunResult::CycleLimit { .. }));
+        assert_eq!(pixel(&mut loaded.memory), face);
+    }
+
+    loaded.set_input_snapshot(PpcInputSnapshot {
+        mouse_v: global_v,
+        mouse_h: if outside { global_h + 80 } else { global_h },
+        ..PpcInputSnapshot::default()
+    });
     let released = loaded.run_with_hle_imports(64);
     assert!(matches!(released.result, PpcRunResult::Halted { .. }));
-    assert_eq!(loaded.cpu.gpr[3], 10);
+    assert_eq!(loaded.cpu.gpr[3], expected);
+    assert_eq!(pixel(&mut loaded.memory), idle);
 }
 
 #[test]
