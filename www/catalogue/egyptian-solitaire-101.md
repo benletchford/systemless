@@ -4,8 +4,8 @@ kind: game
 title: Egyptian Solitaire 1.0.1
 summary: >-
   Classic Macintosh 68K pyramid solitaire card game by Mike and Shari Houser
-  (InterStellar Software) where players clear a 28-card pyramid by matching
-  cards one rank higher or lower than the discard pile.
+  (InterStellar Software) where players clear a 28-card pyramid by matching cards one
+  rank higher or lower than the discard pile.
 developer: Mike and Shari Houser
 publisher: InterStellar Software
 year: 1994
@@ -22,13 +22,12 @@ compatibility:
     systemless_version: 1c67a8ddb
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged Egyptian Solitaire 1.0.1
-      BinHex archive (Egyptian Solitaire) on Classic 68K. Dismisses the
-      InterStellar Software welcome dialog via Begin Play to deal the 28-card
-      pyramid and 24-card stock pile, draws 2 of Clubs from the stock, plays Ace
-      of Hearts and King of Clubs from the pyramid to expose 3 of Spades, and
-      reduces the score from 28 to 26 across 264 frontend ticks (864 guest
-      ticks) with zero budget-exhausted frames.
+      Native headless ci-test replay of the unchanged Egyptian Solitaire 1.0.1 BinHex
+      archive (Egyptian Solitaire) on Classic 68K. Dismisses the InterStellar Software
+      welcome dialog via Begin Play to deal the 28-card pyramid and 24-card stock
+      pile, draws 2 of Clubs from the stock, plays Ace of Hearts and King of Clubs from the
+      pyramid to expose 3 of Spades, and reduces the score from 28 to 26 across 264
+      frontend ticks (864 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7594
 runtime:
@@ -40,32 +39,33 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/egyptian-solitaire-101.hqx
-    expected_sha256: 530ed73b0802d78520ab2de130700749facf67c0ef67a3a7e4d83451b3ac1303
-    expected_size: 47376
+    type: sha256
+    sha256: 530ed73b0802d78520ab2de130700749facf67c0ef67a3a7e4d83451b3ac1303
+    size_bytes: 47376
   provenance:
     redistribution: permitted
     original: true
     sources:
-    - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/egyptian-solitaire-101.hqx
+    - >-
+      https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/egyptian-solitaire-101.hqx
     - https://github.com/benletchford/systemless/issues/7594
     license: Shareware
     rights_holder: Mike and Shari Houser (InterStellar Software)
     permission: >-
       Shareware submitted to the Info-Mac archive for public redistribution; the
-      bundled welcome dialog and Info-Mac abstract explicitly encourage users to
-      share the game with all of their friends.
+      bundled welcome dialog and Info-Mac abstract explicitly encourage users to share the
+      game with all of their friends.
     notes: >-
-      Original BinHex-encoded archive containing Egyptian Solitaire 1.0.1 for
-      Classic 68K Macintosh (47,376 bytes, SHA-256
+      Original BinHex-encoded archive containing Egyptian Solitaire 1.0.1 for Classic
+      68K Macintosh (47,376 bytes, SHA-256
       530ed73b0802d78520ab2de130700749facf67c0ef67a3a7e4d83451b3ac1303).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/egyptian-solitaire-101/gameplay.png
+    type: sha256
+    sha256: a45334dc59cfb5cce005c69ca6d6bc787b98146adcdcc8926c15d0d7ad51e6ad
+    size_bytes: 5066
   provenance:
     redistribution: permitted
     original: true
@@ -74,15 +74,12 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/7594
     rights_holder: Mike and Shari Houser (InterStellar Software)
     permission: >-
-      Fresh Systemless capture from the freely redistributable Egyptian
-      Solitaire 1.0.1 Macintosh shareware application.
-    notes: >-
-      402-by-322 content-only Classic 68K gameplay capture showing an active
-      Egyptian Solitaire pyramid after drawing 2 of Clubs and playing Ace of
-      Hearts and King of Clubs (Score: 26, 23 stock cards remaining), excluding
-      the Classic Mac menu bar and host UI.
+      Fresh Systemless capture from the freely redistributable Egyptian Solitaire
+      1.0.1 Macintosh shareware application.
+    notes: "402-by-322 content-only Classic 68K gameplay capture showing an active Egyptian Solitaire pyramid after drawing 2 of Clubs and playing Ace of Hearts and King of Clubs (Score: 26, 23 stock cards remaining), excluding the Classic Mac menu bar and host UI."
 references:
-- https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/egyptian-solitaire-101.hqx
+- >-
+  https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/egyptian-solitaire-101.hqx
 - https://github.com/benletchford/systemless/issues/7594
 ---
 
@@ -92,7 +89,7 @@ the 28-card overlapping pyramid by clicking exposed cards that are one rank
 higher or one rank lower than the current discard card, turning over cards from
 the stock pile when no moves remain.
 
-![Egyptian Solitaire 1.0.1 gameplay](incoming/egyptian-solitaire-101/gameplay.png)
+![Egyptian Solitaire 1.0.1 gameplay](https://assets.systemless.org/catalogue/media/sha256/a4/a45334dc59cfb5cce005c69ca6d6bc787b98146adcdcc8926c15d0d7ad51e6ad.png)
 
 ## Getting Started
 
