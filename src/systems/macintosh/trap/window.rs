@@ -2435,6 +2435,17 @@ impl super::TrapDispatcher {
                 && self.has_unmatched_queued_mouse_down())
     }
 
+    // DragWindow and GrowWindow own the release. The live pointer can
+    // already have moved again by the time the tracking trap resumes.
+    fn take_window_release_point(&mut self, fallback: (i16, i16)) -> (i16, i16) {
+        self.event_queue
+            .iter()
+            .position(|event| event.what == 2)
+            .and_then(|index| self.event_queue.remove(index))
+            .map(|event| (event.where_v, event.where_h))
+            .unwrap_or(fallback)
+    }
+
     pub(super) fn window_tracking_mouse_pos(&self, bus: &MacMemoryBus) -> (i16, i16) {
         let v = bus.read_word(crate::memory::globals::addr::MOUSE_LOC2) as i16;
         let h = bus.read_word(crate::memory::globals::addr::MOUSE_LOC2 + 2) as i16;
@@ -6442,15 +6453,7 @@ impl super::TrapDispatcher {
                     }
 
                     self.restore_window_drag_outline_pixels(bus, &tracking.outline_saved_pixels);
-                    // DragWindow owns the release. The live pointer can already
-                    // have moved again by the time this trap resumes.
-                    let mouse = self
-                        .event_queue
-                        .iter()
-                        .position(|event| event.what == 2)
-                        .and_then(|index| self.event_queue.remove(index))
-                        .map(|event| (event.where_v, event.where_h))
-                        .unwrap_or(mouse);
+                    let mouse = self.take_window_release_point(mouse);
                     let mut moved_window = None;
                     if Self::point_in_rect(mouse.0, mouse.1, tracking.bounds_rect)
                         && mouse != tracking.start_mouse
@@ -6711,9 +6714,7 @@ impl super::TrapDispatcher {
                             &tracking.outline_saved_pixels,
                         );
                     }
-                    if let Some(index) = self.event_queue.iter().position(|event| event.what == 2) {
-                        self.event_queue.remove(index);
-                    }
+                    let mouse = self.take_window_release_point(mouse);
                     let result = if valid_surface && valid_window {
                         let (height, width) = crate::window_manager::grow_dimensions_from_drag(
                             tracking.original_content_rect,
