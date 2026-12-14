@@ -8875,6 +8875,8 @@ fn growwindow_retains_clamps_and_returns_release_dimensions() {
     assert!(!tracking.outline_saved_pixels.is_empty());
 
     disp.push_mouse_up(190, 300);
+    // Motion after mouse-up must not change the committed size.
+    disp.set_mouse_position(135, 210);
     dispatch(&mut disp, 0x12B, &mut cpu, &mut bus)
         .unwrap()
         .unwrap();
