@@ -23,10 +23,10 @@ compatibility:
     architecture: 68k
     environment: >-
       Native headless ci-test replay of the unchanged Quarto! 1.01r BinHex archive
-      (quarto-101r.hqx) on Classic 68K. Selects Player on the "Who should start?"
-      dialog, opens the 4x4 Quarto! board, and completes multiple alternating turns
-      choosing pieces for the computer and placing pieces on the board across 480
-      frontend ticks (1,075 guest ticks) with zero budget-exhausted frames.
+      (quarto-101r.hqx) on Classic 68K. Selects Player on the "Who should start?" dialog,
+      opens the 4x4 Quarto! board, and completes multiple alternating turns choosing
+      pieces for the computer and placing pieces on the board across 480 frontend ticks
+      (1,075 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7617
 runtime:
@@ -38,10 +38,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/quarto-101r.hqx
-    expected_sha256: 0a7b0076fc2f5ffc903f845ebcee5c49f4ae3052867e4eb6530a4ed197ed4852
-    expected_size: 158384
+    type: sha256
+    sha256: 0a7b0076fc2f5ffc903f845ebcee5c49f4ae3052867e4eb6530a4ed197ed4852
+    size_bytes: 158384
   provenance:
     redistribution: permitted
     original: true
@@ -62,8 +61,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/quarto-101r/gameplay.png
+    type: sha256
+    sha256: 48aef1f793770f6e14bf1c24556e385dbb35990bf184c741ce28ef07b92587e4
+    size_bytes: 1678
   provenance:
     redistribution: permitted
     original: true
@@ -72,19 +72,18 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/7617
     rights_holder: Alan Weiss
     permission: >-
-      Fresh Systemless capture from the freely redistributable freeware Quarto!
-      1.01r Macintosh distribution.
+      Fresh Systemless capture from the freely redistributable freeware Quarto! 1.01r
+      Macintosh distribution.
     notes: >-
       500-by-330 content-only Classic 68K gameplay capture showing Quarto! 1.01r
-      mid-game with five pieces placed on the 4x4 board and the next piece selected
-      for placement, excluding the Classic Mac menu bar, window title bar, and host
-      UI.
+      mid-game with five pieces placed on the 4x4 board and the next piece selected for
+      placement, excluding the Classic Mac menu bar, window title bar, and host UI.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/quarto-101r.hqx
 - https://github.com/benletchford/systemless/issues/7617
 ---
 
-![Quarto! 1.01r gameplay](incoming/quarto-101r/gameplay.png)
+![Quarto! 1.01r gameplay](https://assets.systemless.org/catalogue/media/sha256/48/48aef1f793770f6e14bf1c24556e385dbb35990bf184c741ce28ef07b92587e4.png)
 
 Play **Quarto! 1.01r** (1996) by Alan Weiss, a classic Macintosh 68K adaptation of
 the abstract strategy board game. Each of the 16 pieces has four binary
