@@ -6275,7 +6275,7 @@ fn probe_handoff_tracks_nested_native_calls_sharing_return_pc() {
 }
 
 #[test]
-fn virtual_idle_skips_multi_anchor_button_getkeys_empty_flush_loop_and_wakes_on_os_event() {
+fn virtual_idle_skips_multi_anchor_empty_flush_loop_and_wakes_on_os_event() {
     use crate::event_queue::QueuedEvent;
 
     fn arm(enabled: bool) -> FixtureRunner {
@@ -6284,12 +6284,9 @@ fn virtual_idle_skips_multi_anchor_button_getkeys_empty_flush_loop_and_wakes_on_
         let code = 0x0002_0000u32;
         let pt_buf = 0x0030_0000u32;
         let rect_buf = 0x0030_0010u32;
-        let keys_buf = 0x0030_0020u32;
         let mut words: Vec<u16> = vec![
             // GetMouse(&pt_buf)
             0x4879, (pt_buf >> 16) as u16, pt_buf as u16, 0xA972,
-            // Button() -> Boolean on stack
-            0x4267, 0xA974, 0x548F,
             // SetRect(&rect_buf, 10, 20, 30, 40)
             0x4879, (rect_buf >> 16) as u16, rect_buf as u16,
             0x3F3C, 10, 0x3F3C, 20, 0x3F3C, 30, 0x3F3C, 40,
@@ -6299,19 +6296,16 @@ fn virtual_idle_skips_multi_anchor_button_getkeys_empty_flush_loop_and_wakes_on_
             0x2F39, (pt_buf >> 16) as u16, pt_buf as u16,
             0x4879, (rect_buf >> 16) as u16, rect_buf as u16,
             0xA8AD, 0x548F,
-            // Second GetMouse + Button pair (sibling poll anchors in the same loop)
+            // Second GetMouse (sibling poll anchors in the same loop)
             0x4879, (pt_buf >> 16) as u16, pt_buf as u16, 0xA972,
-            0x4267, 0xA974, 0x548F,
             // FlushEvents(everyEvent, 0): D0 = 0x0000_FFFF
             0x203C, 0x0000, 0xFFFF, 0xA032,
             // TickCount() -> discard
             0x42A7, 0xA975, 0x588F,
-            // GetKeys(&keys_buf)
-            0x4879, (keys_buf >> 16) as u16, keys_buf as u16, 0xA976,
             // BRA.W code
             0x6000,
         ];
-        let disp = -((words.len() as i16 - 1) * 2);
+        let disp = -((words.len() as i16) * 2);
         words.push(disp as u16);
         for (i, word) in words.into_iter().enumerate() {
             runner.bus.write_word(code + i as u32 * 2, word);
@@ -6324,7 +6318,7 @@ fn virtual_idle_skips_multi_anchor_button_getkeys_empty_flush_loop_and_wakes_on_
         // Leave a flushed updateEvt pending on a visible dirty window so
         // `peek_toolbox_event` returns `Some(updateEvt)` while the OS event
         // queue is empty — the exact condition that occurs when an app calls
-        // `FlushEvents(everyEvent, 0)` in a Button/GetKeys wait loop.
+        // `FlushEvents(everyEvent, 0)` in a GetMouse wait loop.
         let window = runner.bus.alloc(160);
         runner.bus.write_byte(window + 110, 0xFF); // WindowRecord.visible
         let region = runner.bus.alloc(10);
@@ -6377,7 +6371,7 @@ fn virtual_idle_skips_multi_anchor_button_getkeys_empty_flush_loop_and_wakes_on_
     }
     assert!(
         cursor.virtual_idle_entries > 0,
-        "multi-anchor Button/GetKeys/empty-FlushEvents loop must enter virtual_idle under ExceptBoundedQueries"
+        "multi-anchor empty-FlushEvents loop must enter virtual_idle under ExceptBoundedQueries"
     );
 
     // Injecting a real OS mouseDown event must materialize the cursor and let

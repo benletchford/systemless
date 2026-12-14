@@ -8345,7 +8345,7 @@ impl TrapDispatcher {
 
     pub(crate) fn last_trap_is_bounded_query(&self, bus: &MacMemoryBus) -> bool {
         let trap = Self::canonical_trap_word(self.current_trap_word);
-        // These cursor, input, geometry, and device operations are bounded HLE
+        // These cursor, geometry, and device operations are bounded HLE
         // work; cursor state is presented at the outer frame boundary. Patched
         // handlers still end the batch through the default-table check below.
         (matches!(
@@ -8356,9 +8356,7 @@ impl TrapDispatcher {
                 | 0xa8a7
                 | 0xa8ad
                 | 0xa972
-                | 0xa974
                 | 0xa975
-                | 0xa976
                 | 0xa97f
                 | 0xa9b4
                 | 0xaa2a
