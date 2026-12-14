@@ -8877,6 +8877,8 @@ pub(super) fn ppc_dispatch_track_go_away(
             return PpcImportAction::Return(0);
         }
 
+        // A later pointer move must not change whether the release hit the close box.
+        let input = ppc_button_tracking_input(event_queue, input);
         let inside = ppc_window_part_contains_point(
             memory,
             gworlds,
@@ -8897,9 +8899,6 @@ pub(super) fn ppc_dispatch_track_go_away(
 
         let state = startup.go_away_tracking.take().unwrap();
         ppc_draw_go_away_tracking_feedback(memory, &state, false);
-        if let Some(index) = event_queue.iter().position(|event| event.what == 2) {
-            event_queue.remove(index);
-        }
         return PpcImportAction::Return(u32::from(inside));
     }
 
