@@ -248,6 +248,15 @@ fn move_window_carries_visible_content_bits_to_the_new_location() {
 
 #[test]
 fn drag_window_carries_visible_content_bits_to_the_new_location() {
+    check_drag_window_content(false);
+}
+
+#[test]
+fn drag_window_uses_queued_release_before_later_motion() {
+    check_drag_window_content(true);
+}
+
+fn check_drag_window_content(move_after_release: bool) {
     let mut loaded = load_pef_application(&synthetic_pef_with_import(b"NewCWindow")).unwrap();
     loaded.cpu.gpr[3] = PPC_MAIN_GDEVICE;
     loaded.cpu.gpr[4] = 8;
@@ -284,10 +293,21 @@ fn drag_window_carries_visible_content_bits_to_the_new_location() {
     });
     let probe = loaded.run_with_hle_imports(64);
     assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+    if move_after_release {
+        let release = PpcQueuedEvent {
+            what: 2,
+            message: 0,
+            when: 77,
+            where_v: 140,
+            where_h: 250,
+            modifiers: 0,
+        };
+        loaded.set_event_queue([release, PpcQueuedEvent { what: 1, when: 78, ..release }]);
+    }
     loaded.set_input_snapshot(PpcInputSnapshot {
         mouse_button: false,
-        mouse_v: 140,
-        mouse_h: 250,
+        mouse_v: if move_after_release { 80 } else { 140 },
+        mouse_h: if move_after_release { 150 } else { 250 },
         ..PpcInputSnapshot::default()
     });
     let probe = loaded.run_with_hle_imports(64);
@@ -297,6 +317,10 @@ fn drag_window_carries_visible_content_bits_to_the_new_location() {
         Some((150, 200, 250, 400)),
     );
 
+    if move_after_release {
+        assert!(!loaded.event_queue().iter().any(|event| event.what == 2));
+        assert!(loaded.event_queue().iter().any(|event| event.what == 1 && event.when == 78));
+    }
     assert_eq!(ppc_quickdraw_read_pixel(&mut loaded.memory, front, (250, 200)), drawn);
     assert_eq!(ppc_quickdraw_read_pixel(&mut loaded.memory, front, (251, 200)), plain);
 }
