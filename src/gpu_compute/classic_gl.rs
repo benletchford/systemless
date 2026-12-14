@@ -69,10 +69,23 @@ struct TexBindGroupKey {
     samp1: Option<ClassicGlGpuSamplerState>,
 }
 
+// Bind groups hold texture views, so callers must also drop them on eviction.
+fn trim_texture_cache<T>(
+    cache: &mut HashMap<ClassicGlGpuTextureKey, T>,
+    keys: impl ExactSizeIterator<Item = ClassicGlGpuTextureKey>,
+) -> bool {
+    if cache.len().saturating_add(keys.len()) <= MAX_CACHED_TEXTURES {
+        return false;
+    }
+    let active: std::collections::HashSet<_> = keys.collect();
+    let before = cache.len();
+    cache.retain(|key, _| active.contains(key));
+    cache.len() != before
+}
+
 struct CachedTexture {
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
-    last_used_frame: u64,
 }
 
 struct RenderTargets {
@@ -87,7 +100,6 @@ struct RenderTargets {
 }
 
 struct MutableState {
-    frame_counter: u64,
     targets: Option<RenderTargets>,
     /// `(fb_id, depth_revision)` currently resident in `targets.depth_texture`.
     resident_depth: Option<(u64, u64)>,
@@ -105,7 +117,6 @@ struct MutableState {
 impl MutableState {
     fn new() -> Self {
         Self {
-            frame_counter: 0,
             targets: None,
             resident_depth: None,
             vertex_buffer: None,
@@ -375,8 +386,6 @@ impl ClassicGlCompute {
             .try_borrow_mut()
             .map_err(|_| "Classic GL GPU backend is busy".to_owned())?;
         let scopes = Scopes::push(&self.device);
-        st.frame_counter = st.frame_counter.wrapping_add(1);
-        let frame_id = st.frame_counter;
 
         // 1. Ensure render targets match framebuffer dimensions.
         let need_targets = st
@@ -391,16 +400,13 @@ impl ClassicGlCompute {
         // 2. Upload any new textures referenced by this batch.
         let mut texture_uploads = 0u32;
         let mut texture_upload_bytes = 0u64;
-        if st.textures.len() + batch.textures.len() > MAX_CACHED_TEXTURES {
-            st.textures.retain(|_, cached| cached.last_used_frame == frame_id);
+        if trim_texture_cache(&mut st.textures, batch.textures.iter().map(|snap| snap.key)) {
             st.tex_bind_groups.clear();
         }
         for snap in &batch.textures {
-            if let Some(cached) = st.textures.get_mut(&snap.key) {
-                cached.last_used_frame = frame_id;
-            } else {
-                let (cached, bytes) = self.upload_texture(snap, frame_id);
-                st.textures.insert(snap.key, cached);
+            if let std::collections::hash_map::Entry::Vacant(entry) = st.textures.entry(snap.key) {
+                let (cached, bytes) = self.upload_texture(snap);
+                entry.insert(cached);
                 texture_uploads += 1;
                 texture_upload_bytes += bytes;
             }
@@ -1091,7 +1097,6 @@ impl ClassicGlCompute {
     fn upload_texture(
         &self,
         snap: &ClassicGlGpuTextureSnapshot,
-        frame_id: u64,
     ) -> (CachedTexture, u64) {
         let base = &snap.levels[0];
         let mip_count = snap.levels.len().max(1) as u32;
@@ -1138,7 +1143,6 @@ impl ClassicGlCompute {
             CachedTexture {
                 _texture: texture,
                 view,
-                last_used_frame: frame_id,
             },
             total_bytes,
         )
@@ -1625,4 +1629,24 @@ fn copy_le_f32_row(dst: &mut [f32], src: &[u8]) {
             *d = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         }
     }
+}
+
+#[test]
+fn full_texture_cache_keeps_active_revisions_and_evicts_stale_views() {
+    let key = |image_revision| ClassicGlGpuTextureKey {
+        texture_id: 7,
+        image_revision,
+        base_level: 0,
+        max_level: 0,
+        mipmapped: false,
+    };
+    let mut cache: HashMap<_, _> = (0..MAX_CACHED_TEXTURES as u64)
+        .map(|revision| (key(revision), revision))
+        .collect();
+    let active = key(MAX_CACHED_TEXTURES as u64 - 1);
+    let new = key(MAX_CACHED_TEXTURES as u64);
+    assert!(trim_texture_cache(&mut cache, [active, new].into_iter()));
+    assert_eq!(cache.len(), 1);
+    assert_eq!(cache[&active], active.image_revision);
+    assert!(!trim_texture_cache(&mut cache, [active].into_iter()));
 }
