@@ -2450,6 +2450,45 @@ impl MacMemoryBus {
         self.ram.read_long_in_bounds(word as usize)
     }
 
+    /// Read a big-endian 16-bit word from guest RAM or a foreign address space
+    /// without invoking read observers or access watches.
+    pub(crate) fn peek_word(&self, address: u32) -> Option<u16> {
+        if self.addressing_32_bit
+            && self.foreign_address_space.is_none()
+            && address < self.ram_size
+            && self.ram_size - address >= 2
+        {
+            return Some(self.ram.read_word_in_bounds(address as usize));
+        }
+        let foreign_address = self.translate_guest_address(address);
+        if let Some(value) = self
+            .foreign_address_space
+            .as_ref()
+            .filter(|_| self.range_translates_contiguously(address, 2).is_some())
+            .and_then(|memory| memory.read_sparse_u16(foreign_address))
+        {
+            return Some(value);
+        }
+        match self.route(address, 2) {
+            GuestMemoryRoute::Flat => Some(self.ram.read_word_in_bounds(foreign_address as usize)),
+            GuestMemoryRoute::Shared
+            | GuestMemoryRoute::SharedReadOnly
+            | GuestMemoryRoute::Sparse => self
+                .foreign_address_space
+                .as_ref()
+                .and_then(|memory| memory.read_routed_u16(foreign_address, Some(self.ram_size))),
+            GuestMemoryRoute::Unmapped | GuestMemoryRoute::Mixed => None,
+        }
+    }
+
+    /// Read a big-endian 32-bit longword from guest RAM or a foreign address
+    /// space without invoking read observers or access watches.
+    pub(crate) fn peek_long(&self, address: u32) -> Option<u32> {
+        let hi = self.peek_word(address)?;
+        let lo = self.peek_word(address.wrapping_add(2))?;
+        Some((u32::from(hi) << 16) | u32::from(lo))
+    }
+
     /// Whether guest addresses in RAM are RAM offsets, so a journaled word
     /// can be rewritten through the ordinary guest store path.
     pub(crate) fn guest_ram_is_identity_mapped(&self) -> bool {

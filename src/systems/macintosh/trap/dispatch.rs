@@ -1177,6 +1177,161 @@ pub(crate) struct LoadSegGetResourceState {
     pub a_regs: [u32; 8],
 }
 
+/// Jump-table stub layout observed when a native `_LoadSeg` (`$A9F0`) patch
+/// takes over an unloaded entry. A native segment loader that handles the load
+/// itself overwrites the stub with a `JMP abs.L`, unwinds the synthetic
+/// dispatch frame, and transfers directly to the loaded routine without ever
+/// executing `return_pc` or daisy-chaining to the default HLE `_LoadSeg`
+/// gateway.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LoadSegStubKind {
+    /// Standard MPW jump-table entry:
+    /// - Unloaded: `[return_pc - 6] == 0x3F3C` (`MOVE.W #seg,-(SP)`),
+    ///   `[return_pc - 4] == seg#`, `[return_pc - 2] & !0x0400 == 0xA9F0`.
+    /// - Loaded: `[return_pc - 6] == 0x4EF9` (`JMP abs.L`),
+    ///   `[return_pc - 4..return_pc] == target: u32`.
+    Standard { initial_tail: u32 },
+    /// Think C / CodeWarrior jump-table entry:
+    /// - Unloaded: `[return_pc - 2] & !0x0400 == 0xA9F0`, `[return_pc] == 0x0000`,
+    ///   `[return_pc + 2..return_pc + 6] == [offset(2), seg#(2)]`.
+    /// - Loaded: `[return_pc - 2] == 0x4EF9` + `target` at `return_pc` (entry+0),
+    ///   or `[return_pc] == 0x4EF9` + `target` at `return_pc + 2` (entry+2).
+    ThinkC {
+        initial_tail: u32,
+        initial_alt_tail: u32,
+    },
+    /// Custom unloaded stub holding `_LoadSeg` at `return_pc - 2`.
+    TrapOnly,
+}
+
+impl LoadSegStubKind {
+    fn detect(bus: &MacMemoryBus, return_pc: u32) -> Option<Self> {
+        let trap_word = bus.peek_word(return_pc.wrapping_sub(2))?;
+        if (trap_word & !0x0400) != 0xA9F0 {
+            return None;
+        }
+        if bus.peek_word(return_pc.wrapping_sub(6)) == Some(0x3F3C) {
+            let initial_tail = bus.peek_long(return_pc.wrapping_sub(4))?;
+            Some(Self::Standard { initial_tail })
+        } else if bus.peek_word(return_pc) == Some(0x0000) {
+            let initial_tail = bus.peek_long(return_pc)?;
+            let initial_alt_tail = bus.peek_long(return_pc.wrapping_add(2))?;
+            Some(Self::ThinkC {
+                initial_tail,
+                initial_alt_tail,
+            })
+        } else {
+            Some(Self::TrapOnly)
+        }
+    }
+
+    /// Expected `A7` once the native `_LoadSeg` handler pops both the synthetic
+    /// 4-byte `return_pc` and (for Standard MPW entries) the 2-byte `seg#` word.
+    fn unwound_sp(self, argument_sp: u32) -> u32 {
+        match self {
+            Self::Standard { .. } => argument_sp.wrapping_add(2),
+            Self::ThinkC { .. } | Self::TrapOnly => argument_sp,
+        }
+    }
+
+    /// If the jump-table stub has been completely rewritten into a loaded
+    /// `JMP abs.L` instruction, returns the loaded target address.
+    fn loaded_target(self, bus: &MacMemoryBus, return_pc: u32) -> Option<u32> {
+        match self {
+            Self::Standard { initial_tail } => {
+                if bus.peek_word(return_pc.wrapping_sub(6)) != Some(0x4EF9) {
+                    return None;
+                }
+                let target = bus.peek_long(return_pc.wrapping_sub(4))?;
+                (target != initial_tail && target != 0 && (target & 1) == 0).then_some(target)
+            }
+            Self::ThinkC {
+                initial_tail,
+                initial_alt_tail,
+            } => {
+                if bus.peek_word(return_pc.wrapping_sub(2)) == Some(0x4EF9) {
+                    let target = bus.peek_long(return_pc)?;
+                    if target != initial_tail && target != 0 && (target & 1) == 0 {
+                        return Some(target);
+                    }
+                }
+                if bus.peek_word(return_pc) == Some(0x4EF9) {
+                    let target = bus.peek_long(return_pc.wrapping_add(2))?;
+                    if target != initial_alt_tail && target != 0 && (target & 1) == 0 {
+                        return Some(target);
+                    }
+                }
+                None
+            }
+            Self::TrapOnly => {
+                if bus.peek_word(return_pc.wrapping_sub(2)) != Some(0x4EF9) {
+                    return None;
+                }
+                let target = bus.peek_long(return_pc)?;
+                (target != 0 && (target & 1) == 0).then_some(target)
+            }
+        }
+    }
+
+    fn is_jt_jmp_pc(self, return_pc: u32, pc: u32) -> bool {
+        match self {
+            Self::Standard { .. } => pc == return_pc.wrapping_sub(6),
+            Self::ThinkC { .. } => pc == return_pc.wrapping_sub(2) || pc == return_pc,
+            Self::TrapOnly => pc == return_pc.wrapping_sub(2),
+        }
+    }
+}
+
+/// Captured `_LoadSeg` dispatch context used to distinguish intermediate
+/// jump-table writes (or chaining through a saved trap address) from a
+/// completed self-patching transfer into the loaded segment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LoadSegStubState {
+    pub kind: LoadSegStubKind,
+    pub caller_return_pc: Option<u32>,
+}
+
+impl LoadSegStubState {
+    fn detect(
+        bus: &MacMemoryBus,
+        return_pc: u32,
+        argument_sp: u32,
+    ) -> Option<Self> {
+        let kind = LoadSegStubKind::detect(bus, return_pc)?;
+        let caller_return_pc = bus.peek_long(kind.unwound_sp(argument_sp));
+        Some(Self {
+            kind,
+            caller_return_pc,
+        })
+    }
+
+    fn has_completed_transfer(
+        self,
+        bus: &MacMemoryBus,
+        return_pc: u32,
+        argument_sp: u32,
+        pc: u32,
+        sp: u32,
+        max_unwind_bytes: u32,
+    ) -> bool {
+        if bus
+            .system_trap_gateway(0xA9F0)
+            .is_some_and(|gw| pc == gw || pc == gw.wrapping_add(2))
+        {
+            return false;
+        }
+        let Some(target) = self.kind.loaded_target(bus, return_pc) else {
+            return false;
+        };
+        if self.kind.is_jt_jmp_pc(return_pc, pc) {
+            return false;
+        }
+        let unwound_sp = self.kind.unwound_sp(argument_sp);
+        let sp_unwound = sp.wrapping_sub(unwound_sp) <= max_unwind_bytes;
+        sp_unwound && (pc == target || self.caller_return_pc == Some(pc))
+    }
+}
+
 /// Trap Dispatcher state retained while a handler installed through
 /// `SetTrapAddress` runs. A handler may call the old trap address later, after
 /// changing its stack frame, so old-trap recovery cannot infer this state
@@ -1186,6 +1341,7 @@ pub(crate) struct NativeTrapCallState {
     pub return_pc: u32,
     pub argument_sp: u32,
     pub os_dispatch_frame: Option<OsTrapDispatchFrame>,
+    pub loadseg_stub: Option<LoadSegStubState>,
     pub preserved_d_regs: [u32; 5],
     pub preserved_a_regs: [u32; 5],
 }
@@ -8468,12 +8624,29 @@ impl TrapDispatcher {
     #[inline(never)]
     fn append_pending_native_trap_return_pcs_slow(&self, pcs: &mut Vec<u32>) {
         // Call stacks retain every invocation; batches need only the distinct
-        // return targets. Maintain their references when calls enter/leave so
-        // rebuilding a batch does not scan every retained nested invocation.
+        // return targets. Keys in `native_trap_return_counts` are already
+        // distinct, so check only against callers' pre-existing entries.
+        let existing_len = pcs.len();
+        pcs.reserve(self.native_trap_return_counts.len());
         for &return_pc in self.native_trap_return_counts.keys() {
-            if !pcs.contains(&return_pc) {
+            if !pcs[..existing_len].contains(&return_pc) {
                 pcs.push(return_pc);
             }
+        }
+    }
+
+    /// A loader can rewrite the jump target and enter its prologue in one
+    /// batch. Observe the actual transfer before the prologue changes A7.
+    #[inline]
+    pub(crate) fn native_trap_batch_limit(&self, limit: u32) -> u32 {
+        if !self.pending_native_trap_calls.is_empty()
+            && self.pending_native_trap_calls.get(&0xA9F0)
+                .and_then(|calls| calls.last())
+                .is_some_and(|call| call.loadseg_stub.is_some())
+        {
+            limit.min(1)
+        } else {
+            limit
         }
     }
 
@@ -8484,39 +8657,76 @@ impl TrapDispatcher {
         self.native_trap_handler(bus, trap_word).is_some()
     }
 
-    /// Retire a native trap invocation that returned directly instead of
-    /// following its saved daisy-chain link. Both the return PC and the
-    /// post-RTS stack pointer must match the frame synthesized at dispatch.
+    /// Retire native trap invocations that finished without following their
+    /// saved daisy-chain link.
+    ///
+    /// - OS traps pass arguments in registers, so direct return requires exact
+    ///   `pc == return_pc && sp == argument_sp` and restores the OS dispatch
+    ///   register frame and CCR.
+    /// - Toolbox traps follow Pascal callee-pop convention (`RTD #N` /
+    ///   `ADDQ #N, SP`), so direct return to `return_pc` may unwind `0..=256`
+    ///   argument bytes above `argument_sp`.
+    /// - Native `_LoadSeg` (`$A9F0`) loaders overwrite the unloaded jump-table
+    ///   stub with a loaded `JMP target`, unwind the synthetic dispatch frame
+    ///   (and Standard `seg#` word), and transfer directly to the loaded
+    ///   routine without executing `return_pc`; retire the invocation only
+    ///   once the stub rewrite, stack unwind, and transfer have all completed.
     #[inline]
-    pub(crate) fn retire_returned_native_trap_call<C: CpuOps>(&mut self, cpu: &mut C) {
+    pub(crate) fn retire_returned_native_trap_call<C: CpuOps>(
+        &mut self,
+        cpu: &mut C,
+        bus: &MacMemoryBus,
+    ) {
         if self.pending_native_trap_calls.is_empty() {
             return;
         }
-        self.retire_returned_native_trap_call_slow(cpu);
+        self.retire_returned_native_trap_call_slow(cpu, bus);
     }
 
     #[inline(never)]
-    fn retire_returned_native_trap_call_slow<C: CpuOps>(&mut self, cpu: &mut C) {
+    fn retire_returned_native_trap_call_slow<C: CpuOps>(
+        &mut self,
+        cpu: &mut C,
+        bus: &MacMemoryBus,
+    ) {
+        const MAX_TOOLBOX_PASCAL_ARG_BYTES: u32 = 256;
         let pc = cpu.read_reg(Register::PC);
         let sp = cpu.read_reg(Register::A7);
-        let returned_trap =
-            self.pending_native_trap_calls
-                .iter()
-                .find_map(|(&trap_word, calls)| {
-                    calls
-                        .last()
-                        .is_some_and(|call| call.return_pc == pc && call.argument_sp == sp)
-                        .then_some(trap_word)
-                });
-        let Some(returned_trap) = returned_trap else {
-            return;
-        };
-        let Some(call) = self.take_latest_native_trap_call(returned_trap) else {
-            return;
-        };
-        if let Some(frame) = call.os_dispatch_frame {
-            restore_os_trap_dispatch_frame(cpu, frame);
-            apply_os_trap_dispatcher_ccr(cpu);
+        loop {
+            let returned_trap =
+                self.pending_native_trap_calls
+                    .iter()
+                    .find_map(|(&trap_word, calls)| {
+                        let call = calls.last()?;
+                        let returned = if call.os_dispatch_frame.is_some() {
+                            call.return_pc == pc && call.argument_sp == sp
+                        } else {
+                            (call.return_pc == pc
+                                && sp.wrapping_sub(call.argument_sp)
+                                    <= MAX_TOOLBOX_PASCAL_ARG_BYTES)
+                                || call.loadseg_stub.is_some_and(|stub| {
+                                    stub.has_completed_transfer(
+                                        bus,
+                                        call.return_pc,
+                                        call.argument_sp,
+                                        pc,
+                                        sp,
+                                        MAX_TOOLBOX_PASCAL_ARG_BYTES,
+                                    )
+                                })
+                        };
+                        returned.then_some(trap_word)
+                    });
+            let Some(returned_trap) = returned_trap else {
+                break;
+            };
+            let Some(call) = self.take_latest_native_trap_call(returned_trap) else {
+                break;
+            };
+            if let Some(frame) = call.os_dispatch_frame {
+                restore_os_trap_dispatch_frame(cpu, frame);
+                apply_os_trap_dispatcher_ccr(cpu);
+            }
         }
     }
 
@@ -9460,12 +9670,16 @@ impl TrapDispatcher {
                 // Macintosh: Operating System Utilities (1994), p. 8-20.
                 let return_pc = saved_return_addr.unwrap_or_else(|| cpu.read_reg(Register::PC));
                 let sp = cpu.read_reg(Register::A7);
+                let loadseg_stub = (base_trap == 0xA9F0)
+                    .then(|| LoadSegStubState::detect(bus, return_pc, sp))
+                    .flatten();
                 self.retain_native_trap_call(
                     base_trap,
                     NativeTrapCallState {
                         return_pc,
                         argument_sp: sp,
                         os_dispatch_frame,
+                        loadseg_stub,
                         preserved_d_regs: [
                             cpu.read_reg(Register::D3),
                             cpu.read_reg(Register::D4),
