@@ -2038,6 +2038,9 @@ pub struct TrapDispatcher {
     pub(crate) window_manager_port: u32,
     /// Pointer to the color Window Manager port returned by GetCWMgrPort.
     pub(crate) window_manager_cport: u32,
+    /// Record standing for the single window layer that LayerDispatch reports.
+    /// Allocated on first use; 0 until then.
+    pub(crate) root_layer: u32,
     /// Counter for generating periodic update events
     pub(crate) event_counter: u32,
     /// Current window title (from WIND resource)
@@ -4443,6 +4446,7 @@ impl TrapDispatcher {
             front_window: 0,
             window_manager_port: 0,
             window_manager_cport: 0,
+            root_layer: 0,
             event_counter: 0,
             window_title: String::new(),
             window_bounds: (0, 0, 342, 512),

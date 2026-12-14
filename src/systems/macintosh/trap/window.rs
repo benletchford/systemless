@@ -1833,6 +1833,21 @@ impl super::TrapDispatcher {
         handle
     }
 
+    fn ensure_root_layer(&mut self, bus: &mut MacMemoryBus) -> u32 {
+        const WINDOW_RECORD_SIZE: u32 = 156;
+        if self.root_layer == 0 {
+            let layer = bus.alloc(WINDOW_RECORD_SIZE);
+            if layer == 0 {
+                return 0;
+            }
+            for offset in (0..WINDOW_RECORD_SIZE).step_by(4) {
+                bus.write_long(layer + offset, 0);
+            }
+            self.root_layer = layer;
+        }
+        self.root_layer
+    }
+
     pub(crate) fn ensure_window_manager_port(&mut self, bus: &mut MacMemoryBus) -> u32 {
         if self.window_manager_port != 0 {
             bus.write_long(Self::LOWMEM_WMGR_PORT, self.window_manager_port);
@@ -5318,10 +5333,41 @@ impl super::TrapDispatcher {
             // the dispatcher consumes the pointer while leaving the result.
             // System 7.5.3 returns FALSE for ordinary WindowPtrs; this also
             // matches the clean-room compatibility behavior reported by MACE.
+            // The root layer reported by selector 3 answers TRUE.
             (true, 0x029) if cpu.read_reg(Register::D0) as u16 == 2 => {
                 let sp = cpu.read_reg(Register::A7);
-                let _window_or_layer = bus.read_long(sp);
-                bus.write_word(sp + 4, 0);
+                let window_or_layer = bus.read_long(sp);
+                let is_layer = window_or_layer != 0 && window_or_layer == self.root_layer;
+                bus.write_word(sp + 4, if is_layer { 0x0100 } else { 0 });
+                cpu.write_reg(Register::A7, sp + 4);
+                Ok(())
+            }
+
+            // LayerDispatch ($A829), selector 3: current layer.
+            //
+            // HyperCard 2.4's 68K call site reserves a four-byte result,
+            // pushes nothing else, and keeps the result to pass to selector 6.
+            // Systemless keeps every window in one list, so it reports a
+            // single root layer: a zeroed window-record-sized block that stays
+            // the same for the whole session. NIL if it cannot be allocated.
+            (true, 0x029) if cpu.read_reg(Register::D0) as u16 == 3 => {
+                let sp = cpu.read_reg(Register::A7);
+                let layer = self.ensure_root_layer(bus);
+                bus.write_long(sp, layer);
+                Ok(())
+            }
+
+            // LayerDispatch ($A829), selector 6: first window of a layer.
+            //
+            // The caller reserves a four-byte result and pushes a layer
+            // pointer, which the dispatcher consumes. HyperCard 2.4 reads the
+            // WindowList global ($09D6) instead when LayerDispatch is not
+            // implemented; with a single layer both give the frontmost window.
+            (true, 0x029) if cpu.read_reg(Register::D0) as u16 == 6 => {
+                let sp = cpu.read_reg(Register::A7);
+                let _layer = bus.read_long(sp);
+                let first_window = bus.read_long(Self::LOWMEM_WINDOW_LIST);
+                bus.write_long(sp + 4, first_window);
                 cpu.write_reg(Register::A7, sp + 4);
                 Ok(())
             }
