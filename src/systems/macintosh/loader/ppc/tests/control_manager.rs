@@ -1,6 +1,84 @@
 use super::*;
 
 #[test]
+fn scrollbar_thumb_tracks_from_either_edge_until_mouse_up() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"TrackControl")).unwrap();
+    let bounds = PPC_DATA_BASE + 0x1400;
+    loaded.memory.add_region(bounds, vec![0; 8]);
+    let window = super::window_manager::create_test_cwindow(
+        &mut loaded, bounds, (40, 50, 240, 250), 0, true, u32::MAX,
+    );
+    let (x, y) = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, window)
+        .unwrap()
+        .local_point((0, 0));
+    let mut error = loaded.last_mem_error();
+    let handle = with_test_controls!(loaded, |controls| ppc_new_control_record_values(
+        None, &mut loaded.memory, test_heap_cursor!(loaded), test_heap_limit!(loaded),
+        &mut error, test_handles!(loaded), controls, window, (0, 0, 148, 16), b"",
+        true, 50, 0, 100, 16, 0,
+    ));
+    let control = ppc_control_ptr(&mut loaded.memory, handle).unwrap();
+    let value = control + PPC_CONTROL_VALUE_OFFSET;
+    loaded.imports[0].dispatcher_target =
+        PpcImportDispatcherTarget::LegacyControl(PpcLegacyControlOperation::TrackControl);
+    // 100 pixels of travel. The rendered thumb covers [66, 82) at value 50.
+    for (start, end, part, expected) in [
+        (66, 66, 129, 50),
+        (81, 56, 129, 25),
+        (41, 190, 0, 25), // Release beyond the drag tolerance cancels.
+        (41, 16, 129, 0),
+        (31, 131, 129, 100),
+    ] {
+        let initial = loaded.memory.read_u16_be(value);
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.gpr[3] = handle;
+        loaded.cpu.gpr[4] = (start << 16) | 8;
+        loaded.cpu.gpr[5] = 0;
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_button: true,
+            mouse_v: end + y as i16,
+            mouse_h: 8 + x as i16,
+            ..Default::default()
+        });
+        let held = loaded.run_with_hle_imports(64);
+        assert!(!matches!(held.result, PpcRunResult::Halted { .. }));
+        assert_eq!(loaded.memory.read_u16_be(value), initial);
+        loaded.set_event_queue([PpcQueuedEvent {
+            what: 2, message: 0, when: 77, where_v: end + y as i16,
+            where_h: 8 + x as i16, modifiers: 0,
+        }]);
+        loaded.set_input_snapshot(PpcInputSnapshot::default());
+        let released = loaded.run_with_hle_imports(64);
+        assert!(matches!(released.result, PpcRunResult::Halted { .. }));
+        assert_eq!(loaded.cpu.gpr[3], part);
+        assert_eq!(loaded.memory.read_u16_be(value), Some(expected));
+        assert!(!loaded.event_queue().iter().any(|event| event.what == 2));
+    }
+
+    // Showcase's 180-pixel volume bar has 132 pixels of travel. Grab
+    // the last pixel at 70%, drag left 48 pixels and back again.
+    let rect = control + PPC_CONTROL_RECT_OFFSET;
+    loaded.memory.write_u16_be(rect + 4, 16).unwrap();
+    loaded.memory.write_u16_be(rect + 6, 180).unwrap();
+    loaded.memory.write_u16_be(value, 70).unwrap();
+    for (start, end, expected) in [(123, 75, 34), (75, 123, 70)] {
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.gpr[3] = handle;
+        loaded.cpu.gpr[4] = (8 << 16) | start;
+        loaded.cpu.gpr[5] = 0;
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_v: 8 + y as i16,
+            mouse_h: end + x as i16,
+            ..Default::default()
+        });
+        let released = loaded.run_with_hle_imports(64);
+        assert!(matches!(released.result, PpcRunResult::Halted { .. }));
+        assert_eq!(loaded.cpu.gpr[3], 129);
+        assert_eq!(loaded.memory.read_u16_be(value), Some(expected));
+    }
+}
+
+#[test]
 fn scrollbar_tracking_without_action_leaves_arrow_and_page_values_to_the_caller() {
     let mut loaded = load_pef_application(&synthetic_pef_with_import(b"TrackControl")).unwrap();
     let mut last_mem_error = loaded.last_mem_error();

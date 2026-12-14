@@ -1237,6 +1237,40 @@ pub(super) fn ppc_dispatch_legacy_control(
             // Arrow/page value changes belong to the action procedure.
             // A nil action only returns the hit part to the caller.
             if part == 129 {
+                if kind == 16 {
+                    // Classic scroll bars commit on mouse-up. Keep the original
+                    // local grab point in r4 while TrackControl is suspended.
+                    let input = ppc_button_tracking_input(event_queue, input);
+                    if input.mouse_button {
+                        return Some(PpcImportAction::Yield(u64::MAX));
+                    }
+                    let control = ppc_control_ptr(memory, handle)?;
+                    let owner = memory.read_u32_be(control + PPC_CONTROL_OWNER_OFFSET)?;
+                    let surface = ppc_live_quickdraw_surface(memory, gworlds, owner)?;
+                    let (start_h, start_v) = surface.local_point((i32::from(h), i32::from(v)));
+                    let dv = i32::from(input.mouse_v) - start_v;
+                    let dh = i32::from(input.mouse_h) - start_h;
+                    let rect = ppc_read_rect(memory, control + PPC_CONTROL_RECT_OFFSET)?;
+                    let (top, left, bottom, right) = rect;
+                    // Match the classic scroll box's 30-pixel drag tolerance.
+                    if !(i32::from(top) - 30..i32::from(bottom) + 30).contains(&(i32::from(v) + dv))
+                        || !(i32::from(left) - 30..i32::from(right) + 30).contains(&(i32::from(h) + dh))
+                    {
+                        return Some(PpcImportAction::Return(0));
+                    }
+                    let vertical = bottom.saturating_sub(top) > right.saturating_sub(left);
+                    let delta = if vertical { dv } else { dh };
+                    let length = if vertical { bottom.saturating_sub(top) } else { right.saturating_sub(left) };
+                    let thumb = ppc_scroll_thumb(memory, control, i32::from(length) - 32)?;
+                    if let Some(next) = thumb.dragged_value(delta) {
+                        memory.write_u16_be(control + PPC_CONTROL_VALUE_OFFSET, next as u16)?;
+                        let _ = ppc_draw_control(
+                            memory, handles, controls, gworlds, vfs_resources,
+                            current_resource_refnum, handle,
+                        );
+                    }
+                    return Some(PpcImportAction::Return(129));
+                }
                 // Slider thumbs follow the mouse while the button is held and
                 // settle at the release point. Re-entry keeps the original
                 // start point in r4 so the part stays the thumb.
@@ -3015,6 +3049,55 @@ pub(super) fn ppc_clamp_control_value(memory: &mut PpcSectionMem, control: u32) 
     );
 }
 
+// Match the 16-pixel box and integer placement used by scrollbar_thumb_rect.
+struct PpcScrollThumb {
+    value: i32,
+    offset: i32,
+    size: i32,
+    travel: i32,
+    min: i32,
+    range: i32,
+}
+
+impl PpcScrollThumb {
+    fn dragged_value(&self, delta: i32) -> Option<i16> {
+        if delta == 0 || self.travel == 0 {
+            return None;
+        }
+        // Preserve the fractional starting position. Mapping the floored
+        // display pixel back to a value can move a grabbed edge out from
+        // under the pointer and turn a return drag into a page click.
+        let position = self.offset + delta;
+        let next = if position <= 0 {
+            self.min
+        } else if position >= self.travel {
+            self.min + self.range
+        } else {
+            let change = (delta.abs() * self.range + self.travel / 2) / self.travel;
+            (self.value + delta.signum() * change).clamp(self.min, self.min + self.range)
+        };
+        (next != self.value).then_some(next as i16)
+    }
+}
+
+fn ppc_scroll_thumb(
+    memory: &mut PpcSectionMem,
+    control: u32,
+    track: i32,
+) -> Option<PpcScrollThumb> {
+    let min = i32::from(memory.read_u16_be(control + PPC_CONTROL_MIN_OFFSET)? as i16);
+    let max = i32::from(memory.read_u16_be(control + PPC_CONTROL_MAX_OFFSET)? as i16);
+    let value = i32::from(memory.read_u16_be(control + PPC_CONTROL_VALUE_OFFSET)? as i16);
+    let range = max - min;
+    if range <= 0 || track <= 0 {
+        return None;
+    }
+    let size = track.min(16);
+    let travel = track - size;
+    let offset = (value - min).clamp(0, range) * travel / range;
+    Some(PpcScrollThumb { value, offset, size, travel, min, range })
+}
+
 pub(super) fn ppc_control_part_at_point(
     memory: &mut PpcSectionMem,
     controls: &[PpcControlRecord],
@@ -3060,23 +3143,14 @@ pub(super) fn ppc_control_part_at_point(
             if coordinate >= axis_end.saturating_sub(arrow) {
                 return Some(21);
             }
-            let min = memory.read_u16_be(control + PPC_CONTROL_MIN_OFFSET)? as i16;
-            let max = memory.read_u16_be(control + PPC_CONTROL_MAX_OFFSET)? as i16;
-            let value = memory.read_u16_be(control + PPC_CONTROL_VALUE_OFFSET)? as i16;
             let track_start = axis_start.saturating_add(arrow);
             let track_end = axis_end.saturating_sub(arrow);
-            let track = i32::from(track_end.saturating_sub(track_start)).max(1);
-            let thumb = 8i32.min(track);
-            let span = i32::from(max).saturating_sub(i32::from(min)).max(1);
-            let relative = i32::from(value)
-                .saturating_sub(i32::from(min))
-                .clamp(0, span);
-            let thumb_start = i32::from(track_start)
-                + relative.saturating_mul(track.saturating_sub(thumb)) / span;
-            let coordinate = i32::from(coordinate);
-            if coordinate < thumb_start {
+            let track = i32::from(track_end.saturating_sub(track_start));
+            let thumb = ppc_scroll_thumb(memory, control, track)?;
+            let position = i32::from(coordinate) - i32::from(track_start);
+            if position < thumb.offset {
                 Some(22)
-            } else if coordinate < thumb_start + thumb {
+            } else if position < thumb.offset + thumb.size {
                 Some(129)
             } else {
                 Some(23)
@@ -3200,14 +3274,8 @@ pub(super) fn ppc_track_scroll_control_value(
         21 => i32::from(value) + 1,
         22 => i32::from(value) - page,
         23 => i32::from(value) + page,
-        129 => {
-            let track = i32::from(track_end.saturating_sub(track_start)).max(1);
-            let thumb = 8i32.min(track);
-            let travel = track.saturating_sub(thumb).max(1);
-            let coord = if vertical { v } else { h };
-            let rel = (i32::from(coord) - i32::from(track_start)).clamp(0, travel);
-            i32::from(min) + (rel * i32::from(max.saturating_sub(min)) + travel / 2) / travel
-        }
+        // A dialog hit alone supplies no drag displacement.
+        129 => i32::from(value),
         _ => return None,
     };
     let next = next.clamp(i32::from(min.min(max)), i32::from(min.max(max))) as i16;
