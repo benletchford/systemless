@@ -1203,10 +1203,13 @@ pub(super) fn ppc_dispatch_legacy_control(
             };
             // Standard push buttons return part 10, checkboxes and radios return 11.
             let kind = proc_id.map_or(-1, |id| crate::control_manager::standard_control_kind(id).0);
-            if matches!(part, 10 | 11)
+            let button = matches!(part, 10 | 11) && matches!(kind, 0..=2);
+            // A nil-action scroll arrow or page click only succeeds when
+            // released over the same part. The caller applies the step.
+            let scroll_step = kind == 16 && matches!(part, 20..=23);
+            if (button || scroll_step)
                 && action_proc == 0
                 && (input.mouse_button || tracking.is_some())
-                && matches!(kind, 0..=2)
             {
                 let control = ppc_control_ptr(memory, handle)?;
                 let owner = memory.read_u32_be(control + PPC_CONTROL_OWNER_OFFSET)?;
@@ -1216,7 +1219,7 @@ pub(super) fn ppc_dispatch_legacy_control(
                     let live_h = ppc_i32_to_i16_saturating(i32::from(input.mouse_h) - left);
                     let inside = ppc_control_part_at_point(memory, controls, handle, live_v, live_h)
                         == Some(part);
-                    let pressed = input.mouse_button && inside;
+                    let pressed = button && input.mouse_button && inside;
                     if pressed != tracking.is_some_and(|(_, inverted)| inverted) {
                         let rect = ppc_read_rect(memory, control + PPC_CONTROL_RECT_OFFSET)?;
                         let (top, rows) = ppc_button_feedback_rows(rect, kind);
