@@ -623,6 +623,9 @@ impl super::TrapDispatcher {
     }
 
     fn flush_events_with_masks(&mut self, event_mask: u16, stop_mask: u16) -> u32 {
+        if self.event_queue.is_empty() {
+            return 0;
+        }
         let mut result = 0;
         let mut stopped = false;
         let mut remaining = std::collections::VecDeque::with_capacity(self.event_queue.len());
@@ -1244,6 +1247,8 @@ impl super::TrapDispatcher {
                 let stop_mask = (masks >> 16) as u16;
                 let queue_len_before = self.event_queue.len();
                 let result = self.flush_events_with_masks(event_mask, stop_mask);
+                self.last_flush_events_noop =
+                    queue_len_before == 0 && self.event_queue.is_empty() && result == 0;
                 if trace_input_enabled() {
                     eprintln!(
                         "[INPUT] FlushEvents event_mask=${:04X} stop_mask=${:04X} -> result={} queue_len {}->{}",
