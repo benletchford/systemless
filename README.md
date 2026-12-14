@@ -199,6 +199,9 @@ and `122 mouseup 317 491` (coordinates are vertical, horizontal). The
 frontend clock continues while menu tracking freezes guest TickCount.
 Reports include both clocks and actual instruction work. Startup Mac time
 is fixed for repeatability; `--headless-start-time SECONDS` overrides it.
+`--guest-date 1998-01-15` (optionally `T09:30` or `T09:30:00`) starts the
+guest clock at a calendar date instead, in windowed runs too; time-limited
+betas and demos need a date before they expired.
 Inputs at or beyond the endpoint are rejected. The summary also reports
 same-tick frames and frames that exhausted the instruction safety budget;
 those counters help detect stalled or unmatched workloads. Use a fresh copy

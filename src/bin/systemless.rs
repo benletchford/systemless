@@ -366,6 +366,17 @@ struct Cli {
     )]
     headless_start_time: Option<u32>,
 
+    /// Start the guest clock at this date and time, such as 1998-01-15 or
+    /// 1998-01-15T09:30. The clock runs forward from there. Applies to
+    /// windowed and headless runs
+    #[arg(
+        long,
+        value_name = "DATE",
+        value_parser = parse_guest_date,
+        conflicts_with_all = ["headless_start_time", "max_instructions", "input_script"]
+    )]
+    guest_date: Option<u32>,
+
     /// Execute a structured JSON scenario using simulated frontend ticks
     #[arg(long, requires = "headless", conflicts_with_all = ["max_ticks", "max_instructions", "input_script", "tick_input_script", "debug_socket", "reset_preferences"])]
     play_script: Option<PathBuf>,
@@ -457,6 +468,77 @@ struct Cli {
     /// runs start paused until the client resumes or steps execution.
     #[arg(long, value_name = "PATH")]
     debug_socket: Option<PathBuf>,
+}
+
+/// Seconds from 1904-01-01T00:00:00, the classic Mac OS clock origin, to a
+/// `--guest-date` value: `YYYY-MM-DD`, optionally followed by `T` or a space
+/// and `HH:MM` or `HH:MM:SS`. The guest clock is an unsigned 32-bit count of
+/// seconds in local time, so the date must fall between 1904-01-01 and
+/// 2040-02-06T06:28:15 (Inside Macintosh: Operating System Utilities (1994),
+/// "Date, Time, and Measurement Utilities").
+fn parse_guest_date(value: &str) -> Result<u32, String> {
+    const MESSAGE: &str = "guest date must be YYYY-MM-DD, optionally followed by \
+                           THH:MM or THH:MM:SS, from 1904-01-01 through 2040-02-06T06:28:15";
+    let invalid = || MESSAGE.to_string();
+    let (date, time) = match value.split_once(['T', ' ']) {
+        Some((date, time)) => (date, Some(time)),
+        None => (value, None),
+    };
+    let number = |text: &str, digits: usize| -> Result<i64, String> {
+        if text.len() == digits && text.bytes().all(|byte| byte.is_ascii_digit()) {
+            text.parse::<i64>().map_err(|_| invalid())
+        } else {
+            Err(invalid())
+        }
+    };
+    let mut date_parts = date.split('-');
+    let (Some(year), Some(month), Some(day), None) = (
+        date_parts.next(),
+        date_parts.next(),
+        date_parts.next(),
+        date_parts.next(),
+    ) else {
+        return Err(invalid());
+    };
+    let (year, month, day) = (number(year, 4)?, number(month, 2)?, number(day, 2)?);
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let month_days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return Err(invalid()),
+    };
+    if !(1..=month_days).contains(&day) {
+        return Err(invalid());
+    }
+    let (hour, minute, second) = match time {
+        None => (0, 0, 0),
+        Some(time) => {
+            let parts: Vec<&str> = time.split(':').collect();
+            let (hour, minute, second) = match parts.as_slice() {
+                [hour, minute] => (number(hour, 2)?, number(minute, 2)?, 0),
+                [hour, minute, second] => {
+                    (number(hour, 2)?, number(minute, 2)?, number(second, 2)?)
+                }
+                _ => return Err(invalid()),
+            };
+            if hour > 23 || minute > 59 || second > 59 {
+                return Err(invalid());
+            }
+            (hour, minute, second)
+        }
+    };
+    // Days from 1970-01-01 to the civil date (proleptic Gregorian calendar).
+    let shifted_year = if month <= 2 { year - 1 } else { year };
+    let era = shifted_year.div_euclid(400);
+    let year_of_era = shifted_year - era * 400;
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let unix_days = era * 146_097 + day_of_era - 719_468;
+    const DAYS_FROM_1904_TO_1970: i64 = 24_107;
+    let seconds = (unix_days + DAYS_FROM_1904_TO_1970) * 86_400 + hour * 3_600 + minute * 60 + second;
+    u32::try_from(seconds).map_err(|_| invalid())
 }
 
 fn parse_screen_depth(value: &str) -> Result<u16, String> {
@@ -1234,11 +1316,13 @@ impl App {
         gpu: bool,
         mounts: &[PathBuf],
         settled_frame_presentation: bool,
+        guest_start_time: Option<u32>,
     ) {
         if let Some(driver) = self.driver.as_mut() {
             driver.gpu = gpu;
             driver.mounts = mounts.to_vec();
             driver.settled_frame_presentation = settled_frame_presentation;
+            driver.guest_start_time = guest_start_time;
         }
     }
 
@@ -4027,6 +4111,7 @@ fn run_gui(
     use_software: bool,
     gpu_fallback: renderer_selection::GpuFallback,
     settled_frame_presentation: bool,
+    guest_start_time: Option<u32>,
 ) {
     let event_loop = EventLoop::new().expect("Failed to create event loop");
     eprintln!(
@@ -4065,6 +4150,7 @@ fn run_gui(
         ui_theme,
         debug_socket: debug_socket.clone(),
         gpu: use_wgpu,
+        guest_start_time,
     };
     let mut app = App::new_with_display_scale(
         game_path,
@@ -4089,7 +4175,12 @@ fn run_gui(
         eprintln!("[SYSTEMLESS] --fit-game-window is only supported on macOS; ignoring it");
     }
     app.wgpu_wake = Some(event_loop.create_proxy());
-    app.configure_serial_driver(use_wgpu, &config.mounts, config.settled_frame_presentation);
+    app.configure_serial_driver(
+        use_wgpu,
+        &config.mounts,
+        config.settled_frame_presentation,
+        config.guest_start_time,
+    );
     #[cfg(target_os = "windows")]
     {
         app.gpu_wake = Some(event_loop.create_proxy());
@@ -4619,7 +4710,9 @@ fn main() {
             script,
             output,
             cli.play_reference.as_deref(),
-            cli.headless_start_time.unwrap_or(3_871_497_600),
+            cli.headless_start_time
+                .or(cli.guest_date)
+                .unwrap_or(3_871_497_600),
             cli.addressing_24_bit,
             cli.screen_depth,
             cli.ui_theme,
@@ -4698,7 +4791,9 @@ fn main() {
                 &game_path,
                 &cli.mounts,
                 cli.max_ticks.unwrap_or(600),
-                cli.headless_start_time.unwrap_or(3_871_497_600),
+                cli.headless_start_time
+                    .or(cli.guest_date)
+                    .unwrap_or(3_871_497_600),
                 cli.addressing_24_bit,
                 cli.screen_depth,
                 &script,
@@ -4740,6 +4835,7 @@ fn main() {
             cli.renderer == renderer_selection::Renderer::Software,
             cli.gpu_fallback.unwrap_or_default(),
             cli.present_settled_frames,
+            cli.guest_date,
         );
     }
 }
@@ -5534,6 +5630,70 @@ mod tests {
     }
 
     #[test]
+    fn guest_dates_count_seconds_from_1904() {
+        for (value, seconds) in [
+            ("1904-01-01", 0),
+            ("1970-01-01", 2_082_844_800),
+            ("1998-01-15", 2_967_667_200),
+            ("1998-01-15T09:30", 2_967_701_400),
+            ("1998-01-15 09:30:00", 2_967_701_400),
+            ("2000-02-29T23:59:59", 3_034_713_599),
+            ("2040-02-06T06:28:15", u32::MAX),
+        ] {
+            assert_eq!(parse_guest_date(value), Ok(seconds), "{value}");
+        }
+        for value in [
+            "",
+            "1998",
+            "1998-1-15",
+            "98-01-15",
+            "1998-13-01",
+            "1998-02-29",
+            "1900-02-29",
+            "1998-04-31",
+            "1998-01-15T24:00",
+            "1998-01-15T09:60",
+            "1998-01-15T09",
+            "1998-01-15T09:30:00:00",
+            "1903-12-31T23:59:59",
+            "2040-02-06T06:28:16",
+            "+998-01-15",
+        ] {
+            assert!(parse_guest_date(value).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn cli_guest_date_applies_to_windowed_runs_and_rejects_other_clocks() {
+        let cli = Cli::try_parse_from(["systemless", "--guest-date", "1998-01-15", "game.sit"])
+            .expect("guest date should parse");
+        assert_eq!(cli.guest_date, Some(2_967_667_200));
+        let error = Cli::try_parse_from([
+            "systemless",
+            "--headless",
+            "--headless-start-time",
+            "0",
+            "--guest-date",
+            "1998-01-15",
+            "game.sit",
+        ])
+        .expect_err("both start times should be rejected");
+        assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
+        // The instruction-clocked headless runner has no start-time control.
+        let error = Cli::try_parse_from([
+            "systemless",
+            "--headless",
+            "--max-instructions",
+            "1000",
+            "--guest-date",
+            "1998-01-15",
+            "game.sit",
+        ])
+        .expect_err("the instruction-clocked runner should reject a guest date");
+        assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
     fn cli_accepts_a_screen_size_and_rejects_malformed_ones() {
         let cli = Cli::try_parse_from(["systemless", "game.sit"]).unwrap();
         assert_eq!(cli.screen_size, None);
@@ -5660,13 +5820,14 @@ mod tests {
     /// `--mount` reaches the default (serial) desktop runtime, not only the
     /// threaded one: without it a windowed launch loads GAME alone.
     #[test]
-    fn serial_desktop_driver_receives_mount_volumes() {
+    fn serial_desktop_driver_receives_mount_volumes_and_guest_date() {
         let mut app = App::new(PathBuf::from("dummy"), false, true, false, 8);
         let mounts = vec![PathBuf::from("/disc.iso"), PathBuf::from("/second disc")];
-        app.configure_serial_driver(true, &mounts, false);
+        app.configure_serial_driver(true, &mounts, false, Some(2_967_667_200));
         let driver = app.driver.as_ref().expect("serial runtime driver");
         assert_eq!(driver.mounts, mounts);
         assert!(driver.gpu);
+        assert_eq!(driver.guest_start_time, Some(2_967_667_200));
     }
 
     #[test]
