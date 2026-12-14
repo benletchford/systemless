@@ -1163,11 +1163,41 @@ pub(super) fn ppc_dispatch_legacy_control(
             }
             // TrackControl keeps control until the button is released; a caller that
             // resumes early sees the held button as a second click.
-            // Releasing outside the control still counts as a hit; dragging away
-            // does not cancel.
-            let is_popup = controls
+            let proc_id = controls
                 .iter()
-                .any(|record| record.handle == cpu.gpr[3] && crate::control_manager::is_popup_button_proc(record.proc_id));
+                .find(|record| record.handle == cpu.gpr[3])
+                .map(|record| record.proc_id);
+            let is_popup = proc_id.is_some_and(crate::control_manager::is_popup_button_proc);
+            // Keep the original start point for re-entry, but follow the live
+            // pointer for push-button feedback and the final hit decision.
+            let handle = cpu.gpr[3];
+            let tracking = toolbox_startup.tracked_button.filter(|&(h, _)| h == handle);
+            if part == 10
+                && action_proc == 0
+                && (input.mouse_button || tracking.is_some())
+                && proc_id.is_some_and(|id| crate::control_manager::standard_control_kind(id).0 == 0)
+            {
+                let control = ppc_control_ptr(memory, handle)?;
+                let owner = memory.read_u32_be(control + PPC_CONTROL_OWNER_OFFSET)?;
+                if let Some(surface) = ppc_live_quickdraw_surface(memory, gworlds, owner) {
+                    let (left, top) = surface.local_point((0, 0));
+                    let live_v = ppc_i32_to_i16_saturating(i32::from(input.mouse_v) - top);
+                    let live_h = ppc_i32_to_i16_saturating(i32::from(input.mouse_h) - left);
+                    let inside = ppc_control_part_at_point(memory, controls, handle, live_v, live_h)
+                        == Some(part);
+                    let pressed = input.mouse_button && inside;
+                    if pressed != tracking.is_some_and(|(_, inverted)| inverted) {
+                        let rect = ppc_read_rect(memory, control + PPC_CONTROL_RECT_OFFSET)?;
+                        let oval = crate::control_manager::STANDARD_BUTTON_OVAL;
+                        let rows = ppc_round_rect_rows(rect, oval, oval);
+                        ppc_invert_rows(memory, gworlds, owner, rect.0, rows);
+                    }
+                    toolbox_startup.tracked_button = input.mouse_button.then_some((handle, pressed));
+                    if !input.mouse_button && !inside {
+                        return Some(PpcImportAction::Return(0));
+                    }
+                }
+            }
             if part != 0 && part != 129 && !is_popup && action_proc == 0 && input.mouse_button {
                 // Re-entry after release cannot re-derive a start point from the held mouse.
                 cpu.gpr[4] = (u32::from(v as u16) << 16) | u32::from(h as u16);

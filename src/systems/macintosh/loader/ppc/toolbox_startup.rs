@@ -37,6 +37,8 @@ pub struct PpcToolboxStartupState {
     pub(super) definition_globals: u32,
     /// The rectangle an application LDEF message points lRect at.
     pub(super) list_definition_rect: u32,
+    /// Push button handle and inverted face while TrackControl is suspended.
+    pub(super) tracked_button: Option<(u32, bool)>,
     /// Dialog, DITL item number and current pressed appearance.
     pub(super) modal_dialog_button: Option<(u32, u16, bool)>,
     /// A ModalDialog slider drag still in progress: the dialog, the item
@@ -217,6 +219,7 @@ impl Default for PpcToolboxStartupState {
             definition_stack: Vec::new(),
             definition_globals: 0,
             list_definition_rect: 0,
+            tracked_button: None,
             modal_dialog_button: None,
             modal_dialog_slider: None,
             definition_clips_free: Vec::new(),
