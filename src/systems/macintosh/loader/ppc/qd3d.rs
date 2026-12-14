@@ -10463,7 +10463,7 @@ pub fn ppc_q3_object_exists(q3_objects: &[PpcQ3ObjectRecord], object: u32) -> bo
 }
 
 /// Private dispatch-time borrow bundle grouping the public QuickDraw 3D fields
-/// on [`PpcLoadedApp`] without changing the public struct layout.
+/// on `PpcLoadedApp` without changing the public struct layout.
 pub(crate) struct PpcQd3dDispatchState<'a> {
     pub(crate) objects: &'a mut Vec<PpcQ3ObjectRecord>,
     pub(crate) object_refs: &'a mut Vec<PpcQ3ObjectReferenceRecord>,
