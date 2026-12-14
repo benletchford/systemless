@@ -993,12 +993,23 @@ impl super::TrapDispatcher {
         cpu.write_reg(Register::A7, tracking.stack_ptr + 12);
     }
 
-    fn simple_control_tracking_inside(&self, bus: &MacMemoryBus) -> bool {
+    fn simple_control_tracking_inside(&self, bus: &MacMemoryBus, down: bool) -> bool {
         let Some(tracking) = self.control_tracking.as_ref() else {
             return false;
         };
         let (top, left, bottom, right) = tracking.simple_screen_rect;
-        let (mouse_v, mouse_h) = self.control_tracking_mouse_pos(bus);
+        // The pointer can move again before TrackControl resumes. On release
+        // use the queued point, without looking past the next mouse-down.
+        let (mouse_v, mouse_h) = if down {
+            self.control_tracking_mouse_pos(bus)
+        } else {
+            self.event_queue
+                .iter()
+                .find(|event| matches!(event.what, 1 | 2))
+                .filter(|event| event.what == 2)
+                .map(|event| (event.where_v, event.where_h))
+                .unwrap_or_else(|| self.control_tracking_mouse_pos(bus))
+        };
         mouse_v >= top && mouse_v < bottom && mouse_h >= left && mouse_h < right
     }
 
@@ -4224,8 +4235,9 @@ impl super::TrapDispatcher {
                     let simple_part = tracking.simple_part;
                     let highlighted = tracking.simple_highlighted;
                     let current_part = if simple_part != 0 {
-                        let inside = self.simple_control_tracking_inside(bus);
-                        if !self.control_tracking_button_down(bus) {
+                        let down = self.control_tracking_button_down(bus);
+                        let inside = self.simple_control_tracking_inside(bus, down);
+                        if !down {
                             self.finish_simple_control_tracking(cpu, bus, inside);
                             return Some(Ok(()));
                         }
@@ -4341,8 +4353,9 @@ impl super::TrapDispatcher {
                             .as_ref()
                             .map(|tracking| tracking.ctrl_handle)
                             .unwrap_or(0);
-                        let inside = self.simple_control_tracking_inside(bus);
-                        if self.control_tracking_button_down(bus) {
+                        let down = self.control_tracking_button_down(bus);
+                        let inside = self.simple_control_tracking_inside(bus, down);
+                        if down {
                             let highlighted = self
                                 .control_tracking
                                 .as_ref()
