@@ -9092,6 +9092,59 @@ fn trackbox_consumes_windowptr_point_partcode_and_returns_boolean_on_stack() {
     );
 }
 
+#[test]
+fn trackbox_uses_release_point_even_if_pointer_moves_before_refire() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let window = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus,
+        &mut cpu,
+        window,
+        disp.screen_mode.0,
+        100,
+        100,
+        260,
+        360,
+        "Document",
+        12,
+        true,
+        false,
+        true,
+        0,
+    );
+    bus.write_byte(
+        window + super::super::TrapDispatcher::WINDOW_HILITED_OFFSET,
+        0xFF,
+    );
+
+    for (release_h, live_h, expected) in [(350, 200, 0x0100), (200, 350, 0)] {
+        let sp = TEST_SP - 10;
+        cpu.write_reg(Register::A7, sp);
+        bus.write_word(sp, 8); // inZoomOut
+        bus.write_word(sp + 2, 90);
+        bus.write_word(sp + 4, 350);
+        bus.write_long(sp + 6, window);
+        bus.write_word(TEST_SP, 0xDEAD);
+        disp.push_mouse_down(90, 350);
+        disp.event_queue.pop_front(); // application received mouseDown
+        dispatch(&mut disp, 0x03B, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cpu.read_reg(Register::A7), sp);
+        assert!(disp.zoom_box_tracking.is_some());
+
+        disp.push_mouse_up(90, release_h);
+        disp.set_mouse_position(90, live_h);
+        dispatch(&mut disp, 0x03B, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP);
+        assert_eq!(bus.read_word(TEST_SP), expected);
+        assert!(disp.zoom_box_tracking.is_none());
+        assert!(disp.event_queue.iter().all(|event| event.what != 2));
+    }
+}
+
 // MTE 1992 pp. 4-53..4-54: the standard zoom WDEF creates WStateData
 // and marks spareFlag when it initializes the window record.
 #[test]

@@ -2446,7 +2446,7 @@ impl super::TrapDispatcher {
         self.window_tracking_mouse_pos(bus)
     }
 
-    // DragWindow and GrowWindow own the release. The live pointer can
+    // DragWindow, GrowWindow and TrackBox own the release. The live pointer can
     // already have moved again by the time the tracking trap resumes.
     fn take_window_release_point(&mut self, fallback: (i16, i16)) -> (i16, i16) {
         self.event_queue
@@ -7620,16 +7620,13 @@ impl super::TrapDispatcher {
             // Stack: SP+0: partCode(2), SP+2: thePt(4), SP+6: theWindow(4). Result at SP+10. Pop 10.
             (true, 0x03B) => {
                 if let Some(tracking) = self.zoom_box_tracking.take() {
-                    let mouse = self.window_tracking_mouse_pos(bus);
-                    let inside = Self::point_in_rect(mouse.0, mouse.1, tracking.hit_rect);
                     if self.window_tracking_button_down(bus) {
                         cpu.write_reg(Register::A7, tracking.stack_ptr);
                         self.zoom_box_tracking = Some(tracking);
                         return Some(Ok(()));
                     }
-                    if let Some(index) = self.event_queue.iter().position(|event| event.what == 2) {
-                        self.event_queue.remove(index);
-                    }
+                    let mouse = self.take_window_release_point(self.window_tracking_mouse_pos(bus));
+                    let inside = Self::point_in_rect(mouse.0, mouse.1, tracking.hit_rect);
                     bus.write_word(tracking.stack_ptr + 10, if inside { 0x0100 } else { 0 });
                     cpu.write_reg(Register::A7, tracking.stack_ptr + 10);
                     return Some(Ok(()));
