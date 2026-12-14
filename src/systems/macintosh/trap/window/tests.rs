@@ -8677,6 +8677,15 @@ fn trackgoaway_returns_false_and_consumes_window_and_point_arguments() {
 
 #[test]
 fn trackgoaway_retains_until_mouseup_and_returns_true_inside_close_box() {
+    check_inside_close_release(false);
+}
+
+#[test]
+fn trackgoaway_finishes_before_a_second_press_and_preserves_that_press() {
+    check_inside_close_release(true);
+}
+
+fn check_inside_close_release(press_again: bool) {
     // MTE 1992 pp. 4-103 to 4-104: TrackGoAway keeps control while the
     // button is held, highlights inside the region, removes highlighting
     // at release, and returns TRUE for an inside release.
@@ -8723,7 +8732,11 @@ fn trackgoaway_retains_until_mouseup_and_returns_true_inside_close_box() {
     assert!(disp.is_tracking_refire(0xA91E));
 
     disp.push_mouse_up(85, 105);
-    disp.set_mouse_position(130, 200); // Motion after release must not cancel the close.
+    if press_again {
+        disp.push_mouse_down(130, 200);
+    } else {
+        disp.set_mouse_position(130, 200);
+    }
     dispatch(&mut disp, 0x11E, &mut cpu, &mut bus)
         .unwrap()
         .unwrap();
@@ -8731,6 +8744,10 @@ fn trackgoaway_retains_until_mouseup_and_returns_true_inside_close_box() {
     assert_eq!(bus.read_word(sp + 8), 0x0100);
     assert!(disp.go_away_tracking.is_none());
     assert!(disp.event_queue.iter().all(|event| event.what != 2));
+    if press_again {
+        let next = disp.event_queue.back().unwrap();
+        assert_eq!((next.what, next.where_v, next.where_h), (1, 130, 200));
+    }
 }
 
 #[test]
@@ -11816,6 +11833,7 @@ fn trackgoaway_lets_an_application_definition_test_and_highlight_its_close_box()
         } else {
             // Released inside: the highlight comes off, then TRUE.
             disp.push_mouse_up(44, 48);
+            disp.push_mouse_down(100, 100); // Already held during the unhighlight callback.
             enter_trap(&mut disp, &mut cpu, &mut bus, 0x11E, sp);
             assert_eq!(armed_definition_call(&cpu, &bus, sp, proc_addr), draw);
             enter_trap(&mut disp, &mut cpu, &mut bus, 0x11E, sp);
