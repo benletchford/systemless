@@ -3071,6 +3071,58 @@ fn ppc_move_window_front_true_reorders_and_activates_window() {
 }
 
 #[test]
+fn track_box_waits_for_release_and_uses_queued_point() {
+    for (part, release_h, live_h, expected) in [(7, 200, 290, 0), (8, 290, 200, 1)] {
+        let pef = synthetic_pef_with_import(b"TrackBox");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        let scratch = PPC_DATA_BASE + 0x1000;
+        loaded.memory.add_region(scratch, vec![0; 32]);
+        let window = create_test_cwindow(
+            &mut loaded,
+            scratch,
+            (100, 100, 240, 300),
+            8,
+            true,
+            u32::MAX,
+        );
+        loaded.set_event_queue(std::iter::empty());
+        loaded.imports[0].dispatcher_target =
+            PpcImportDispatcherTarget::LegacyWindow(PpcLegacyWindowOperation::TrackBox);
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = PPC_HALT_PC;
+        loaded.cpu.gpr[3] = window;
+        loaded.cpu.gpr[4] = (90 << 16) | 290;
+        loaded.cpu.gpr[5] = part;
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_button: true,
+            mouse_v: 90,
+            mouse_h: 290,
+            ..PpcInputSnapshot::default()
+        });
+        let probe = loaded.run_with_hle_imports(64);
+        assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+
+        loaded.event_queue.push_back(PpcQueuedEvent {
+            what: 2,
+            message: 0,
+            when: 0,
+            where_v: 90,
+            where_h: release_h,
+            modifiers: 0,
+        });
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_v: 90,
+            mouse_h: live_h,
+            ..PpcInputSnapshot::default()
+        });
+        let probe = loaded.run_with_hle_imports(64);
+        assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+        assert_eq!(loaded.cpu.gpr[3], expected);
+        assert!(loaded.event_queue.is_empty());
+    }
+}
+
+#[test]
 fn ppc_zoom_window_recalculates_visibility_and_queues_redraw() {
     let pef = synthetic_pef_with_import(b"ZoomWindow");
     let mut loaded = load_pef_application(&pef).unwrap();

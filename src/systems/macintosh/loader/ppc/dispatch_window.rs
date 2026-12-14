@@ -5874,23 +5874,34 @@ pub(super) fn ppc_dispatch_legacy_window(
             input,
         )),
         PpcLegacyWindowOperation::TrackBox => {
-            let inside = if let Some(params) = crate::window_manager::evaluate_track_box_parameters(
+            let Some(params) = crate::window_manager::evaluate_track_box_parameters(
                 cpu.gpr[3],
                 cpu.gpr[4],
                 cpu.gpr[5] as u16 as i16,
-            ) {
+            ) else {
+                return Some(PpcImportAction::Return(0));
+            };
+            let mut inside = |(v, h)| {
                 ppc_window_part_contains_point(
                     memory,
                     gworlds,
                     params.window_ptr(),
                     params.part_code(),
-                    input.mouse_v,
-                    input.mouse_h,
+                    v,
+                    h,
                 )
-            } else {
-                false
             };
-            Some(PpcImportAction::Return(u32::from(inside)))
+            if !inside(params.point()) {
+                return Some(PpcImportAction::Return(0));
+            }
+            // TrackBox is synchronous. Keep the import pending until mouseUp,
+            // even when the pointer leaves the box and comes back.
+            let input = ppc_button_tracking_input(event_queue, input);
+            if input.mouse_button {
+                return Some(PpcImportAction::Yield(u64::MAX));
+            }
+            let hit = inside((input.mouse_v, input.mouse_h));
+            Some(PpcImportAction::Return(u32::from(hit)))
         }
         PpcLegacyWindowOperation::TrackGoAway => Some(ppc_dispatch_track_go_away(
             cpu,
