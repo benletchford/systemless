@@ -6568,20 +6568,12 @@ fn ppc_modal_dialog(
                 .filter(|&control| control != 0)
                 .and_then(|control| ppc_read_rect(memory, control.wrapping_add(PPC_CONTROL_RECT_OFFSET)))
                 .unwrap_or(item.rect);
-            let (top, rows) = match dialog_item_base_type(item.item_type) {
-                DIALOG_ITEM_CHECKBOX => {
-                    let indicator = crate::control_manager::standard_checkbox_layout(rect).indicator;
-                    (indicator.0, ppc_round_rect_rows(indicator, 0, 0))
-                }
-                DIALOG_ITEM_RADIO => {
-                    let indicator = crate::control_manager::standard_radio_button_layout(rect).indicator;
-                    (indicator.0, ppc_oval_rows(indicator))
-                }
-                _ => {
-                    let oval = crate::control_manager::STANDARD_BUTTON_OVAL;
-                    (rect.0, ppc_round_rect_rows(rect, oval, oval))
-                }
+            let proc_id = match dialog_item_base_type(item.item_type) {
+                DIALOG_ITEM_CHECKBOX => 1,
+                DIALOG_ITEM_RADIO => 2,
+                _ => 0,
             };
+            let (top, rows) = ppc_button_feedback_rows(rect, proc_id);
             ppc_invert_rows(memory, gworlds, dialog, top, rows);
         }
         inside

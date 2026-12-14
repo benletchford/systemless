@@ -1521,17 +1521,25 @@ fn hle_import_runner_test_control_returns_the_hit_part() {
 
 #[test]
 fn track_control_with_nil_action_returns_only_after_the_button_is_released() {
-    check_button_release(false, None, 10);
-    check_button_release(true, None, 0);
+    check_button_release(0, false, None, 10);
+    check_button_release(0, true, None, 0);
 }
 
 #[test]
 fn tracked_button_uses_mouse_up_before_later_motion() {
-    check_button_release(false, Some(true), 0);
-    check_button_release(true, Some(false), 10);
+    check_button_release(0, false, Some(true), 0);
+    check_button_release(0, true, Some(false), 10);
 }
 
-fn check_button_release(outside: bool, release_outside: Option<bool>, expected: u32) {
+#[test]
+fn tracked_options_cancel_outside_and_accept_inside_at_mouse_up() {
+    for proc_id in [1, 2] {
+        check_button_release(proc_id, false, Some(true), 0);
+        check_button_release(proc_id, true, Some(false), 11);
+    }
+}
+
+fn check_button_release(proc_id: i16, outside: bool, release_outside: Option<bool>, expected: u32) {
     let mut loaded = load_pef_application(&synthetic_pef_with_import(b"TrackControl")).unwrap();
     let bounds = PPC_DATA_BASE + 0x1400;
     loaded.memory.add_region(bounds, vec![0; 8]);
@@ -1570,7 +1578,7 @@ fn check_button_release(outside: bool, release_outside: Option<bool>, expected: 
             0,
             0,
             1,
-            0,
+            proc_id,
             0,
         )
     );

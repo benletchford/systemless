@@ -2,6 +2,26 @@
 
 use super::*;
 
+pub(super) fn ppc_button_feedback_rows(
+    rect: (i16, i16, i16, i16),
+    proc_id: i16,
+) -> (i16, Vec<Vec<i16>>) {
+    match proc_id {
+        1 => {
+            let indicator = crate::control_manager::standard_checkbox_layout(rect).indicator;
+            (indicator.0, ppc_round_rect_rows(indicator, 0, 0))
+        }
+        2 => {
+            let indicator = crate::control_manager::standard_radio_button_layout(rect).indicator;
+            (indicator.0, ppc_oval_rows(indicator))
+        }
+        _ => {
+            let oval = crate::control_manager::STANDARD_BUTTON_OVAL;
+            (rect.0, ppc_round_rect_rows(rect, oval, oval))
+        }
+    }
+}
+
 pub(super) struct PpcControlDispatchContext<'a> {
     pub(super) binding: &'a PpcImportBinding,
     pub(super) cpu: &'a mut PpcCpu,
@@ -1181,10 +1201,12 @@ pub(super) fn ppc_dispatch_legacy_control(
             } else {
                 input
             };
-            if part == 10
+            // Standard push buttons return part 10, checkboxes and radios return 11.
+            let kind = proc_id.map_or(-1, |id| crate::control_manager::standard_control_kind(id).0);
+            if matches!(part, 10 | 11)
                 && action_proc == 0
                 && (input.mouse_button || tracking.is_some())
-                && proc_id.is_some_and(|id| crate::control_manager::standard_control_kind(id).0 == 0)
+                && matches!(kind, 0..=2)
             {
                 let control = ppc_control_ptr(memory, handle)?;
                 let owner = memory.read_u32_be(control + PPC_CONTROL_OWNER_OFFSET)?;
@@ -1197,9 +1219,8 @@ pub(super) fn ppc_dispatch_legacy_control(
                     let pressed = input.mouse_button && inside;
                     if pressed != tracking.is_some_and(|(_, inverted)| inverted) {
                         let rect = ppc_read_rect(memory, control + PPC_CONTROL_RECT_OFFSET)?;
-                        let oval = crate::control_manager::STANDARD_BUTTON_OVAL;
-                        let rows = ppc_round_rect_rows(rect, oval, oval);
-                        ppc_invert_rows(memory, gworlds, owner, rect.0, rows);
+                        let (top, rows) = ppc_button_feedback_rows(rect, kind);
+                        ppc_invert_rows(memory, gworlds, owner, top, rows);
                     }
                     toolbox_startup.tracked_button = input.mouse_button.then_some((handle, pressed));
                     if !input.mouse_button && !inside {
