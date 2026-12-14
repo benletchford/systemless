@@ -1044,6 +1044,8 @@ fn launch_installed_disc_folder(
                 creator: file.creator,
                 finder_flags: file.finder_flags,
                 executable_priority: 1,
+                created_date: file.created_date,
+                modified_date: file.modified_date,
             })
         })
         .collect();
@@ -1651,6 +1653,8 @@ fn load_exported_host_tree(
             creator: *b"????",
             finder_flags: 0,
             executable_priority: 2,
+            created_date: 0,
+            modified_date: 0,
         }),
     }
     load_host_payload(runner, payload, "exported host tree")
@@ -1791,6 +1795,8 @@ fn collect_host_directory(
                 creator,
                 finder_flags,
                 executable_priority: 0,
+                created_date: 0,
+                modified_date: 0,
             });
             continue;
         }
@@ -1928,6 +1934,10 @@ struct PayloadFile {
     creator: [u8; 4],
     finder_flags: u16,
     executable_priority: u8,
+    /// Catalog creation and modification dates (seconds since 1904), or 0
+    /// when the source does not record them.
+    created_date: u32,
+    modified_date: u32,
 }
 
 /// A filter suite can also contain registration tools, previewers, and sample
@@ -2358,6 +2368,8 @@ fn parse_macbinary_payload(
         creator,
         finder_flags: (u16::from(file_data[73]) << 8) | u16::from(file_data[101]),
         executable_priority,
+        created_date: 0,
+        modified_date: 0,
     })
 }
 
@@ -2514,6 +2526,8 @@ fn expand_squz_payload_file(
                     creator: target_creator,
                     finder_flags: target_finder_flags,
                     executable_priority,
+                    created_date: 0,
+                    modified_date: 0,
                 }));
             }
             if crate::runner::trace_load_enabled() {
@@ -2565,6 +2579,8 @@ fn expand_squz_payload_file(
         creator: target_creator,
         finder_flags: target_finder_flags,
         executable_priority,
+        created_date: 0,
+        modified_date: 0,
     }))
 }
 
@@ -2867,6 +2883,8 @@ fn payload_from_forks(
                 creator,
                 finder_flags,
                 executable_priority,
+                created_date: 0,
+                modified_date: 0,
             }],
         });
     }
@@ -2925,6 +2943,8 @@ fn payload_from_forks(
             creator,
             finder_flags,
             executable_priority,
+            created_date: 0,
+            modified_date: 0,
         }],
         volumes: Vec::new(),
         installer_roots: Vec::new(),
@@ -3052,6 +3072,8 @@ fn expand_installer_maker_payload(
                         creator: entry.creator,
                         finder_flags: entry.finder_flags,
                         executable_priority,
+                        created_date: 0,
+                        modified_date: 0,
                     }],
                     volumes: Vec::new(),
                     installer_roots: Vec::new(),
@@ -3462,7 +3484,7 @@ fn payload_from_disk_image_with_shared_data(
             || ProcessForkBytes::from(file.data),
             ProcessForkBytes::from,
         );
-        let file_payload = payload_from_forks(
+        let mut file_payload = payload_from_forks(
             &file.path,
             data,
             file.rsrc,
@@ -3471,6 +3493,18 @@ fn payload_from_disk_image_with_shared_data(
             file.finder_flags,
             executable_priority,
         )?;
+        // Keep the catalog dates on the file itself, and on its packed
+        // original where one is kept for installers; files expanded from it
+        // are new and get their own.
+        for entry in file_payload
+            .files
+            .iter_mut()
+            .chain(file_payload.packed_originals.iter_mut())
+            .filter(|entry| entry.name == file.path)
+        {
+            entry.created_date = file.created_date;
+            entry.modified_date = file.modified_date;
+        }
         payload.installer_roots.extend(file_payload.installer_roots);
         payload.dirs.extend(file_payload.dirs);
         payload.files.extend(file_payload.files);
@@ -3815,6 +3849,14 @@ fn insert_payload_into_vfs(
             file.creator,
             file.finder_flags,
         );
+        // Most sources record no dates; skip publishing the metadata again.
+        if file.created_date != 0 || file.modified_date != 0 {
+            runner.dispatcher_mut().set_vfs_entry_dates(
+                &file.name,
+                file.created_date,
+                file.modified_date,
+            );
+        }
     }
 }
 
@@ -5320,6 +5362,8 @@ mod tests {
             creator: *b"ttxt",
             finder_flags: 0,
             executable_priority: 0,
+            created_date: 0,
+            modified_date: 0,
         }
     }
 
@@ -5502,6 +5546,8 @@ mod tests {
             creator: *b"ttxt",
             finder_flags: 0,
             executable_priority: 0,
+            created_date: 0,
+            modified_date: 0,
         };
         // Model the loader's expanded output and its immutable source sibling.
         // Archive decoding is independent of the File Manager policy tested here.
@@ -5534,6 +5580,8 @@ mod tests {
             creator: *b"TEST",
             finder_flags: 0,
             executable_priority: 1,
+            created_date: 0,
+            modified_date: 0,
         };
         let mut script = file("Install Disk/Copy Script", *b"bbkr");
         script.rsrc.clear();
@@ -5587,6 +5635,8 @@ mod tests {
             creator: *b"BrSq",
             finder_flags: 0,
             executable_priority: 1,
+            created_date: 0,
+            modified_date: 0,
         }
     }
 
@@ -6305,6 +6355,8 @@ mod tests {
                 creator: *b"TEST",
                 finder_flags: 0,
                 executable_priority: 1,
+                created_date: 0,
+                modified_date: 0,
             }],
             volumes: vec![("Bolo™ CD".to_string(), info)],
             installer_roots: Vec::new(),
@@ -6531,6 +6583,8 @@ mod tests {
                 creator: *b"FILT",
                 finder_flags: 0,
                 executable_priority: 1,
+                created_date: 0,
+                modified_date: 0,
             });
         }
         payload.files.push(PayloadFile {
@@ -6541,6 +6595,8 @@ mod tests {
             creator: *b"VIEW",
             finder_flags: 0,
             executable_priority: 1,
+            created_date: 0,
+            modified_date: 0,
         });
 
         assert!(reject_filter_suite_without_host(&payload, &runner)
@@ -9198,8 +9254,8 @@ mod tests {
             file_type: *b"APPL",
             creator: *b"TEST",
             finder_flags: 0x0400,
-            created_date: 0,
-            modified_date: 0,
+            created_date: 2_967_667_200,
+            modified_date: 2_967_753_600,
         };
         let image = DiskImageContents {
             volume_name: "Disc".into(),
@@ -9234,6 +9290,9 @@ mod tests {
             let metadata = dispatcher.vfs_metadata.get(path).unwrap();
             assert_eq!(metadata.creator, u32::from_be_bytes(*b"TEST"));
             assert_eq!(metadata.finder_flags, 0x0400);
+            // The installed copy keeps the catalog dates of the original.
+            assert_eq!(metadata.created_date, 2_967_667_200, "{path}");
+            assert_eq!(metadata.modified_date, 2_967_753_600, "{path}");
         }
         assert!(dispatcher
             .vfs_directories
@@ -9248,6 +9307,59 @@ mod tests {
             runner.dispatcher().vfs.get("Disc/Install/Game"),
             Some(b"data fork".as_slice())
         );
+    }
+
+    #[test]
+    fn disk_image_payload_keeps_catalog_file_dates() {
+        use crate::disk_image::{DiskImageContents, DiskImageFile, DiskImageVolumeInfo};
+        const CREATED: u32 = 2_967_667_200;
+        const MODIFIED: u32 = 2_967_753_600;
+        let rsrc = make_single_resource_fork_bytes(*b"TEST", 128, b"payload");
+        let mut squz = Vec::new();
+        squz.extend_from_slice(&(rsrc.len() as u32).to_be_bytes());
+        squz.extend_from_slice(b"PLR1");
+        squz.extend_from_slice(b"PLRM");
+        squz.extend_from_slice(&0u16.to_be_bytes());
+        squz.extend_from_slice(&[0; 42]);
+        squz.extend_from_slice(b"KG\0\0");
+        squz.extend_from_slice(&(rsrc.len() as u32).to_be_bytes());
+        squz.extend_from_slice(&(rsrc.len() as u32).to_be_bytes());
+        squz.extend_from_slice(&rsrc);
+        let file =
+            |path: &str, data: Vec<u8>, file_type: [u8; 4], creator: [u8; 4]| DiskImageFile {
+                path: path.into(),
+                data,
+                rsrc: Vec::new(),
+                file_type,
+                creator,
+                finder_flags: 0,
+                created_date: CREATED,
+                modified_date: MODIFIED,
+            };
+        let image = DiskImageContents {
+            volume_name: "Disc".into(),
+            volume_info: DiskImageVolumeInfo::default(),
+            dirs: vec!["Disc".into(), "Disc/Pieces".into()],
+            files: vec![
+                file("Disc/Pieces/Part", b"part".to_vec(), *b"DATA", *b"TEST"),
+                file("Disc/Pieces/Packed", squz, *b"SQUZ", *b"BrSq"),
+            ],
+        };
+        let payload = payload_from_disk_image(image, 0).unwrap();
+        // An installer reading the media restores the packed original.
+        let original = &payload.packed_originals[0];
+        assert_eq!(original.name, "Disc/Pieces/Packed");
+        assert_eq!(
+            (original.created_date, original.modified_date),
+            (CREATED, MODIFIED)
+        );
+        let mut runner = new_runner();
+        insert_payload_into_vfs(&mut runner, payload, &mut None);
+        for path in ["Disc/Pieces/Part", "Disc/Pieces/Packed"] {
+            let metadata = runner.dispatcher().vfs_metadata.get(path).unwrap();
+            assert_eq!(metadata.created_date, CREATED, "{path}");
+            assert_eq!(metadata.modified_date, MODIFIED, "{path}");
+        }
     }
 
     #[test]
