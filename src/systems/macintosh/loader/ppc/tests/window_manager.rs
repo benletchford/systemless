@@ -2750,8 +2750,9 @@ fn hle_import_runner_grow_window_retains_clamps_and_uses_release_size() {
         });
         loaded.set_input_snapshot(PpcInputSnapshot {
             mouse_button: false,
-            mouse_v: 250,
-            mouse_h: 380,
+            // The pointer moved again before GrowWindow resumed.
+            mouse_v: 195,
+            mouse_h: 290,
             ..PpcInputSnapshot::default()
         });
         let probe = loaded.run_with_hle_imports(64);
