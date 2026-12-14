@@ -2361,10 +2361,11 @@ fn hle_import_runner_track_go_away_retains_restores_and_uses_release_point() {
             where_h: 108,
             modifiers: 0,
         });
+        // The pointer moved outside between mouse-up and the next guest slice.
         loaded.set_input_snapshot(PpcInputSnapshot {
             mouse_button: false,
-            mouse_v: 90,
-            mouse_h: 108,
+            mouse_v: 120,
+            mouse_h: 140,
             ..PpcInputSnapshot::default()
         });
         let probe = loaded.run_with_hle_imports(64);
