@@ -1,5 +1,5 @@
 //! Shared wgpu render pipeline for Classic OpenGL 1.2 with synchronous
-//! RGBA8/Depth32Float readback into [`ClassicGlFramebuffer`].
+//! RGBA8/Depth32Float readback into `ClassicGlFramebuffer`.
 //!
 //! Host-agnostic (`wgpu-compute` feature): takes a caller-supplied
 //! `wgpu::Device`, `wgpu::Queue`, and [`ComputeHealth`], with no native

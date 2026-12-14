@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// Packed clip-space vertex for GPU rasterization (80 bytes, 5 x vec4<f32>).
+/// Packed clip-space vertex for GPU rasterization (80 bytes, 5 x `vec4<f32>`).
 #[derive(Debug, Clone, Copy)]
 pub struct ClassicGlGpuVertex {
     pub clip: [f32; 4],
@@ -303,7 +303,7 @@ pub trait ClassicGlGpuRenderer {
 }
 
 /// Shared handle to an optional [`ClassicGlGpuRenderer`], preserving `Clone`
-/// and `Debug` on [`PpcAglState`] and [`GlContext`].
+/// and `Debug` on `PpcAglState` and `GlContext`.
 #[derive(Clone, Default)]
 pub(crate) struct ClassicGlGpuSlot(Option<Rc<RefCell<Box<dyn ClassicGlGpuRenderer>>>>);
 
