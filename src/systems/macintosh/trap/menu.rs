@@ -854,28 +854,39 @@ impl super::TrapDispatcher {
             .selectable_result(menu_id, item_number)
     }
 
+    // A second press can restore both live button states before the
+    // retained trap resumes. Only a release preceding the next mouseDown
+    // belongs to this selection. Leave the queue intact across MDEF calls.
+    fn menu_tracking_release(&self) -> Option<(usize, (i16, i16))> {
+        self.event_queue
+            .iter()
+            .enumerate()
+            .find(|(_, event)| matches!(event.what, 1 | 2))
+            .filter(|(_, event)| event.what == 2)
+            .map(|(index, event)| (index, (event.where_v, event.where_h)))
+    }
+
+    // Once the final hit test is complete, the next tracker must not
+    // mistake this release for the end of the following press.
+    fn consume_menu_tracking_release(&mut self) {
+        if let Some((index, _)) = self.menu_tracking_release() {
+            self.event_queue.remove(index);
+        }
+    }
+
     fn menu_tracking_button_down(&self, bus: &MacMemoryBus) -> bool {
         // Menu tracking ends on mouse-up; MBState ($0172) is the documented
         // low-memory mouse button state (0=down, $80=up). Fold it in with
         // dispatcher state so guest callbacks that run during tracking can
         // release or hold the button between trap re-fires. Inside Macintosh
         // Volume II, p. II-371; Macintosh Toolbox Essentials 1992, p. 3-120.
-        self.input_state.mouse_button_pressed() || bus.read_byte(addr::MB_STATE) == 0x00
+        (self.input_state.mouse_button_pressed() || bus.read_byte(addr::MB_STATE) == 0x00)
+            && self.menu_tracking_release().is_none()
     }
 
     fn menu_tracking_mouse_pos(&self, bus: &MacMemoryBus) -> (i16, i16) {
-        // Motion after mouseUp can already have overwritten Mouse when
-        // tracking resumes. Only use the release for this press, never
-        // one queued after another mouseDown.
-        if !self.menu_tracking_button_down(bus) {
-            if let Some(release) = self
-                .event_queue
-                .iter()
-                .find(|event| matches!(event.what, 1 | 2))
-                .filter(|event| event.what == 2)
-            {
-                return (release.where_v, release.where_h);
-            }
+        if let Some((_, point)) = self.menu_tracking_release() {
+            return point;
         }
         // Mouse ($0830) mirrors the current low-memory mouse Point used by
         // code that polls classic globals during tracking. Guest callbacks can
@@ -2521,6 +2532,7 @@ impl super::TrapDispatcher {
                         }
 
                         if !self.menu_tracking_button_down(bus) {
+                            self.consume_menu_tracking_release();
                             let definition = self.active_menu_definition().unwrap().clone();
                             let item = definition.which_item();
                             let menu_handle = definition.menu_handle();
@@ -2609,6 +2621,7 @@ impl super::TrapDispatcher {
                             }
                             return Some(Ok(()));
                         }
+                        self.consume_menu_tracking_release();
                         let result = self.menu_tracking_selection_result(bus);
                         if result != 0 {
                             let (active_menu, item_idx) = self
@@ -2947,6 +2960,7 @@ impl super::TrapDispatcher {
                             return Some(Ok(()));
                         }
                         if !self.menu_tracking_button_down(bus) {
+                            self.consume_menu_tracking_release();
                             let definition = self.active_menu_definition().unwrap().clone();
                             let item = definition.which_item();
                             let menu_ptr = bus.read_long(definition.menu_handle());
@@ -2997,6 +3011,7 @@ impl super::TrapDispatcher {
                         // held-button tracking refire. IM:I I-355.
                         let (mv, mh) = self.menu_tracking_mouse_pos(bus);
                         self.update_menu_tracking_for_point(bus, mh, mv);
+                        self.consume_menu_tracking_release();
                         let result = self.menu_tracking_selection_result(bus);
                         if result != 0 {
                             let tick = bus.read_long(crate::memory::globals::addr::TICKS);

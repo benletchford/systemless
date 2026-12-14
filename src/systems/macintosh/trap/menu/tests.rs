@@ -10202,16 +10202,27 @@ fn menuselect_disabled_menu_opens_without_selecting_an_item() {
 
 #[test]
 fn setmenuflash_zero_returns_release_selection_without_blinking() {
-    check_menu_release(None, 17, 0x0209_0002);
+    check_menu_release(None, 17, false, 0x0209_0002);
 }
 
 #[test]
 fn menuselect_uses_queued_release_before_later_motion() {
-    check_menu_release(Some(17), 5, 0x0209_0002);
-    check_menu_release(Some(60), 17, 0);
+    check_menu_release(Some(17), 5, false, 0x0209_0002);
+    check_menu_release(Some(60), 17, false, 0);
 }
 
-fn check_menu_release(release_offset: Option<i16>, pointer_offset: i16, expected: u32) {
+#[test]
+fn menuselect_finishes_on_release_before_another_press() {
+    check_menu_release(Some(17), 5, true, 0x0209_0002);
+    check_menu_release(Some(60), 17, true, 0);
+}
+
+fn check_menu_release(
+    release_offset: Option<i16>,
+    pointer_offset: i16,
+    press_again: bool,
+    expected: u32,
+) {
     let (mut disp, mut cpu, mut bus) = setup_with_port();
     disp.menu_bar_hidden = false;
     bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
@@ -10255,7 +10266,11 @@ fn check_menu_release(release_offset: Option<i16>, pointer_offset: i16, expected
     disp.dispatch_menu(true, 0x14A, &mut cpu, &mut bus)
         .unwrap()
         .unwrap();
-    disp.input_state.set_mouse_button_for_test(false);
+    if press_again {
+        disp.push_mouse_down(top + pointer_offset, left + 8);
+    } else {
+        disp.input_state.set_mouse_button_for_test(false);
+    }
     cpu.write_reg(Register::A7, TEST_SP);
     disp.step_menu_fixture(true, 0x13D, &mut cpu, &mut bus)
         .unwrap()
@@ -10264,6 +10279,10 @@ fn check_menu_release(release_offset: Option<i16>, pointer_offset: i16, expected
     assert_eq!(disp.menu_tracking, None);
     assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 4);
     assert_eq!(bus.read_long(TEST_SP + 4), expected);
+    if press_again {
+        assert!(disp.event_queue.iter().any(|event| event.what == 1));
+        assert!(!disp.event_queue.iter().any(|event| event.what == 2));
+    }
 }
 
 struct MenuKeyThemeSnapshot {
