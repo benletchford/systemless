@@ -856,9 +856,8 @@ fn native_styled_textedit_styles_runs_and_reports_real_measurements() {
     assert_eq!(loaded.cpu.gpr[3], 0);
 }
 
-#[test]
-fn native_textedit_key_and_click_update_the_public_edit_record() {
-    let pef = synthetic_pef_with_import(b"TEKey");
+fn textedit_with_abc(import: &[u8]) -> (PpcLoadedApp, u32) {
+    let pef = synthetic_pef_with_import(import);
     let mut loaded = load_pef_application(&pef).unwrap();
     let rects = PPC_DATA_BASE + 0x1000;
     loaded.memory.add_region(rects, vec![0; 16]);
@@ -899,6 +898,51 @@ fn native_textedit_key_and_click_update_the_public_edit_record() {
         PPC_NO_ERR
     );
 
+    (loaded, te_handle)
+}
+
+#[test]
+fn te_click_ends_at_mouse_up_before_later_motion_and_another_click() {
+    let (mut loaded, handle) = textedit_with_abc(b"TEClick");
+    let ptr = ppc_te_record_ptr(&mut loaded.memory, handle).unwrap();
+    loaded.cpu.gpr[3] = (12 << 16) | 20;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = handle;
+    loaded.set_input_snapshot(PpcInputSnapshot {
+        mouse_button: true,
+        mouse_v: 12,
+        mouse_h: 20,
+        ..PpcInputSnapshot::default()
+    });
+    let held = loaded.run_with_hle_imports(64);
+    assert!(matches!(held.result, PpcRunResult::CycleLimit { .. }));
+
+    // Release beyond "abc", then move back to its start before TEClick resumes.
+    let event = |what, where_h| PpcQueuedEvent {
+        what,
+        message: 0,
+        when: 77,
+        where_v: 12,
+        where_h,
+        modifiers: 0,
+    };
+    loaded.set_event_queue([event(2, 180), event(1, 20), event(2, 20)]);
+    loaded.set_input_snapshot(PpcInputSnapshot {
+        mouse_v: 12,
+        mouse_h: 20,
+        ..PpcInputSnapshot::default()
+    });
+    let released = loaded.run_with_hle_imports(64);
+    assert!(matches!(released.result, PpcRunResult::Halted { .. }));
+    assert_eq!(loaded.memory.read_u16_be(ptr + PPC_TE_SEL_START_OFFSET), Some(0));
+    assert_eq!(loaded.memory.read_u16_be(ptr + PPC_TE_SEL_END_OFFSET), Some(3));
+    let remaining: Vec<_> = loaded.event_queue().iter().map(|event| event.what).collect();
+    assert_eq!(remaining, [1, 2]);
+}
+
+#[test]
+fn native_textedit_key_and_click_update_the_public_edit_record() {
+    let (mut loaded, te_handle) = textedit_with_abc(b"TEKey");
     loaded.cpu.gpr[3] = 0x08;
     loaded.cpu.gpr[4] = te_handle;
     let probe = loaded.run_with_hle_imports(64);

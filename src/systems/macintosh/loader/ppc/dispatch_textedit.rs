@@ -596,6 +596,9 @@ pub(super) fn dispatch_textedit_import(
                 memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET),
                 memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET),
             );
+            // The pointer may have moved again since mouse-up. Use this
+            // press's release for both the selection endpoint and completion.
+            let input = ppc_button_tracking_input(event_queue, input);
             let tracking = if let Some(mut tracking) = scrap.text_edit.take_click_tracking() {
                 let port = memory
                     .read_u32_be(te_ptr + PPC_TE_IN_PORT_OFFSET)
@@ -683,9 +686,6 @@ pub(super) fn dispatch_textedit_import(
                 scrap.text_edit.retain_click_tracking(tracking);
                 Some(PpcImportAction::Yield(u64::MAX))
             } else {
-                if let Some(index) = event_queue.iter().position(|event| event.what == 2) {
-                    event_queue.remove(index);
-                }
                 Some(PpcImportAction::ReturnPreserve)
             }
         }
