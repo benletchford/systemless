@@ -864,6 +864,19 @@ impl super::TrapDispatcher {
     }
 
     fn menu_tracking_mouse_pos(&self, bus: &MacMemoryBus) -> (i16, i16) {
+        // Motion after mouseUp can already have overwritten Mouse when
+        // tracking resumes. Only use the release for this press, never
+        // one queued after another mouseDown.
+        if !self.menu_tracking_button_down(bus) {
+            if let Some(release) = self
+                .event_queue
+                .iter()
+                .find(|event| matches!(event.what, 1 | 2))
+                .filter(|event| event.what == 2)
+            {
+                return (release.where_v, release.where_h);
+            }
+        }
         // Mouse ($0830) mirrors the current low-memory mouse Point used by
         // code that polls classic globals during tracking. Guest callbacks can
         // move this point between trap re-fires without going through the host

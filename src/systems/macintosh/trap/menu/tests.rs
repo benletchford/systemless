@@ -10202,6 +10202,16 @@ fn menuselect_disabled_menu_opens_without_selecting_an_item() {
 
 #[test]
 fn setmenuflash_zero_returns_release_selection_without_blinking() {
+    check_menu_release(None, 17, 0x0209_0002);
+}
+
+#[test]
+fn menuselect_uses_queued_release_before_later_motion() {
+    check_menu_release(Some(17), 5, 0x0209_0002);
+    check_menu_release(Some(60), 17, 0);
+}
+
+fn check_menu_release(release_offset: Option<i16>, pointer_offset: i16, expected: u32) {
     let (mut disp, mut cpu, mut bus) = setup_with_port();
     disp.menu_bar_hidden = false;
     bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
@@ -10235,8 +10245,11 @@ fn setmenuflash_zero_returns_release_selection_without_blinking() {
         .unwrap();
 
     let (top, left, _, _) = disp.menu_tracking.as_ref().unwrap().dropdown_rect();
+    if let Some(offset) = release_offset {
+        disp.push_mouse_up(top + offset, left + 8);
+    }
     disp.input_state
-        .set_mouse_position_for_test((top + 17, left + 8));
+        .set_mouse_position_for_test((top + pointer_offset, left + 8));
     cpu.write_reg(Register::A7, TEST_SP);
     bus.write_word(TEST_SP, 0);
     disp.dispatch_menu(true, 0x14A, &mut cpu, &mut bus)
@@ -10250,7 +10263,7 @@ fn setmenuflash_zero_returns_release_selection_without_blinking() {
 
     assert_eq!(disp.menu_tracking, None);
     assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 4);
-    assert_eq!(bus.read_long(TEST_SP + 4), 0x0209_0002);
+    assert_eq!(bus.read_long(TEST_SP + 4), expected);
 }
 
 struct MenuKeyThemeSnapshot {
