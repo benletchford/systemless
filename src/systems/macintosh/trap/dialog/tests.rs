@@ -16798,6 +16798,15 @@
 
     #[test]
     fn modal_dialog_popup_resctrl_tracks_selection_and_returns_item() {
+        check_popup_release(false);
+    }
+
+    #[test]
+    fn modal_dialog_popup_cancels_on_release_outside_highlighted_row() {
+        check_popup_release(true);
+    }
+
+    fn check_popup_release(cancel: bool) {
         let (mut disp, mut cpu, mut bus) = setup();
         let screen_base = bus.alloc((800 * 600) as u32);
         for i in 0..800u32 * 600 {
@@ -16948,8 +16957,8 @@
             .and_then(|tracking| tracking.active_popup.as_ref())
             .map(|popup| popup.dropdown_rect)
             .expect("popup tracking should expose the live dropdown rect");
-        disp.input_state
-            .set_mouse_position_for_test((dropdown_top + 1 + 16 + 1, dropdown_left + 5));
+        let hover_v = dropdown_top + if cancel { 18 } else { 2 };
+        disp.input_state.set_mouse_position_for_test((hover_v, dropdown_left + 5));
         disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)
             .unwrap()
             .unwrap();
@@ -16958,23 +16967,26 @@
                 .as_ref()
                 .and_then(|tracking| tracking.active_popup.as_ref())
                 .map(|popup| popup.highlighted_item),
-            Some(2)
+            Some(if cancel { 2 } else { 1 })
         );
 
-        disp.input_state.set_mouse_button_for_test(false);
-        disp.event_queue
-            .push_back(crate::trap::dispatch::QueuedEvent {
-                what: 2,
-                message: 0,
-                when: 0,
-                where_v: 148,
-                where_h: 125,
-                modifiers: 0,
-            });
+        // Release on a different row (or outside), then move back before
+        // the next dialog poll. Neither the hover nor the live point wins.
+        let release_v = if cancel { dropdown_top - 1 } else { dropdown_top + 18 };
+        disp.push_mouse_up(release_v, dropdown_left + 5);
+        disp.input_state.set_mouse_position_for_test((hover_v, dropdown_left + 5));
         disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)
             .unwrap()
             .unwrap();
 
+        assert!(!disp.event_queue.iter().any(|event| event.what == 2));
+        if cancel {
+            assert!(disp.dialog_tracking.as_ref().unwrap().active_popup.is_none());
+            assert_eq!(cpu.read_reg(Register::A7), TEST_SP);
+            assert_eq!(bus.read_word(item_hit_addr), 0);
+            assert_eq!(bus.read_word(ctrl_ptr + 18), 1);
+            return;
+        }
         assert!(disp.dialog_tracking.is_none());
         assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 8);
         assert_eq!(bus.read_word(item_hit_addr), 1);

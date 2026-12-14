@@ -11581,22 +11581,28 @@ impl super::TrapDispatcher {
     }
 
     fn handle_dialog_popup_tracking<C: CpuOps>(&mut self, cpu: &mut C, bus: &mut MacMemoryBus) {
-        if self.input_state.mouse_button_pressed() {
-            let (mv, mh) = self.input_state.mouse_position();
-            let new_item = self.dialog_popup_item_at_point(bus, mh, mv);
+        // The last hover can be a different row, and motion after mouseUp
+        // can already have moved the live pointer outside the dropdown.
+        let release = self.event_queue.iter()
+            .find(|event| matches!(event.what, 1 | 2))
+            .filter(|event| event.what == 2);
+        let (mv, mh) = release.map(|e| (e.where_v, e.where_h))
+            .unwrap_or_else(|| self.input_state.mouse_position());
+        let selected_item = self.dialog_popup_item_at_point(bus, mh, mv);
+        if release.is_none() && self.input_state.mouse_button_pressed() {
             let old_item = self
                 .dialog_tracking
                 .as_ref()
                 .and_then(|tracking| tracking.active_popup.as_ref())
                 .map(|popup| popup.highlighted_item)
                 .unwrap_or(0);
-            if new_item != old_item {
+            if selected_item != old_item {
                 let popup_state = self
                     .dialog_tracking
                     .as_mut()
                     .and_then(|tracking| tracking.active_popup.as_mut())
                     .map(|popup| {
-                        popup.highlighted_item = new_item;
+                        popup.highlighted_item = selected_item;
                         (popup.active_menu, popup.dropdown_rect)
                     });
                 if let Some((active_menu, dropdown_rect)) = popup_state {
@@ -11616,7 +11622,6 @@ impl super::TrapDispatcher {
         self.restore_dropdown_pixels(bus, popup.dropdown_rect, &popup.saved_pixels);
         self.consume_dialog_mouse_up();
 
-        let selected_item = popup.highlighted_item;
         if selected_item <= 0 {
             return;
         }
