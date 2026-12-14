@@ -5,6 +5,26 @@ use super::*;
 use crate::event_queue::{EventProbeResult, EventRecordSnapshot};
 use std::collections::VecDeque;
 
+pub(super) fn ppc_button_tracking_input(
+    event_queue: &mut VecDeque<PpcQueuedEvent>,
+    input: PpcInputSnapshot,
+) -> PpcInputSnapshot {
+    // The pointer can move again before tracking resumes. Consume
+    // this press's mouseUp, stopping before any subsequent click.
+    let mut tracking = input;
+    let release = event_queue
+        .iter()
+        .position(|e| matches!(e.what, 1 | 2))
+        .filter(|&index| event_queue[index].what == 2)
+        .and_then(|index| event_queue.remove(index));
+    if let Some(release) = release {
+        tracking.mouse_v = release.where_v;
+        tracking.mouse_h = release.where_h;
+        tracking.mouse_button = false;
+    }
+    tracking
+}
+
 pub(crate) fn ppc_encode_event_record(
     what: u16,
     message: u32,

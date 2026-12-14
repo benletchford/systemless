@@ -6589,19 +6589,7 @@ fn ppc_modal_dialog(
     if event.is_none() {
         if let Some((owner, item_no, pressed)) = startup.modal_dialog_button.take() {
             if owner == dialog && usize::from(item_no) <= items.len() {
-                // The pointer can move again before ModalDialog resumes. Consume
-                // this press's mouseUp, stopping before any subsequent click.
-                let mut tracking = input;
-                let release = event_queue
-                    .iter()
-                    .position(|e| matches!(e.what, 1 | 2))
-                    .filter(|&index| event_queue[index].what == 2)
-                    .and_then(|index| event_queue.remove(index));
-                if let Some(release) = release {
-                    tracking.mouse_v = release.where_v;
-                    tracking.mouse_h = release.where_h;
-                    tracking.mouse_button = false;
-                }
+                let tracking = ppc_button_tracking_input(event_queue, input);
                 let inside = track_button(memory, item_no, pressed, tracking);
                 if tracking.mouse_button {
                     startup.modal_dialog_button = Some((dialog, item_no, inside));
