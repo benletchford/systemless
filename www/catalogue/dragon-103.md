@@ -21,13 +21,12 @@ compatibility:
     systemless_version: 3d26001c6
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged Dragon 1.0.3 BinHex
-      archive (dragon-103.hqx) on Classic 68K (Dragon 1.03 ƒ/Dragon 1.03). Boots
-      directly to the 144-tile stacked Mah-Jongg layout (Drachen), selects and
-      removes a matching pair of free 6 of Bamboo tiles, reducing the remaining
-      tile count from 144 to 142 while advancing the timer from 0:1 to 0:2
-      across 170 frontend ticks (770 guest ticks) with zero budget-exhausted
-      frames.
+      Native headless ci-test replay of the unchanged Dragon 1.0.3 BinHex archive
+      (dragon-103.hqx) on Classic 68K (Dragon 1.03 ƒ/Dragon 1.03). Boots directly to the
+      144-tile stacked Mah-Jongg layout (Drachen), selects and removes a matching pair
+      of free 6 of Bamboo tiles, reducing the remaining tile count from 144 to 142 while
+      advancing the timer from 0:1 to 0:2 across 170 frontend ticks (770 guest ticks)
+      with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7611
 runtime:
@@ -39,10 +38,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/dragon-103.hqx
-    expected_sha256: 5e625efc771a229459c09c2ae74459b97a772ac8208e39af2cd3e59704ebb432
-    expected_size: 90021
+    type: sha256
+    sha256: 5e625efc771a229459c09c2ae74459b97a772ac8208e39af2cd3e59704ebb432
+    size_bytes: 90021
   provenance:
     redistribution: permitted
     original: true
@@ -53,18 +51,19 @@ artifacts:
     rights_holder: Dragon 1.0.3 author
     permission: >-
       Classic Macintosh postcardware submitted to the Info-Mac archive
-      (/info-mac/game/dragon-103.hqx, June 1993 Home & School Mac collection)
-      for public redistribution.
+      (/info-mac/game/dragon-103.hqx, June 1993 Home & School Mac collection) for public
+      redistribution.
     notes: >-
-      Original BinHex-encoded StuffIt 3.0 archive containing Dragon 1.0.3 for
-      Classic 68K Macintosh (90,021 bytes, SHA-256
+      Original BinHex-encoded StuffIt 3.0 archive containing Dragon 1.0.3 for Classic
+      68K Macintosh (90,021 bytes, SHA-256
       5e625efc771a229459c09c2ae74459b97a772ac8208e39af2cd3e59704ebb432).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/dragon-103/gameplay.png
+    type: sha256
+    sha256: aa1caaec5f7021255f107c55a63ef7235d9af853096c932c769e794d40f87972
+    size_bytes: 8261
   provenance:
     redistribution: permitted
     original: true
@@ -73,13 +72,12 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/7611
     rights_holder: Dragon 1.0.3 author
     permission: >-
-      Fresh Systemless capture from the freely redistributable Dragon 1.0.3
-      Macintosh postcardware distribution.
+      Fresh Systemless capture from the freely redistributable Dragon 1.0.3 Macintosh
+      postcardware distribution.
     notes: >-
       504-by-300 content-only Classic 68K gameplay capture showing Dragon 1.0.3
-      mid-game after removing a matching pair of 6 of Bamboo tiles (142 tiles
-      remaining, timer 0:2), excluding the Classic Mac menu bar, window title
-      bar, and host UI.
+      mid-game after removing a matching pair of 6 of Bamboo tiles (142 tiles remaining,
+      timer 0:2), excluding the Classic Mac menu bar, window title bar, and host UI.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/dragon-103.hqx
 - https://github.com/benletchford/systemless/issues/7611
