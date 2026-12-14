@@ -1424,16 +1424,20 @@ impl super::TrapDispatcher {
             // in contrlMax, so retain the pixel width as private CDEF state.
             // Macintosh Toolbox Essentials 1992, pp. 5-25 to 5-27.
             self.control_manager.set_popup_title_width(ctrl_ptr, max);
-            let data = self.create_popup_control_private_data(bus, min);
-            let item_count = self
+            // The CNTL minimum selects a MENU resource. Its embedded ID
+            // can differ, so derive both fields from the handle we loaded.
+            let handle = self.create_popup_menu_handle(bus, min);
+            let (menu_id, item_count) = self
                 .menus
                 .iter()
                 .rev()
-                .find(|menu| menu.id == min)
-                .map_or(0, |menu| menu.items.len().min(i16::MAX as usize) as i16);
+                .find(|menu| handle != 0 && menu.handle == handle)
+                .map_or((0, 0), |menu| {
+                    (menu.id, menu.items.len().min(i16::MAX as usize) as u16)
+                });
             bus.write_word(ctrl_ptr + 20, 1);
-            bus.write_word(ctrl_ptr + 22, item_count as u16);
-            data
+            bus.write_word(ctrl_ptr + 22, item_count);
+            self.create_popup_control_private_data(bus, handle, menu_id)
         } else {
             0
         };
@@ -1550,8 +1554,12 @@ impl super::TrapDispatcher {
         bus.free(ctrl_handle);
     }
 
-    fn create_popup_control_private_data(&mut self, bus: &mut MacMemoryBus, menu_id: i16) -> u32 {
-        let menu_handle = self.create_popup_menu_handle(bus, menu_id);
+    fn create_popup_control_private_data(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        menu_handle: u32,
+        menu_id: i16,
+    ) -> u32 {
         if menu_handle == 0 {
             return 0;
         }
