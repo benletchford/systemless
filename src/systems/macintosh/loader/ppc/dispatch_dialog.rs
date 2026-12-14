@@ -6554,7 +6554,10 @@ fn ppc_modal_dialog(
     // ModalDialog tracks standard buttons until mouse-up. Invert only when
     // crossing its boundary or releasing, so a drag out restores the face
     // without repainting option labels, the default ring or user items.
-    let track_button = |memory: &mut PpcSectionMem, item_no: u16, pressed: bool| {
+    let track_button = |memory: &mut PpcSectionMem,
+                        item_no: u16,
+                        pressed: bool,
+                        input: PpcInputSnapshot| {
         let inside = ppc_dialog_item_at_global_point(
             memory, controls, &items, bounds, input.mouse_v, input.mouse_h,
         ) == Some(item_no);
@@ -6586,8 +6589,21 @@ fn ppc_modal_dialog(
     if event.is_none() {
         if let Some((owner, item_no, pressed)) = startup.modal_dialog_button.take() {
             if owner == dialog && usize::from(item_no) <= items.len() {
-                let inside = track_button(memory, item_no, pressed);
-                if input.mouse_button {
+                // The pointer can move again before ModalDialog resumes. Consume
+                // this press's mouseUp, stopping before any subsequent click.
+                let mut tracking = input;
+                let release = event_queue
+                    .iter()
+                    .position(|e| matches!(e.what, 1 | 2))
+                    .filter(|&index| event_queue[index].what == 2)
+                    .and_then(|index| event_queue.remove(index));
+                if let Some(release) = release {
+                    tracking.mouse_v = release.where_v;
+                    tracking.mouse_h = release.where_h;
+                    tracking.mouse_button = false;
+                }
+                let inside = track_button(memory, item_no, pressed, tracking);
+                if tracking.mouse_button {
                     startup.modal_dialog_button = Some((dialog, item_no, inside));
                     return Done(PpcImportAction::Yield(u64::MAX));
                 }
@@ -6765,7 +6781,7 @@ fn ppc_modal_dialog(
                     dialog_item_base_type(item.item_type),
                     DIALOG_ITEM_BUTTON | DIALOG_ITEM_CHECKBOX | DIALOG_ITEM_RADIO
                 ) {
-                    let inside = track_button(memory, hit, false);
+                    let inside = track_button(memory, hit, false, input);
                     startup.modal_dialog_button = Some((dialog, hit, inside));
                     popup_action = Some(PpcImportAction::Yield(u64::MAX));
                     return None;

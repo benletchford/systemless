@@ -10792,3 +10792,37 @@ fn assert_modal_button_tracking(item_type: u8) {
     assert!(matches!(step(&mut loaded, false, 130), PpcRunResult::Halted { .. }));
     assert_eq!(loaded.memory.read_u16_be(hit), Some(1));
 }
+
+#[test]
+fn modal_radio_uses_mouse_up_before_later_pointer_motion() {
+    for (release_h, live_h, expected) in [(190, 130, 0), (130, 190, 1)] {
+        let (mut loaded, _, hit) =
+            modal_dialog_with_button_type(0, crate::dialog_manager::DIALOG_ITEM_RADIO);
+        loaded.set_event_queue([modal_filter_mouse_down(80, 130)]);
+        for down in [true, false] {
+            if !down {
+                loaded.set_event_queue([PpcQueuedEvent {
+                    what: 2,
+                    ..modal_filter_mouse_down(80, release_h)
+                }]);
+            }
+            loaded.set_input_snapshot(PpcInputSnapshot {
+                mouse_button: down,
+                mouse_v: 80,
+                mouse_h: if down { 130 } else { live_h },
+                ..PpcInputSnapshot::default()
+            });
+            loaded.cpu.pc = loaded.entry_pc;
+            loaded.cpu.lr = PPC_HALT_PC;
+            loaded.cpu.gpr[3] = 0;
+            loaded.cpu.gpr[4] = hit;
+            let result = loaded.run_with_hle_imports(64).result;
+            if down || expected == 0 {
+                assert!(matches!(result, PpcRunResult::CycleLimit { .. }));
+            } else {
+                assert!(matches!(result, PpcRunResult::Halted { .. }));
+            }
+            assert_eq!(loaded.memory.read_u16_be(hit), Some(if down { 0 } else { expected }));
+        }
+    }
+}
