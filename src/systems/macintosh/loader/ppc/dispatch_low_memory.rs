@@ -29,6 +29,8 @@ pub enum PpcLowMemoryAccessor {
     SetTopMapHndl,
     GetFractEnable,
     SetFractEnable,
+    /// LMGetMMU32Bit: the MMU32Bit byte at $0CB2.
+    GetMmu32Bit,
     SetFScaleDisable,
     SetLastSpExtra,
     SetMenuDisable,
@@ -133,6 +135,10 @@ pub(super) fn dispatch_low_memory_import(
                 }
                 PpcLowMemoryAccessor::GetFractEnable => {
                     let value = memory.read_u8(addr::FRACT_ENABLE).unwrap_or(0);
+                    return Some(PpcImportAction::Return(u32::from(value)));
+                }
+                PpcLowMemoryAccessor::GetMmu32Bit => {
+                    let value = memory.read_u8(addr::MMU32_BIT).unwrap_or(1);
                     return Some(PpcImportAction::Return(u32::from(value)));
                 }
                 PpcLowMemoryAccessor::SetFractEnable => {

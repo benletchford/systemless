@@ -4394,6 +4394,9 @@ pub(crate) fn dispatcher_target_for_import(
         ("InterfaceLib", "LMGetScrVRes") => {
             PpcImportDispatcherTarget::LowMemoryAccessor(PpcLowMemoryAccessor::GetScrVRes)
         }
+        ("InterfaceLib", "LMGetMMU32Bit") => {
+            PpcImportDispatcherTarget::LowMemoryAccessor(PpcLowMemoryAccessor::GetMmu32Bit)
+        }
         ("InterfaceLib", "LMGetFractEnable") => {
             PpcImportDispatcherTarget::LowMemoryAccessor(PpcLowMemoryAccessor::GetFractEnable)
         }
