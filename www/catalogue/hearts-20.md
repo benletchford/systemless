@@ -37,10 +37,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/hearts.hqx
-    expected_sha256: 2e16873d303725b98638770cd730ab3bfdca500380083968d70aa74be8c0e1ab
-    expected_size: 102336
+    type: sha256
+    sha256: 2e16873d303725b98638770cd730ab3bfdca500380083968d70aa74be8c0e1ab
+    size_bytes: 102336
   provenance:
     redistribution: permitted
     original: true
@@ -60,8 +59,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/hearts-20/gameplay.png
+    type: sha256
+    sha256: aba1a8d6366990eb280fa35f20d21366f4383bd6d29cc24c2b0d9ef6482c0fd3
+    size_bytes: 5557
   provenance:
     redistribution: permitted
     original: true
@@ -80,6 +80,8 @@ references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/hearts.hqx
 - https://github.com/benletchford/systemless/issues/7693
 ---
+
+![Hearts 2.0 gameplay](https://assets.systemless.org/catalogue/media/sha256/ab/aba1a8d6366990eb280fa35f20d21366f4383bd6d29cc24c2b0d9ef6482c0fd3.png)
 
 Hearts 2.0 is a classic Macintosh freeware Hearts card game by David Skelly.
 Pass three cards, avoid taking Hearts and the Queen of Spades (or shoot the
