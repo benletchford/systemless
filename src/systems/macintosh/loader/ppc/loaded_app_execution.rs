@@ -578,6 +578,10 @@ impl PpcLoadedApp {
                             .execution
                             .resume_menu_call(GuestIsa::PowerPc)
                         {
+                            // A retained menu owns the press until mouse-up. Motion
+                            // after release must not change the selected row.
+                            let input = event_queue
+                                .with_mut(|queue| ppc_button_tracking_input(queue, input));
                             let heap = process_memory_manager
                                 .native_heap_state()
                                 .expect("native allocator registered during execution");
