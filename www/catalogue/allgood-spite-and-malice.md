@@ -22,14 +22,13 @@ compatibility:
     systemless_version: e58db9cb7
     architecture: ppc
     environment: >-
-      Native headless ci-test replay of the unchanged Allgood Spite and Malice
-      v3.0 BinHex archive (Allgood  Spite & Malice v3.0/Allgood Spite & Malice)
-      on PowerPC. Dismisses the shareware registration dialog via Play, starts a
-      new game, dismisses the opening turn alert, drags the Ace of Hearts onto
-      the first center build pile, discards the 8 of Clubs to end the turn, and
-      completes the computer opponent's turn with the player's hand refilling to
-      five cards across 810 frontend ticks (810 guest ticks) with zero
-      budget-exhausted frames.
+      Native headless ci-test replay of the unchanged Allgood Spite and Malice v3.0
+      BinHex archive (Allgood  Spite & Malice v3.0/Allgood Spite & Malice) on PowerPC.
+      Dismisses the shareware registration dialog via Play, starts a new game, dismisses
+      the opening turn alert, drags the Ace of Hearts onto the first center build
+      pile, discards the 8 of Clubs to end the turn, and completes the computer opponent's
+      turn with the player's hand refilling to five cards across 810 frontend ticks
+      (810 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7696
 runtime:
@@ -42,31 +41,32 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/allgood-spite-and-malice-30.hqx
-    expected_sha256: 56bf8444fc9f0c54833dfce4706e803a271e0ee67b01c7f183913f7a09a42e63
-    expected_size: 1507202
+    type: sha256
+    sha256: 56bf8444fc9f0c54833dfce4706e803a271e0ee67b01c7f183913f7a09a42e63
+    size_bytes: 1507202
   provenance:
     redistribution: permitted
     original: true
     sources:
-    - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/allgood-spite-and-malice-30.hqx
+    - >-
+      https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/allgood-spite-and-malice-30.hqx
     - https://github.com/benletchford/systemless/issues/7696
     license: Shareware
     rights_holder: Mike Perry / Allgood Software
     permission: >-
-      Shareware evaluation copy ($15 registration) submitted directly to the
-      public Info-Mac archive by author Mike Perry (Allgood Software).
+      Shareware evaluation copy ($15 registration) submitted directly to the public
+      Info-Mac archive by author Mike Perry (Allgood Software).
     notes: >-
-      Original BinHex-encoded archive containing the PowerPC Allgood Spite &
-      Malice v3.0 application (1,507,202 bytes, SHA-256
+      Original BinHex-encoded archive containing the PowerPC Allgood Spite & Malice
+      v3.0 application (1,507,202 bytes, SHA-256
       56bf8444fc9f0c54833dfce4706e803a271e0ee67b01c7f183913f7a09a42e63).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/allgood-spite-and-malice/gameplay.png
+    type: sha256
+    sha256: d78d8c6700c0b6e3c9bb70e9b5060bb07ead7ac76f672df0a2f7ae0330e023f9
+    size_bytes: 98150
   provenance:
     redistribution: permitted
     original: true
@@ -79,14 +79,15 @@ artifacts:
       Spite and Malice 3.0 Macintosh distribution.
     notes: >-
       636-by-439 content-only PowerPC gameplay capture showing Allgood Spite and
-      Malice 3.0 mid-game after both player and computer turns, excluding the
-      Classic Mac menu bar, window title bar, and host UI.
+      Malice 3.0 mid-game after both player and computer turns, excluding the Classic Mac
+      menu bar, window title bar, and host UI.
 references:
-- https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/allgood-spite-and-malice-30.hqx
+- >-
+  https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/allgood-spite-and-malice-30.hqx
 - https://github.com/benletchford/systemless/issues/7696
 ---
 
-![Allgood Spite and Malice 3.0 gameplay](incoming/allgood-spite-and-malice/gameplay.png)
+![Allgood Spite and Malice 3.0 gameplay](https://assets.systemless.org/catalogue/media/sha256/d7/d78d8c6700c0b6e3c9bb70e9b5060bb07ead7ac76f672df0a2f7ae0330e023f9.png)
 
 Allgood Spite and Malice 3.0 (formerly Cat and Mouse) is a classic Macintosh
 PowerPC shareware card game by Mike Perry (Allgood Software). Race to empty
