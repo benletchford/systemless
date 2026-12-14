@@ -22,9 +22,9 @@ compatibility:
     architecture: 68k
     environment: >-
       Native headless ci-test replay of the unchanged Flipper 1.2 BinHex archive
-      (Flipper.cpt/Flipper) on 68K. Opens the 7x7 color Flipper board and plays two
-      human Blue cloning moves with immediate Red computer AI responses across 290
-      frontend ticks (890 guest ticks) with zero budget-exhausted frames.
+      (Flipper.cpt/Flipper) on 68K. Opens the 7x7 color Flipper board and plays two human
+      Blue cloning moves with immediate Red computer AI responses across 290 frontend
+      ticks (890 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7707
 runtime:
@@ -37,10 +37,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/flipper.hqx
-    expected_sha256: a8f6e50df9cb3c06702fe823876d5e02e5aa5385f8c06d524eceb7a8c94fac36
-    expected_size: 96422
+    type: sha256
+    sha256: a8f6e50df9cb3c06702fe823876d5e02e5aa5385f8c06d524eceb7a8c94fac36
+    size_bytes: 96422
   provenance:
     redistribution: permitted
     original: true
@@ -60,8 +59,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/flipper-12/gameplay.png
+    type: sha256
+    sha256: d61c2126a9f25542c6629f13bebd3adeb3559c4bf64c5eb6e7ce34d0a2a3f326
+    size_bytes: 1102
   provenance:
     redistribution: permitted
     original: true
@@ -73,15 +73,15 @@ artifacts:
       Fresh Systemless capture from the freely redistributable freeware Flipper 1.2
       Macintosh distribution.
     notes: >-
-      246-by-246 content-only 68K gameplay capture showing Flipper 1.2 mid-game
-      after two human Blue moves and two Red computer AI responses, excluding the
-      Classic Mac menu bar, window title bar, and host UI.
+      246-by-246 content-only 68K gameplay capture showing Flipper 1.2 mid-game after
+      two human Blue moves and two Red computer AI responses, excluding the Classic
+      Mac menu bar, window title bar, and host UI.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/flipper.hqx
 - https://github.com/benletchford/systemless/issues/7707
 ---
 
-![Flipper 1.2 gameplay](incoming/flipper-12/gameplay.png)
+![Flipper 1.2 gameplay](https://assets.systemless.org/catalogue/media/sha256/d6/d61c2126a9f25542c6629f13bebd3adeb3559c4bf64c5eb6e7ce34d0a2a3f326.png)
 
 Flipper 1.2 is a classic Macintosh 68K freeware Ataxx-style strategy board game
 by Joe Strout. Players clone or jump colored pieces across a resizable grid to
