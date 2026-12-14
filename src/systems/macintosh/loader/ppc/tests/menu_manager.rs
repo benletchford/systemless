@@ -10667,3 +10667,47 @@ fn popup_use_window_font_menu_rows_follow_the_window_font() {
         "the substitution ends with the popup call"
     );
 }
+
+#[test]
+fn native_menuselect_uses_release_before_subsequent_motion() {
+    for inside in [true, false] {
+        let pef = synthetic_pef_with_import(b"MenuSelect");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        install_test_menu(&mut loaded, PPC_DATA_BASE + 0x1000, 128, b"File", b"Open/O");
+        assert!(draw_current_test_menu_bar(&mut loaded));
+        loaded
+            .memory
+            .write_u16_be(crate::memory::globals::addr::MENU_FLASH, 0)
+            .unwrap();
+        let h = STANDARD_MENU_BAR_FIRST_TITLE_LEFT + 2;
+        loaded.cpu.gpr[3] = (10 << 16) | u32::from(h as u16);
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_button: true,
+            mouse_v: 10,
+            mouse_h: h,
+            ..PpcInputSnapshot::default()
+        });
+        loaded.run_with_hle_imports(64);
+        let menu = loaded.toolbox_startup.execution.menu().snapshot().unwrap();
+        let row = menu.popup_top + 6;
+        let x = menu.popup_left + 4;
+        loaded.set_event_queue([PpcQueuedEvent {
+            what: 2,
+            message: 0,
+            when: 77,
+            where_v: row,
+            where_h: if inside { x } else { 300 },
+            modifiers: 0,
+        }]);
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_v: row,
+            mouse_h: if inside { 300 } else { x },
+            ..PpcInputSnapshot::default()
+        });
+        let probe = loaded.run_with_hle_imports(64);
+        assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+        let expected = if inside { menu_choice_value(128, 1) } else { 0 };
+        assert_eq!(loaded.cpu.gpr[3], expected);
+        assert!(!loaded.event_queue().iter().any(|event| event.what == 2));
+    }
+}
