@@ -3,8 +3,8 @@ id: bezique-10
 kind: game
 title: Bezique 1.0
 summary: >-
-  Classic Macintosh two-player Bezique card game against the computer by Bill Hale
-  featuring trick-taking, trump cards, melding, and an integrated scorepad.
+  Classic Macintosh two-player Bezique card game against the computer by Bill
+  Hale featuring trick-taking, trump cards, melding, and an integrated scorepad.
 developer: Bill Hale
 publisher: Bill Hale
 year: 1992
@@ -22,11 +22,11 @@ compatibility:
     architecture: 68k
     environment: >-
       Native headless ci-test replay of the unchanged Bezique 1.0 BinHex archive
-      (bezique.hqx) on Classic 68K. Boots cleanly to the initial cut screen, clicks
-      I deal first to deal eight-card hands with the K♠ trump card and scorepad,
-      selects 10♠ and clicks Lead card, receives the computer's 10♥ reply, and
-      transitions to the No meld / Meld phase across 270 frontend ticks (870 guest
-      ticks) with zero budget-exhausted frames.
+      (bezique.hqx) on Classic 68K. Boots cleanly to the initial cut screen, clicks I deal
+      first to deal eight-card hands with the K♠ trump card and scorepad, selects 10♠
+      and clicks Lead card, receives the computer's 10♥ reply, and transitions to the No
+      meld / Meld phase across 270 frontend ticks (870 guest ticks) with zero
+      budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7672
 runtime:
@@ -38,10 +38,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/bezique.hqx
-    expected_sha256: a41437ba091a35bc0b2b163a7078075575b3e9ee78b4f8eff05ebcadbe0ce468
-    expected_size: 118445
+    type: sha256
+    sha256: a41437ba091a35bc0b2b163a7078075575b3e9ee78b4f8eff05ebcadbe0ce468
+    size_bytes: 118445
   provenance:
     redistribution: permitted
     original: true
@@ -61,8 +60,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/bezique-10/gameplay.png
+    type: sha256
+    sha256: eecd7cc171669754dbaa3b70ec0bd950f48381980caed148e51ccc68570411e4
+    size_bytes: 4268
   provenance:
     redistribution: permitted
     original: true
@@ -83,7 +83,7 @@ references:
 - https://github.com/benletchford/systemless/issues/7672
 ---
 
-![Bezique 1.0 gameplay](incoming/bezique-10/gameplay.png)
+![Bezique 1.0 gameplay](https://assets.systemless.org/catalogue/media/sha256/ee/eecd7cc171669754dbaa3b70ec0bd950f48381980caed148e51ccc68570411e4.png)
 
 Bezique 1.0 is a classic Macintosh freeware implementation of the traditional
 two-player French card game by Bill Hale. Play tricks against the computer, declare
