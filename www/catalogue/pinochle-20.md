@@ -4,8 +4,8 @@ kind: game
 title: Pinochle 2.0
 summary: >-
   Classic Macintosh 68K color double-deck partnership Pinochle card game by Eric
-  Conger (YOERIC Software) featuring bidding, melding, trick play, a live card-counting
-  grid, and configurable skill levels.
+  Conger (YOERIC Software) featuring bidding, melding, trick play, a live
+  card-counting grid, and configurable skill levels.
 developer: Eric Conger
 publisher: YOERIC Software
 year: 1993
@@ -23,13 +23,12 @@ compatibility:
     architecture: 68k
     environment: >-
       Native headless ci-test replay of the unchanged Pinochle 2.0 BinHex archive
-      (pinochle.hqx) on Classic 68K. Dismisses the YOERIC Software shareware dialog
-      via OK to deal a 20-card double-deck hand with meld indicators, passes bidding
-      so Them 2 wins at 54 with Diamonds trump and 38 meld points, dismisses the meld
-      notice, and follows the Ace of Clubs lead by playing Ace of Clubs to complete a
-      full 4-player trick (updating the card-counting grid and advancing Them take
-      from 0 to 3) across 1,250 frontend ticks (1,850 guest ticks) with zero
-      budget-exhausted frames.
+      (pinochle.hqx) on Classic 68K. Dismisses the YOERIC Software shareware dialog via OK
+      to deal a 20-card double-deck hand with meld indicators, passes bidding so Them
+      2 wins at 54 with Diamonds trump and 38 meld points, dismisses the meld notice,
+      and follows the Ace of Clubs lead by playing Ace of Clubs to complete a full
+      4-player trick (updating the card-counting grid and advancing Them take from 0 to 3)
+      across 1,250 frontend ticks (1,850 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7598
 runtime:
@@ -41,10 +40,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/pinochle.hqx
-    expected_sha256: 08f30358840aef9bfc3d7d9d9a00abd5683b7a490ac0b6649c0805d78fac08cf
-    expected_size: 196684
+    type: sha256
+    sha256: 08f30358840aef9bfc3d7d9d9a00abd5683b7a490ac0b6649c0805d78fac08cf
+    size_bytes: 196684
   provenance:
     redistribution: permitted
     original: true
@@ -55,8 +53,7 @@ artifacts:
     rights_holder: Eric Conger (YOERIC Software)
     permission: >-
       Author-submitted shareware explicitly uploaded by Eric Conger
-      (conger@rock.concert.net) to the Info-Mac archive on 25 March 1993 for public
-      redistribution.
+      (conger@rock.concert.net) to the Info-Mac archive on 25 March 1993 for public redistribution.
     notes: >-
       Original BinHex-encoded archive containing Pinochle 2.0 for Classic 68K
       Macintosh (196,684 bytes, SHA-256
@@ -65,8 +62,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/pinochle-20/gameplay.png
+    type: sha256
+    sha256: 469656e86cbeef157c6e2e3f828c815763a0684ce7cfe49b883a770ef5366c3e
+    size_bytes: 10526
   provenance:
     redistribution: permitted
     original: true
@@ -79,9 +77,9 @@ artifacts:
       shareware application.
     notes: >-
       515-by-343 content-only Classic 68K gameplay capture showing Pinochle 2.0
-      during active trick play after completing the first trick (Bid 54, Trump
-      Diamonds, Them meld 38, take 3, card-counting grid updated), excluding the
-      Classic Mac menu bar and host UI.
+      during active trick play after completing the first trick (Bid 54, Trump Diamonds,
+      Them meld 38, take 3, card-counting grid updated), excluding the Classic Mac menu
+      bar and host UI.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/pinochle.hqx
 - https://github.com/benletchford/systemless/issues/7598
@@ -93,7 +91,7 @@ your partner against two computer opponents, declare trump, score melds, and
 play out tricks with an integrated card-counting table and configurable skill
 levels.
 
-![Pinochle 2.0 gameplay](incoming/pinochle-20/gameplay.png)
+![Pinochle 2.0 gameplay](https://assets.systemless.org/catalogue/media/sha256/46/469656e86cbeef157c6e2e3f828c815763a0684ce7cfe49b883a770ef5366c3e.png)
 
 ## Getting Started
 
