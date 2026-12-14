@@ -3051,6 +3051,7 @@ pub(super) fn ppc_clamp_control_value(memory: &mut PpcSectionMem, control: u32) 
 
 // Match the 16-pixel box and integer placement used by scrollbar_thumb_rect.
 struct PpcScrollThumb {
+    value: i32,
     offset: i32,
     size: i32,
     travel: i32,
@@ -3060,11 +3061,22 @@ struct PpcScrollThumb {
 
 impl PpcScrollThumb {
     fn dragged_value(&self, delta: i32) -> Option<i16> {
-        let position = (self.offset + delta).clamp(0, self.travel);
-        if position == self.offset {
+        if delta == 0 || self.travel == 0 {
             return None;
         }
-        Some((self.min + (position * self.range + self.travel / 2) / self.travel) as i16)
+        // Preserve the fractional starting position. Mapping the floored
+        // display pixel back to a value can move a grabbed edge out from
+        // under the pointer and turn a return drag into a page click.
+        let position = self.offset + delta;
+        let next = if position <= 0 {
+            self.min
+        } else if position >= self.travel {
+            self.min + self.range
+        } else {
+            let change = (delta.abs() * self.range + self.travel / 2) / self.travel;
+            (self.value + delta.signum() * change).clamp(self.min, self.min + self.range)
+        };
+        (next != self.value).then_some(next as i16)
     }
 }
 
@@ -3083,7 +3095,7 @@ fn ppc_scroll_thumb(
     let size = track.min(16);
     let travel = track - size;
     let offset = (value - min).clamp(0, range) * travel / range;
-    Some(PpcScrollThumb { offset, size, travel, min, range })
+    Some(PpcScrollThumb { value, offset, size, travel, min, range })
 }
 
 pub(super) fn ppc_control_part_at_point(

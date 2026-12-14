@@ -54,6 +54,28 @@ fn scrollbar_thumb_tracks_from_either_edge_until_mouse_up() {
         assert_eq!(loaded.memory.read_u16_be(value), Some(expected));
         assert!(!loaded.event_queue().iter().any(|event| event.what == 2));
     }
+
+    // Showcase's 180-pixel volume bar has 132 pixels of travel. Grab
+    // the last pixel at 70%, drag left 48 pixels and back again.
+    let rect = control + PPC_CONTROL_RECT_OFFSET;
+    loaded.memory.write_u16_be(rect + 4, 16).unwrap();
+    loaded.memory.write_u16_be(rect + 6, 180).unwrap();
+    loaded.memory.write_u16_be(value, 70).unwrap();
+    for (start, end, expected) in [(123, 75, 34), (75, 123, 70)] {
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.gpr[3] = handle;
+        loaded.cpu.gpr[4] = (8 << 16) | start;
+        loaded.cpu.gpr[5] = 0;
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_v: 8 + y as i16,
+            mouse_h: end + x as i16,
+            ..Default::default()
+        });
+        let released = loaded.run_with_hle_imports(64);
+        assert!(matches!(released.result, PpcRunResult::Halted { .. }));
+        assert_eq!(loaded.cpu.gpr[3], 129);
+        assert_eq!(loaded.memory.read_u16_be(value), Some(expected));
+    }
 }
 
 #[test]
