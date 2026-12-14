@@ -89,8 +89,13 @@ pub(super) fn dispatch_font_import(context: PpcFontDispatchContext<'_>) -> Optio
         // system font ID. Systemless models the standard systemFont value.
         PpcImportDispatcherTarget::GetSysFont => Some(PpcImportAction::Return(0)),
         // Inside Macintosh: Text (1993), p. 4-54: GetAppFont returns ApFontID.
-        // The standard Roman application font is Geneva (family ID 3).
-        PpcImportDispatcherTarget::GetAppFont => Some(PpcImportAction::Return(3)),
+        // The global starts as Geneva (family ID 3), the standard Roman
+        // application font.
+        PpcImportDispatcherTarget::GetAppFont => Some(PpcImportAction::Return(ppc_i16_result(
+            memory
+                .read_u16_be(crate::memory::globals::addr::AP_FONT_ID)
+                .unwrap_or(crate::memory::globals::DEFAULT_AP_FONT_ID) as i16,
+        ))),
         PpcImportDispatcherTarget::FontToScript => {
             // FontToScript maps a font family ID to an enabled script.
             // Inside Macintosh: Text (1993), pp. 6-22 to 6-24, 6-82 to 6-83.

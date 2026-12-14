@@ -23,6 +23,9 @@ pub(crate) const DEFAULT_AUTO_KEY_RATE_TICKS: u16 = 4;
 pub(crate) const DEFAULT_SYS_FONT_FAM: u16 = 0;
 pub(crate) const DEFAULT_SYS_FONT_SIZE: u16 = 12;
 
+/// Application font default: Geneva (family 3), the value GetAppFont reports.
+pub(crate) const DEFAULT_AP_FONT_ID: u16 = 3;
+
 /// Unit-table size for Systemless's Mac OS 8.1 machine profile. Inside
 /// Macintosh Volume V (1986), p. V-215 documents a 64-entry table that grows
 /// in 16-entry increments up to 128 entries; 96 preserves that documented
@@ -59,6 +62,10 @@ pub mod addr {
     /// LowMem.h (`LMGetSysFontFam`/`LMSetSysFontFam`,
     /// `LMGetSysFontSize`/`LMSetSysFontSize`).
     pub const SYS_FONT_FAM: u32 = 0x0BA6;
+    /// ApFontID: font family of the application font (word).
+    /// MPW SysEqu.a (`ApFontID` $984) and Universal Interfaces 3.4 LowMem.h
+    /// (`LMGetApFontID`/`LMSetApFontID`).
+    pub const AP_FONT_ID: u32 = 0x0984;
     pub const SYS_FONT_SIZE: u32 = 0x0BA8;
     pub const FRACT_ENABLE: u32 = 0x0BF4; // Fractional character widths enabled (byte)
     /// UTableBase: pointer to the first Device Manager unit-table entry.

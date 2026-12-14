@@ -38,6 +38,9 @@ pub enum PpcLowMemoryAccessor {
     SetSysFontFam,
     GetSysFontSize,
     SetSysFontSize,
+    /// LMGetApFontID/LMSetApFontID: the ApFontID word at $0984.
+    GetApFontId,
+    SetApFontId,
 }
 
 pub(super) struct PpcLowMemoryDispatchContext<'a> {
@@ -102,7 +105,8 @@ pub(super) fn dispatch_low_memory_import(
                 | PpcLowMemoryAccessor::GetScrVRes
                 | PpcLowMemoryAccessor::GetTheMenu
                 | PpcLowMemoryAccessor::GetSysFontFam
-                | PpcLowMemoryAccessor::GetSysFontSize => {
+                | PpcLowMemoryAccessor::GetSysFontSize
+                | PpcLowMemoryAccessor::GetApFontId => {
                     let address = match accessor {
                         PpcLowMemoryAccessor::GetFsFcbLen => addr::FS_FCB_LEN,
                         PpcLowMemoryAccessor::GetScrHRes => addr::SCR_H_RES,
@@ -110,6 +114,7 @@ pub(super) fn dispatch_low_memory_import(
                         PpcLowMemoryAccessor::GetTheMenu => addr::THE_MENU,
                         PpcLowMemoryAccessor::GetSysFontFam => addr::SYS_FONT_FAM,
                         PpcLowMemoryAccessor::GetSysFontSize => addr::SYS_FONT_SIZE,
+                        PpcLowMemoryAccessor::GetApFontId => addr::AP_FONT_ID,
                         _ => unreachable!(),
                     };
                     return Some(
@@ -152,6 +157,9 @@ pub(super) fn dispatch_low_memory_import(
                 }
                 PpcLowMemoryAccessor::SetSysFontSize => {
                     memory.write_u16_be(addr::SYS_FONT_SIZE, cpu.gpr[3] as u16)
+                }
+                PpcLowMemoryAccessor::SetApFontId => {
+                    memory.write_u16_be(addr::AP_FONT_ID, cpu.gpr[3] as u16)
                 }
             };
             Some(written.map_or(PpcImportAction::Halt, |_| PpcImportAction::ReturnPreserve))
