@@ -10462,6 +10462,154 @@ pub fn ppc_q3_object_exists(q3_objects: &[PpcQ3ObjectRecord], object: u32) -> bo
     object != 0 && q3_objects.iter().any(|record| record.object == object)
 }
 
+/// Private dispatch-time borrow bundle grouping the public QuickDraw 3D fields
+/// on `PpcLoadedApp` without changing the public struct layout.
+pub(crate) struct PpcQd3dDispatchState<'a> {
+    pub(crate) objects: &'a mut Vec<PpcQ3ObjectRecord>,
+    pub(crate) object_refs: &'a mut Vec<PpcQ3ObjectReferenceRecord>,
+    pub(crate) next_object: &'a mut u32,
+    pub(crate) error_state: &'a mut PpcQ3ErrorState,
+    pub(crate) lifecycle: &'a mut PpcQ3LifecycleState,
+    pub(crate) memory_storages: &'a mut Vec<PpcQ3MemoryStorageRecord>,
+    pub(crate) files: &'a mut Vec<PpcQ3FileRecord>,
+    pub(crate) group_memberships: &'a mut Vec<PpcQ3GroupMembershipRecord>,
+    pub(crate) file_groups: &'a mut Vec<PpcQ3FileGroupRecord>,
+    pub(crate) views: &'a mut Vec<PpcQ3ViewStateRecord>,
+    pub(crate) submissions: &'a mut Vec<PpcQ3SubmissionRecord>,
+    pub(crate) view_transforms: &'a mut Vec<PpcQ3ViewTransformRecord>,
+    pub(crate) submission_transforms: &'a mut Vec<PpcQ3SubmissionTransformRecord>,
+    pub(crate) view_materials: &'a mut Vec<PpcQ3ViewMaterialRecord>,
+    pub(crate) submission_materials: &'a mut Vec<PpcQ3SubmissionMaterialRecord>,
+    pub(crate) submission_lights: &'a mut Vec<PpcQ3SubmissionLightRecord>,
+    pub(crate) view_state_stack: &'a mut Vec<PpcQ3ViewStateSnapshotRecord>,
+    pub(crate) completed_frames: &'a mut Vec<PpcQ3CompletedFrameRecord>,
+    pub(crate) retained_frames: &'a mut Vec<PpcQ3RetainedFrameRecord>,
+    pub(crate) state_only_completed_frame_batches: &'a mut Vec<PpcQ3StateOnlyCompletedFrameBatch>,
+    pub(crate) fog_styles: &'a mut Vec<PpcQ3FogStyleRecord>,
+    pub(crate) immediate_trimeshes: &'a mut PpcQ3ImmediateTriMeshStore,
+    pub(crate) attributes: &'a mut Vec<PpcQ3AttributeRecord>,
+    pub(crate) shader_uv_transforms: &'a mut Vec<PpcQ3ShaderUvTransformRecord>,
+    pub(crate) shader_boundaries: &'a mut Vec<PpcQ3ShaderBoundaryRecord>,
+    pub(crate) mipmap_textures: &'a mut Vec<PpcQ3MipmapTextureRecord>,
+    pub(crate) texture_shaders: &'a mut Vec<PpcQ3TextureShaderRecord>,
+    pub(crate) renderer_preferences: &'a mut Vec<PpcQ3RendererPreferenceRecord>,
+    pub(crate) draw_contexts: &'a mut Vec<PpcQ3DrawContextRecord>,
+    pub(crate) trimeshes: &'a mut Vec<PpcQ3TriMeshRecord>,
+    pub(crate) styles: &'a mut Vec<PpcQ3StyleRecord>,
+    pub(crate) cameras: &'a mut Vec<PpcQ3CameraRecord>,
+    pub(crate) lights: &'a mut Vec<PpcQ3LightRecord>,
+    /// Retrace pacing of QuickDraw 3D window presents.
+    pub(crate) present_pacing: &'a mut PpcQ3PresentPacingState,
+}
+
+impl PpcQd3dDispatchState<'_> {
+    pub(crate) fn reborrow(&mut self) -> PpcQd3dDispatchState<'_> {
+        PpcQd3dDispatchState {
+            objects: self.objects,
+            object_refs: self.object_refs,
+            next_object: self.next_object,
+            error_state: self.error_state,
+            lifecycle: self.lifecycle,
+            memory_storages: self.memory_storages,
+            files: self.files,
+            group_memberships: self.group_memberships,
+            file_groups: self.file_groups,
+            views: self.views,
+            submissions: self.submissions,
+            view_transforms: self.view_transforms,
+            submission_transforms: self.submission_transforms,
+            view_materials: self.view_materials,
+            submission_materials: self.submission_materials,
+            submission_lights: self.submission_lights,
+            view_state_stack: self.view_state_stack,
+            completed_frames: self.completed_frames,
+            retained_frames: self.retained_frames,
+            state_only_completed_frame_batches: self.state_only_completed_frame_batches,
+            fog_styles: self.fog_styles,
+            immediate_trimeshes: self.immediate_trimeshes,
+            attributes: self.attributes,
+            shader_uv_transforms: self.shader_uv_transforms,
+            shader_boundaries: self.shader_boundaries,
+            mipmap_textures: self.mipmap_textures,
+            texture_shaders: self.texture_shaders,
+            renderer_preferences: self.renderer_preferences,
+            draw_contexts: self.draw_contexts,
+            trimeshes: self.trimeshes,
+            styles: self.styles,
+            cameras: self.cameras,
+            lights: self.lights,
+            present_pacing: self.present_pacing,
+        }
+    }
+
+    pub(crate) fn trace_snapshot(&self) -> super::diagnostics::Qd3dTraceSnapshot {
+        super::diagnostics::qd3d_trace_snapshot(
+            self.objects,
+            self.views,
+            self.submissions,
+            self.completed_frames,
+            self.state_only_completed_frame_batches,
+            self.memory_storages,
+            self.files,
+            self.group_memberships,
+            self.trimeshes,
+            self.draw_contexts,
+            self.mipmap_textures,
+            self.texture_shaders,
+            self.styles,
+            self.cameras,
+            self.lights,
+        )
+    }
+
+    pub(crate) fn split_stores_mut(
+        &mut self,
+    ) -> (
+        PpcQ3ObjectStores<'_>,
+        &mut u32,
+        &mut PpcQ3ErrorState,
+        &mut Vec<PpcQ3StateOnlyCompletedFrameBatch>,
+        &mut PpcQ3PresentPacingState,
+    ) {
+        (
+            PpcQ3ObjectStores {
+                q3_objects: self.objects,
+                q3_object_refs: self.object_refs,
+                q3_renderer_preferences: self.renderer_preferences,
+                q3_files: self.files,
+                q3_group_memberships: self.group_memberships,
+                q3_file_groups: self.file_groups,
+                q3_views: self.views,
+                q3_submissions: self.submissions,
+                q3_view_transforms: self.view_transforms,
+                q3_submission_transforms: self.submission_transforms,
+                q3_view_materials: self.view_materials,
+                q3_submission_materials: self.submission_materials,
+                q3_submission_lights: self.submission_lights,
+                q3_view_state_stack: self.view_state_stack,
+                q3_completed_frames: self.completed_frames,
+                q3_retained_frames: self.retained_frames,
+                q3_fog_styles: self.fog_styles,
+                q3_memory_storages: self.memory_storages,
+                q3_attributes: self.attributes,
+                q3_shader_uv_transforms: self.shader_uv_transforms,
+                q3_shader_boundaries: self.shader_boundaries,
+                q3_mipmap_textures: self.mipmap_textures,
+                q3_texture_shaders: self.texture_shaders,
+                q3_draw_contexts: self.draw_contexts,
+                q3_trimeshes: self.trimeshes,
+                q3_styles: self.styles,
+                q3_cameras: self.cameras,
+                q3_lights: self.lights,
+            },
+            self.next_object,
+            self.error_state,
+            self.state_only_completed_frame_batches,
+            self.present_pacing,
+        )
+    }
+}
+
 pub struct PpcQ3ObjectStores<'a> {
     pub q3_objects: &'a mut Vec<PpcQ3ObjectRecord>,
     pub q3_object_refs: &'a mut Vec<PpcQ3ObjectReferenceRecord>,
@@ -14692,6 +14840,34 @@ impl PpcQ3PresentPacingState {
 
     pub fn parks_of(&self, kind: PpcQ3PresentKind) -> u64 {
         self.parks[kind.index()]
+    }
+}
+
+/// Clock and policy parameters for present pacing without borrowing
+/// [`PpcQ3PresentPacingState`] separately from [`PpcQd3dDispatchState`].
+#[derive(Clone, Copy)]
+pub(crate) struct PpcQ3PresentClock<'a> {
+    /// When false, presents are counted but never wait.
+    pub park_enabled: bool,
+    /// Virtual TickCount at this import.
+    pub tick: u32,
+    /// Guest cycles from this import to the next tick boundary.
+    pub cycles_until_next_tick: u64,
+    pub is_window_port: &'a dyn Fn(u32) -> bool,
+}
+
+impl<'a> PpcQ3PresentClock<'a> {
+    pub fn with_state<'b>(self, state: &'b mut PpcQ3PresentPacingState) -> PpcQ3PresentPacing<'b>
+    where
+        'a: 'b,
+    {
+        PpcQ3PresentPacing {
+            state,
+            park_enabled: self.park_enabled,
+            tick: self.tick,
+            cycles_until_next_tick: self.cycles_until_next_tick,
+            is_window_port: self.is_window_port,
+        }
     }
 }
 
