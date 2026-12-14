@@ -7961,6 +7961,8 @@ fn dragwindow_moves_window_to_release_delta_inside_boundsrect() {
     );
 
     disp.push_mouse_up(70, 80);
+    // A move before the next guest slice must not change the drop point.
+    disp.set_mouse_position(50, 30);
     let result = dispatch(&mut disp, 0x125, &mut cpu, &mut bus);
     assert!(result.unwrap().is_ok());
     assert_eq!(cpu.read_reg(Register::A7), TEST_SP);
