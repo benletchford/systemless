@@ -18182,6 +18182,20 @@
 
     #[test]
     fn modal_dialog_button_waits_for_late_mouse_up_before_returning() {
+        check_modal_button_release(240, 240, true);
+    }
+
+    #[test]
+    fn modal_button_accepts_release_inside_before_pointer_moves_out() {
+        check_modal_button_release(240, 310, true);
+    }
+
+    #[test]
+    fn modal_button_cancels_release_outside_before_pointer_moves_back() {
+        check_modal_button_release(310, 240, false);
+    }
+
+    fn check_modal_button_release(release_h: i16, pointer_h: i16, accepted: bool) {
         let (mut disp, mut cpu, mut bus) = setup();
         let dialog_ptr = 0x200000u32;
         let item_hit_ptr = 0x300000u32;
@@ -18246,6 +18260,7 @@
             .and_then(|tracking| tracking.active_button.as_ref())
             .is_some());
 
+        disp.input_state.set_mouse_position_for_test((130, pointer_h));
         disp.input_state.set_mouse_button_for_test(false);
         disp.event_queue
             .push_back(crate::trap::dispatch::QueuedEvent {
@@ -18253,7 +18268,7 @@
                 message: 0,
                 when: 0,
                 where_v: 130,
-                where_h: 240,
+                where_h: release_h,
                 modifiers: 0x0080,
             });
         let result = disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus);
@@ -18266,11 +18281,14 @@
             .is_none());
         assert_eq!(cpu.read_reg(Register::A7), TEST_SP);
 
-        {
-            let tracking = disp.dialog_tracking.as_mut().unwrap();
-            tracking.flash_remaining = 1;
-            tracking.flash_delay = 0;
+        let tracking = disp.dialog_tracking.as_ref().unwrap();
+        if !accepted {
+            assert_eq!(tracking.flash_remaining, 0);
+            assert_eq!(bus.read_word(item_hit_ptr), 0);
+            return;
         }
+        assert_eq!(tracking.flash_item, 1);
+        assert_eq!(tracking.flash_remaining, 1);
         let result = disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus);
         assert!(result.unwrap().is_ok());
         assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 8);
