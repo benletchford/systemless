@@ -1440,8 +1440,8 @@ impl super::TrapDispatcher {
         }
         let window_valid =
             self.window_list.contains(&window_ptr) && self.window_visible(bus, window_ptr);
-        let down = self.window_tracking_button_down(bus) && window_valid;
-        let mouse = self.go_away_mouse_pos(bus, down);
+        let (down, mouse) = self.go_away_tracking_state(bus);
+        let down = down && window_valid;
         let ask = window_valid && !toggle && mouse != definition.tested;
         if !down && !toggle && !ask {
             // Mouse-up belongs to TrackGoAway's private loop rather than the
@@ -2437,13 +2437,17 @@ impl super::TrapDispatcher {
 
     // A custom WDEF may need several callbacks to test and unhighlight
     // the close box. Keep mouseUp queued until TrackGoAway finishes.
-    fn go_away_mouse_pos(&self, bus: &MacMemoryBus, down: bool) -> (i16, i16) {
-        if !down {
-            if let Some(event) = self.event_queue.iter().find(|event| event.what == 2) {
-                return (event.where_v, event.where_h);
-            }
+    fn go_away_tracking_state(&self, bus: &MacMemoryBus) -> (bool, (i16, i16)) {
+        // A second press can restore MBState before the tracker resumes.
+        // Use the same first mouseUp that completion will consume, even
+        // when the initiating mouseDown is still queued.
+        if let Some(event) = self.event_queue.iter().find(|event| event.what == 2) {
+            return (false, (event.where_v, event.where_h));
         }
-        self.window_tracking_mouse_pos(bus)
+        (
+            self.window_tracking_button_down(bus),
+            self.window_tracking_mouse_pos(bus),
+        )
     }
 
     // Window and region trackers own the release. The live pointer can
@@ -6625,8 +6629,7 @@ impl super::TrapDispatcher {
                     return Some(self.continue_definition_go_away(cpu, bus, tracking));
                 }
                 if let Some(mut tracking) = self.go_away_tracking.take() {
-                    let down = self.window_tracking_button_down(bus);
-                    let mouse = self.go_away_mouse_pos(bus, down);
+                    let (down, mouse) = self.go_away_tracking_state(bus);
                     let inside = Self::point_in_rect(mouse.0, mouse.1, tracking.hit_rect);
                     if down {
                         if inside != tracking.highlighted {
