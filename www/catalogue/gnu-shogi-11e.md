@@ -23,11 +23,11 @@ compatibility:
     architecture: 68k
     environment: >-
       Native headless ci-test replay of the unchanged GNU Shogi 1.1E BinHex archive
-      (gnu-shogi-11e.hqx) on Classic 68K (GNU Shogi 1.1E/GNU SHOGI 1.1E). Dismisses
-      the GPL splash screen, opens the 9x9 Shogi board (New Game), drags Black's pawn
-      from 7g to 7f, and receives the AI reply 8c -> 8d P with move counter 3 MV and
-      updated clocks across 405 frontend ticks (1,005 guest ticks) with zero
-      budget-exhausted frames.
+      (gnu-shogi-11e.hqx) on Classic 68K (GNU Shogi 1.1E/GNU SHOGI 1.1E). Dismisses the
+      GPL splash screen, opens the 9x9 Shogi board (New Game), drags Black's pawn from
+      7g to 7f, and receives the AI reply 8c -> 8d P with move counter 3 MV and updated
+      clocks across 405 frontend ticks (1,005 guest ticks) with zero budget-exhausted
+      frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7615
 runtime:
@@ -39,10 +39,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/gnu-shogi-11e.hqx
-    expected_sha256: c455f3cca8957b9a53c03d3b2861f48d25f9a3045c828c50a7946540afc601e2
-    expected_size: 331193
+    type: sha256
+    sha256: c455f3cca8957b9a53c03d3b2861f48d25f9a3045c828c50a7946540afc601e2
+    size_bytes: 331193
   provenance:
     redistribution: permitted
     original: true
@@ -63,8 +62,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/gnu-shogi-11e/gameplay.png
+    type: sha256
+    sha256: 444de464f6516011faa022786d066b1fd4498da5de03cf370b30504370ed6a27
+    size_bytes: 4766
   provenance:
     redistribution: permitted
     original: true
@@ -77,14 +77,14 @@ artifacts:
       Macintosh distribution.
     notes: >-
       512-by-342 content-only Classic 68K gameplay capture showing GNU Shogi 1.1E
-      mid-game after Black 7g -> 7f and White's AI reply 8c -> 8d P (3 MV),
-      excluding the Classic Mac menu bar, window title bar, and host UI.
+      mid-game after Black 7g -> 7f and White's AI reply 8c -> 8d P (3 MV), excluding the
+      Classic Mac menu bar, window title bar, and host UI.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/gnu-shogi-11e.hqx
 - https://github.com/benletchford/systemless/issues/7615
 ---
 
-![GNU Shogi 1.1E gameplay](incoming/gnu-shogi-11e/gameplay.png)
+![GNU Shogi 1.1E gameplay](https://assets.systemless.org/catalogue/media/sha256/44/444de464f6516011faa022786d066b1fd4498da5de03cf370b30504370ed6a27.png)
 
 Play **GNU Shogi 1.1E** (1994) by Matthias Mutz and Kazuhiko Seki, a classic
 Macintosh 68K port of Japanese chess (Shogi) based on GNU Shogi 1.1p02. Unlike
