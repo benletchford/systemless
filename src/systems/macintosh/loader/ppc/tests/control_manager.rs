@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn scrollbar_thumb_tracks_from_either_edge_until_mouse_up() {
+fn scrollbar_tracking_uses_the_release_event_for_steps_and_thumb_drags() {
     let mut loaded = load_pef_application(&synthetic_pef_with_import(b"TrackControl")).unwrap();
     let bounds = PPC_DATA_BASE + 0x1400;
     loaded.memory.add_region(bounds, vec![0; 8]);
@@ -23,6 +23,16 @@ fn scrollbar_thumb_tracks_from_either_edge_until_mouse_up() {
         PpcImportDispatcherTarget::LegacyControl(PpcLegacyControlOperation::TrackControl);
     // 100 pixels of travel. The rendered thumb covers [66, 82) at value 50.
     for (start, end, part, expected) in [
+        // A release must hit the original arrow or page, even if the
+        // pointer has already moved again before TrackControl resumes.
+        (8, 140, 0, 50),
+        (8, 15, 20, 50),
+        (140, 150, 0, 50),
+        (140, 135, 21, 50),
+        (30, 66, 0, 50),
+        (30, 65, 22, 50),
+        (90, 30, 0, 50),
+        (90, 100, 23, 50),
         (66, 66, 129, 50),
         (81, 56, 129, 25),
         (41, 190, 0, 25), // Release beyond the drag tolerance cancels.
