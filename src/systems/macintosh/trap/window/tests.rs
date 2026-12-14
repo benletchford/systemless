@@ -8723,6 +8723,7 @@ fn trackgoaway_retains_until_mouseup_and_returns_true_inside_close_box() {
     assert!(disp.is_tracking_refire(0xA91E));
 
     disp.push_mouse_up(85, 105);
+    disp.set_mouse_position(130, 200); // Motion after release must not cancel the close.
     dispatch(&mut disp, 0x11E, &mut cpu, &mut bus)
         .unwrap()
         .unwrap();
@@ -8778,6 +8779,7 @@ fn trackgoaway_unhighlights_and_returns_false_after_dragging_out() {
     assert!(!disp.go_away_tracking.as_ref().unwrap().highlighted);
 
     disp.push_mouse_up(130, 200);
+    disp.set_mouse_position(85, 105); // Returning after release must not close the window.
     dispatch(&mut disp, 0x11E, &mut cpu, &mut bus)
         .unwrap()
         .unwrap();
@@ -11755,6 +11757,7 @@ fn trackgoaway_lets_an_application_definition_test_and_highlight_its_close_box()
             enter_trap(&mut disp, &mut cpu, &mut bus, 0x11E, sp);
             assert_eq!(armed_definition_call(&cpu, &bus, sp, proc_addr), draw);
             disp.push_mouse_up(100, 100);
+            disp.set_mouse_position(44, 48);
             enter_trap(&mut disp, &mut cpu, &mut bus, 0x11E, sp);
         } else {
             // Released inside: the highlight comes off, then TRUE.
