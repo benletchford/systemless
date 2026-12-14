@@ -553,6 +553,8 @@ pub fn mount_locked_volume_from_path(
             file_type: file.file_type,
             creator: file.creator,
             finder_flags: file.finder_flags,
+            created_date: 0,
+            modified_date: 0,
         })
         .collect();
     mount_locked_volume_contents(
@@ -674,6 +676,9 @@ fn mount_locked_volume_contents_with_shared_data(
             }
         }
         dispatcher.set_vfs_entry_metadata(&path, file.file_type, file.creator, file.finder_flags);
+        if file.created_date != 0 || file.modified_date != 0 {
+            dispatcher.set_vfs_entry_dates(&path, file.created_date, file.modified_date);
+        }
     }
     Ok(MountedVolume {
         name,
@@ -9193,6 +9198,8 @@ mod tests {
             file_type: *b"APPL",
             creator: *b"TEST",
             finder_flags: 0x0400,
+            created_date: 0,
+            modified_date: 0,
         };
         let image = DiskImageContents {
             volume_name: "Disc".into(),

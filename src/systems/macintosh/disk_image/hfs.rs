@@ -43,6 +43,9 @@ pub(crate) struct HfsFileEntry {
     pub(crate) file_type: [u8; 4],
     pub(crate) creator: [u8; 4],
     pub(crate) finder_flags: u16,
+    /// filCrDat and filMdDat: seconds since 1904, 0 when not recorded.
+    pub(crate) created_date: u32,
+    pub(crate) modified_date: u32,
     cnid: u32,
     data_fork: Fork,
     resource_fork: Fork,
@@ -86,6 +89,8 @@ struct RawFile {
     file_type: [u8; 4],
     creator: [u8; 4],
     finder_flags: u16,
+    created_date: u32,
+    modified_date: u32,
     data_fork: Fork,
     resource_fork: Fork,
 }
@@ -184,6 +189,8 @@ impl<'a> HfsVolume<'a> {
                     file_type: file.file_type,
                     creator: file.creator,
                     finder_flags: file.finder_flags,
+                    created_date: file.created_date,
+                    modified_date: file.modified_date,
                     cnid: file.cnid,
                     data_fork: file.data_fork,
                     resource_fork: file.resource_fork,
@@ -492,6 +499,10 @@ fn parse_catalog_btree(bytes: &[u8]) -> Result<(HashMap<u32, RawDir>, Vec<RawFil
                     // Essentials, pp. 7-32 and 7-47: fdFlags follows the
                     // four-byte type and creator fields in FInfo.
                     finder_flags: be_u16(data, 12)?,
+                    // filCrDat and filMdDat of the catalog file record
+                    // (cdrFilRec in MPW HFSVolumes.h).
+                    created_date: be_u32(data, 44)?,
+                    modified_date: be_u32(data, 48)?,
                     data_fork: Fork {
                         logical_size: be_u32(data, 26)?,
                         extents: parse_extent_record(data, 74)?,
@@ -764,6 +775,8 @@ pub(crate) mod tests {
         assert_eq!(file.file_type, *b"APPL");
         assert_eq!(file.creator, *b"TEST");
         assert_eq!(file.finder_flags, 0x4000);
+        assert_eq!(file.created_date, FIXTURE_CREATED_DATE);
+        assert_eq!(file.modified_date, FIXTURE_MODIFIED_DATE);
         assert_eq!(volume.read_data_fork(file).unwrap(), b"hello");
         assert_eq!(volume.read_rsrc_fork(file).unwrap(), b"rsrc");
 
@@ -784,6 +797,8 @@ pub(crate) mod tests {
         // Inside Macintosh: Macintosh Toolbox Essentials, p. 7-47 defines
         // isInvisible as Finder flag bit 14 (0x4000).
         assert_eq!(extracted.finder_flags, 0x4000);
+        assert_eq!(extracted.created_date, FIXTURE_CREATED_DATE);
+        assert_eq!(extracted.modified_date, FIXTURE_MODIFIED_DATE);
     }
 
     /// A classic HFS volume named "Test" holding the application `Whole`,
@@ -1157,6 +1172,10 @@ pub(crate) mod tests {
         record
     }
 
+    /// Catalog dates every fixture file carries: 1998-01-15 and 1998-01-16.
+    const FIXTURE_CREATED_DATE: u32 = 2_967_667_200;
+    const FIXTURE_MODIFIED_DATE: u32 = 2_967_753_600;
+
     #[allow(clippy::too_many_arguments)]
     fn file_record(
         parent_cnid: u32,
@@ -1179,6 +1198,8 @@ pub(crate) mod tests {
         put_u32(data, 20, cnid);
         put_u32(data, 26, data_size);
         put_u32(data, 36, resource_size);
+        put_u32(data, 44, FIXTURE_CREATED_DATE);
+        put_u32(data, 48, FIXTURE_MODIFIED_DATE);
         put_extent_record(data, 74, data_extents);
         put_extent_record(data, 86, resource_extents);
         record
