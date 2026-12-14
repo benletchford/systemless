@@ -8311,6 +8311,8 @@ pub(super) fn ppc_dispatch_drag_window(
             return PpcImportAction::ReturnPreserve;
         }
 
+        // Motion after mouse-up must not change the final window position.
+        let input = ppc_button_tracking_input(event_queue, input);
         if input.mouse_button {
             let mut state = startup.drag_window_tracking.take().unwrap();
             ppc_refresh_drag_window_outline(
@@ -8325,9 +8327,6 @@ pub(super) fn ppc_dispatch_drag_window(
 
         let state = startup.drag_window_tracking.take().unwrap();
         ppc_restore_drag_window_outline(memory, &state);
-        if let Some(index) = event_queue.iter().position(|event| event.what == 2) {
-            event_queue.remove(index);
-        }
         let release = (input.mouse_v, input.mouse_h);
         let start = params.start_point();
         if release != start && ppc_point_in_rect(release, state.bounds) {
