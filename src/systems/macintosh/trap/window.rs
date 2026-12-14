@@ -6442,11 +6442,15 @@ impl super::TrapDispatcher {
                     }
 
                     self.restore_window_drag_outline_pixels(bus, &tracking.outline_saved_pixels);
-                    // The release belongs to DragWindow's private tracking
-                    // loop and is not returned to the application's event loop.
-                    if let Some(index) = self.event_queue.iter().position(|event| event.what == 2) {
-                        self.event_queue.remove(index);
-                    }
+                    // DragWindow owns the release. The live pointer can already
+                    // have moved again by the time this trap resumes.
+                    let mouse = self
+                        .event_queue
+                        .iter()
+                        .position(|event| event.what == 2)
+                        .and_then(|index| self.event_queue.remove(index))
+                        .map(|event| (event.where_v, event.where_h))
+                        .unwrap_or(mouse);
                     let mut moved_window = None;
                     if Self::point_in_rect(mouse.0, mouse.1, tracking.bounds_rect)
                         && mouse != tracking.start_mouse
