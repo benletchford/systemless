@@ -2,6 +2,9 @@ use super::*;
 
 #[derive(Default, Clone)]
 pub(super) struct DiscPanelState {
+    // The game owns this state. Switching tabs replaces the file input,
+    // while booting a new game replaces the entire state.
+    session: Arc<()>,
     pub mounted: Vec<(i16, String)>,
     pub pending: bool,
     pub error: String,
@@ -59,9 +62,10 @@ fn insert_disc(
     };
     input.set_value("");
     begin_disc_change(state);
+    let session = state.with_untracked(|s| s.session.clone());
     spawn_local(async move {
         let buffer = JsFuture::from(file.array_buffer()).await;
-        if !input.is_connected() {
+        if !current_disc_session(state, &session) {
             return;
         }
         let result = buffer
@@ -79,6 +83,10 @@ fn insert_disc(
             disc_error(state, error);
         }
     });
+}
+
+fn current_disc_session(state: RwSignal<DiscPanelState>, session: &Arc<()>) -> bool {
+    state.try_with_untracked(|s| Arc::ptr_eq(&s.session, session)) == Some(true)
 }
 
 fn remove_disc(
@@ -140,4 +148,32 @@ pub(super) fn disc_error(state: RwSignal<DiscPanelState>, error: String) {
         s.pending = false;
         s.error = error;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disc_read_survives_panel_cleanup_but_not_game_replacement_or_disposal() {
+        let game = Owner::new();
+        let state = game.with(|| RwSignal::new(DiscPanelState::default()));
+        let panel = game.with(Owner::new);
+        let session = panel.with(|| {
+            begin_disc_change(state);
+            state.with_untracked(|s| s.session.clone())
+        });
+        panel.cleanup();
+        assert!(current_disc_session(state, &session));
+        disc_error(state, "read failed".into());
+        assert!(!state.get_untracked().pending);
+
+        state.set(DiscPanelState::default());
+        begin_disc_change(state);
+        assert!(!current_disc_session(state, &session));
+        let replacement = state.with_untracked(|s| s.session.clone());
+        assert!(current_disc_session(state, &replacement));
+        game.cleanup();
+        assert!(!current_disc_session(state, &replacement));
+    }
 }
