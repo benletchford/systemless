@@ -9310,6 +9310,27 @@ mod tests {
     }
 
     #[test]
+    fn live_insertion_withdraws_only_the_removed_discs_pending_event() {
+        let media = tempfile::tempdir().unwrap();
+        let mut runner = new_runner();
+        let before = runner.event_manager_snapshot().queue_len;
+        let insert = |runner: &mut FixtureRunner, name: &str| {
+            let folder = media.path().join(name);
+            std::fs::create_dir(&folder).unwrap();
+            insert_locked_volume_from_path(runner, &folder).unwrap()
+        };
+        let first = insert(&mut runner, "First");
+        let second = insert(&mut runner, "Second");
+        assert_eq!(runner.event_manager_snapshot().queue_len, before + 2);
+        assert!(runner.unmount_removable_volume(-1).is_err());
+        assert_eq!(runner.event_manager_snapshot().queue_len, before + 2);
+        runner.unmount_removable_volume(first.ref_num).unwrap();
+        assert_eq!(runner.event_manager_snapshot().queue_len, before + 1);
+        let event = runner.dispatcher().event_queue.get(before).unwrap();
+        assert_eq!((event.what, event.message), (7, u32::from(second.ref_num.unsigned_abs())));
+    }
+
+    #[test]
     fn live_insertion_posts_the_mounted_drives_number_once() {
         use crate::memory::{globals::addr, MemoryBus};
 

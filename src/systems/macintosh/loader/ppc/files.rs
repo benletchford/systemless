@@ -1379,6 +1379,7 @@ pub(super) fn ppc_unmount_volume(
     cpu: &PpcCpu,
     memory: &mut PpcSectionMem,
     filesystem: &mut ProcessFileSystemState,
+    queue: &mut crate::event_queue::EventQueue,
     parameter_block: bool,
 ) -> i16 {
     let argument = cpu.gpr[3];
@@ -1399,7 +1400,7 @@ pub(super) fn ppc_unmount_volume(
         ppc_read_pstring_bytes(memory, name_ptr).map(|bytes| decode_mac_roman(&bytes))
     };
     let result = name.map_or(PPC_PARAM_ERR, |name| {
-        filesystem.unmount_volume_spec(&name, reference)
+        filesystem.unmount_volume_spec(&name, reference, queue)
     });
     if parameter_block {
         ppc_complete_pb(memory, argument, result)
