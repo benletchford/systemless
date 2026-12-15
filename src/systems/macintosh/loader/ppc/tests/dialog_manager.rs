@@ -10594,6 +10594,21 @@ fn modal_dialog_slider_thumb_follows_the_held_mouse_to_the_release_point() {
         loaded.cpu.gpr[4] = item_hit_ptr;
         loaded.run_with_hle_imports(64)
     };
+    // Grabbing the last pixel must not round up to the next value.
+    // Drag one step and release back at the original position.
+    let edge = at_value(5) + 5;
+    loaded.set_event_queue([modal_filter_mouse_down(press_v, edge)]);
+    let held = run_modal(&mut loaded, true, edge);
+    assert!(matches!(held.result, PpcRunResult::CycleLimit { .. }));
+    assert_eq!(value(&mut loaded), Some(5));
+    let dragged = run_modal(&mut loaded, true, edge + 10);
+    assert!(matches!(dragged.result, PpcRunResult::CycleLimit { .. }));
+    assert_eq!(value(&mut loaded), Some(6));
+    let released = run_modal(&mut loaded, false, edge);
+    assert!(matches!(released.result, PpcRunResult::Halted { .. }));
+    assert_eq!(value(&mut loaded), Some(5));
+    loaded.memory.write_u16_be(item_hit_ptr, 0).unwrap();
+
     loaded.set_event_queue([PpcQueuedEvent {
         what: 1,
         message: 0,

@@ -4480,6 +4480,33 @@ fn ppc_draw_slider(
     wrote
 }
 
+/// Preserve the grab point on the travel axis. A track click still
+/// centres the thumb under the pointer.
+pub(super) fn ppc_slider_grab_offset(
+    memory: &mut PpcSectionMem,
+    handle: u32,
+    proc_id: i16,
+    point: (i16, i16),
+) -> Option<(i16, i16)> {
+    let control = ppc_control_ptr(memory, handle)?;
+    let layout = ppc_slider_layout(
+        proc_id,
+        ppc_read_rect(memory, control + PPC_CONTROL_RECT_OFFSET)?,
+        memory.read_u16_be(control + PPC_CONTROL_VALUE_OFFSET)? as i16,
+        memory.read_u16_be(control + PPC_CONTROL_MIN_OFFSET)? as i16,
+        memory.read_u16_be(control + PPC_CONTROL_MAX_OFFSET)? as i16,
+    );
+    if !ppc_point_in_rect(point, layout.thumb) {
+        return Some((0, 0));
+    }
+    let half = PPC_SLIDER_THUMB_WIDTH / 2;
+    Some(if layout.vertical {
+        (point.0 - layout.thumb.0 - half, 0)
+    } else {
+        (0, point.1 - layout.thumb.1 - half)
+    })
+}
+
 /// Value whose thumb is centred nearest to the point, clamped to the range.
 pub(super) fn ppc_slider_value_at_point(
     proc_id: i16,

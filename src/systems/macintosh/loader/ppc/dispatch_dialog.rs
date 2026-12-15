@@ -6619,7 +6619,7 @@ fn ppc_modal_dialog(
         }
         // A slider thumb dragged by an earlier mouse-down keeps following
         // the mouse; the item is reported once the button is released.
-        if let Some((slider_dialog, item_no, handle)) = startup.modal_dialog_slider.take() {
+        if let Some((slider_dialog, item_no, handle, grab)) = startup.modal_dialog_slider.take() {
             if slider_dialog == dialog {
                 let input = ppc_button_tracking_input(event_queue, input);
                 let _ = ppc_track_scroll_control_value(
@@ -6630,11 +6630,11 @@ fn ppc_modal_dialog(
                     vfs_resources,
                     current_resource_refnum,
                     handle,
-                    input.mouse_v.saturating_sub(bounds.0),
-                    input.mouse_h.saturating_sub(bounds.1),
+                    input.mouse_v.saturating_sub(bounds.0).saturating_sub(grab.0),
+                    input.mouse_h.saturating_sub(bounds.1).saturating_sub(grab.1),
                 );
                 if input.mouse_button {
-                    startup.modal_dialog_slider = Some((slider_dialog, item_no, handle));
+                    startup.modal_dialog_slider = Some((slider_dialog, item_no, handle, grab));
                     return Done(PpcImportAction::Yield(u64::MAX));
                 }
                 let _ = memory.write_u16_be(params.item_hit_ptr(), item_no);
@@ -6805,11 +6805,15 @@ fn ppc_modal_dialog(
                 // ModalDialog tracks a slider with TrackControl too: the
                 // thumb follows the mouse until the button is released
                 // (Mac OS 8 Control Manager Reference, TrackControl).
-                let slider = item.is_resource_control()
-                    && controls.iter().any(|record| {
-                        record.handle == item.handle && (48..=63).contains(&record.proc_id)
-                    });
-                if slider {
+                let slider = controls.iter().find(|record| {
+                    item.is_resource_control()
+                        && record.handle == item.handle
+                        && (48..=63).contains(&record.proc_id)
+                });
+                if let Some(slider) = slider {
+                    let start = global_to_dialog_local_point(bounds, event.where_v, event.where_h);
+                    let grab = ppc_slider_grab_offset(memory, item.handle, slider.proc_id, start)
+                        .unwrap_or_default();
                     let input = ppc_button_tracking_input(event_queue, input);
                     let _ = ppc_track_scroll_control_value(
                         memory,
@@ -6819,11 +6823,11 @@ fn ppc_modal_dialog(
                         vfs_resources,
                         current_resource_refnum,
                         item.handle,
-                        input.mouse_v.saturating_sub(bounds.0),
-                        input.mouse_h.saturating_sub(bounds.1),
+                        input.mouse_v.saturating_sub(bounds.0).saturating_sub(grab.0),
+                        input.mouse_h.saturating_sub(bounds.1).saturating_sub(grab.1),
                     );
                     if input.mouse_button {
-                        startup.modal_dialog_slider = Some((dialog, hit, item.handle));
+                        startup.modal_dialog_slider = Some((dialog, hit, item.handle, grab));
                         popup_action = Some(PpcImportAction::Yield(u64::MAX));
                         return None;
                     }
