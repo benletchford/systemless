@@ -5086,3 +5086,40 @@ fn classic_indexed_scrollbar_dims_only_inactive_interior() {
         assert_eq!(bus.read_byte(base + 16 * 128 + 12), 0, "background");
     }
 }
+
+#[test]
+fn classic_pressed_indicators_keep_the_frame_and_invert_the_mark() {
+    let (mut disp, mut cpu, mut bus) = setup_with_port();
+    let screen = bus.alloc(128 * 128);
+    disp.set_screen_mode_for_test(screen, 128, 128, 128, 8);
+    bus.write_long(0x0824, screen);
+    bus.write_word(0x0828, 128);
+    disp.device_clut.replace([[0xffff; 3]; 256]);
+    disp.device_clut.set_entry(255, [0; 3]);
+    let window = bus.read_long(bus.read_long(cpu.read_reg(Register::A5)));
+    disp.set_current_port_for_test(window);
+    bus.write_long(window + 2, screen);
+    bus.write_word(window + 6, 128);
+    for offset in [12, 14, 20, 22] {
+        bus.write_word(window + offset, 128);
+    }
+
+    for proc_id in [1, 2] {
+        for value in [0, 1] {
+            let ctrl = bus.alloc(296);
+            disp.initialize_control_record(
+                &mut bus, ctrl, window, (20, 20, 40, 118), b"Sound", true, value, 0, 1, proc_id, 0,
+            );
+            // Both indicators occupy [22,34) x [24,36).
+            for pressed in [false, true, false] {
+                bus.write_byte(ctrl + 17, u8::from(pressed));
+                disp.draw_control(&mut cpu, &mut bus, ctrl);
+                let pixel = |x: u32, y: u32| bus.read_byte(screen + y * 128 + x);
+                assert_eq!(pixel(28, 24), 255, "top frame, proc {proc_id}, pressed {pressed}");
+                assert_eq!(pixel(22, 30), 255, "left frame, proc {proc_id}");
+                assert_eq!(pixel(28, 25), if pressed { 255 } else { 0 });
+                assert_eq!(pixel(28, 30), if (value != 0) ^ pressed { 255 } else { 0 });
+            }
+        }
+    }
+}
