@@ -19,6 +19,24 @@ fn scrollbar_tracking_uses_the_release_event_for_steps_and_thumb_drags() {
     ));
     let control = ppc_control_ptr(&mut loaded.memory, handle).unwrap();
     let value = control + PPC_CONTROL_VALUE_OFFSET;
+    assert!(ppc_draw_control(
+        &mut loaded.memory,
+        &test_handle_records!(loaded),
+        &loaded.controls.records(),
+        &loaded.gworlds,
+        &loaded.process_file_system.vfs_resources,
+        *loaded.process_file_system.current_resource_file,
+        handle,
+    ));
+    let front = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, window)
+        .unwrap()
+        .front_buffer;
+    // Sample the arrow shaft, its background and the left frame.
+    let arrow = |memory: &mut PpcSectionMem| {
+        [8, 2, 0].map(|dx| ppc_quickdraw_read_pixel(memory, front, (x + dx, y + 8)).unwrap())
+    };
+    let [ink, face, border] = arrow(&mut loaded.memory);
+    assert_ne!(ink, face);
     loaded.imports[0].dispatcher_target =
         PpcImportDispatcherTarget::LegacyControl(PpcLegacyControlOperation::TrackControl);
     // 100 pixels of travel. The rendered thumb covers [66, 82) at value 50.
@@ -51,6 +69,13 @@ fn scrollbar_tracking_uses_the_release_event_for_steps_and_thumb_drags() {
             ..Default::default()
         });
         let held = loaded.run_with_hle_imports(64);
+        assert_eq!(
+            loaded.memory.read_u8(control + PPC_CONTROL_HILITE_OFFSET),
+            Some(if (20..=23).contains(&part) { part as u8 } else { 0 }),
+        );
+        if part == 20 {
+            assert_eq!(arrow(&mut loaded.memory), [face, ink, border]);
+        }
         assert!(!matches!(held.result, PpcRunResult::Halted { .. }));
         assert_eq!(loaded.memory.read_u16_be(value), initial);
         loaded.set_event_queue([PpcQueuedEvent {
@@ -59,6 +84,11 @@ fn scrollbar_tracking_uses_the_release_event_for_steps_and_thumb_drags() {
         }]);
         loaded.set_input_snapshot(PpcInputSnapshot::default());
         let released = loaded.run_with_hle_imports(64);
+        assert_eq!(
+            loaded.memory.read_u8(control + PPC_CONTROL_HILITE_OFFSET),
+            Some(0),
+        );
+        assert_eq!(arrow(&mut loaded.memory), [ink, face, border]);
         assert!(matches!(released.result, PpcRunResult::Halted { .. }));
         assert_eq!(loaded.cpu.gpr[3], part);
         assert_eq!(loaded.memory.read_u16_be(value), Some(expected));

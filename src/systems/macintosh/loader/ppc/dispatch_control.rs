@@ -2,6 +2,23 @@
 
 use super::*;
 
+fn ppc_scroll_arrow_interior(
+    (mut top, mut left, mut bottom, mut right): (i16, i16, i16, i16),
+    decrement: bool,
+) -> (i16, i16, i16, i16) {
+    let (start, end) = if bottom.saturating_sub(top) >= right.saturating_sub(left) {
+        (&mut top, &mut bottom)
+    } else {
+        (&mut left, &mut right)
+    };
+    if decrement {
+        *end = (*end).min(start.saturating_add(16));
+    } else {
+        *start = (*start).max(end.saturating_sub(16));
+    }
+    (top + 1, left + 1, bottom - 1, right - 1)
+}
+
 pub(super) fn ppc_button_feedback_rows(
     rect: (i16, i16, i16, i16),
     proc_id: i16,
@@ -1219,11 +1236,38 @@ pub(super) fn ppc_dispatch_legacy_control(
                     let live_h = ppc_i32_to_i16_saturating(i32::from(input.mouse_h) - left);
                     let inside = ppc_control_part_at_point(memory, controls, handle, live_v, live_h)
                         == Some(part);
-                    let pressed = button && input.mouse_button && inside;
-                    if pressed != tracking.is_some_and(|(_, inverted)| inverted) {
-                        let rect = ppc_read_rect(memory, control + PPC_CONTROL_RECT_OFFSET)?;
-                        let (top, rows) = ppc_button_feedback_rows(rect, kind);
-                        ppc_invert_rows(memory, gworlds, owner, top, rows);
+                    let pressed = input.mouse_button && inside;
+                    if pressed != tracking.is_some_and(|(_, highlighted)| highlighted) {
+                        if scroll_step {
+                            // The scroll bar renderer uses contrlHilite to select
+                            // the arrow or page. Leave the value to the caller.
+                            let hilite = if pressed { part as u8 } else { 0 };
+                            memory.write_u8(control + PPC_CONTROL_HILITE_OFFSET, hilite)?;
+                            if matches!(part, 20 | 21)
+                                && ppc_ui_theme(gworlds) == UiThemeId::ClassicSystem7
+                            {
+                                // Invert the face and glyph together. The classic
+                                // arrow and selection fill are both black.
+                                let rect = ppc_read_rect(memory, control + PPC_CONTROL_RECT_OFFSET)?;
+                                let face = ppc_scroll_arrow_interior(rect, part == 20);
+                                let rows = ppc_round_rect_rows(face, 0, 0);
+                                ppc_invert_rows(memory, gworlds, owner, face.0, rows);
+                            } else {
+                                let _ = ppc_draw_control(
+                                    memory,
+                                    handles,
+                                    controls,
+                                    gworlds,
+                                    vfs_resources,
+                                    current_resource_refnum,
+                                    handle,
+                                );
+                            }
+                        } else {
+                            let rect = ppc_read_rect(memory, control + PPC_CONTROL_RECT_OFFSET)?;
+                            let (top, rows) = ppc_button_feedback_rows(rect, kind);
+                            ppc_invert_rows(memory, gworlds, owner, top, rows);
+                        }
                     }
                     toolbox_startup.tracked_button = input.mouse_button.then_some((handle, pressed));
                     if !input.mouse_button && !inside {
