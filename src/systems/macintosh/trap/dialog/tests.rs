@@ -16826,7 +16826,7 @@
             .contains(&(dialog_ptr, 1)));
 
         enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
-        for char_code in [b'a', b'B'] {
+        for char_code in [b'a', b'B', 0x8E] {
             disp.event_queue
                 .push_back(crate::trap::dispatch::QueuedEvent {
                     what: 3,
@@ -16860,6 +16860,8 @@
 
         for (key, ch, expected, caret) in [
             (0x7B, 0x1C, "du", 1),
+            (0x0E, 0x8E, "déu", 2), // MacRoman é occupies one byte.
+            (0x33, 0x08, "du", 1),
             (0x07, b'x', "dxu", 2),
             (0x33, 0x08, "du", 1),
             (0x7C, 0x1D, "du", 2),

@@ -14137,12 +14137,10 @@ impl super::TrapDispatcher {
                                     crate::dialog_manager::DialogFilterDecision::Unhandled => {
                                         let char_code = (e.message & 0xFF) as u8;
                                         let key_code = ((e.message >> 8) & 0xFF) as u8;
-                                        let command_printable =
-                                            (e.modifiers & 0x0100) != 0 && matches!(char_code, 0x20..=0x7E);
-                                        if !command_printable {
-                                            match char_code {
-                                                // Backspace, horizontal arrows or printable ASCII.
-                                                0x08 | 0x1C | 0x1D | 0x20..=0x7E => {
+                                        let printable = matches!(char_code, 0x20..=0x7E | 0x80..=0xFF);
+                                        if matches!(char_code, 0x08 | 0x1C | 0x1D)
+                                            || (printable && e.modifiers & 0x0100 == 0)
+                                        {
                                         let mut text_trace = None;
                                         let mut modified_key_to_set = None;
                                         if let Some(tracking) = self.dialog_tracking.as_mut() {
@@ -14252,9 +14250,6 @@ impl super::TrapDispatcher {
                                             }
                                         }
                                     }
-                                                _ => {}
-                                            }
-                                        }
                                     }
                                 }
                             }
