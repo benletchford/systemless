@@ -571,6 +571,44 @@ fn finder_layout_restores_from_disk_and_legacy_imports_preserve_guest_coordinate
 }
 
 #[test]
+fn host_unmount_preserves_guest_queue_edits_without_reviving_removed_disc() {
+    use crate::systems::macintosh::game::insert_locked_volume_from_path;
+
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    // GetEvQHdr has already exposed the queue to the guest.
+    runner.dispatcher.reconcile_os_event_queue(&mut runner.bus);
+    let media = tempfile::tempdir().unwrap();
+    let mut insert = |name: &str| {
+        let folder = media.path().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        insert_locked_volume_from_path(&mut runner, &folder).unwrap()
+    };
+    let first = insert("First");
+    let second = insert("Second");
+
+    // A guest can edit an EvQEl through GetEvQHdr between trap boundaries.
+    const Q_HEAD: u32 = 0x014A + 2;
+    const MESSAGE: u32 = 8;
+    const WHEN: u32 = 12;
+    let head = runner.bus.read_long(Q_HEAD);
+    assert_ne!(head, 0);
+    let next = runner.bus.read_long(head);
+    assert_ne!(next, 0);
+    let drive = u32::from(second.ref_num.unsigned_abs());
+    assert_eq!(runner.bus.read_long(next + MESSAGE), drive);
+    runner.bus.write_long(next + WHEN, 12345);
+
+    runner.unmount_removable_volume(first.ref_num).unwrap();
+    assert_eq!(runner.bus.read_long(Q_HEAD), next);
+    runner.dispatcher.reconcile_os_event_queue(&mut runner.bus);
+    assert_eq!(runner.dispatcher.event_queue.len(), 1);
+    let event = runner.dispatcher.event_queue.get(0).unwrap();
+    assert_eq!((event.what, event.message, event.when), (7, drive, 12345));
+    assert_eq!(runner.bus.read_long(Q_HEAD), next);
+    assert_eq!(runner.bus.read_long(next), 0);
+}
+
+#[test]
 fn boot_and_startup_vfs_scans_skip_fork_content_hashing() {
     let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
     let data_path = "Nova/Nova Data 1";
