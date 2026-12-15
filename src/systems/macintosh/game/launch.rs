@@ -669,6 +669,11 @@ fn mount_locked_volume_contents_with_shared_data(
     if name.is_empty() || name.contains('/') {
         return Err(format!("invalid volume name {volume_name:?}"));
     }
+    // A root with a resource-fork prefix would alias another volume
+    // during lock checks and unmount. Reject it before publishing any files.
+    if TrapDispatcher::resource_fork_backing_path(&name).is_some() {
+        return Err(format!("reserved volume name {volume_name:?}"));
+    }
     // Volumes are top-level VFS directories, so any existing volume, folder or
     // file of the same name would merge with this one.
     let dispatcher = runner.dispatcher();
@@ -9589,6 +9594,20 @@ mod tests {
             assert_eq!(metadata.created_date, CREATED, "{path}");
             assert_eq!(metadata.modified_date, MODIFIED, "{path}");
         }
+    }
+
+    #[test]
+    fn live_insertion_rejects_resource_backing_names_before_mounting() {
+        let media = tempfile::tempdir().unwrap();
+        let folder = media.path().join("__rsrc__Disc");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("Movie"), b"movie bytes").unwrap();
+        let mut runner = new_runner();
+        let before = runner.event_manager_snapshot().queue_len;
+        assert!(insert_locked_volume_from_path(&mut runner, &folder).is_err());
+        assert!(runner.vfs_directory_snapshot("__rsrc__Disc").is_none());
+        assert!(runner.vfs_file_snapshot("__rsrc__Disc/Movie").is_none());
+        assert_eq!(runner.event_manager_snapshot().queue_len, before);
     }
 
     #[test]
