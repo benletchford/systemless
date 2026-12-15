@@ -25,18 +25,26 @@ pub(super) fn ppc_button_feedback_rows(
     proc_id: i16,
 ) -> (i16, Vec<Vec<i16>>) {
     match proc_id {
-        0 | 1 if theme == UiThemeId::ClassicSystem7 => {
+        0..=2 if theme == UiThemeId::ClassicSystem7 => {
             // Leave the one-pixel frame intact when inverting the face.
-            let ((top, left, bottom, right), oval) = if proc_id == 1 {
-                (crate::control_manager::standard_checkbox_layout(rect).indicator, 0)
-            } else {
-                (rect, crate::control_manager::STANDARD_BUTTON_OVAL - 2)
+            let (top, left, bottom, right) = match proc_id {
+                1 => crate::control_manager::standard_checkbox_layout(rect).indicator,
+                2 => crate::control_manager::standard_radio_button_layout(rect).indicator,
+                _ => rect,
             };
             if bottom.saturating_sub(top) <= 2 || right.saturating_sub(left) <= 2 {
                 return (top, Vec::new());
             }
             let face = (top + 1, left + 1, bottom - 1, right - 1);
-            (face.0, ppc_round_rect_rows(face, oval, oval))
+            let rows = match proc_id {
+                1 => ppc_round_rect_rows(face, 0, 0),
+                2 => ppc_oval_rows(face),
+                _ => {
+                    let oval = crate::control_manager::STANDARD_BUTTON_OVAL - 2;
+                    ppc_round_rect_rows(face, oval, oval)
+                }
+            };
+            (face.0, rows)
         }
         1 => {
             let indicator = crate::control_manager::standard_checkbox_layout(rect).indicator;
