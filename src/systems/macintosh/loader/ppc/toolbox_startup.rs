@@ -37,7 +37,7 @@ pub struct PpcToolboxStartupState {
     pub(super) definition_globals: u32,
     /// The rectangle an application LDEF message points lRect at.
     pub(super) list_definition_rect: u32,
-    /// Tracked button or scroll bar handle and whether feedback is inverted while TrackControl is suspended.
+    /// Tracked button or scroll bar handle and whether the pressed part is highlighted during TrackControl.
     pub(super) tracked_button: Option<(u32, bool)>,
     /// Dialog, DITL item number and current pressed appearance.
     pub(super) modal_dialog_button: Option<(u32, u16, bool)>,
