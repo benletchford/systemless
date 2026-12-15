@@ -5277,13 +5277,14 @@ impl super::TrapDispatcher {
         bus: &mut MacMemoryBus,
         cpu: &mut C,
         dialog_ptr: u32,
-        items: &[DialogItem],
+        items: &mut [DialogItem],
         edit_item: i16,
+        click: Option<(i16, i16)>,
     ) -> bool {
         if edit_item <= 0 {
             return false;
         }
-        let Some(item) = items.get((edit_item - 1) as usize) else {
+        let Some(item) = items.get_mut((edit_item - 1) as usize) else {
             return false;
         };
         if dialog_item_base_type(item.item_type) != DIALOG_ITEM_EDIT_TEXT
@@ -5305,17 +5306,17 @@ impl super::TrapDispatcher {
         }
 
         self.bind_dialog_edit_text(bus, dialog_ptr, edit_item, item);
-        let text_len = Self::te_text_length(bus, text_handle);
-        let sel_start = item.sel_start.max(0) as usize;
-        let sel_end = item.sel_end.max(0) as usize;
-        bus.write_word(
-            te_ptr + Self::TE_SEL_START_OFFSET,
-            sel_start.min(text_len) as u16,
-        );
-        bus.write_word(
-            te_ptr + Self::TE_SEL_END_OFFSET,
-            sel_end.min(text_len) as u16,
-        );
+        if let Some(point) = click {
+            // Hit-test after binding the shared TERecord to the clicked field.
+            let caret = self.te_point_to_char(bus, text_handle, point);
+            item.sel_start = caret;
+            item.sel_end = caret;
+            bus.write_word(te_ptr + Self::TE_SEL_START_OFFSET, caret as u16);
+            bus.write_word(te_ptr + Self::TE_SEL_END_OFFSET, caret as u16);
+            // Preserve an explicit insertion point on the next ModalDialog call,
+            // even if the user has not typed in this field yet.
+            self.dialog_edit_text_modified_items.insert((dialog_ptr, edit_item));
+        }
         // MTE 1992 p. 6-139 and IM:I I-417: DialogSelect mouse-down in an
         // enabled editText item displays the insertion point or selection.
         // The Dialog Manager shares one TERecord across editText items, so
@@ -12565,7 +12566,7 @@ impl super::TrapDispatcher {
                                 );
                                 if is_edit_text {
                                     self.activate_dialog_edit_item(
-                                        bus, cpu, dialog_ptr, &items, item_no,
+                                        bus, cpu, dialog_ptr, &mut items, item_no, None,
                                     );
                                 }
                                 trace_detail = format!(
@@ -13884,37 +13885,18 @@ impl super::TrapDispatcher {
                                             }
                                             // EditText click: set as active
                                             16 => {
-                                                let (dlg_ptr, edit_item, edit_text, items) = {
-                                                    let tracking =
-                                                        self.dialog_tracking.as_mut().unwrap();
-                                                    Self::sync_tracking_active_edit_item(tracking);
-                                                    tracking.edit_item = hit;
-                                                    tracking.edit_text = tracking
-                                                        .items
-                                                        .get((hit - 1) as usize)
-                                                        .map(|item| item.text.clone())
-                                                        .unwrap_or_default();
-                                                    tracking.edit_text_modified = false;
-                                                    (
-                                                        tracking.dialog_ptr,
-                                                        tracking.edit_item,
-                                                        tracking.edit_text.clone(),
-                                                        tracking.items.clone(),
-                                                    )
-                                                };
-                                                // IM:I I-415: mouseDown in an enabled editText
-                                                // item is TextEdit-handled and ModalDialog
-                                                // returns that item. TEClick's pixel-to-caret
-                                                // mapping remains the documented HLE compromise,
-                                                // but the active editField/TERecord mirror is
-                                                // still guest-visible Dialog Manager state.
+                                                let mut saved = self.dialog_tracking.take().unwrap();
+                                                Self::sync_tracking_active_edit_item(&mut saved);
+                                                saved.edit_item = hit;
+                                                saved.edit_text = saved.items[(hit - 1) as usize].text.clone();
+                                                let point = global_to_dialog_local_point(bounds, e.where_v, e.where_h);
                                                 self.activate_dialog_edit_item(
-                                                    bus, cpu, dlg_ptr, &items, edit_item,
+                                                    bus, cpu, dialog_ptr, &mut saved.items, hit, Some(point),
                                                 );
+                                                saved.edit_text_modified = self.dialog_edit_text_modified_items.contains(&(dialog_ptr, hit));
                                                 self.flush_dialog_edit_item_texts(
-                                                    bus, dlg_ptr, &items, edit_item, &edit_text,
+                                                    bus, dialog_ptr, &saved.items, hit, &saved.edit_text,
                                                 );
-                                                let saved = self.dialog_tracking.take().unwrap();
                                                 let saved_dialog_ptr = saved.dialog_ptr;
                                                 let saved_bounds = saved.bounds;
                                                 self.persist_visible_dialog_snapshot(bus, &saved);

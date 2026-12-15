@@ -5941,6 +5941,7 @@
 
     fn modal_dialog_edit_text_mouse_results_for_theme(
         theme_id: UiThemeId,
+        click_h: i16,
     ) -> ModalDialogEditTextMouseSnapshot {
         let (mut disp, mut cpu, mut bus) = setup();
         disp.set_ui_theme_id(theme_id);
@@ -6044,14 +6045,14 @@
         bus.write_word(item_hit_ptr, 0xCAFE);
         cpu.write_reg(Register::A7, TEST_SP);
         disp.input_state.set_mouse_button_for_test(true);
-        disp.input_state.set_mouse_position_for_test((150, 240));
+        disp.input_state.set_mouse_position_for_test((150, click_h));
         disp.event_queue
             .push_back(crate::trap::dispatch::QueuedEvent {
                 what: 1,
                 message: 0,
                 when: 0,
                 where_v: 150,
-                where_h: 240,
+                where_h: click_h,
                 modifiers: 0,
             });
         disp.event_queue
@@ -6060,7 +6061,7 @@
                 message: 0,
                 when: 0,
                 where_v: 150,
-                where_h: 240,
+                where_h: click_h,
                 modifiers: 0,
             });
 
@@ -6068,6 +6069,10 @@
             .unwrap()
             .unwrap();
         let item = &disp.dialog_items[&dialog_ptr][1];
+
+        assert!(disp
+            .dialog_edit_text_modified_items
+            .contains(&(dialog_ptr, 2)));
 
         ModalDialogEditTextMouseSnapshot {
             item_hit: bus.read_word(item_hit_ptr),
@@ -8415,25 +8420,25 @@
         // must not change the returned item, retained-dialog state, active
         // editField, TERecord mirroring, queued mouse-up consumption, or stack
         // protocol.
-        let classic = modal_dialog_edit_text_mouse_results_for_theme(UiThemeId::ClassicSystem7);
-        let themed = modal_dialog_edit_text_mouse_results_for_theme(UiThemeId::SystemlessDefault);
-
-        assert_eq!(classic.item_hit, 2);
-        assert_eq!(classic.stack_after, TEST_SP + 8);
-        assert!(classic.tracking_finished);
-        assert!(classic.retained_visible_snapshot);
-        assert!(classic.saved_background_retained);
-        assert!(classic.queued_mouse_up_consumed);
-        assert_eq!(classic.edit_field, 1);
-        assert_eq!(classic.item_selection, (2, 4));
-        assert_eq!(classic.te_text, b"Second".to_vec());
-        assert_eq!(classic.te_length, 6);
-        assert_eq!(classic.te_selection, (2, 4));
-        assert_eq!(classic.handle_bytes, b"Second".to_vec());
-        assert_eq!(
-            themed, classic,
-            "systemless-default must not change ModalDialog editText mouse handling"
-        );
+        // The field starts at screen x=220 with bytes 2..4 selected.
+        // Clicking before, within or beyond "Second" must collapse that range.
+        for (x, offset) in [(220, 0), (228, 1), (310, 6)] {
+            let classic = modal_dialog_edit_text_mouse_results_for_theme(UiThemeId::ClassicSystem7, x);
+            let themed = modal_dialog_edit_text_mouse_results_for_theme(UiThemeId::SystemlessDefault, x);
+            assert_eq!(classic.item_selection, (offset, offset));
+            assert_eq!(classic.te_selection, (offset as u16, offset as u16));
+            assert_eq!(classic.item_hit, 2);
+            assert_eq!(classic.stack_after, TEST_SP + 8);
+            assert!(classic.tracking_finished);
+            assert!(classic.retained_visible_snapshot);
+            assert!(classic.saved_background_retained);
+            assert!(classic.queued_mouse_up_consumed);
+            assert_eq!(classic.edit_field, 1);
+            assert_eq!(classic.te_text, b"Second".to_vec());
+            assert_eq!(classic.te_length, 6);
+            assert_eq!(classic.handle_bytes, b"Second".to_vec());
+            assert_eq!(themed, classic);
+        }
     }
 
     #[test]
