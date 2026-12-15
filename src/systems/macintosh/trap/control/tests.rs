@@ -1980,6 +1980,41 @@ fn trackcontrol_calls_radio_action_with_the_radio_handle_and_part() {
 }
 
 #[test]
+fn nil_action_scrollbar_waits_for_release_on_the_original_part() {
+    use crate::memory::globals::addr;
+    for (start, part) in [(68, 20), (210, 21), (90, 22), (170, 23)] {
+        for accept in [false, true] {
+            let (mut disp, mut cpu, mut bus) = setup();
+            let sp = 0x300000;
+            let (handle, ptr) =
+                alloc_scrollbar_control(&mut disp, &mut bus, (60, 240, 220, 256), 255, 0, 40, 0, 100);
+            cpu.write_reg(Register::A7, sp);
+            bus.write_long(sp, 0);
+            bus.write_word(sp + 4, start);
+            bus.write_word(sp + 6, 248);
+            bus.write_long(sp + 8, handle);
+            for (v, down, expected) in [
+                (start, true, part),
+                (125, true, 0), // thumb, still inside the control
+                (start, true, part),
+                (if accept { start } else { 125 }, false, 0),
+            ] {
+                disp.input_state.set_mouse_button_for_test(down);
+                disp.input_state.set_mouse_position_for_test((v as i16, 248));
+                bus.write_byte(addr::MB_STATE, if down { 0 } else { 0x80 });
+                disp.dispatch_control(true, 0x168, &mut cpu, &mut bus)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(disp.control_tracking.is_some(), down);
+                assert_eq!(bus.read_byte(ptr + 17), expected);
+                assert_eq!(cpu.read_reg(Register::A7), if down { sp } else { sp + 12 });
+            }
+            assert_eq!(bus.read_word(sp + 12), if accept { u16::from(part) } else { 0 });
+        }
+    }
+}
+
+#[test]
 fn track_control_scrollbar_arrow_calls_action_proc_with_part_code() {
     let (mut disp, mut cpu, mut bus) = setup();
     let sp = 0x300000u32;

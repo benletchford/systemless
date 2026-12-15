@@ -588,7 +588,7 @@ impl super::TrapDispatcher {
 
     const SCROLLBAR_ACTION_REPEAT_TICKS: u32 = 3;
 
-    fn scrollbar_tracking_part(&self, bus: &MacMemoryBus) -> u16 {
+    fn scrollbar_tracking_part(&self, bus: &MacMemoryBus, (mouse_v, mouse_h): (i16, i16)) -> u16 {
         let Some(tracking) = self.control_tracking.as_ref() else {
             return 0;
         };
@@ -597,7 +597,6 @@ impl super::TrapDispatcher {
             return 0;
         }
         let (screen_top, screen_left, screen_bottom, screen_right) = tracking.simple_screen_rect;
-        let (mouse_v, mouse_h) = self.control_tracking_mouse_pos(bus);
         if mouse_v < screen_top
             || mouse_v >= screen_bottom
             || mouse_h < screen_left
@@ -1007,7 +1006,13 @@ impl super::TrapDispatcher {
         let (v, h) = release
             .map(|event| (event.where_v, event.where_h))
             .unwrap_or_else(|| self.control_tracking_mouse_pos(bus));
-        (down, Self::point_in_rect(v, h, tracking.simple_screen_rect))
+        // A nil-action scroll bar tracks one arrow or page, not the whole bar.
+        let inside = if matches!(tracking.simple_part, 20..=23) {
+            self.scrollbar_tracking_part(bus, (v, h)) == tracking.simple_part
+        } else {
+            Self::point_in_rect(v, h, tracking.simple_screen_rect)
+        };
+        (down, inside)
     }
 
     fn arm_custom_control_tracking_message<C: CpuOps>(
@@ -1106,14 +1111,16 @@ impl super::TrapDispatcher {
         bus: &mut MacMemoryBus,
         highlighted: bool,
     ) {
-        let Some((ctrl_ptr, saved_hilite)) = self
-            .control_tracking
-            .as_ref()
-            .map(|tracking| (tracking.ctrl_ptr, tracking.saved_hilite))
-        else {
+        let Some(tracking) = self.control_tracking.as_mut() else {
             return;
         };
-        bus.write_byte(ctrl_ptr + 17, if highlighted { 1 } else { saved_hilite });
+        let ctrl_ptr = tracking.ctrl_ptr;
+        let hilite = match tracking.simple_part {
+            _ if !highlighted => tracking.saved_hilite,
+            part @ 20..=23 => part as u8,
+            _ => 1,
+        };
+        bus.write_byte(ctrl_ptr + 17, hilite);
         self.draw_control(cpu, bus, ctrl_ptr);
         if let Some(tracking) = self.control_tracking.as_mut() {
             tracking.simple_highlighted = highlighted;
@@ -4250,7 +4257,7 @@ impl super::TrapDispatcher {
                         }
                         if inside { simple_part } else { 0 }
                     } else {
-                        let part = self.scrollbar_tracking_part(bus);
+                        let part = self.scrollbar_tracking_part(bus, self.control_tracking_mouse_pos(bus));
                         if !self.control_tracking_button_down(bus) {
                             self.finish_scrollbar_control_tracking(cpu, bus, part);
                             return Some(Ok(()));
@@ -4502,7 +4509,7 @@ impl super::TrapDispatcher {
                                     );
                                     bus.write_word(sp + 12, part);
                                     if matches!(part, 20..=23)
-                                        && action_proc != 0
+                                        && (action_proc != 0 || self.input_state.mouse_button_pressed())
                                         && action_proc <= bus.ram_size().saturating_sub(2)
                                     {
                                         let window_ptr = bus.read_long(ctrl_ptr + 4);
@@ -4516,7 +4523,10 @@ impl super::TrapDispatcher {
                                         );
                                         let callback_return_pc =
                                             cpu.read_reg(Register::PC).wrapping_sub(2);
-                                        if self.arm_control_action_proc(
+                                        // Without an action proc, use the same retained
+                                        // press, drag and release path as a button.
+                                        let simple = action_proc == 0;
+                                        if simple || self.arm_control_action_proc(
                                             cpu,
                                             bus,
                                             ctrl_handle,
@@ -4535,7 +4545,7 @@ impl super::TrapDispatcher {
                                                 dropdown_rect: (0, 0, 0, 0),
                                                 popup_content_top: 0,
                                                 popup_scroll_direction: None,
-                                                simple_part: 0,
+                                                simple_part: if simple { part } else { 0 },
                                                 simple_screen_rect: screen_rect,
                                                 simple_highlighted: false,
                                                 saved_hilite: hilite,
@@ -4545,8 +4555,11 @@ impl super::TrapDispatcher {
                                                 scrollbar_last_action_tick: self.current_tick(),
                                                 scrollbar_repeat_stage: 0,
                                                 scrollbar_idle_refires: 0,
-                                                scrollbar_callback_pending: true,
+                                                scrollbar_callback_pending: !simple,
                                             });
+                                            if simple {
+                                                self.redraw_simple_control_tracking_state(cpu, bus, true);
+                                            }
                                             return Some(Ok(()));
                                         }
                                     }
