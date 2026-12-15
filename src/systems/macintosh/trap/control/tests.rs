@@ -2312,9 +2312,17 @@ fn systemless_theme_does_not_change_trackcontrol_part_codes() {
     );
 }
 
+#[derive(Clone, Copy)]
+enum PopupRelease {
+    Stationary,
+    Move,
+    PressAgain,
+}
+
 fn trackcontrol_popup_value_result_for_theme(
     theme_id: UiThemeId,
     select_second_item: bool,
+    release: PopupRelease,
 ) -> (u16, u32, i16, bool) {
     let (mut disp, mut cpu, mut bus) = setup_with_port();
     disp.set_ui_theme_id(theme_id);
@@ -2379,18 +2387,28 @@ fn trackcontrol_popup_value_result_for_theme(
         .as_ref()
         .map(|tracking| tracking.dropdown_rect)
         .expect("popup tracking should open a dropdown");
-    if select_second_item {
-        disp.input_state
-            .set_mouse_position_for_test((dropdown_top + 1 + 16 + 1, dropdown_left + 5));
+    let row = if select_second_item {
+        dropdown_top + 18
     } else {
-        disp.input_state
-            .set_mouse_position_for_test((dropdown_bottom + 8, dropdown_left + 5));
-    }
+        dropdown_bottom + 8
+    };
+    disp.input_state
+        .set_mouse_position_for_test((row, dropdown_left + 5));
     disp.dispatch_control(true, 0x168, &mut cpu, &mut bus)
         .unwrap()
         .unwrap();
 
-    disp.input_state.set_mouse_button_for_test(false);
+    if !matches!(release, PopupRelease::Stationary) {
+        disp.push_mouse_up(row, dropdown_left + 5);
+        if matches!(release, PopupRelease::PressAgain) {
+            disp.push_mouse_down(dropdown_top + 2, dropdown_left + 5);
+        }
+        // Move back over the first row before the retained trap resumes.
+        disp.input_state
+            .set_mouse_position_for_test((dropdown_top + 2, dropdown_left + 5));
+    }
+    disp.input_state
+        .set_mouse_button_for_test(matches!(release, PopupRelease::PressAgain));
     disp.dispatch_control(true, 0x168, &mut cpu, &mut bus)
         .unwrap()
         .unwrap();
@@ -2404,17 +2422,49 @@ fn trackcontrol_popup_value_result_for_theme(
 }
 
 #[test]
+fn popup_tracking_uses_release_before_later_input() {
+    for release in [PopupRelease::Move, PopupRelease::PressAgain] {
+        for (select, expected) in [
+            (true, (10, 0x30000C, 2, false)),
+            (false, (0, 0x30000C, 1, false)),
+        ] {
+            assert_eq!(
+                trackcontrol_popup_value_result_for_theme(
+                    UiThemeId::ClassicSystem7,
+                    select,
+                    release
+                ),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
 fn systemless_theme_does_not_change_popup_trackcontrol_value_results() {
     // MTE 1992 describes popup contrlValue as the chosen menu item
     // number, and TrackControl as returning the release part code.
     // Theme chrome must not alter either guest-visible result.
-    let classic_select = trackcontrol_popup_value_result_for_theme(UiThemeId::ClassicSystem7, true);
-    let themed_select =
-        trackcontrol_popup_value_result_for_theme(UiThemeId::SystemlessDefault, true);
-    let classic_no_selection =
-        trackcontrol_popup_value_result_for_theme(UiThemeId::ClassicSystem7, false);
-    let themed_no_selection =
-        trackcontrol_popup_value_result_for_theme(UiThemeId::SystemlessDefault, false);
+    let classic_select = trackcontrol_popup_value_result_for_theme(
+        UiThemeId::ClassicSystem7,
+        true,
+        PopupRelease::Stationary,
+    );
+    let themed_select = trackcontrol_popup_value_result_for_theme(
+        UiThemeId::SystemlessDefault,
+        true,
+        PopupRelease::Stationary,
+    );
+    let classic_no_selection = trackcontrol_popup_value_result_for_theme(
+        UiThemeId::ClassicSystem7,
+        false,
+        PopupRelease::Stationary,
+    );
+    let themed_no_selection = trackcontrol_popup_value_result_for_theme(
+        UiThemeId::SystemlessDefault,
+        false,
+        PopupRelease::Stationary,
+    );
 
     assert_eq!(classic_select, (10, 0x30000C, 2, false));
     assert_eq!(classic_no_selection, (0, 0x30000C, 1, false));

@@ -4323,13 +4323,13 @@ impl super::TrapDispatcher {
                         .map(|tracking| tracking.popup_tracking)
                         .unwrap_or(false);
                     if popup_tracking {
-                        if self.control_tracking_button_down(bus) {
+                        let (down, (mv, mh)) = self.control_tracking_sample(bus);
+                        if down {
                             let ctrl_handle = self
                                 .control_tracking
                                 .as_ref()
                                 .map(|tracking| tracking.ctrl_handle)
                                 .unwrap_or(0);
-                            let (mv, mh) = self.control_tracking_mouse_pos(bus);
                             let new_item = self.update_control_popup_tracking(bus, mh, mv);
                             let old_item = self
                                 .control_tracking
@@ -4358,7 +4358,6 @@ impl super::TrapDispatcher {
                             // even when no retained refire occurred between
                             // the last move and mouse-up. Otherwise a stale
                             // highlighted row can be committed.
-                            let (mv, mh) = self.control_tracking_mouse_pos(bus);
                             let selected_item =
                                 self.update_control_popup_tracking(bus, mh, mv);
                             self.finish_popup_control_tracking(cpu, bus, selected_item);
