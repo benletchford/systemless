@@ -266,7 +266,15 @@ mod classic_gl_agl;
 mod agl_macros;
 pub(crate) use classic_gl_agl::{ppc_agl_read_pixel_format_request, PpcAglState};
 mod classic_gl_framebuffer;
+pub use classic_gl_framebuffer::{ClassicGlClear, ClassicGlColorBuffer, ClassicGlFramebuffer};
 pub mod classic_gl;
+pub use classic_gl::gpu::{
+    ClassicGlGpuBatch, ClassicGlGpuClearCmd, ClassicGlGpuCommand, ClassicGlGpuDrawState,
+    ClassicGlGpuFlushStats, ClassicGlGpuRenderer, ClassicGlGpuSamplerState,
+    ClassicGlGpuTextureKey, ClassicGlGpuTextureSnapshot, ClassicGlGpuUnitState,
+    ClassicGlGpuVertex,
+};
+pub(crate) use classic_gl::gpu::ClassicGlGpuSlot;
 mod rave;
 pub(crate) use rave::{PpcRaveFunction, PpcRaveState};
 pub mod gworlds;

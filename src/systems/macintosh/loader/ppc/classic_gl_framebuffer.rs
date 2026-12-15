@@ -4,8 +4,10 @@
 #![allow(dead_code)]
 
 use super::{PpcFrontBuffer, PpcSectionMem};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAX_DRAWABLE_PIXELS: usize = 4096 * 4096;
+static NEXT_FRAMEBUFFER_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClassicGlColorBuffer {
@@ -27,8 +29,10 @@ pub struct ClassicGlClear {
     pub scissor: Option<(i32, i32, u32, u32)>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct ClassicGlFramebuffer {
+    id: u64,
+    depth_revision: u64,
     width: usize,
     height: usize,
     front: Vec<[u8; 4]>,
@@ -37,7 +41,30 @@ pub struct ClassicGlFramebuffer {
     stencil: Vec<u8>,
 }
 
+impl Clone for ClassicGlFramebuffer {
+    fn clone(&self) -> Self {
+        Self {
+            id: NEXT_FRAMEBUFFER_ID.fetch_add(1, Ordering::Relaxed),
+            depth_revision: self.depth_revision,
+            width: self.width,
+            height: self.height,
+            front: self.front.clone(),
+            back: self.back.clone(),
+            depth: self.depth.clone(),
+            stencil: self.stencil.clone(),
+        }
+    }
+}
+
 impl ClassicGlFramebuffer {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn depth_revision(&self) -> u64 {
+        self.depth_revision
+    }
+
     pub fn width(&self) -> u32 {
         self.width as u32
     }
@@ -54,6 +81,8 @@ impl ClassicGlFramebuffer {
         }
         let color = vec![[0, 0, 0, 0]; len];
         Some(Self {
+            id: NEXT_FRAMEBUFFER_ID.fetch_add(1, Ordering::Relaxed),
+            depth_revision: 1,
             width,
             height,
             front: color.clone(),
@@ -127,6 +156,9 @@ impl ClassicGlFramebuffer {
                         (old & !clear.stencil_mask) | (stencil & clear.stencil_mask);
                 }
             }
+        }
+        if clear.depth.is_some() && clear.depth_mask && left < right && bottom < top {
+            self.depth_revision = self.depth_revision.wrapping_add(1);
         }
         true
     }
@@ -229,8 +261,18 @@ impl ClassicGlFramebuffer {
     }
 
     /// Mutable views of one color buffer with the shared depth and stencil
-    /// planes, for the rasterizer.
+    /// planes, for the CPU rasterizer.
     pub fn raster_target(
+        &mut self,
+        buffer: ClassicGlColorBuffer,
+    ) -> Option<super::classic_gl::RasterTarget<'_>> {
+        self.depth_revision = self.depth_revision.wrapping_add(1);
+        self.gpu_target_mut(buffer)
+    }
+
+    /// Mutable views of one color buffer and shared depth plane for host GPU
+    /// readback without marking depth as CPU-modified.
+    pub(crate) fn gpu_target_mut(
         &mut self,
         buffer: ClassicGlColorBuffer,
     ) -> Option<super::classic_gl::RasterTarget<'_>> {
@@ -246,6 +288,11 @@ impl ClassicGlFramebuffer {
             depth: &mut self.depth,
             stencil: &mut self.stencil,
         })
+    }
+
+    pub(crate) fn bump_depth_revision(&mut self) -> u64 {
+        self.depth_revision = self.depth_revision.wrapping_add(1);
+        self.depth_revision
     }
 
     /// Presents a completed color buffer to a 16-bit RGB555 or 32-bit
