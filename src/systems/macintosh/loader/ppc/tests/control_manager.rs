@@ -6680,3 +6680,18 @@ fn popup_title_area_is_erased_to_port_background() {
     assert_eq!(pixel(&mut loaded, (19, 20)), Some(black));
     assert_eq!(pixel(&mut loaded, (40, 10)), Some(black));
 }
+
+#[test]
+fn pressed_push_button_inverts_only_the_inside_of_the_rounded_frame() {
+    let (top, rows) = ppc_button_feedback_rows(UiThemeId::ClassicSystem7, (10, 20, 30, 80), 0);
+    assert_eq!(top, 11);
+    assert_eq!(rows.len(), 18);
+    assert_eq!(rows[0], [23, 77]);
+    assert_eq!(rows[1], [22, 78]);
+    assert_eq!(rows[9], [21, 79]);
+    assert!(rows.iter().eq(rows.iter().rev()));
+
+    for rect in [(10, 20, 12, 80), (10, 20, 30, 22)] {
+        assert!(ppc_button_feedback_rows(UiThemeId::ClassicSystem7, rect, 0).1.is_empty());
+    }
+}
