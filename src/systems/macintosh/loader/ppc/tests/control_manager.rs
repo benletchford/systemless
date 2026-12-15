@@ -6706,3 +6706,18 @@ fn pressed_classic_checkbox_keeps_the_indicator_frame_and_label() {
     assert_eq!(feedback((10, 20, 15, 120)), (11, vec![vec![23, 26]; 3]));
     assert!(feedback((10, 20, 12, 120)).1.is_empty());
 }
+
+#[test]
+fn pressed_classic_radio_button_inverts_only_the_inner_oval() {
+    let feedback = |rect| ppc_button_feedback_rows(UiThemeId::ClassicSystem7, rect, 2);
+    // Match the cutout of the one-pixel QuickDraw frame, including curved edges.
+    assert_eq!(
+        feedback((10, 20, 30, 120)),
+        (15, ppc_oval_rows((15, 23, 25, 33)))
+    );
+    assert_eq!(
+        feedback((10, 20, 15, 120)),
+        (11, ppc_oval_rows((11, 23, 14, 26)))
+    );
+    assert!(feedback((10, 20, 12, 120)).1.is_empty());
+}
