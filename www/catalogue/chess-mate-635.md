@@ -4,8 +4,7 @@ kind: game
 title: ChessMate 6.3.5
 summary: >-
   Classic Macintosh 68K chess game by Quade Publishing (Jeff Quade) featuring
-  two-player mode, move notation, chess clocks, undo/redo, and customizable piece
-  sets.
+  two-player mode, move notation, chess clocks, undo/redo, and customizable piece sets.
 developer: Quade Publishing (Jeff Quade)
 publisher: Quade Publishing
 year: 1997
@@ -22,12 +21,11 @@ compatibility:
     systemless_version: 02fc86e6f
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged ChessMate 6.3.5 BinHex
-      archive on Classic 68K at 800x600. Boots cleanly past the splash screen into
-      the 8x8 chessboard and floating status/timer window, completes drag-and-drop
-      opening moves (1. e4 Nc6), and updates the turn indicator, move counter, and
-      per-side/total clocks over 340 frontend ticks with zero budget-exhausted
-      frames.
+      Native headless ci-test replay of the unchanged ChessMate 6.3.5 BinHex archive
+      on Classic 68K at 800x600. Boots cleanly past the splash screen into the 8x8
+      chessboard and floating status/timer window, completes drag-and-drop opening moves
+      (1. e4 Nc6), and updates the turn indicator, move counter, and per-side/total
+      clocks over 340 frontend ticks with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7826
 artifacts:
@@ -35,10 +33,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/chess-mate-635.hqx
-    expected_sha256: 138077bc9d63031f3bcba7d40a5228e2c376cd17b5712a769ca1516ed60411e1
-    expected_size: 233189
+    type: sha256
+    sha256: 138077bc9d63031f3bcba7d40a5228e2c376cd17b5712a769ca1516ed60411e1
+    size_bytes: 233189
   provenance:
     redistribution: permitted
     original: true
@@ -57,8 +54,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/chess-mate-635/gameplay.png
+    type: sha256
+    sha256: 40a97f057a2dfa0097585a1b84d7e7ab7d72a254027ed00cac675857d53c3d5d
+    size_bytes: 2411
   provenance:
     redistribution: permitted
     original: true
@@ -70,9 +68,9 @@ artifacts:
       Fresh Systemless capture from the freely redistributable ChessMate 6.3.5
       Macintosh Info-Mac distribution.
     notes: >-
-      307-by-305 content-only Classic 68K gameplay capture showing the 8x8
-      chessboard with rank and file labels after 1. e4 Nc6, with no Classic Mac
-      menu bar or window chrome.
+      307-by-305 content-only Classic 68K gameplay capture showing the 8x8 chessboard
+      with rank and file labels after 1. e4 Nc6, with no Classic Mac menu bar or
+      window chrome.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/chess-mate-635.hqx
 - https://github.com/benletchford/systemless/issues/7826
@@ -82,4 +80,4 @@ ChessMate 6.3.5 is a classic Macintosh 68K chess game by Quade Publishing (Jeff
 Quade). Drag pieces across the 8x8 board to play two-player matches with live
 per-side and total clocks, undo/redo support, and move notation tracking.
 
-![ChessMate 6.3.5 gameplay](incoming/chess-mate-635/gameplay.png)
+![ChessMate 6.3.5 gameplay](https://assets.systemless.org/catalogue/media/sha256/40/40a97f057a2dfa0097585a1b84d7e7ab7d72a254027ed00cac675857d53c3d5d.png)
