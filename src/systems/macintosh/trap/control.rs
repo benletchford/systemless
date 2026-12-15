@@ -1086,8 +1086,8 @@ impl super::TrapDispatcher {
                 cpu.write_reg(Register::A7, tracking.stack_ptr + 12);
             }
             Draw | Idle => {
-                let mouse = self.control_tracking_mouse_pos(bus);
-                let released = !self.control_tracking_button_down(bus);
+                let (down, mouse) = self.control_tracking_sample(bus);
+                let released = !down;
                 if !released && mouse == tracking.sampled_mouse {
                     tracking.phase = Idle;
                     self.custom_control_tracking = Some(tracking);
