@@ -1,93 +1,94 @@
 ---
 id: mortal-pongbat
 kind: game
-title: Mortal Pongbat
-summary: Defend your goal with a paddle amid ricocheting pucks, mines, and power-ups.
-developer: David Hirschfield
-publisher: David Hirschfield
-year: 1996
+title: Mortal Pongbat 1.4.1
+summary: >-
+  Classic Macintosh 256-color PowerPC arcade Pong game by David C. Hirschfield
+  featuring beam weapons that burn holes through your opponent's paddle,
+  autonomous mines, multiple pucks, and collectible prize pods.
+developer: David C. Hirschfield
+publisher: David C. Hirschfield
+year: 1999
 architectures:
-- 68k
-default_architecture: 68k
+- ppc
+default_architecture: ppc
 category: Arcade
 launch_enabled: true
 compatibility:
   status: playable
   verified:
-  - date: "2026-10-01"
+  - date: "2026-12-15"
     tester: Catalogue maintainer
-    systemless_version: 0.71.0 + deterministic play runner
-    architecture: 68k
+    systemless_version: df646e318
+    architecture: ppc
     environment: >-
-      The original 68K application in the unchanged Info-Mac archive advanced through
-      its intro to an active match. Holding the documented Shift key moved the blue
-      paddle upward.
+      Native headless ci-test replay of the unchanged Mortal Pongbat 1.4.1 PPC
+      BinHex archive on PowerPC at 640x480 and 8-bit 256-color depth. Boots
+      cleanly through the animated vector title intro, opens Game -> Keys and
+      Game -> New Game, responds to Shift (move Blue paddle up) and z (fire beam
+      weapon, burning a hole through the Red paddle and updating the recharge
+      bar), and tracks goals across 945 frontend ticks (909 guest ticks) with
+      zero budget-exhausted frames.
     status: playable
-    evidence: https://github.com/benletchford/systemless/issues/3742
-  - date: "2026-10-01"
-    tester: Catalogue maintainer
-    systemless_version: 0.71.0 + release browser build
-    architecture: 68k
-    environment: >-
-      Chrome loaded the local release build and fetched the unchanged archive once. A
-      live match began; holding Shift moved the blue paddle upward. A five-second
-      active-play sample ran at about 60 guest ticks per second.
-    status: playable
-    evidence: https://github.com/benletchford/systemless/issues/3742
+    evidence: https://github.com/benletchford/systemless/issues/7777
+runtime:
+  screen_depth: 8
+  screen_size:
+  - 640
+  - 480
 artifacts:
 - id: archive
   role: archive
   format: hqx
   source:
-    type: sha256
-    sha256: 18fd463ee79834ac4d5cc90d8b1a924b2be7c55a9d1ae1b0bfc14aaa4c820e4c
-    size_bytes: 693184
+    type: url
+    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/mortal-pongbat-141-ppc.hqx
+    expected_sha256: 50bceb039fd773d6b45ad420d11e91fa2d085373cfa1d980615a3e411b2b6a8f
+    expected_size: 697587
   provenance:
     redistribution: permitted
     original: true
     sources:
-    - >-
-      https://ftp.zx.net.nz/pub/mirror/ftp.funet.fi/pub/mac/info-mac/game/arc/mortal-pongbat-141.hqx
-    rights_holder: David Hirschfield
+    - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/mortal-pongbat-141-ppc.hqx
+    - https://github.com/benletchford/systemless/issues/7777
+    license: Shareware
+    rights_holder: David C. Hirschfield
     permission: >-
-      The author's bundled About MPB document identifies Mortal Pongbat as shareware
-      and asks players who enjoy it to send a letter and a voluntary payment. This is
-      the complete, unchanged public Info-Mac distribution, including that document and
-      the original 68K application.
+      Author-submitted Info-Mac shareware distribution by David C. Hirschfield
+      (dch+@andrew.cmu.edu): "Mortal Pongbat is shareware."
     notes: >-
-      Original 693,184-byte BinHex/StuffIt archive, SHA-256
-      18fd463ee79834ac4d5cc90d8b1a924b2be7c55a9d1ae1b0bfc14aaa4c820e4c.
-      The public object was fetched back and matched the original hash and size.
+      Original BinHex-encoded StuffIt archive containing the PowerPC Mortal
+      Pongbat 1.4.1 PPC application (697,587 bytes, SHA-256
+      50bceb039fd773d6b45ad420d11e91fa2d085373cfa1d980615a3e411b2b6a8f).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: sha256
-    sha256: 27778ea6a0fa6c24627726b3fa5e0cf168386f47f9f8e9028894bc137a8cf399
-    size_bytes: 50830
+    type: incoming
+    path: catalogue/incoming/mortal-pongbat/gameplay.png
   provenance:
     redistribution: permitted
     original: true
     content_only: true
     sources:
-    - https://github.com/benletchford/systemless/issues/3742
+    - https://github.com/benletchford/systemless/issues/7777
+    rights_holder: David C. Hirschfield
     permission: >-
-      Fresh Systemless gameplay capture from the author's original shareware release
-      for this catalogue entry. Underlying artwork remains its owner's property.
+      Fresh Systemless capture from the freely redistributable Mortal Pongbat
+      1.4.1 PPC Macintosh shareware distribution.
     notes: >-
-      Exact 640-by-480 game-content crop at (80,60) from an 800-by-600 Systemless
-      framebuffer after moving the blue paddle upward. The public media object
-      was fetched back and matched the submitted hash and size.
+      640-by-480 content-only PowerPC gameplay capture showing active play with
+      the Blue paddle moved to the top, a beam-burned hole in the Red paddle,
+      bouncing puck, prize pods, beam recharge bar, and no Classic Mac menu bar.
 references:
-- >-
-  https://ftp.zx.net.nz/pub/mirror/ftp.funet.fi/pub/mac/info-mac/game/arc/mortal-pongbat-141.hqx
+- https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/mortal-pongbat-141-ppc.hqx
+- https://github.com/benletchford/systemless/issues/7777
 ---
 
-## Defend your side of the arena
+Mortal Pongbat 1.4.1 is a Classic Macintosh 256-color PowerPC arcade Pong game
+by David C. Hirschfield. Play one-player against the computer or two-player
+head-to-head with beam weapons that burn holes through your opponent's paddle,
+autonomous bouncing mines, multiple pucks, and prize pods granting
+invincibility, extra pucks, larger beams, and shield repairs.
 
-![An active Mortal Pongbat match](https://assets.systemless.org/catalogue/media/sha256/27/27778ea6a0fa6c24627726b3fa5e0cf168386f47f9f8e9028894bc137a8cf399.png)
-
-Choose **Play** from the title screen. The blue paddle uses **Shift** to move
-up, **Control** to move down, and **Z** to fire. The red paddle uses keypad
-**9** and **3** to move and keypad **4** to fire. Open **Keys** to change the
-controls or enable mouse movement.
+![Mortal Pongbat 1.4.1 gameplay](incoming/mortal-pongbat/gameplay.png)
