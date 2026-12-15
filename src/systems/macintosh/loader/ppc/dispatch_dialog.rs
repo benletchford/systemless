@@ -6949,26 +6949,43 @@ fn ppc_modal_dialog(
                     handled_edit_event = true;
                 }
                 None
-            } else if matches!(character, 0x08 | 0x1c | 0x1d | 0x20..=0xff) {
+            } else if matches!(character, 0x08 | 0x1c..=0xff) {
                 let te_handle = memory
                     .read_u32_be(dialog + DIALOG_TEXT_HANDLE_OFFSET)
                     .unwrap_or(0);
-                let mut allocator = PpcProcessAllocatorView {
-                    memory_manager: process_memory_manager,
-                };
-                let result = ppc_te_key(
-                    Some(&mut allocator),
-                    memory,
-                    heap_cursor,
-                    heap_limit,
-                    last_mem_error,
-                    handles,
-                    te_handle,
-                    character,
-                );
-                *last_mem_error = result;
-                if result == PPC_NO_ERR {
-                    handled_edit_event = true;
+                if matches!(character, 0x1e | 0x1f) {
+                    // With no adjacent line, Up and Down move to the start
+                    // and end of the field. Never insert the control byte.
+                    if let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle).filter(|ptr| {
+                        matches!(memory.read_u16_be(*ptr + PPC_TE_N_LINES_OFFSET), Some(0 | 1))
+                    }) {
+                        let caret = if character == 0x1e {
+                            0
+                        } else {
+                            memory.read_u16_be(te_ptr + PPC_TE_LENGTH_OFFSET).unwrap_or(0)
+                        };
+                        let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET, caret);
+                        let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET, caret);
+                        handled_edit_event = true;
+                    }
+                } else {
+                    let mut allocator = PpcProcessAllocatorView {
+                        memory_manager: process_memory_manager,
+                    };
+                    let result = ppc_te_key(
+                        Some(&mut allocator),
+                        memory,
+                        heap_cursor,
+                        heap_limit,
+                        last_mem_error,
+                        handles,
+                        te_handle,
+                        character,
+                    );
+                    *last_mem_error = result;
+                    handled_edit_event = result == PPC_NO_ERR;
+                }
+                if handled_edit_event {
                     let _ = ppc_draw_dialog(
                         window_list,
                         param_text,
