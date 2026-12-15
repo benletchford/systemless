@@ -1,5 +1,48 @@
 # Changelog
 
+## [0.141.0](https://github.com/benletchford/systemless/compare/v0.140.0...v0.141.0) (2026-12-15)
+
+
+### Features
+
+* **catalogue:** add 3-D Cannon ([#7736](https://github.com/benletchford/systemless/issues/7736)) ([fa7549b](https://github.com/benletchford/systemless/commit/fa7549b11b96c10c5b45be3c45e92718af45f8e1))
+* **catalogue:** add Borscht Raider 1.0 ([#7745](https://github.com/benletchford/systemless/issues/7745)) ([829aa2f](https://github.com/benletchford/systemless/commit/829aa2ff78a9ce0626110a0efcde8fe750dbafd0))
+* **catalogue:** add Brix 1.0.2 ([#7765](https://github.com/benletchford/systemless/issues/7765)) ([f1799df](https://github.com/benletchford/systemless/commit/f1799df0aae0d8877df16bdd5f71508a1a82543a))
+* **catalogue:** add Chirac Attack 3.00 ([#7738](https://github.com/benletchford/systemless/issues/7738)) ([e12b8e6](https://github.com/benletchford/systemless/commit/e12b8e6cffa5bb65378fd27c3d2e870ecd8bf883))
+* **catalogue:** add Chris's Tic-Tac-Toe 1.0 ([#7749](https://github.com/benletchford/systemless/issues/7749)) ([de43725](https://github.com/benletchford/systemless/commit/de4372548d849f83675783b5e8345c6780fed81f))
+* **catalogue:** add Connect 4 1.1.5 ([#7751](https://github.com/benletchford/systemless/issues/7751)) ([6fd0b94](https://github.com/benletchford/systemless/commit/6fd0b94a8e2976418d5d98956c62cdd19ef7a4b2))
+* **catalogue:** add Dart Board 1.05 ([#7726](https://github.com/benletchford/systemless/issues/7726)) ([fc1d170](https://github.com/benletchford/systemless/commit/fc1d170389c5f005732d280feaaf3404c2f12f48))
+* **catalogue:** add Flipper 1.2 ([#7708](https://github.com/benletchford/systemless/issues/7708)) ([488ef76](https://github.com/benletchford/systemless/commit/488ef76ed1bc558ec8dd8afb8c52bf58a79ce6e4))
+* **catalogue:** add Gallery 3.0 ([#7761](https://github.com/benletchford/systemless/issues/7761)) ([d46072f](https://github.com/benletchford/systemless/commit/d46072fdb453fd27cd25b878017f6e906e625130))
+* **catalogue:** add Gravity Balls 1.0 ([#7722](https://github.com/benletchford/systemless/issues/7722)) ([e3daf64](https://github.com/benletchford/systemless/commit/e3daf64523df02601582af9153de4628b03aa213))
+* **catalogue:** add GROTIC 3.2 ([#7772](https://github.com/benletchford/systemless/issues/7772)) ([be9091a](https://github.com/benletchford/systemless/commit/be9091a816b7abeced323e7df81d3afc7180b552))
+* **catalogue:** add Invasion of the Goofy Aliens 1.0.1 ([#7719](https://github.com/benletchford/systemless/issues/7719)) ([256b170](https://github.com/benletchford/systemless/commit/256b170e7bfb9744cc28c3229352b72fb4d54af1))
+* **catalogue:** add Kaz's Checkers 1.0 ([#7759](https://github.com/benletchford/systemless/issues/7759)) ([13c3142](https://github.com/benletchford/systemless/commit/13c3142602b1a46e2b10c291aae07bf582de4e5e))
+* **catalogue:** add King's Corner 1.0.1 ([#7711](https://github.com/benletchford/systemless/issues/7711)) ([b379e0a](https://github.com/benletchford/systemless/commit/b379e0a1ef593f285669e5e4b85709a84791772a))
+* **catalogue:** add MacPipes 2.2.4 ([#7717](https://github.com/benletchford/systemless/issues/7717)) ([6898a7a](https://github.com/benletchford/systemless/commit/6898a7aa9ad9fb00485d1ce652d90de025ca6dfd))
+* **catalogue:** add Mille Bornes 1.2.1 ([#7747](https://github.com/benletchford/systemless/issues/7747)) ([922a219](https://github.com/benletchford/systemless/commit/922a219c364debdfa86e4ac4e7890630eea5ca36))
+* **catalogue:** add Ping Pong Deluxe ([#7776](https://github.com/benletchford/systemless/issues/7776)) ([df646e3](https://github.com/benletchford/systemless/commit/df646e318b53dde39472112bebc74c1d1a47b151))
+* **catalogue:** add Qrax 1.4 ([#7782](https://github.com/benletchford/systemless/issues/7782)) ([e27edb7](https://github.com/benletchford/systemless/commit/e27edb79b671e608a142884a8774a21890278b2c))
+* **catalogue:** add Space Gypsy 1.0.1 ([#7780](https://github.com/benletchford/systemless/issues/7780)) ([02d5ddf](https://github.com/benletchford/systemless/commit/02d5ddfc6f630b2b2398b155e3ce683bc967ccca))
+* **catalogue:** add SpaceInvader! 1.04 ([#7763](https://github.com/benletchford/systemless/issues/7763)) ([6d7eea0](https://github.com/benletchford/systemless/commit/6d7eea06425297ccc564d315a9d887ac5fc320d6))
+* **catalogue:** add Super Ships II 1.0.0 ([#7734](https://github.com/benletchford/systemless/issues/7734)) ([bb7b4c2](https://github.com/benletchford/systemless/commit/bb7b4c21f3497a95bac29b0fcb44f82b17541ae6))
+* **classic_gl:** add optional wgpu rendering with framebuffer readback ([c4c2f00](https://github.com/benletchford/systemless/commit/c4c2f00166d7e3e5f4171190251c656ee163cce0))
+
+
+### Bug Fixes
+
+* **68k:** commit scroll arrow and page clicks on release ([69e6cc4](https://github.com/benletchford/systemless/commit/69e6cc46c061eb319f6cba8a2902d2afe742bd08))
+* **68k:** end scrollbar thumb drags at the queued release position ([88fa649](https://github.com/benletchford/systemless/commit/88fa649b4aa06c511dda2fe66d89403c52086957))
+* **68k:** end TextEdit selections at the mouse release point ([73d0466](https://github.com/benletchford/systemless/commit/73d0466c7b00c26e4a7ba63cdf72a66bba1786e2))
+* **68k:** finish menu tracking on release before the next press ([17f8b56](https://github.com/benletchford/systemless/commit/17f8b563881abcf91e378ffe597c49babbe23256))
+* **68k:** finish window and region tracking on the first release ([65fed2d](https://github.com/benletchford/systemless/commit/65fed2d945e6cea25ecabc66b7f2d24372c1ebb1))
+* **ppc:** cancel scroll bar steps released outside the pressed part ([813c1dc](https://github.com/benletchford/systemless/commit/813c1dcd3fe6b33e34a996915e7bb26f51f28150)), closes [#7712](https://github.com/benletchford/systemless/issues/7712)
+* **ppc:** commit slider drags at the queued mouse release point ([ca7aa0e](https://github.com/benletchford/systemless/commit/ca7aa0eca8e1295377acbeedab0313ea76d096d8)), closes [#7729](https://github.com/benletchford/systemless/issues/7729)
+* **ppc:** highlight scroll bar arrows and pages during tracking ([#7742](https://github.com/benletchford/systemless/issues/7742)) ([fcf40d9](https://github.com/benletchford/systemless/commit/fcf40d911d11c5d8df7c0f065f8f8606de45661a))
+* **ppc:** preserve classic push button frames while pressed ([#7769](https://github.com/benletchford/systemless/issues/7769)) ([6f8b804](https://github.com/benletchford/systemless/commit/6f8b804b66e405bbd0f60703a61627316b94a204))
+* **ppc:** preview scroll box movement during dragging ([#7753](https://github.com/benletchford/systemless/issues/7753)) ([00fc9e7](https://github.com/benletchford/systemless/commit/00fc9e74a75215c1aa6d427a2b1964c7d0a3b48b))
+* **ppc:** track scroll bar thumbs through mouse release ([86072ea](https://github.com/benletchford/systemless/commit/86072eaa4ec50e201c1b0162f8ccdce5fda093b4)), closes [#7700](https://github.com/benletchford/systemless/issues/7700)
+
 ## [0.140.0](https://github.com/benletchford/systemless/compare/v0.139.0...v0.140.0) (2026-12-14)
 
 
