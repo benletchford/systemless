@@ -6695,3 +6695,14 @@ fn pressed_push_button_inverts_only_the_inside_of_the_rounded_frame() {
         assert!(ppc_button_feedback_rows(UiThemeId::ClassicSystem7, rect, 0).1.is_empty());
     }
 }
+
+#[test]
+fn pressed_classic_checkbox_keeps_the_indicator_frame_and_label() {
+    let feedback = |rect| ppc_button_feedback_rows(UiThemeId::ClassicSystem7, rect, 1);
+    // The 12-pixel indicator is centred vertically and inset two from the left.
+    let (top, rows) = feedback((10, 20, 30, 120));
+    assert_eq!(top, 15);
+    assert_eq!(rows, vec![vec![23, 33]; 10]);
+    assert_eq!(feedback((10, 20, 15, 120)), (11, vec![vec![23, 26]; 3]));
+    assert!(feedback((10, 20, 12, 120)).1.is_empty());
+}
