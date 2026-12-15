@@ -23,13 +23,13 @@ compatibility:
     systemless_version: bb7b4c21f
     architecture: ppc
     environment: >-
-      Native headless ci-test replay of the unchanged 3-D Cannon BinHex archive
-      (3-D Cannon/3-D Cannon(FAT)) on PowerPC at 800x600. Boots to the shareware
+      Native headless ci-test replay of the unchanged 3-D Cannon BinHex archive (3-D
+      Cannon/3-D Cannon(FAT)) on PowerPC at 800x600. Boots to the shareware
       registration dialog, dismisses via Later, starts a 1 Player match, renders the
-      texture-mapped 3-D fractal mountain overhead map with Red and Blue bases, switches
-      to Red's first-person 3-D aiming view via MAP, fires via Fire!, and transitions to
-      Blue's turn across 1,053 frontend ticks (1,053 guest ticks) with zero
-      budget-exhausted frames.
+      texture-mapped 3-D fractal mountain overhead map with Red and Blue bases, switches to Red's
+      first-person 3-D aiming view via MAP, fires via Fire!, and transitions to Blue's
+      turn across 1,053 frontend ticks (1,053 guest ticks) with zero budget-exhausted
+      frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7735
   - date: "2026-12-15"
@@ -37,10 +37,10 @@ compatibility:
     systemless_version: bb7b4c21f
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged 3-D Cannon BinHex archive
-      (3-D Cannon/3-D Cannon(FAT)) on Classic 68K at 800x600. Completes the same boot,
-      Later, 1 Player, MAP, and Fire! sequence with flat-shaded 3-D polygon rendering
-      across 1,053 frontend ticks (1,653 guest ticks) with zero budget-exhausted frames.
+      Native headless ci-test replay of the unchanged 3-D Cannon BinHex archive (3-D
+      Cannon/3-D Cannon(FAT)) on Classic 68K at 800x600. Completes the same boot,
+      Later, 1 Player, MAP, and Fire! sequence with flat-shaded 3-D polygon rendering across
+      1,053 frontend ticks (1,653 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7735
 runtime:
@@ -53,10 +53,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/3d-cannon.hqx
-    expected_sha256: e55967c78872c7741c70c8b8b422c01df89cbc040e2534f0715c400d2fb94aa8
-    expected_size: 821991
+    type: sha256
+    sha256: e55967c78872c7741c70c8b8b422c01df89cbc040e2534f0715c400d2fb94aa8
+    size_bytes: 821991
   provenance:
     redistribution: permitted
     original: true
@@ -76,8 +75,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/3d-cannon/gameplay.png
+    type: sha256
+    sha256: b2763e98cd33505b7073776ef86a07b97b91c07c31eb170e2be6ffd70241753f
+    size_bytes: 29885
   provenance:
     redistribution: permitted
     original: true
@@ -91,14 +91,14 @@ artifacts:
     notes: >-
       401-by-321 content-only PowerPC gameplay capture showing 3-D Cannon's overhead
       texture-mapped 3-D fractal mountain map with Red and Blue cannon bases and the
-      aiming, velocity, and Fire! controls, excluding the Classic Mac menu bar and
-      window frame.
+      aiming, velocity, and Fire! controls, excluding the Classic Mac menu bar and window
+      frame.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/3d-cannon.hqx
 - https://github.com/benletchford/systemless/issues/7735
 ---
 
-![3-D Cannon gameplay](incoming/3d-cannon/gameplay.png)
+![3-D Cannon gameplay](https://assets.systemless.org/catalogue/media/sha256/b2/b2763e98cd33505b7073776ef86a07b97b91c07c31eb170e2be6ffd70241753f.png)
 
 3-D Cannon is a classic Macintosh 3-D polygon artillery game by Bill Corbett for
 PowerPC and 68K Macs. Command stationary cannons perched on a texture-mapped
