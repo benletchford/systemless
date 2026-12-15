@@ -1288,9 +1288,6 @@ pub(super) fn ppc_dispatch_legacy_control(
                     // Classic scroll bars commit on mouse-up. Keep the original
                     // local grab point in r4 while TrackControl is suspended.
                     let input = ppc_button_tracking_input(event_queue, input);
-                    if input.mouse_button {
-                        return Some(PpcImportAction::Yield(u64::MAX));
-                    }
                     let control = ppc_control_ptr(memory, handle)?;
                     let owner = memory.read_u32_be(control + PPC_CONTROL_OWNER_OFFSET)?;
                     let surface = ppc_live_quickdraw_surface(memory, gworlds, owner)?;
@@ -1300,15 +1297,39 @@ pub(super) fn ppc_dispatch_legacy_control(
                     let rect = ppc_read_rect(memory, control + PPC_CONTROL_RECT_OFFSET)?;
                     let (top, left, bottom, right) = rect;
                     // Match the classic scroll box's 30-pixel drag tolerance.
-                    if !(i32::from(top) - 30..i32::from(bottom) + 30).contains(&(i32::from(v) + dv))
-                        || !(i32::from(left) - 30..i32::from(right) + 30).contains(&(i32::from(h) + dh))
-                    {
-                        return Some(PpcImportAction::Return(0));
-                    }
+                    let inside = (i32::from(top) - 30..i32::from(bottom) + 30)
+                        .contains(&(i32::from(v) + dv))
+                        && (i32::from(left) - 30..i32::from(right) + 30)
+                            .contains(&(i32::from(h) + dh));
                     let vertical = bottom.saturating_sub(top) > right.saturating_sub(left);
                     let delta = if vertical { dv } else { dh };
                     let length = if vertical { bottom.saturating_sub(top) } else { right.saturating_sub(left) };
                     let thumb = ppc_scroll_thumb(memory, control, i32::from(length) - 32)?;
+                    // Preview the pixel displacement without quantizing it to
+                    // a value. Erase on exit, cancellation and before commit.
+                    let outline = (input.mouse_button && inside).then(|| {
+                        let offset = 16 + (thumb.offset + delta).clamp(0, thumb.travel);
+                        let size = thumb.size as i16;
+                        if vertical {
+                            let y = top + offset as i16;
+                            (y, left, y + size, right)
+                        } else {
+                            let x = left + offset as i16;
+                            (top, x, bottom, x + size)
+                        }
+                    });
+                    if outline != toolbox_startup.scroll_outline {
+                        for bounds in [toolbox_startup.scroll_outline, outline].into_iter().flatten() {
+                            ppc_toggle_scroll_outline(memory, gworlds, owner, bounds);
+                        }
+                        toolbox_startup.scroll_outline = outline;
+                    }
+                    if input.mouse_button {
+                        return Some(PpcImportAction::Yield(u64::MAX));
+                    }
+                    if !inside {
+                        return Some(PpcImportAction::Return(0));
+                    }
                     if let Some(next) = thumb.dragged_value(delta) {
                         memory.write_u16_be(control + PPC_CONTROL_VALUE_OFFSET, next as u16)?;
                         let _ = ppc_draw_control(
@@ -3099,6 +3120,25 @@ pub(super) fn ppc_clamp_control_value(memory: &mut PpcSectionMem, control: u32) 
         control.wrapping_add(PPC_CONTROL_VALUE_OFFSET),
         value.clamp(min.min(max), min.max(max)) as u16,
     );
+}
+
+// XOR a gray frame through the owner's clip and visible regions.
+fn ppc_toggle_scroll_outline(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    owner: u32,
+    (top, left, bottom, right): (i16, i16, i16, i16),
+) {
+    let rows = (top..bottom)
+        .map(|y| {
+            (left..right)
+                .filter(|&x| y == top || y == bottom - 1 || x == left || x == right - 1)
+                .filter(|&x| (x ^ y) & 1 == 0)
+                .flat_map(|x| [x, x + 1])
+                .collect()
+        })
+        .collect();
+    ppc_invert_rows(memory, gworlds, owner, top, rows);
 }
 
 // Match the 16-pixel box and integer placement used by scrollbar_thumb_rect.
