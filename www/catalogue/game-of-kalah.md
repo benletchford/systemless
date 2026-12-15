@@ -3,9 +3,9 @@ id: game-of-kalah
 kind: game
 title: Game of Kalah
 summary: >-
-  Classic Macintosh implementation of the African mancala board game Kalah
-  (a variation on Awale) by Damien Mercier, with adjustable computer difficulty
-  levels and a crisp black-and-white board.
+  Classic Macintosh implementation of the African mancala board game Kalah (a
+  variation on Awale) by Damien Mercier, with adjustable computer difficulty levels
+  and a crisp black-and-white board.
 developer: Damien Mercier
 publisher: Damien Mercier
 year: 1992
@@ -21,7 +21,12 @@ compatibility:
     tester: Catalogue maintainer
     systemless_version: b0e9bc611
     architecture: 68k
-    environment: "Native headless ci-test replay of the unchanged Game of Kalah BinHex CompactPro archive on Classic 68K at 800x600. Dismisses the shareware notice, starts a new game via Game -> New, plays two human pit moves (earning a free turn by landing in the right Kalah store), and receives the computer opponent's reply (2-1 in the Kalah stores) over 424 frontend ticks with zero budget-exhausted frames."
+    environment: >-
+      Native headless ci-test replay of the unchanged Game of Kalah BinHex CompactPro
+      archive on Classic 68K at 800x600. Dismisses the shareware notice, starts a new
+      game via Game -> New, plays two human pit moves (earning a free turn by landing
+      in the right Kalah store), and receives the computer opponent's reply (2-1 in the
+      Kalah stores) over 424 frontend ticks with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7847
 runtime:
@@ -34,10 +39,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/game-of-kalah.hqx
-    expected_sha256: 9f76ad7eb1fa49d62cad9846217bbe12fd31fd9ce7d3e8bcb8b59d9dec5c4fd5
-    expected_size: 70274
+    type: sha256
+    sha256: 9f76ad7eb1fa49d62cad9846217bbe12fd31fd9ce7d3e8bcb8b59d9dec5c4fd5
+    size_bytes: 70274
   provenance:
     redistribution: permitted
     original: true
@@ -50,14 +54,15 @@ artifacts:
       Author-submitted Info-Mac shareware distribution by Damien Mercier
       (mercier@poly.polytechnique.fr) for public download from the Info-Mac archives.
     notes: >-
-      Original BinHex-encoded CompactPro archive containing Game of Kalah
-      (70,274 bytes, SHA-256 9f76ad7eb1fa49d62cad9846217bbe12fd31fd9ce7d3e8bcb8b59d9dec5c4fd5).
+      Original BinHex-encoded CompactPro archive containing Game of Kalah (70,274
+      bytes, SHA-256 9f76ad7eb1fa49d62cad9846217bbe12fd31fd9ce7d3e8bcb8b59d9dec5c4fd5).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/game-of-kalah/gameplay.png
+    type: sha256
+    sha256: 88c49805d4645eea8e6e0fc2f72036e45de8177d3fbb9adb9615c43da34528de
+    size_bytes: 1108
   provenance:
     redistribution: permitted
     original: true
@@ -70,8 +75,8 @@ artifacts:
       Macintosh Info-Mac shareware distribution.
     notes: >-
       301-by-78 content-only Classic 68K gameplay capture showing the Kalah board
-      after two human moves and the computer opponent's reply (2-1 in the Kalah
-      stores), with no Classic Mac menu bar or window chrome.
+      after two human moves and the computer opponent's reply (2-1 in the Kalah stores),
+      with no Classic Mac menu bar or window chrome.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/game-of-kalah.hqx
 - https://github.com/benletchford/systemless/issues/7847
@@ -82,4 +87,4 @@ mancala board game Kalah (a variation on Awale) by Damien Mercier. Players sow
 stones counter-clockwise around the twelve pits and two Kalah stores against a
 computer opponent with selectable difficulty levels.
 
-![Game of Kalah gameplay](incoming/game-of-kalah/gameplay.png)
+![Game of Kalah gameplay](https://assets.systemless.org/catalogue/media/sha256/88/88c49805d4645eea8e6e0fc2f72036e45de8177d3fbb9adb9615c43da34528de.png)
