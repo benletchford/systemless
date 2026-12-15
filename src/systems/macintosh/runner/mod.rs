@@ -3599,6 +3599,10 @@ impl FixtureRunner {
         self.dispatcher.read_tick_count(&self.bus);
         let mask = self.bus.read_word(crate::memory::globals::addr::SYS_EVT_MASK);
         if self.dispatcher.with_process_state(|d| d.post_disk_insertion(volume_ref.unsigned_abs(), mask)) {
+            // A guest holding GetEvQHdr can inspect the chain before its next trap.
+            if self.dispatcher.os_event_queue_published {
+                self.dispatcher.reconcile_os_event_queue(&mut self.bus);
+            }
             self.wake_pending_wait_next_event_if_input_available();
             self.wake_foreground_after_input();
         }
