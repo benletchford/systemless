@@ -5502,13 +5502,15 @@ impl TrapDispatcher {
         &mut self,
         ref_num: i16,
     ) -> std::result::Result<(), i16> {
-        self.process_file_system
-            .with_mut(|fs| fs.unmount_removable_volume(ref_num))
+        self.process_file_system.with_mut(|fs| {
+            self.event_queue.with_mut(|queue| fs.unmount_removable_volume(ref_num, queue))
+        })
     }
 
     pub(crate) fn unmount_volume_spec(&mut self, name: &str, reference: i16) -> i16 {
-        self.process_file_system
-            .with_mut(|fs| fs.unmount_volume_spec(name, reference))
+        self.process_file_system.with_mut(|fs| {
+            self.event_queue.with_mut(|queue| fs.unmount_volume_spec(name, reference, queue))
+        })
     }
 
     pub(crate) fn take_unmounted_volumes(

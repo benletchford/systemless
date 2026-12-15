@@ -1541,7 +1541,12 @@ impl ProcessFileSystemState {
         self.removable_volumes.insert(ref_num);
     }
 
-    pub(crate) fn unmount_volume_spec(&mut self, name: &str, reference: i16) -> i16 {
+    pub(crate) fn unmount_volume_spec(
+        &mut self,
+        name: &str,
+        reference: i16,
+        queue: &mut EventQueue,
+    ) -> i16 {
         use crate::systems::macintosh::file_manager::{BOOT_VOLUME_REF_NUM, F_BSY_ERR, NSV_ERR};
         let mounted = if !name.is_empty() && !name.starts_with(':') {
             let root = name.split(':').next().unwrap_or(name);
@@ -1574,14 +1579,18 @@ impl ProcessFileSystemState {
         };
         match mounted {
             Some(BOOT_VOLUME_REF_NUM) => F_BSY_ERR,
-            Some(ref_num) => self.unmount_removable_volume(ref_num).err().unwrap_or(0),
+            Some(ref_num) => self.unmount_removable_volume(ref_num, queue).err().unwrap_or(0),
             None => NSV_ERR,
         }
     }
 
     /// Unmount between guest operations. Working-directory records retain
     /// their original volume and directory IDs until explicitly closed.
-    pub(crate) fn unmount_removable_volume(&mut self, ref_num: i16) -> Result<(), i16> {
+    pub(crate) fn unmount_removable_volume(
+        &mut self,
+        ref_num: i16,
+        queue: &mut EventQueue,
+    ) -> Result<(), i16> {
         use crate::systems::macintosh::file_manager::{F_BSY_ERR, NSV_ERR, ROOT_DIR_ID};
         let volume = self
             .vfs_volumes
@@ -1642,6 +1651,11 @@ impl ProcessFileSystemState {
         self.vfs_volumes
             .with_mut(|volumes| volumes.retain(|v| v.ref_num != ref_num));
         self.removable_volumes.remove(&ref_num);
+        // A disc can disappear between guest polls. Withdraw only its
+        // successful insertion, preserving errors and other drives.
+        const DISK_EVT: u16 = 7;
+        let drive = u32::from(ref_num.unsigned_abs());
+        queue.retain(|event| event.what != DISK_EVT || event.message != drive);
         self.unmounted_volumes
             .push_back(UnmountedVolume { name, ref_num });
         Ok(())

@@ -4422,7 +4422,13 @@ fn guest_unmount_keeps_busy_media_and_releases_closed_media_to_the_host() {
         let mounted = crate::game::insert_locked_volume_image(&mut runner, &bytes).unwrap();
         let path = format!("{}/Movie", mounted.name);
         runner.dispatcher.open_files.insert(42, path.clone());
+        let pending = |runner: &FixtureRunner| {
+            runner.dispatcher.event_queue.iter().any(|event| {
+                event.what == 7 && event.message == u32::from(mounted.ref_num.unsigned_abs())
+            })
+        };
         assert_eq!(runner.unmount_removable_volume(mounted.ref_num), Err(-47));
+        assert!(pending(&runner));
         assert!(runner.take_unmounted_volumes().is_empty());
         assert_eq!(runner.vfs_file_snapshot(&path).unwrap().data_fork, b"movie bytes");
         runner.dispatcher.open_files.remove(&42);
@@ -4442,6 +4448,7 @@ fn guest_unmount_keeps_busy_media_and_releases_closed_media_to_the_host() {
         }
         assert_eq!(runner.bus.read_word(pb + 16), 0);
         assert!(runner.vfs_file_snapshot(&path).is_none());
+        assert!(!pending(&runner));
         assert!(runner.vfs_directory_snapshot(&mounted.name).is_none());
         assert_eq!(runner.take_unmounted_volumes(), vec![UnmountedVolume {
             name: mounted.name.clone(), ref_num: mounted.ref_num,
