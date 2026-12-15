@@ -16866,12 +16866,23 @@
             (0x33, 0x08, "du", 1),
             (0x7C, 0x1D, "du", 2),
             (0x7C, 0x1D, "du", 2),
+            (0x7E, 0x1E, "du", 0), // Up moves to the start of the field.
+            (0x07, b'x', "xdu", 1),
+            (0x7D, 0x1F, "xdu", 3), // Down moves past the last character.
+            (0x33, 0x08, "xd", 2),
         ] {
             enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
             key_down(&mut disp, &mut cpu, &mut bus, item_hit_addr, key, ch, 0);
             let item = &disp.dialog_items[&dialog_ptr][0];
             assert_eq!(item.text, expected);
             assert_eq!((item.sel_start, item.sel_end), (caret, caret));
+        }
+
+        enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
+        assert!(disp.modal_edit_is_single_line());
+        for text in ["a\rb", "wide ".repeat(32).as_str()] {
+            disp.dialog_tracking.as_mut().unwrap().edit_text = text.to_owned();
+            assert!(!disp.modal_edit_is_single_line());
         }
     }
 
