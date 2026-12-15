@@ -6936,24 +6936,20 @@ fn ppc_modal_dialog(
                     );
                 }
                 None
-            } else if character.eq_ignore_ascii_case(&b'a') && event.modifiers & 0x0100 != 0 {
-                let te_handle = memory
-                    .read_u32_be(dialog + DIALOG_TEXT_HANDLE_OFFSET)
-                    .unwrap_or(0);
-                if let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle) {
-                    let length = memory
-                        .read_u16_be(te_ptr + PPC_TE_LENGTH_OFFSET)
-                        .unwrap_or(0);
-                    let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET, 0);
-                    let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET, length);
-                    handled_edit_event = true;
-                }
-                None
             } else if matches!(character, 0x08 | 0x1c..=0xff) {
                 let te_handle = memory
                     .read_u32_be(dialog + DIALOG_TEXT_HANDLE_OFFSET)
                     .unwrap_or(0);
-                if matches!(character, 0x1e | 0x1f) {
+                if character.eq_ignore_ascii_case(&b'a') && event.modifiers & 0x0100 != 0 {
+                    if let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle) {
+                        let length = memory
+                            .read_u16_be(te_ptr + PPC_TE_LENGTH_OFFSET)
+                            .unwrap_or(0);
+                        let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET, 0);
+                        let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET, length);
+                        handled_edit_event = true;
+                    }
+                } else if matches!(character, 0x1e | 0x1f) {
                     // With no adjacent line, Up and Down move to the start
                     // and end of the field. Never insert the control byte.
                     if let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle).filter(|ptr| {
