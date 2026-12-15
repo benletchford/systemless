@@ -6710,14 +6710,16 @@ impl super::TrapDispatcher {
                         let abs_left = tracking.bounds.1 + item.rect.1;
                         let abs_bottom = tracking.bounds.0 + item.rect.2;
                         let abs_right = tracking.bounds.1 + item.rect.3;
-                        self.draw_edit_text(
+                        self.draw_edit_text_with_cursor(
                             bus,
                             abs_top,
                             abs_left,
                             abs_bottom,
                             abs_right,
                             &tracking.edit_text,
-                            !tracking.edit_text_modified,
+                            (!tracking.edit_text_modified).then_some((0, usize::MAX)),
+                            tracking.edit_text_modified.then_some(item.sel_end.max(0) as usize),
+                            true,
                         );
                     }
                 }

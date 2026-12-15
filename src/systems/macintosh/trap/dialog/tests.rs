@@ -10702,7 +10702,7 @@
         let (mut disp, _cpu, mut bus) = setup();
         disp.set_screen_mode_for_test(screen_base, row_bytes, 512, 342, 1);
 
-        disp.draw_edit_text(&mut bus, 81, 55, 97, 130, "Your name here", false);
+        disp.draw_edit_text_with_cursor(&mut bus, 81, 55, 97, 130, "Your name here", None, Some(14), true);
 
         assert!(
             (81..97).any(|y| {
@@ -10732,18 +10732,36 @@
     }
 
     #[test]
+    fn modal_edit_caret_tracks_the_mac_roman_prefix() {
+        let (mut disp, _cpu, mut bus) = setup();
+        let base = 0x300000;
+        disp.set_screen_mode_for_test(base, 64, 512, 342, 1);
+        let (font, _, size) = disp.item_text_state();
+        let width = TrapDispatcher::fb_measure_string("é", font, TrapDispatcher::font_lookup_size(size));
+        disp.draw_edit_text_with_cursor(
+            &mut bus, 20, 20, 40, 100, "éb", None, Some(1), true,
+        );
+        assert!(screen_pixel_is_set(&bus, base, 64, 20 + width, 38));
+        disp.draw_edit_text_with_cursor(
+            &mut bus, 20, 20, 40, 100, "éb", None, Some(0), true,
+        );
+        assert!(!screen_pixel_is_set(&bus, base, 64, 20 + width, 38));
+        assert!(screen_pixel_is_set(&bus, base, 64, 20, 38));
+    }
+
+    #[test]
     fn draw_edit_text_systemless_theme_routes_caret_through_provider() {
         let screen_base = 0x300000u32;
         let row_bytes = 64u32;
 
         let (mut classic, _classic_cpu, mut classic_bus) = setup();
         classic.set_screen_mode_for_test(screen_base, row_bytes, 512, 342, 1);
-        classic.draw_edit_text(&mut classic_bus, 20, 20, 40, 100, "", false);
+        classic.draw_edit_text_with_cursor(&mut classic_bus, 20, 20, 40, 100, "", None, Some(0), true);
 
         let (mut themed, _themed_cpu, mut themed_bus) = setup();
         themed.set_ui_theme_id(UiThemeId::SystemlessDefault);
         themed.set_screen_mode_for_test(screen_base, row_bytes, 512, 342, 1);
-        themed.draw_edit_text(&mut themed_bus, 20, 20, 40, 100, "", false);
+        themed.draw_edit_text_with_cursor(&mut themed_bus, 20, 20, 40, 100, "", None, Some(0), true);
 
         assert!(
             !screen_pixel_is_set(&classic_bus, screen_base, row_bytes, 22, 22),
@@ -10762,12 +10780,12 @@
 
         let (mut classic, _classic_cpu, mut classic_bus) = setup();
         classic.set_screen_mode_for_test(screen_base, row_bytes, 512, 342, 1);
-        classic.draw_edit_text(&mut classic_bus, 20, 20, 40, 100, "", false);
+        classic.draw_edit_text_with_cursor(&mut classic_bus, 20, 20, 40, 100, "", None, Some(0), true);
 
         let (mut themed, _themed_cpu, mut themed_bus) = setup();
         themed.set_ui_theme_id(UiThemeId::SystemlessDefault);
         themed.set_screen_mode_for_test(screen_base, row_bytes, 512, 342, 1);
-        themed.draw_edit_text(&mut themed_bus, 20, 20, 40, 100, "", false);
+        themed.draw_edit_text_with_cursor(&mut themed_bus, 20, 20, 40, 100, "", None, Some(0), true);
 
         assert!(
             !screen_pixel_is_set(&classic_bus, screen_base, row_bytes, 19, 22),
@@ -16708,7 +16726,7 @@
     }
 
     #[test]
-    fn modal_dialog_command_printables_preserve_edit_state_before_backspace() {
+    fn modal_dialog_preserves_caret_across_commands_and_edit_keys() {
         let (mut disp, mut cpu, mut bus) = setup_with_port();
         let screen_base = bus.alloc(320 * 240);
         for offset in 0..320u32 * 240 {
@@ -16839,6 +16857,20 @@
         let item = &disp.dialog_items[&dialog_ptr][0];
         assert_eq!(item.text, "du");
         assert_eq!((item.sel_start, item.sel_end), (2, 2));
+
+        for (key, ch, expected, caret) in [
+            (0x7B, 0x1C, "du", 1),
+            (0x07, b'x', "dxu", 2),
+            (0x33, 0x08, "du", 1),
+            (0x7C, 0x1D, "du", 2),
+            (0x7C, 0x1D, "du", 2),
+        ] {
+            enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
+            key_down(&mut disp, &mut cpu, &mut bus, item_hit_addr, key, ch, 0);
+            let item = &disp.dialog_items[&dialog_ptr][0];
+            assert_eq!(item.text, expected);
+            assert_eq!((item.sel_start, item.sel_end), (caret, caret));
+        }
     }
 
     #[test]
