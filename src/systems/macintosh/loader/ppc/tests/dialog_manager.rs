@@ -2308,7 +2308,7 @@ fn set_dialog_item_text_updates_the_layout_of_the_dialog_text_record() {
 }
 
 #[test]
-fn modal_dialog_tab_moves_focus_to_the_next_edit_text_item() {
+fn modal_dialog_tab_selects_the_next_field_and_arrows_move_its_caret() {
     let pef = synthetic_pef_with_import(b"GetNewDialog");
     let mut loaded = load_pef_application(&pef).unwrap();
     let mut dlog = vec![0; 22];
@@ -2371,14 +2371,26 @@ fn modal_dialog_tab_moves_focus_to_the_next_edit_text_item() {
         .with_mut(|current_gworld| *current_gworld = dialog);
     // Macintosh Toolbox Essentials (1992), p. 6-88: Tab selects the whole
     // text of the next editText item, wrapping after the last one.
-    for expected_field in [1usize, 0] {
+    // Right collapses the selection to its end. Left and Right then
+    // move the caret without changing fields or dismissing the dialog.
+    let tab = (0x30 << 8) | 0x09;
+    let left = (0x7b << 8) | 0x1c;
+    let right = (0x7c << 8) | 0x1d;
+    for (message, expected_field, start, end) in [
+        (tab, 1usize, 0, 5),
+        (right, 1, 5, 5),
+        (left, 1, 4, 4),
+        (right, 1, 5, 5),
+        (tab, 0, 0, 5),
+        (left, 0, 0, 0),
+    ] {
         loaded.cpu.pc = loaded.entry_pc;
         loaded.cpu.lr = PPC_HALT_PC;
         loaded.cpu.gpr[3] = 0; // no filter proc
         loaded.cpu.gpr[4] = item_hit_ptr;
         loaded.set_event_queue([PpcQueuedEvent {
             what: 3,
-            message: (0x30 << 8) | 0x09,
+            message,
             when: 0,
             where_v: 0,
             where_h: 0,
@@ -2404,8 +2416,8 @@ fn modal_dialog_tab_moves_focus_to_the_next_edit_text_item() {
             loaded.memory.read_u32_be(te_ptr + PPC_TE_HTEXT_OFFSET),
             Some(item_text_handles[expected_field])
         );
-        assert_eq!(loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET), Some(0));
-        assert_eq!(loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET), Some(5));
+        assert_eq!(loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET), Some(start));
+        assert_eq!(loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET), Some(end));
     }
 }
 
