@@ -3,9 +3,9 @@ id: grotic-32
 kind: game
 title: GROTIC 3.2
 summary: >-
-  Classic Macintosh PowerPC 256-color arcade-puzzle bubble-shooter by René
-  Bauer (Imp89) where you aim with the mouse to clear matching colored spheres
-  before the ceiling closes in.
+  Classic Macintosh PowerPC 256-color arcade-puzzle bubble-shooter by René Bauer
+  (Imp89) where you aim with the mouse to clear matching colored spheres before the
+  ceiling closes in.
 developer: René Bauer
 publisher: Imp89
 year: 1998
@@ -22,30 +22,28 @@ compatibility:
     systemless_version: 88fa649b4
     architecture: ppc
     environment: >-
-      Native headless ci-test replay of the unchanged GROTIC 3.2 PPC BinHex
-      archive (GROTIC 3.2 PPC/GROTIC 3.2 PPC) on PowerPC at 640x480 and 8-bit
-      256-color depth. Boots cleanly to the title/menu screen, starts Level 01
-      via the play button, clears the ready banner into active play, aims the
-      bottom launcher toward the mouse cursor, descends the ceiling, and counts
-      down the level timer (169 to 158) across 610 frontend ticks (610 guest
-      ticks) with zero budget-exhausted frames.
+      Native headless ci-test replay of the unchanged GROTIC 3.2 PPC BinHex archive
+      (GROTIC 3.2 PPC/GROTIC 3.2 PPC) on PowerPC at 640x480 and 8-bit 256-color depth.
+      Boots cleanly to the title/menu screen, starts Level 01 via the play button,
+      clears the ready banner into active play, aims the bottom launcher toward the mouse
+      cursor, descends the ceiling, and counts down the level timer (169 to 158) across
+      610 frontend ticks (610 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7771
 runtime:
   executable_path: GROTIC 3.2 PPC/GROTIC 3.2 PPC
+  screen_depth: 8
   screen_size:
   - 640
   - 480
-  screen_depth: 8
 artifacts:
 - id: archive
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/grotic-32-ppc.hqx
-    expected_sha256: 28fe8ed2c12473f143f981f75a0d729ce6254c4ac4b42faf1dfdf6dc602992de
-    expected_size: 1079523
+    type: sha256
+    sha256: 28fe8ed2c12473f143f981f75a0d729ce6254c4ac4b42faf1dfdf6dc602992de
+    size_bytes: 1079523
   provenance:
     redistribution: permitted
     original: true
@@ -56,8 +54,7 @@ artifacts:
     rights_holder: René Bauer
     permission: >-
       Author-submitted Info-Mac shareware distribution by René Bauer
-      (rebauer@studi.unizh.ch, Imp89). Unregistered shareware edition includes
-      7 playable levels.
+      (rebauer@studi.unizh.ch, Imp89). Unregistered shareware edition includes 7 playable levels.
     notes: >-
       Original BinHex-encoded StuffIt archive containing the PowerPC GROTIC 3.2
       application (1,079,523 bytes, SHA-256
@@ -66,8 +63,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/grotic-32/gameplay.png
+    type: sha256
+    sha256: 30348cafc04e8d9e89c5e9704fe2063c99f8101c9542716955bd6734e4d50e5a
+    size_bytes: 313441
   provenance:
     redistribution: permitted
     original: true
@@ -76,12 +74,12 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/7771
     rights_holder: René Bauer
     permission: >-
-      Fresh Systemless capture from the freely redistributable GROTIC 3.2
-      Macintosh shareware distribution.
+      Fresh Systemless capture from the freely redistributable GROTIC 3.2 Macintosh
+      shareware distribution.
     notes: >-
-      640-by-480 content-only PowerPC gameplay capture showing Level 01 active
-      play with colored spheres, descending ceiling, aimed launcher, level
-      timer, and no Classic Mac menu bar.
+      640-by-480 content-only PowerPC gameplay capture showing Level 01 active play
+      with colored spheres, descending ceiling, aimed launcher, level timer, and no
+      Classic Mac menu bar.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/grotic-32-ppc.hqx
 - https://github.com/benletchford/systemless/issues/7771
