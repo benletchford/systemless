@@ -3,8 +3,8 @@ id: sphaera
 kind: game
 title: Sphaera 1.0
 summary: >-
-  Fast-paced PowerPC Macintosh Breakout-style freeware arcade game by Shawn
-  Henry using Apple DrawSprocket across 10 colorful levels.
+  Fast-paced PowerPC Macintosh Breakout-style freeware arcade game by Shawn Henry
+  using Apple DrawSprocket across 10 colorful levels.
 developer: Shawn Henry
 publisher: Shawn Henry
 year: 1999
@@ -21,12 +21,11 @@ compatibility:
     systemless_version: d3ce6e6bc
     architecture: ppc
     environment: >-
-      Native headless ci-test replay of the unchanged Sphaera 1.0 BinHex archive
-      on PowerPC at 640x480 8-bit 256-color depth. Boots cleanly to the 3D-shaded
-      title and high-scores screen, starts Level 1 via Game -> New Game in
-      full-screen DrawSprocket mode, launches the ball on click, and tracks mouse
-      paddle movement with live bonus countdown across 260 frontend ticks with
-      zero budget-exhausted frames.
+      Native headless ci-test replay of the unchanged Sphaera 1.0 BinHex archive on
+      PowerPC at 640x480 8-bit 256-color depth. Boots cleanly to the 3D-shaded title and
+      high-scores screen, starts Level 1 via Game -> New Game in full-screen
+      DrawSprocket mode, launches the ball on click, and tracks mouse paddle movement with live
+      bonus countdown across 260 frontend ticks with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7792
 runtime:
@@ -39,10 +38,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/sphaera-10.hqx
-    expected_sha256: be642e01fc7edf80ae9a300ac9575243bbb6d3742fab137860cb4463e70ecbb5
-    expected_size: 1269628
+    type: sha256
+    sha256: be642e01fc7edf80ae9a300ac9575243bbb6d3742fab137860cb4463e70ecbb5
+    size_bytes: 1269628
   provenance:
     redistribution: permitted
     original: true
@@ -62,8 +60,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/sphaera/gameplay.png
+    type: sha256
+    sha256: ed9a2dfdb5536847f09ed1d30d938092dbc264804e32746c7a73d9dfb33b2824
+    size_bytes: 532691
   provenance:
     redistribution: permitted
     original: true
@@ -72,12 +71,12 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/7792
     rights_holder: Shawn Henry
     permission: >-
-      Fresh Systemless capture from the freely redistributable Sphaera 1.0
-      Macintosh freeware distribution.
+      Fresh Systemless capture from the freely redistributable Sphaera 1.0 Macintosh
+      freeware distribution.
     notes: >-
-      640-by-480 full-screen content-only PowerPC gameplay capture showing Level
-      1 with the brick wall, white paddle, animated lava floor, live HUD, and no
-      Classic Mac menu bar or window chrome.
+      640-by-480 full-screen content-only PowerPC gameplay capture showing Level 1
+      with the brick wall, white paddle, animated lava floor, live HUD, and no Classic
+      Mac menu bar or window chrome.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/sphaera-10.hqx
 - https://github.com/benletchford/systemless/issues/7792
