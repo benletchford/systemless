@@ -2596,6 +2596,26 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
     let _ = loaded.memory.write_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET, 7);
     redraw(&mut loaded);
     assert_ne!(edge_probe(&mut loaded), white, "trailing space selection is highlighted");
+
+    // A MacRoman é replaces the selected space as one byte.
+    modal(
+        &mut loaded,
+        PpcQueuedEvent {
+            what: 3,
+            message: (0x0e << 8) | 0x8e,
+            when: 0,
+            where_v: 0,
+            where_h: 0,
+            modifiers: 0,
+        },
+    );
+    assert_eq!(
+        ppc_te_text_bytes(&mut loaded.memory, &test_handle_records!(loaded), te_handle).as_deref(),
+        Some(&b"Pilotx\x8e"[..])
+    );
+    assert_eq!(loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET), Some(7));
+    assert_eq!(loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET), Some(7));
+    assert_eq!(edge_probe(&mut loaded), white);
 }
 
 #[test]
