@@ -16921,11 +16921,13 @@ impl super::TrapDispatcher {
                     bus.read_word(te_ptr + Self::TE_SEL_END_OFFSET),
                 );
                 let tracking = self.textedit_states.take_click_tracking();
+                // A second press can move the live pointer before TEClick
+                // resumes. Use the first release for the final selection.
+                let (down, mouse) = self.poll_window_tracking(bus);
                 let point = if tracking.is_some() {
                     let port = bus.read_long(te_ptr + Self::TE_IN_PORT_OFFSET);
                     let (top, left) = self.port_bounds_top_left(bus, port);
-                    let (v, h) = self.window_tracking_mouse_pos(bus);
-                    (v.wrapping_add(top), h.wrapping_add(left))
+                    (mouse.0.wrapping_add(top), mouse.1.wrapping_add(left))
                 } else {
                     (bus.read_word(sp + 6) as i16, bus.read_word(sp + 8) as i16)
                 };
@@ -16959,7 +16961,7 @@ impl super::TrapDispatcher {
                 if previous_selection != (anchor.min(offset) as u16, anchor.max(offset) as u16) {
                     self.draw_te_contents(cpu, bus, te_handle, true);
                 }
-                if self.window_tracking_button_down(bus) {
+                if down {
                     self.textedit_states.retain_click_tracking(
                         crate::text_edit::TextEditClickTracking {
                             handle: te_handle,
@@ -16969,9 +16971,6 @@ impl super::TrapDispatcher {
                         },
                     );
                 } else {
-                    if let Some(index) = self.event_queue.iter().position(|event| event.what == 2) {
-                        self.event_queue.remove(index);
-                    }
                     cpu.write_reg(Register::A7, sp + 10);
                 }
                 Ok(())

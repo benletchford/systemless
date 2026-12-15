@@ -2449,7 +2449,7 @@ impl super::TrapDispatcher {
     // A second press may already have restored MBState before the trap
     // resumes. Finish the retained gesture at its first release and leave
     // subsequent input queued for the application.
-    fn poll_window_tracking(&mut self, bus: &MacMemoryBus) -> (bool, (i16, i16)) {
+    pub(super) fn poll_window_tracking(&mut self, bus: &MacMemoryBus) -> (bool, (i16, i16)) {
         if let Some(event) = self
             .event_queue
             .iter()
