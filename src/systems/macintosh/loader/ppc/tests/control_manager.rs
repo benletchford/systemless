@@ -68,7 +68,32 @@ fn scrollbar_tracking_uses_the_release_event_for_steps_and_thumb_drags() {
             mouse_h: 8 + x as i16,
             ..Default::default()
         });
+        // Dragging from the bottom edge to 56 previews the box at 41..57.
+        let sample = |memory: &mut PpcSectionMem| {
+            [(7, 41), (8, 42), (8, 56)].map(|(dx, dy)| {
+                ppc_quickdraw_read_pixel(memory, front, (x + dx, y + dy)).unwrap()
+            })
+        };
+        let before = sample(&mut loaded.memory);
         let held = loaded.run_with_hle_imports(64);
+        if start == 81 {
+            let preview = sample(&mut loaded.memory);
+            assert_ne!(preview[0], before[0]);
+            assert_eq!(preview[1], before[1]);
+            assert_ne!(preview[2], before[2]);
+            // A stationary hold must not toggle the frame off. Leaving
+            // the drag tolerance erases it, and returning restores it.
+            for (mouse_h, pixels) in [(8, preview), (60, before), (8, preview)] {
+                loaded.set_input_snapshot(PpcInputSnapshot {
+                    mouse_button: true,
+                    mouse_v: end + y as i16,
+                    mouse_h: mouse_h + x as i16,
+                    ..Default::default()
+                });
+                let _ = loaded.run_with_hle_imports(64);
+                assert_eq!(sample(&mut loaded.memory), pixels);
+            }
+        }
         assert_eq!(
             loaded.memory.read_u8(control + PPC_CONTROL_HILITE_OFFSET),
             Some(if (20..=23).contains(&part) { part as u8 } else { 0 }),

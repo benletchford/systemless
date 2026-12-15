@@ -39,6 +39,8 @@ pub struct PpcToolboxStartupState {
     pub(super) list_definition_rect: u32,
     /// Tracked button or scroll bar handle and whether the pressed part is highlighted during TrackControl.
     pub(super) tracked_button: Option<(u32, bool)>,
+    /// Port-local outline currently inverted during a scroll box drag.
+    pub(super) scroll_outline: Option<(i16, i16, i16, i16)>,
     /// Dialog, DITL item number and current pressed appearance.
     pub(super) modal_dialog_button: Option<(u32, u16, bool)>,
     /// A ModalDialog slider drag still in progress: the dialog, the item
@@ -220,6 +222,7 @@ impl Default for PpcToolboxStartupState {
             definition_globals: 0,
             list_definition_rect: 0,
             tracked_button: None,
+            scroll_outline: None,
             modal_dialog_button: None,
             modal_dialog_slider: None,
             definition_clips_free: Vec::new(),
