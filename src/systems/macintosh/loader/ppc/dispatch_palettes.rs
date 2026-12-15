@@ -104,7 +104,7 @@ pub(super) fn dispatch_palette_import(
     } = context;
 
     match binding.dispatcher_target {
-        PpcImportDispatcherTarget::InitPalettes | PpcImportDispatcherTarget::InitWindows => {
+        PpcImportDispatcherTarget::InitPalettes => {
             ppc_initialize_application_palette(
                 process_memory_manager,
                 memory,
@@ -116,12 +116,7 @@ pub(super) fn dispatch_palette_import(
                 *current_resource_refnum,
                 toolbox_startup,
             );
-            if binding.dispatcher_target == PpcImportDispatcherTarget::InitPalettes {
-                Some(PpcImportAction::ReturnPreserve)
-            } else {
-                // InitWindows must still initialize the Window Manager below.
-                None
-            }
+            Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::ActivatePalette => {
             let window_ptr = cpu.gpr[3];
@@ -311,7 +306,7 @@ pub(super) fn dispatch_palette_import(
 /// Advanced Color Imaging, "Designating a Default Palette for Your Application":
 /// InitWindows calls InitPalettes; pltt 0 is searched in the current resource file
 /// only, then in the System file, finally falling back to black and white.
-fn ppc_initialize_application_palette(
+pub(super) fn ppc_initialize_application_palette(
     process_memory_manager: &mut ProcessNativeMemoryManager,
     memory: &mut PpcSectionMem,
     heap_cursor: &mut u32,

@@ -8026,3 +8026,74 @@ fn quicktime_get_movie_display_clip_returns_independently_owned_regions() {
     assert_eq!(ppc_region_storage(&mut loaded.memory, first), Some(clip.clone()));
     assert_eq!(ppc_region_storage(&mut loaded.memory, second), Some(clip));
 }
+
+#[test]
+fn quicktime_clock_services_stop_and_due_callbacks_on_non_quicktime_imports() {
+    for target in [
+        PpcImportDispatcherTarget::SndChannelStatus,
+        PpcImportDispatcherTarget::Gestalt,
+    ] {
+        let mut loaded = movie_toolbox_fixture();
+        loaded.quicktime.movie_active = true;
+        loaded.quicktime.movie_duration = 600;
+        loaded.quicktime.movie_creation_time_scale = 600;
+        loaded.quicktime.movie_time_scale = 600;
+        loaded.quicktime.movie_tasks_until_done = 60;
+        loaded.quicktime.movie_active_segment = Some((0, 600));
+        loaded.set_tick_count(0);
+
+        let callback = call_movie_toolbox(&mut loaded, "NewCallBack", &[PPC_QT_MOVIE + 0x10, 2]);
+        assert_ne!(callback, 0);
+        assert_eq!(
+            call_movie_toolbox(&mut loaded, "CallMeWhen", &[callback, 0x0010_0000, 0x42, 0, 0, 0]),
+            0
+        );
+
+        // Start playback and attach active movie audio on the movie channel.
+        call_movie_toolbox(&mut loaded, "SetMovieRate", &[PPC_QT_MOVIE, 0x10000]);
+        loaded.sound.manager.play_file_buffer(
+            PPC_QT_MOVIE,
+            vec![0x80; 256],
+            crate::sound::OUTPUT_RATE << 16,
+            None,
+        );
+        assert!(loaded.quicktime.movie_started);
+        assert_eq!(
+            loaded.sound.manager.file_playback_paused(PPC_QT_MOVIE),
+            Some(false)
+        );
+        assert!(loaded.quicktime.callbacks.take_ready().is_none());
+
+        // Advance past the 1-second active segment without calling MoviesTask.
+        advance_quicktime_test_clock(&mut loaded, 120_000_000);
+        let status_ptr = PPC_DATA_BASE + 0x4000;
+        loaded.memory.add_region(status_ptr, vec![0; 64]);
+        match target {
+            PpcImportDispatcherTarget::SndChannelStatus => {
+                loaded.cpu.gpr[3] = PPC_QT_MOVIE;
+                loaded.cpu.gpr[4] = 24;
+                loaded.cpu.gpr[5] = status_ptr;
+            }
+            PpcImportDispatcherTarget::Gestalt => {
+                loaded.cpu.gpr[3] = u32::from_be_bytes(*b"qtim");
+                loaded.cpu.gpr[4] = status_ptr;
+            }
+            _ => unreachable!(),
+        }
+        run_test_import(&mut loaded, target);
+
+        assert!(
+            !loaded.quicktime.movie_started,
+            "movie must stop at segment endpoint on {target:?}"
+        );
+        assert_eq!(
+            loaded.sound.manager.file_playback_paused(PPC_QT_MOVIE),
+            None,
+            "movie audio must stop at segment endpoint on {target:?}"
+        );
+        assert!(
+            loaded.quicktime.callbacks.take_ready().is_some(),
+            "rate-stop callback must be marked due on {target:?}"
+        );
+    }
+}
