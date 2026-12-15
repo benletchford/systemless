@@ -6579,7 +6579,7 @@ fn ppc_modal_dialog(
                 DIALOG_ITEM_RADIO => 2,
                 _ => 0,
             };
-            let (top, rows) = ppc_button_feedback_rows(rect, proc_id);
+            let (top, rows) = ppc_button_feedback_rows(ppc_ui_theme(gworlds), rect, proc_id);
             ppc_invert_rows(memory, gworlds, dialog, top, rows);
         }
         inside

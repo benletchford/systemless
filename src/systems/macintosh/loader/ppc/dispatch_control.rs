@@ -20,6 +20,7 @@ fn ppc_scroll_arrow_interior(
 }
 
 pub(super) fn ppc_button_feedback_rows(
+    theme: UiThemeId,
     rect: (i16, i16, i16, i16),
     proc_id: i16,
 ) -> (i16, Vec<Vec<i16>>) {
@@ -31,6 +32,17 @@ pub(super) fn ppc_button_feedback_rows(
         2 => {
             let indicator = crate::control_manager::standard_radio_button_layout(rect).indicator;
             (indicator.0, ppc_oval_rows(indicator))
+        }
+        0 if theme == UiThemeId::ClassicSystem7 => {
+            // Match the inner edge of the one-pixel FrameRoundRect. Inverting
+            // the outline as well would erase it while the button is held.
+            let (top, left, bottom, right) = rect;
+            if bottom.saturating_sub(top) <= 2 || right.saturating_sub(left) <= 2 {
+                return (top, Vec::new());
+            }
+            let face = (top + 1, left + 1, bottom - 1, right - 1);
+            let oval = crate::control_manager::STANDARD_BUTTON_OVAL - 2;
+            (face.0, ppc_round_rect_rows(face, oval, oval))
         }
         _ => {
             let oval = crate::control_manager::STANDARD_BUTTON_OVAL;
@@ -1265,7 +1277,7 @@ pub(super) fn ppc_dispatch_legacy_control(
                             }
                         } else {
                             let rect = ppc_read_rect(memory, control + PPC_CONTROL_RECT_OFFSET)?;
-                            let (top, rows) = ppc_button_feedback_rows(rect, kind);
+                            let (top, rows) = ppc_button_feedback_rows(ppc_ui_theme(gworlds), rect, kind);
                             ppc_invert_rows(memory, gworlds, owner, top, rows);
                         }
                     }
