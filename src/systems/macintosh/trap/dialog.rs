@@ -5120,22 +5120,26 @@ impl super::TrapDispatcher {
         }
     }
 
-    fn set_tracking_active_edit_selection(
-        tracking: &mut DialogTrackingState,
-        sel_start: usize,
-        sel_end: usize,
-    ) {
-        let edit_item = tracking.edit_item;
-        if edit_item <= 0 {
+    fn apply_modal_edit_key(tracking: &mut DialogTrackingState, key: u8) {
+        let Some(item) = tracking.items.get_mut((tracking.edit_item - 1) as usize) else {
             return;
-        }
-        if let Some(item) = tracking.items.get_mut((edit_item - 1) as usize) {
-            if item.is_edit_text() {
-                let text_len = encode_mac_roman_lossy(&tracking.edit_text).len();
-                item.sel_start = sel_start.min(text_len).min(i16::MAX as usize) as i16;
-                item.sel_end = sel_end.min(text_len).min(i16::MAX as usize) as i16;
-            }
-        }
+        };
+        let text = encode_mac_roman_lossy(&tracking.edit_text);
+        // A freshly focused field starts with its contents selected. After
+        // the first key, keep the caret across ModalDialog item returns.
+        let (start, end) = if tracking.edit_text_modified {
+            (item.sel_start.max(0) as usize, item.sel_end.max(0) as usize)
+        } else {
+            (0, text.len())
+        };
+        let mut buffer = crate::text_edit::TextEditBuffer::new(text, start, end);
+        buffer.apply_key(key);
+        tracking.edit_text = decode_mac_roman(buffer.text());
+        tracking.edit_text_modified = true;
+        item.text = tracking.edit_text.clone();
+        let caret = buffer.selection().start.min(i16::MAX as usize) as i16;
+        item.sel_start = caret;
+        item.sel_end = caret;
     }
 
     fn textedit_key_result(
@@ -7339,7 +7343,7 @@ impl super::TrapDispatcher {
                         abs_right,
                         display_text,
                         selection_range,
-                        false,
+                        None,
                         enabled,
                     );
                 }
@@ -7967,7 +7971,7 @@ impl super::TrapDispatcher {
                         abs_right,
                         display_text,
                         selection_range,
-                        false,
+                        None,
                         enabled,
                     );
                 }
@@ -9965,32 +9969,7 @@ impl super::TrapDispatcher {
         }
     }
 
-    /// Draw an editable text field with border and text.
-    pub(crate) fn draw_edit_text(
-        &self,
-        bus: &mut MacMemoryBus,
-        top: i16,
-        left: i16,
-        bottom: i16,
-        right: i16,
-        text: &str,
-        selected: bool,
-    ) {
-        let selection_range = selected.then_some((0, encode_mac_roman_lossy(text).len()));
-        self.draw_edit_text_with_cursor(
-            bus,
-            top,
-            left,
-            bottom,
-            right,
-            text,
-            selection_range,
-            !selected,
-            true,
-        );
-    }
-
-    fn draw_edit_text_with_cursor(
+    pub(super) fn draw_edit_text_with_cursor(
         &self,
         bus: &mut MacMemoryBus,
         top: i16,
@@ -9999,7 +9978,7 @@ impl super::TrapDispatcher {
         right: i16,
         text: &str,
         selection_range: Option<(usize, usize)>,
-        show_cursor: bool,
+        cursor: Option<usize>,
         enabled: bool,
     ) {
         let (screen_base, row_bytes, screen_width, screen_height, pixel_size) =
@@ -10018,7 +9997,7 @@ impl super::TrapDispatcher {
             frame_bottom,
             frame_right,
             enabled,
-            selection_range.is_some() || show_cursor,
+            selection_range.is_some() || cursor.is_some(),
         ) {
             // White fill
             Self::fb_fill_rect(
@@ -10130,10 +10109,14 @@ impl super::TrapDispatcher {
                     }
                 }
             }
-        } else if show_cursor {
-            // Draw cursor bar at end of text
-            let text_width = Self::fb_measure_string(text, font_id, font_size);
-            let cursor_x = left + 3 + text_width;
+        } else if let Some(cursor) = cursor {
+            // TextEdit offsets count Mac Roman bytes. Keep the trailing
+            // padding at the end, but stay between glyphs inside a word.
+            let offset = cursor.min(text_bytes.len());
+            let prefix = decode_mac_roman(&text_bytes[..offset]);
+            let text_width = Self::fb_measure_string(&prefix, font_id, font_size);
+            let padding = if offset == text_bytes.len() { 3 } else { 0 };
+            let cursor_x = left + padding + text_width;
             if cursor_x < right - 1
                 && !self.draw_theme_caret(bus, top + 2, cursor_x, bottom - 1, cursor_x + 1)
             {
@@ -14158,36 +14141,14 @@ impl super::TrapDispatcher {
                                             (e.modifiers & 0x0100) != 0 && matches!(char_code, 0x20..=0x7E);
                                         if !command_printable {
                                             match char_code {
-                                                // Backspace/Delete or printable ASCII.
-                                                0x08 | 0x20..=0x7E => {
+                                                // Backspace, horizontal arrows or printable ASCII.
+                                                0x08 | 0x1C | 0x1D | 0x20..=0x7E => {
                                         let mut text_trace = None;
                                         let mut modified_key_to_set = None;
                                         if let Some(tracking) = self.dialog_tracking.as_mut() {
                                             let text_before = tracking.edit_text.clone();
                                             if tracking.edit_item > 0 {
-                                                if char_code == 0x08 {
-                                                    if !tracking.edit_text_modified {
-                                                        // First backspace clears selection
-                                                        tracking.edit_text.clear();
-                                                        tracking.edit_text_modified = true;
-                                                    } else if !tracking.edit_text.is_empty() {
-                                                        tracking.edit_text.pop();
-                                                    }
-                                                } else {
-                                                    if !tracking.edit_text_modified {
-                                                        // First keypress replaces selection
-                                                        tracking.edit_text.clear();
-                                                        tracking.edit_text_modified = true;
-                                                    }
-                                                    tracking.edit_text.push(char_code as char);
-                                                }
-                                                let cursor =
-                                                    encode_mac_roman_lossy(&tracking.edit_text)
-                                                        .len();
-                                                Self::set_tracking_active_edit_selection(
-                                                    tracking, cursor, cursor,
-                                                );
-                                                Self::sync_tracking_active_edit_item(tracking);
+                                                Self::apply_modal_edit_key(tracking, char_code);
                                                 modified_key_to_set =
                                                     Some((tracking.dialog_ptr, tracking.edit_item));
 
