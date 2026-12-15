@@ -3360,7 +3360,14 @@ fn virtual_idle_cursor_is_invisible_across_fixed_slices() {
 
 #[test]
 fn track_control_custom_cdef_preserves_guest_parts_and_release_cancellation() {
-    for (initial_part, release_part) in [(42u16, 42u16), (42, 17), (42, 0), (0, 0)] {
+    for (initial_part, release_part, queued) in [
+        (42u16, 42u16, false),
+        (42, 17, false),
+        (42, 0, false),
+        (0, 0, false),
+        (42, 42, true),
+        (42, 0, true),
+    ] {
         let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
         let base = 0x0001_0000u32;
         let sp = 0x0010_0000u32;
@@ -3443,17 +3450,26 @@ fn track_control_custom_cdef_preserves_guest_parts_and_release_cancellation() {
         runner
             .bus
             .write_long(supplied_part, u32::from(release_part));
-        runner
-            .dispatcher
-            .input_state
-            .set_mouse_position_for_test((105, 125));
-        runner
-            .dispatcher
-            .input_state
-            .set_mouse_button_for_test(false);
-        runner
-            .bus
-            .write_byte(crate::memory::globals::addr::MB_STATE, 0x80);
+        if queued {
+            runner.push_mouse_up(105, 125);
+            if release_part == 0 {
+                runner.push_mouse_down(120, 140);
+            } else {
+                runner.set_mouse_position(180, 220);
+            }
+        } else {
+            runner
+                .dispatcher
+                .input_state
+                .set_mouse_position_for_test((105, 125));
+            runner
+                .dispatcher
+                .input_state
+                .set_mouse_button_for_test(false);
+            runner
+                .bus
+                .write_byte(crate::memory::globals::addr::MB_STATE, 0x80);
+        }
         let (_, running) = runner.run_steps(512, None);
         assert!(running);
         assert!(!runner.dispatcher.is_control_tracking());
