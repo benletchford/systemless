@@ -7917,6 +7917,11 @@ fn size_window_recalculates_background_occlusion_region() {
 // mouse-up location is inside the global boundsRect.
 #[test]
 fn dragwindow_moves_window_to_release_delta_inside_boundsrect() {
+    dragwindow_check_release(false);
+    dragwindow_check_release(true);
+}
+
+fn dragwindow_check_release(press_again: bool) {
     let (mut disp, mut cpu, mut bus) = setup();
 
     let window_addr: u32 = 0x300000;
@@ -7962,7 +7967,11 @@ fn dragwindow_moves_window_to_release_delta_inside_boundsrect() {
 
     disp.push_mouse_up(70, 80);
     // A move before the next guest slice must not change the drop point.
-    disp.set_mouse_position(50, 30);
+    if press_again {
+        disp.push_mouse_down(50, 30);
+    } else {
+        disp.set_mouse_position(50, 30);
+    }
     let result = dispatch(&mut disp, 0x125, &mut cpu, &mut bus);
     assert!(result.unwrap().is_ok());
     assert_eq!(cpu.read_reg(Register::A7), TEST_SP);
@@ -8829,6 +8838,11 @@ fn growwindow_returns_zero_when_size_is_unchanged() {
 
 #[test]
 fn growwindow_retains_clamps_and_returns_release_dimensions() {
+    growwindow_check_release(false);
+    growwindow_check_release(true);
+}
+
+fn growwindow_check_release(press_again: bool) {
     let (mut disp, mut cpu, mut bus) = setup();
     let window: u32 = 0x250000;
     setup_window_with_regions(&mut bus, window, 0, 0, 100, 200);
@@ -8895,7 +8909,11 @@ fn growwindow_retains_clamps_and_returns_release_dimensions() {
 
     disp.push_mouse_up(190, 300);
     // Motion after mouse-up must not change the committed size.
-    disp.set_mouse_position(135, 210);
+    if press_again {
+        disp.push_mouse_down(135, 210);
+    } else {
+        disp.set_mouse_position(135, 210);
+    }
     dispatch(&mut disp, 0x12B, &mut cpu, &mut bus)
         .unwrap()
         .unwrap();
@@ -9111,6 +9129,11 @@ fn trackbox_consumes_windowptr_point_partcode_and_returns_boolean_on_stack() {
 
 #[test]
 fn trackbox_uses_release_point_even_if_pointer_moves_before_refire() {
+    trackbox_check_release(false);
+    trackbox_check_release(true);
+}
+
+fn trackbox_check_release(press_again: bool) {
     let (mut disp, mut cpu, mut bus) = setup();
     let window = bus.alloc(256);
     disp.init_cgraf_window(
@@ -9134,6 +9157,7 @@ fn trackbox_uses_release_point_even_if_pointer_moves_before_refire() {
         0xFF,
     );
 
+    disp.event_queue.clear(); // Discard window setup events.
     for (release_h, live_h, expected) in [(350, 200, 0x0100), (200, 350, 0)] {
         let sp = TEST_SP - 10;
         cpu.write_reg(Register::A7, sp);
@@ -9151,7 +9175,11 @@ fn trackbox_uses_release_point_even_if_pointer_moves_before_refire() {
         assert!(disp.zoom_box_tracking.is_some());
 
         disp.push_mouse_up(90, release_h);
-        disp.set_mouse_position(90, live_h);
+        if press_again {
+            disp.push_mouse_down(90, live_h);
+        } else {
+            disp.set_mouse_position(90, live_h);
+        }
         dispatch(&mut disp, 0x03B, &mut cpu, &mut bus)
             .unwrap()
             .unwrap();
@@ -9159,6 +9187,10 @@ fn trackbox_uses_release_point_even_if_pointer_moves_before_refire() {
         assert_eq!(bus.read_word(TEST_SP), expected);
         assert!(disp.zoom_box_tracking.is_none());
         assert!(disp.event_queue.iter().all(|event| event.what != 2));
+        if press_again {
+            let next = disp.event_queue.pop_front().unwrap();
+            assert_eq!((next.what, next.where_v, next.where_h), (1, 90, live_h));
+        }
     }
 }
 
@@ -11117,6 +11149,11 @@ fn null_event_poll_that_redraws_window_picture_is_not_batchable() {
 
 #[test]
 fn drag_region_offsets_complete_geometry_and_final_release_position() {
+    drag_region_check_release(false);
+    drag_region_check_release(true);
+}
+
+fn drag_region_check_release(press_again: bool) {
     for opcode in [0xA905u16, 0xA926, 0xAD05, 0xAD26] {
         let (mut disp, mut cpu, mut bus) = setup();
         let sp = TEST_SP - 22;
@@ -11152,7 +11189,11 @@ fn drag_region_offsets_complete_geometry_and_final_release_position() {
 
         // Motion after release must not change the returned delta or the region.
         disp.push_mouse_up(40, 60);
-        disp.set_mouse_position(140, 160);
+        if press_again {
+            disp.push_mouse_down(140, 160);
+        } else {
+            disp.set_mouse_position(140, 160);
+        }
         disp.dispatch(opcode, &mut cpu, &mut bus).unwrap();
         assert!(disp.region_tracking.is_none());
         assert_eq!(cpu.read_reg(Register::A7), sp + 22);

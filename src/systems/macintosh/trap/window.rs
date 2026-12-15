@@ -462,11 +462,7 @@ impl super::TrapDispatcher {
         use_drag_pattern: bool,
     ) -> Result<()> {
         if let Some(mut tracking) = self.region_tracking.take() {
-            let down = self.window_tracking_button_down(bus);
-            let mut global = self.window_tracking_mouse_pos(bus);
-            if !down {
-                global = self.take_window_release_point(global);
-            }
+            let (down, global) = self.poll_window_tracking(bus);
             let mouse = Self::drag_region_local_mouse(global, tracking.port_bounds_origin);
             if down {
                 self.refresh_region_drag_outline(bus, &mut tracking, mouse);
@@ -2450,15 +2446,22 @@ impl super::TrapDispatcher {
         )
     }
 
-    // Window and region trackers own the release. The live pointer can
-    // already have moved again by the time the tracking trap resumes.
-    fn take_window_release_point(&mut self, fallback: (i16, i16)) -> (i16, i16) {
-        self.event_queue
+    // A second press may already have restored MBState before the trap
+    // resumes. Finish the retained gesture at its first release and leave
+    // subsequent input queued for the application.
+    fn poll_window_tracking(&mut self, bus: &MacMemoryBus) -> (bool, (i16, i16)) {
+        if let Some(event) = self
+            .event_queue
             .iter()
             .position(|event| event.what == 2)
             .and_then(|index| self.event_queue.remove(index))
-            .map(|event| (event.where_v, event.where_h))
-            .unwrap_or(fallback)
+        {
+            return (false, (event.where_v, event.where_h));
+        }
+        (
+            self.window_tracking_button_down(bus),
+            self.window_tracking_mouse_pos(bus),
+        )
     }
 
     pub(super) fn window_tracking_mouse_pos(&self, bus: &MacMemoryBus) -> (i16, i16) {
@@ -6459,8 +6462,8 @@ impl super::TrapDispatcher {
             // Macintosh Toolbox Essentials (1992), pp. 4-94 to 4-95.
             (true, 0x125) => {
                 if let Some(mut tracking) = self.window_tracking.take() {
-                    let mouse = self.window_tracking_mouse_pos(bus);
-                    if self.window_tracking_button_down(bus) {
+                    let (down, mouse) = self.poll_window_tracking(bus);
+                    if down {
                         self.refresh_window_drag_outline(bus, &mut tracking, mouse);
                         cpu.write_reg(Register::A7, tracking.stack_ptr);
                         self.window_tracking = Some(tracking);
@@ -6468,7 +6471,6 @@ impl super::TrapDispatcher {
                     }
 
                     self.restore_window_drag_outline_pixels(bus, &tracking.outline_saved_pixels);
-                    let mouse = self.take_window_release_point(mouse);
                     let mut moved_window = None;
                     if Self::point_in_rect(mouse.0, mouse.1, tracking.bounds_rect)
                         && mouse != tracking.start_mouse
@@ -6710,13 +6712,13 @@ impl super::TrapDispatcher {
             // Macintosh Volume I (1985), pp. I-297--I-299.
             (true, 0x12B) => {
                 if let Some(mut tracking) = self.grow_window_tracking.take() {
-                    let mouse = self.window_tracking_mouse_pos(bus);
+                    let (down, mouse) = self.poll_window_tracking(bus);
                     let valid_surface = self.screen_mode == tracking.screen_mode;
                     let valid_window = self.window_list.contains(&tracking.window_ptr)
                         && self.window_visible(bus, tracking.window_ptr)
                         && self.window_global_port_rect(bus, tracking.window_ptr)
                             == tracking.original_content_rect;
-                    if self.window_tracking_button_down(bus) && valid_surface && valid_window {
+                    if down && valid_surface && valid_window {
                         self.refresh_window_grow_outline(bus, &mut tracking, mouse);
                         cpu.write_reg(Register::A7, tracking.stack_ptr);
                         self.grow_window_tracking = Some(tracking);
@@ -6729,7 +6731,6 @@ impl super::TrapDispatcher {
                             &tracking.outline_saved_pixels,
                         );
                     }
-                    let mouse = self.take_window_release_point(mouse);
                     let result = if valid_surface && valid_window {
                         let (height, width) = crate::window_manager::grow_dimensions_from_drag(
                             tracking.original_content_rect,
@@ -7623,12 +7624,12 @@ impl super::TrapDispatcher {
             // Stack: SP+0: partCode(2), SP+2: thePt(4), SP+6: theWindow(4). Result at SP+10. Pop 10.
             (true, 0x03B) => {
                 if let Some(tracking) = self.zoom_box_tracking.take() {
-                    if self.window_tracking_button_down(bus) {
+                    let (down, mouse) = self.poll_window_tracking(bus);
+                    if down {
                         cpu.write_reg(Register::A7, tracking.stack_ptr);
                         self.zoom_box_tracking = Some(tracking);
                         return Some(Ok(()));
                     }
-                    let mouse = self.take_window_release_point(self.window_tracking_mouse_pos(bus));
                     let inside = Self::point_in_rect(mouse.0, mouse.1, tracking.hit_rect);
                     bus.write_word(tracking.stack_ptr + 10, if inside { 0x0100 } else { 0 });
                     cpu.write_reg(Register::A7, tracking.stack_ptr + 10);
