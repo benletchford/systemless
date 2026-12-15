@@ -6949,7 +6949,7 @@ fn ppc_modal_dialog(
                     handled_edit_event = true;
                 }
                 None
-            } else if matches!(character, 0x08 | 0x1c | 0x1d | 0x20..=0x7e) {
+            } else if matches!(character, 0x08 | 0x1c | 0x1d | 0x20..=0x7e | 0x80..=0xff) {
                 let te_handle = memory
                     .read_u32_be(dialog + DIALOG_TEXT_HANDLE_OFFSET)
                     .unwrap_or(0);
