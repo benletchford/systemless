@@ -1280,6 +1280,11 @@ pub(super) fn ppc_dispatch_legacy_control(
                 let slider = controls.iter().any(|record| {
                     record.handle == cpu.gpr[3] && (48..=63).contains(&record.proc_id)
                 });
+                let input = if slider {
+                    ppc_button_tracking_input(event_queue, input)
+                } else {
+                    input
+                };
                 let live = if slider {
                     ppc_control_ptr(memory, cpu.gpr[3])
                         .and_then(|control| memory.read_u32_be(control + PPC_CONTROL_OWNER_OFFSET))

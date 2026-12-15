@@ -6306,6 +6306,32 @@ fn track_control_slider_thumb_follows_the_held_mouse_to_the_release_point() {
     assert!(matches!(released.result, PpcRunResult::Halted { .. }));
     assert_eq!(loaded.cpu.gpr[3], 129);
     assert_eq!(value(&mut loaded), Some(0));
+
+    // A second drag ends in the middle. Motion back to the right
+    // before the import resumes must not change the committed value.
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.gpr[3] = handle;
+    loaded.cpu.gpr[4] = (20 << 16) | 25;
+    loaded.cpu.gpr[5] = 0;
+    let (v, h) = global(20, 140);
+    loaded.set_input_snapshot(PpcInputSnapshot {
+        mouse_button: true, mouse_v: v, mouse_h: h, ..Default::default()
+    });
+    let held = loaded.run_with_hle_imports(64);
+    assert!(!matches!(held.result, PpcRunResult::Halted { .. }));
+    assert_eq!(value(&mut loaded), Some(10));
+    let (where_v, where_h) = global(20, 84);
+    loaded.set_event_queue([PpcQueuedEvent {
+        what: 2, message: 0, when: 77, where_v, where_h, modifiers: 0,
+    }]);
+    loaded.set_input_snapshot(PpcInputSnapshot {
+        mouse_v: v, mouse_h: h, ..Default::default()
+    });
+    let released = loaded.run_with_hle_imports(64);
+    assert!(matches!(released.result, PpcRunResult::Halted { .. }));
+    assert_eq!(loaded.cpu.gpr[3], 129);
+    assert_eq!(value(&mut loaded), Some(5));
+    assert!(loaded.event_queue().is_empty());
 }
 
 #[test]
