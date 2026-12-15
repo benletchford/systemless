@@ -2025,7 +2025,13 @@ fn ppc_dispatch_dialog_compatibility(
                                 record.handle == item.handle
                                     && (48..=63).contains(&record.proc_id)
                             });
-                            let (where_v, where_h) = if slider && event.what == 1 {
+                            let tracking_slider = slider && event.what == 1;
+                            let input = if tracking_slider {
+                                ppc_button_tracking_input(event_queue, input)
+                            } else {
+                                input
+                            };
+                            let (where_v, where_h) = if tracking_slider {
                                 (input.mouse_v, input.mouse_h)
                             } else {
                                 (event.where_v, event.where_h)
@@ -2041,7 +2047,7 @@ fn ppc_dispatch_dialog_compatibility(
                                 where_v.saturating_sub(bounds.0),
                                 where_h.saturating_sub(bounds.1),
                             );
-                            if slider && event.what == 1 && input.mouse_button {
+                            if tracking_slider && input.mouse_button {
                                 return PpcImportAction::Yield(u64::MAX);
                             }
                         }
@@ -6615,6 +6621,7 @@ fn ppc_modal_dialog(
         // the mouse; the item is reported once the button is released.
         if let Some((slider_dialog, item_no, handle)) = startup.modal_dialog_slider.take() {
             if slider_dialog == dialog {
+                let input = ppc_button_tracking_input(event_queue, input);
                 let _ = ppc_track_scroll_control_value(
                     memory,
                     handles,
@@ -6803,6 +6810,7 @@ fn ppc_modal_dialog(
                         record.handle == item.handle && (48..=63).contains(&record.proc_id)
                     });
                 if slider {
+                    let input = ppc_button_tracking_input(event_queue, input);
                     let _ = ppc_track_scroll_control_value(
                         memory,
                         handles,

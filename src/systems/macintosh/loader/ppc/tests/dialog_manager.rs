@@ -10617,7 +10617,17 @@ fn modal_dialog_slider_thumb_follows_the_held_mouse_to_the_release_point() {
 
     // Released past the right end: the thumb pins to the maximum and
     // ModalDialog reports the slider item.
-    let probe = run_modal(&mut loaded, false, bounds.1 + 300);
+    loaded.set_event_queue([PpcQueuedEvent {
+        what: 2,
+        message: 0,
+        when: 10,
+        where_v: press_v,
+        where_h: bounds.1 + 300,
+        modifiers: 0,
+    }]);
+    // The pointer has moved back to the middle since mouse-up.
+    let probe = run_modal(&mut loaded, false, at_value(5));
+    assert!(loaded.event_queue().is_empty());
     assert!(!matches!(probe.result, PpcRunResult::CycleLimit { .. }));
     assert_eq!(loaded.memory.read_u16_be(item_hit_ptr), Some(1));
     assert_eq!(value(&mut loaded), Some(10));
