@@ -3576,7 +3576,18 @@ impl FixtureRunner {
     /// Unmount additional read-only media by the reference returned on insert.
     /// Open user files keep the volume mounted and return fBsyErr.
     pub fn unmount_removable_volume(&mut self, ref_num: i16) -> std::result::Result<(), i16> {
-        self.dispatcher.unmount_removable_volume(ref_num)
+        // A guest edit to a published EvQEl makes the guest chain authoritative
+        // at the next reconciliation. Adopt it before withdrawing the diskEvt
+        // so an unrelated edit cannot bring the removed drive back.
+        let published = self.dispatcher.os_event_queue_published;
+        if published {
+            self.dispatcher.reconcile_os_event_queue(&mut self.bus);
+        }
+        self.dispatcher.unmount_removable_volume(ref_num)?;
+        if published {
+            self.dispatcher.reconcile_os_event_queue(&mut self.bus);
+        }
+        Ok(())
     }
 
     /// Drain successful unmounts so the host can release its backing media.
