@@ -25,6 +25,19 @@ pub(super) fn ppc_button_feedback_rows(
     proc_id: i16,
 ) -> (i16, Vec<Vec<i16>>) {
     match proc_id {
+        0 | 1 if theme == UiThemeId::ClassicSystem7 => {
+            // Leave the one-pixel frame intact when inverting the face.
+            let ((top, left, bottom, right), oval) = if proc_id == 1 {
+                (crate::control_manager::standard_checkbox_layout(rect).indicator, 0)
+            } else {
+                (rect, crate::control_manager::STANDARD_BUTTON_OVAL - 2)
+            };
+            if bottom.saturating_sub(top) <= 2 || right.saturating_sub(left) <= 2 {
+                return (top, Vec::new());
+            }
+            let face = (top + 1, left + 1, bottom - 1, right - 1);
+            (face.0, ppc_round_rect_rows(face, oval, oval))
+        }
         1 => {
             let indicator = crate::control_manager::standard_checkbox_layout(rect).indicator;
             (indicator.0, ppc_round_rect_rows(indicator, 0, 0))
@@ -32,17 +45,6 @@ pub(super) fn ppc_button_feedback_rows(
         2 => {
             let indicator = crate::control_manager::standard_radio_button_layout(rect).indicator;
             (indicator.0, ppc_oval_rows(indicator))
-        }
-        0 if theme == UiThemeId::ClassicSystem7 => {
-            // Match the inner edge of the one-pixel FrameRoundRect. Inverting
-            // the outline as well would erase it while the button is held.
-            let (top, left, bottom, right) = rect;
-            if bottom.saturating_sub(top) <= 2 || right.saturating_sub(left) <= 2 {
-                return (top, Vec::new());
-            }
-            let face = (top + 1, left + 1, bottom - 1, right - 1);
-            let oval = crate::control_manager::STANDARD_BUTTON_OVAL - 2;
-            (face.0, ppc_round_rect_rows(face, oval, oval))
         }
         _ => {
             let oval = crate::control_manager::STANDARD_BUTTON_OVAL;
