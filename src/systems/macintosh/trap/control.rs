@@ -39,6 +39,20 @@ struct FindControlSearch {
     seen: std::collections::HashSet<u32>,
 }
 
+// Classic press feedback inverts the mark and background inside the
+// one-pixel frame. Very small indicators have no interior.
+fn indicator_interior(rect: Rect) -> Option<Rect> {
+    if rect.bottom.saturating_sub(rect.top) <= 2 || rect.right.saturating_sub(rect.left) <= 2 {
+        return None;
+    }
+    Some(Rect {
+        top: rect.top + 1,
+        left: rect.left + 1,
+        bottom: rect.bottom - 1,
+        right: rect.right - 1,
+    })
+}
+
 impl super::TrapDispatcher {
     const CDEF_DRAW_CNTL_MSG: i16 = 0;
     const CDEF_TEST_CNTL_MSG: i16 = 1;
@@ -1815,8 +1829,9 @@ impl super::TrapDispatcher {
                 }
 
                 if self.ui_theme_id() == crate::ui_theme::UiThemeId::ClassicSystem7 && hilite == 1 {
-                    // Pressed: invert the checkbox box area
-                    self.draw_rect(cpu, bus, &box_r, ShapeOp::Invert);
+                    if let Some(face) = indicator_interior(box_r) {
+                        self.draw_rect(cpu, bus, &face, ShapeOp::Invert);
+                    }
                 }
             }
             2 => {
@@ -1899,8 +1914,9 @@ impl super::TrapDispatcher {
                 }
 
                 if self.ui_theme_id() == crate::ui_theme::UiThemeId::ClassicSystem7 && hilite == 1 {
-                    // Pressed: invert the circle area
-                    self.draw_oval(cpu, bus, &circle_r, ShapeOp::Invert);
+                    if let Some(face) = indicator_interior(circle_r) {
+                        self.draw_oval(cpu, bus, &face, ShapeOp::Invert);
+                    }
                 }
             }
             16 => {
