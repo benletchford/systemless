@@ -575,6 +575,8 @@ fn host_unmount_preserves_guest_queue_edits_without_reviving_removed_disc() {
     use crate::systems::macintosh::game::insert_locked_volume_from_path;
 
     let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    // GetEvQHdr has already exposed the queue to the guest.
+    runner.dispatcher.reconcile_os_event_queue(&mut runner.bus);
     let media = tempfile::tempdir().unwrap();
     let mut insert = |name: &str| {
         let folder = media.path().join(name);
@@ -583,7 +585,6 @@ fn host_unmount_preserves_guest_queue_edits_without_reviving_removed_disc() {
     };
     let first = insert("First");
     let second = insert("Second");
-    runner.dispatcher.reconcile_os_event_queue(&mut runner.bus);
 
     // A guest can edit an EvQEl through GetEvQHdr between trap boundaries.
     const Q_HEAD: u32 = 0x014A + 2;
