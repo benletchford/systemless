@@ -9272,15 +9272,16 @@ impl super::TrapDispatcher {
                 enabled, pressed, selected, false,
             );
         } else if radio {
-            // Invert each span including the outline, leaving the dialog
-            // background outside the circle untouched.
+            // Match classic Control Manager tracking. Only invert the face.
+            // The symmetric outline spans two pixels on the second row
+            // and fills the entire center on the first and last rows.
             for (row, mask) in Self::CLASSIC_RADIO_OUTLINE_12.iter().enumerate() {
-                let inset = mask.find('#').unwrap() as i16;
+                let inset = mask[..mask.len() / 2].rfind('#').unwrap() as i16 + 1;
                 let line = y + row as i16;
                 self.invert_rect_exact(bus, line, x + inset, line + 1, x + size - inset);
             }
         } else {
-            self.invert_rect_exact(bus, y, x, y + size, x + size);
+            self.invert_rect_exact(bus, y + 1, x + 1, y + size - 1, x + size - 1);
         }
     }
 
