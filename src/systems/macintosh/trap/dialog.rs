@@ -5120,6 +5120,22 @@ impl super::TrapDispatcher {
         }
     }
 
+    // In a single TextEdit line, Up and Down move to the field boundaries.
+    // Wrapped lines need a vertical move that preserves the horizontal position.
+    fn modal_edit_is_single_line(&self) -> bool {
+        let Some(tracking) = self.dialog_tracking.as_ref() else {
+            return false;
+        };
+        let Some(item) = tracking.items.get((tracking.edit_item - 1) as usize) else {
+            return false;
+        };
+        let text = encode_mac_roman_lossy(&tracking.edit_text);
+        let (font, _, size) = self.item_text_state();
+        let width = item.rect.3.saturating_sub(item.rect.1);
+        !text.contains(&b'\r')
+            && self.te_wrap_lines(font, self.tx_face as u8, size, &text, width).len() <= 1
+    }
+
     fn apply_modal_edit_key(tracking: &mut DialogTrackingState, key: u8) {
         let Some(item) = tracking.items.get_mut((tracking.edit_item - 1) as usize) else {
             return;
@@ -5132,12 +5148,19 @@ impl super::TrapDispatcher {
         } else {
             (0, text.len())
         };
-        let mut buffer = crate::text_edit::TextEditBuffer::new(text, start, end);
-        buffer.apply_key(key);
-        tracking.edit_text = decode_mac_roman(buffer.text());
+        let caret = match key {
+            0x1E => 0,
+            0x1F => text.len(),
+            _ => {
+                let mut buffer = crate::text_edit::TextEditBuffer::new(text, start, end);
+                buffer.apply_key(key);
+                tracking.edit_text = decode_mac_roman(buffer.text());
+                buffer.selection().start
+            }
+        };
         tracking.edit_text_modified = true;
         item.text = tracking.edit_text.clone();
-        let caret = buffer.selection().start.min(i16::MAX as usize) as i16;
+        let caret = caret.min(i16::MAX as usize) as i16;
         item.sel_start = caret;
         item.sel_end = caret;
     }
@@ -14139,6 +14162,8 @@ impl super::TrapDispatcher {
                                         let key_code = ((e.message >> 8) & 0xFF) as u8;
                                         let printable = matches!(char_code, 0x20..=0x7E | 0x80..=0xFF);
                                         if matches!(char_code, 0x08 | 0x1C | 0x1D)
+                                            || (matches!(char_code, 0x1E | 0x1F)
+                                                && self.modal_edit_is_single_line())
                                             || (printable && e.modifiers & 0x0100 == 0)
                                         {
                                         let mut text_trace = None;
