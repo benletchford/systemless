@@ -1528,7 +1528,11 @@ pub(super) fn ppc_te_key(
     let Some(mut buffer) = ppc_te_edit_buffer(memory, handles, te_handle) else {
         return PPC_NIL_HANDLE_ERR;
     };
-    buffer.apply_key(key);
+    if key == 0x7f {
+        buffer.delete_forward();
+    } else {
+        buffer.apply_key(key);
+    }
     ppc_te_commit_edit_buffer(
         allocator,
         memory,

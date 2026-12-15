@@ -2616,6 +2616,43 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
     assert_eq!(loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET), Some(7));
     assert_eq!(loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET), Some(7));
     assert_eq!(edge_probe(&mut loaded), white);
+
+    // Forward Delete at the end leaves the last byte intact. In the middle
+    // it removes the following byte, or the entire selection if present.
+    for (start, end, expected) in [
+        (7, 7, &b"Pilotx\x8e"[..]),
+        (5, 5, &b"Pilot\x8e"[..]),
+        (0, 5, &b"\x8e"[..]),
+        (0, 0, &b""[..]),
+    ] {
+        let _ = loaded
+            .memory
+            .write_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET, start);
+        let _ = loaded
+            .memory
+            .write_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET, end);
+        modal(
+            &mut loaded,
+            PpcQueuedEvent {
+                what: 3,
+                message: (0x75 << 8) | 0x7f,
+                when: 0,
+                where_v: 0,
+                where_h: 0,
+                modifiers: 0,
+            },
+        );
+        let text = ppc_te_text_bytes(&mut loaded.memory, &test_handle_records!(loaded), te_handle);
+        assert_eq!(text.as_deref(), Some(expected));
+        assert_eq!(
+            loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET),
+            Some(start)
+        );
+        assert_eq!(
+            loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET),
+            Some(start)
+        );
+    }
 }
 
 #[test]

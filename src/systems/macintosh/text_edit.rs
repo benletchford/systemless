@@ -163,6 +163,14 @@ impl TextEditBuffer {
         true
     }
 
+    /// Delete the selection or the byte following the insertion point.
+    pub(crate) fn delete_forward(&mut self) {
+        if self.selection.is_empty() && self.selection.end < self.text.len() {
+            self.selection.end += 1;
+        }
+        self.delete_selection();
+    }
+
     /// Apply the byte accepted by `TEKey`.
     ///
     /// Backspace deletes the selection or the preceding character. Left and
