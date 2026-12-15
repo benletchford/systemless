@@ -992,10 +992,7 @@ impl super::TrapDispatcher {
         cpu.write_reg(Register::A7, tracking.stack_ptr + 12);
     }
 
-    fn simple_control_tracking_state(&self, bus: &MacMemoryBus) -> (bool, bool) {
-        let Some(tracking) = self.control_tracking.as_ref() else {
-            return (false, false);
-        };
+    fn control_tracking_sample(&self, bus: &MacMemoryBus) -> (bool, (i16, i16)) {
         // A second press can restore MBState before TrackControl resumes.
         // The first mouseUp still ends this click, at its own coordinates.
         let release = self.event_queue
@@ -1003,9 +1000,17 @@ impl super::TrapDispatcher {
             .find(|event| matches!(event.what, 1 | 2))
             .filter(|event| event.what == 2);
         let down = release.is_none() && self.control_tracking_button_down(bus);
-        let (v, h) = release
+        let mouse = release
             .map(|event| (event.where_v, event.where_h))
             .unwrap_or_else(|| self.control_tracking_mouse_pos(bus));
+        (down, mouse)
+    }
+
+    fn simple_control_tracking_state(&self, bus: &MacMemoryBus) -> (bool, bool) {
+        let Some(tracking) = self.control_tracking.as_ref() else {
+            return (false, false);
+        };
+        let (down, (v, h)) = self.control_tracking_sample(bus);
         // A nil-action scroll bar tracks one arrow or page, not the whole bar.
         let inside = if matches!(tracking.simple_part, 20..=23) {
             self.scrollbar_tracking_part(bus, (v, h)) == tracking.simple_part
@@ -4165,9 +4170,9 @@ impl super::TrapDispatcher {
                     return Some(Ok(()));
                 }
                 if let Some(mut tracking) = self.scrollbar_thumb_tracking.take() {
-                    let mouse = self.window_tracking_mouse_pos(bus);
+                    let (down, mouse) = self.control_tracking_sample(bus);
                     let inside_slop = Self::point_in_rect(mouse.0, mouse.1, tracking.slop_rect);
-                    if self.control_tracking_button_down(bus) {
+                    if down {
                         if inside_slop {
                             let mouse_axis = if tracking.is_vertical { mouse.0 } else { mouse.1 };
                             let start_axis = if tracking.is_vertical { tracking.start_mouse.0 } else { tracking.start_mouse.1 };

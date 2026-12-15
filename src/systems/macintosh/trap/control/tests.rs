@@ -1980,6 +1980,49 @@ fn trackcontrol_calls_radio_action_with_the_radio_handle_and_part() {
 }
 
 #[test]
+fn scrollbar_thumb_ends_at_queued_release_before_later_input() {
+    use crate::memory::globals::addr;
+    for (release, pointer, pressed_again, part, value) in [
+        (200, 100, false, 129, 100),
+        (300, 188, false, 0, 40),
+        (200, 100, true, 129, 100),
+    ] {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let sp = 0x300000;
+        let (handle, ptr) =
+            alloc_scrollbar_control(&mut disp, &mut bus, (60, 240, 220, 256), 255, 0, 40, 0, 100);
+        cpu.write_reg(Register::A7, sp);
+        bus.write_long(sp, 0);
+        bus.write_word(sp + 4, 125);
+        bus.write_word(sp + 6, 248);
+        bus.write_long(sp + 8, handle);
+        disp.input_state.set_mouse_button_for_test(true);
+        disp.input_state.set_mouse_position_for_test((125, 248));
+        bus.write_byte(addr::MB_STATE, 0);
+        disp.dispatch_control(true, 0x168, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert!(disp.scrollbar_thumb_tracking.is_some());
+
+        disp.push_mouse_up(release, 248);
+        if pressed_again {
+            disp.push_mouse_down(pointer, 248);
+        }
+        disp.input_state.set_mouse_position_for_test((pointer, 248));
+        bus.write_byte(addr::MB_STATE, if pressed_again { 0 } else { 0x80 });
+        disp.dispatch_control(true, 0x168, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert!(disp.scrollbar_thumb_tracking.is_none());
+        assert_eq!(cpu.read_reg(Register::A7), sp + 12);
+        assert_eq!(bus.read_word(sp + 12), part);
+        assert_eq!(bus.read_word(ptr + 18), value);
+        assert!(!disp.event_queue.iter().any(|event| event.what == 2));
+        assert_eq!(disp.event_queue.iter().any(|event| event.what == 1), pressed_again);
+    }
+}
+
+#[test]
 fn nil_action_scrollbar_waits_for_release_on_the_original_part() {
     use crate::memory::globals::addr;
     for (start, part) in [(68, 20), (210, 21), (90, 22), (170, 23)] {
