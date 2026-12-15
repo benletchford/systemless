@@ -20771,6 +20771,56 @@
     }
 
     #[test]
+    fn teclick_ignores_motion_after_release() {
+        check_teclick_release(false);
+    }
+
+    #[test]
+    fn teclick_ends_at_queued_release_before_next_press() {
+        check_teclick_release(true);
+    }
+
+    fn check_teclick_release(press_again: bool) {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let handle = make_te_with_text(&mut disp, &mut bus, b"HELLO WORLD");
+        let te = bus.read_long(handle);
+        let port = bus.read_long(te + TrapDispatcher::TE_IN_PORT_OFFSET);
+        bus.write_word(port + 8, (-50i16) as u16);
+        bus.write_word(port + 10, (-40i16) as u16);
+        let start = disp.te_char_to_point(&bus, handle, 8);
+        let end = disp.te_char_to_point(&bus, handle, 2);
+        bus.write_long(TEST_SP, handle);
+        bus.write_word(TEST_SP + 4, 0);
+        bus.write_word(TEST_SP + 6, start.0 as u16);
+        bus.write_word(TEST_SP + 8, start.1 as u16);
+        disp.input_state.set_mouse_button_for_test(true);
+        disp.dispatch_dialog(true, 0x1D4, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+
+        // The pointer has moved since release when the retained trap resumes.
+        disp.push_mouse_up(end.0 + 50, end.1 + 40);
+        bus.write_word(crate::memory::globals::addr::MOUSE_LOC2, 400);
+        bus.write_word(crate::memory::globals::addr::MOUSE_LOC2 + 2, 700);
+        if press_again {
+            disp.push_mouse_down(400, 700);
+        }
+        disp.dispatch_dialog(true, 0x1D4, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 10);
+        assert!(!disp.is_tracking_refire(0xA9D4));
+        assert_eq!(bus.read_word(te + TrapDispatcher::TE_SEL_START_OFFSET), 2);
+        assert_eq!(bus.read_word(te + TrapDispatcher::TE_SEL_END_OFFSET), 8);
+        if press_again {
+            let next = disp.event_queue.front().unwrap();
+            assert_eq!((next.what, next.where_v, next.where_h), (1, 400, 700));
+        } else {
+            assert!(disp.event_queue.front().is_none());
+        }
+    }
+
+    #[test]
     fn teclick_repeated_calls_balance_stack_no_drift() {
         // An 8-call composition of TEClick keeps the A7 advance balanced at
         // exactly 8 * 10 = 80 bytes; per-call pop errors that cancel
