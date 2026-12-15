@@ -2777,6 +2777,24 @@ pub struct TrapDispatcher {
 
 pub(crate) type ResourceFileMap = ProcessResourceFileMap;
 
+/// Resource Manager traps that can add, remove or rename resources, or
+/// change resource or map attributes, in some open file.
+fn changes_resource_map(trap: u16) -> bool {
+    matches!(
+        trap & !0x0400,
+        0xA9A7 // SetResAttrs
+            | 0xA9A9 // SetResInfo
+            | 0xA9AA // ChangedResource
+            | 0xA9AB // AddResource
+            | 0xA9AC // AddReference
+            | 0xA9AD // RmveResource
+            | 0xA9AE // RmveReference
+            | 0xA9B0 // WriteResource
+            | 0xA999 // UpdateResFile
+            | 0xA9F7 // SetResFileAttrs
+    )
+}
+
 /// State owned by a classic movie-controller component instance.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ClassicMovieController {
@@ -7121,6 +7139,7 @@ impl TrapDispatcher {
             resource_manager
                 .resource_handles_by_key
                 .insert((refnum, res_type, res_id), handle);
+            resource_manager.stale_guest_resource_maps.insert(refnum);
         });
     }
 
@@ -7137,6 +7156,29 @@ impl TrapDispatcher {
             resource_manager
                 .resource_handles_by_key
                 .remove(&(refnum, res_type, res_id));
+            resource_manager.stale_guest_resource_maps.insert(refnum);
+            // System references added by AddReference in other files share
+            // this handle through its data.
+            let ptr = resource_manager
+                .loaded_handles
+                .get(&handle)
+                .map(|entry| entry.0);
+            let sharing: Vec<u16> = resource_manager
+                .resources
+                .iter()
+                .flat_map(|resources| resources.files.iter())
+                .filter(|(_, file)| {
+                    file.loaded.iter().any(|(key, &loaded_ptr)| {
+                        Some(loaded_ptr) == ptr
+                            && file
+                                .attrs
+                                .get(key)
+                                .is_some_and(|attrs| attrs & Self::RES_SYS_REF_ATTR as u8 != 0)
+                    })
+                })
+                .map(|(&file_refnum, _)| file_refnum)
+                .collect();
+            resource_manager.stale_guest_resource_maps.extend(sharing);
         });
     }
 
@@ -9935,6 +9977,10 @@ impl TrapDispatcher {
             });
         self.current_trap_operation = declared_route.operation_id;
         self.current_trap_adapter = selected_adapter;
+        if result.is_ok() && changes_resource_map(effective_trap) {
+            self.mark_all_guest_resource_maps_stale();
+        }
+        self.sync_stale_guest_resource_maps(bus);
         debug_assert!(
             declared_route.allows(selected_adapter),
             "generated adapter registry drift for ${effective_trap:04X}: {selected_adapter:?}"

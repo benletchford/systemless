@@ -10873,7 +10873,7 @@ impl super::TrapDispatcher {
             (true, 0x1C5) => {
                 let sp = cpu.read_reg(Register::A7);
                 let handle = bus.read_long(sp);
-                let result = self.rsrc_map_entry_for_handle(handle);
+                let result = self.rsrc_map_entry_for_handle(bus, handle);
                 if let Some(offset) = result {
                     bus.write_long(sp + 4, offset);
                     bus.write_word(0x0A60, 0);
