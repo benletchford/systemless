@@ -44,8 +44,8 @@ pub struct PpcToolboxStartupState {
     /// Dialog, DITL item number and current pressed appearance.
     pub(super) modal_dialog_button: Option<(u32, u16, bool)>,
     /// A ModalDialog slider drag still in progress: the dialog, the item
-    /// number and its control handle.
-    pub(super) modal_dialog_slider: Option<(u32, u16, u32)>,
+    /// number, control handle and pointer offset from the thumb centre.
+    pub(super) modal_dialog_slider: Option<(u32, u16, u32, (i16, i16))>,
     /// Clip region handles not lent to a window definition's wDraw. Each
     /// active draw has its own, because a definition may cause another
     /// exposure before it returns.
