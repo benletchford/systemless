@@ -4,8 +4,8 @@ kind: game
 title: Battuere 1.0
 summary: >-
   Classic Macintosh 68K 3D raytraced strategy board game by Jamie Morgan played
-  on an 8x8 granite gameboard with striped pawns, variable-ply Minimax AI, LED
-  move clocks, and an overhead tactical view.
+  on an 8x8 granite gameboard with striped pawns, variable-ply Minimax AI, LED move
+  clocks, and an overhead tactical view.
 developer: Jamie Morgan
 publisher: Info-Mac
 year: 1997
@@ -22,12 +22,12 @@ compatibility:
     systemless_version: 0d8811aec
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged Battuere 1.0 BinHex archive
-      on Classic 68K at 800x600. Advances past the splash screen to the High Scores
-      board view, selects File -> New, receives the Blue Minimax AI opening move,
-      and drags two Red pawns forward on the 3D granite board with two further Blue
-      AI replies, live Overhead view updates, and ticking LED Game Time clocks
-      across 815 frontend ticks with zero budget-exhausted frames.
+      Native headless ci-test replay of the unchanged Battuere 1.0 BinHex archive on
+      Classic 68K at 800x600. Advances past the splash screen to the High Scores board
+      view, selects File -> New, receives the Blue Minimax AI opening move, and drags
+      two Red pawns forward on the 3D granite board with two further Blue AI replies,
+      live Overhead view updates, and ticking LED Game Time clocks across 815 frontend
+      ticks with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7889
 runtime:
@@ -39,10 +39,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/battuere-10.hqx
-    expected_sha256: b00dc331ec17dca8c28334827abf646aca4c475e1e418096dad036a53ad8b644
-    expected_size: 670579
+    type: sha256
+    sha256: b00dc331ec17dca8c28334827abf646aca4c475e1e418096dad036a53ad8b644
+    size_bytes: 670579
   provenance:
     redistribution: permitted
     original: true
@@ -51,9 +50,7 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/7889
     license: Shareware
     rights_holder: Jamie Morgan
-    permission: >-
-      Author-submitted $15 shareware distribution uploaded to Info-Mac by Jamie
-      Morgan ("From: jrmorgan@MIT.EDU (Jamie Morgan)", "Subject: Battuere 1.0").
+    permission: "Author-submitted $15 shareware distribution uploaded to Info-Mac by Jamie Morgan (\"From: jrmorgan@MIT.EDU (Jamie Morgan)\", \"Subject: Battuere 1.0\")."
     notes: >-
       Original BinHex-encoded archive of Battuere 1.0 (670,579 bytes, SHA-256
       b00dc331ec17dca8c28334827abf646aca4c475e1e418096dad036a53ad8b644).
@@ -61,8 +58,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/battuere-10/gameplay.png
+    type: sha256
+    sha256: fff00a59d472367d8bc5323b84b23b905a91514f7db30e5da22947e883c6d83d
+    size_bytes: 41686
   provenance:
     redistribution: permitted
     original: true
@@ -71,13 +69,13 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/7889
     rights_holder: Jamie Morgan
     permission: >-
-      Fresh Systemless capture from the freely redistributable Info-Mac Battuere
-      1.0 shareware distribution.
+      Fresh Systemless capture from the freely redistributable Info-Mac Battuere 1.0
+      shareware distribution.
     notes: >-
       640-by-480 content-only Classic 68K gameplay capture showing the active 3D
-      raytraced granite gameboard, Red and Blue striped pawns after opening moves
-      against the Minimax AI, LED Game Time clocks, and Overhead tactical view,
-      with no Classic Mac menu bar or desktop border.
+      raytraced granite gameboard, Red and Blue striped pawns after opening moves against
+      the Minimax AI, LED Game Time clocks, and Overhead tactical view, with no Classic
+      Mac menu bar or desktop border.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/battuere-10.hqx
 - https://github.com/benletchford/systemless/issues/7889
