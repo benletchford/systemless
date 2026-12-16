@@ -671,7 +671,8 @@ fn mount_locked_volume_contents_with_shared_data(
     }
     // A root with a resource-fork prefix would alias another volume
     // during lock checks and unmount. Reject it before publishing any files.
-    if TrapDispatcher::resource_fork_backing_path(&name).is_some() {
+    // Match the ASCII case folding used by volume lookup.
+    if TrapDispatcher::resource_fork_backing_path(&name.to_ascii_lowercase()).is_some() {
         return Err(format!("reserved volume name {volume_name:?}"));
     }
     // Volumes are top-level VFS directories, so any existing volume, folder or
@@ -9599,15 +9600,18 @@ mod tests {
     #[test]
     fn live_insertion_rejects_resource_backing_names_before_mounting() {
         let media = tempfile::tempdir().unwrap();
-        let folder = media.path().join("__rsrc__Disc");
-        std::fs::create_dir(&folder).unwrap();
-        std::fs::write(folder.join("Movie"), b"movie bytes").unwrap();
         let mut runner = new_runner();
         let before = runner.event_manager_snapshot().queue_len;
-        assert!(insert_locked_volume_from_path(&mut runner, &folder).is_err());
-        assert!(runner.vfs_directory_snapshot("__rsrc__Disc").is_none());
-        assert!(runner.vfs_file_snapshot("__rsrc__Disc/Movie").is_none());
-        assert_eq!(runner.event_manager_snapshot().queue_len, before);
+        for name in ["__rsrc__Disc", "__RsRc__Disc"] {
+            let folder = media.path().join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("Movie"), b"movie bytes").unwrap();
+            assert!(insert_locked_volume_from_path(&mut runner, &folder).is_err());
+            assert!(runner.dispatcher().vfs_volume_by_name(name).is_none());
+            assert!(runner.vfs_directory_snapshot(name).is_none());
+            assert!(runner.vfs_file_snapshot(&format!("{name}/Movie")).is_none());
+            assert_eq!(runner.event_manager_snapshot().queue_len, before);
+        }
     }
 
     #[test]
