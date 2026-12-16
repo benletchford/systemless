@@ -5305,7 +5305,29 @@ impl super::TrapDispatcher {
             }
             return (start as u16, end as u16);
         }
-        Self::te_word_bounds_in_text(&text, pos)
+        // Roman TextEdit treats a comma as a separate selection except
+        // between digits, where it belongs to the number.
+        let (start, end) = Self::te_word_bounds_in_text(&text, pos);
+        let mut left = start as usize;
+        for i in left..end as usize {
+            if text[i] != b',' {
+                continue;
+            }
+            if i > 0
+                && text[i - 1].is_ascii_digit()
+                && text.get(i + 1).is_some_and(u8::is_ascii_digit)
+            {
+                continue;
+            }
+            if i == pos {
+                return (i as u16, (i + 1) as u16);
+            }
+            if i > pos {
+                return (left as u16, i as u16);
+            }
+            left = i + 1;
+        }
+        (left as u16, end)
     }
 
     fn modal_edit_click_is_double(

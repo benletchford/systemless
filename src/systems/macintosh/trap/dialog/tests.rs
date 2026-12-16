@@ -8525,6 +8525,28 @@
     }
 
     #[test]
+    fn modal_word_selection_distinguishes_commas_from_numeric_separators() {
+        let (mut disp, _, mut bus) = setup();
+        let handle = make_te_with_text(&mut disp, &mut bus, b"ab,cd 12,34 ,,");
+        for (pos, expected) in [
+            (1, (0, 2)),
+            (2, (2, 3)),
+            (3, (3, 5)),
+            (6, (6, 11)),
+            (8, (6, 11)),
+            (12, (12, 13)),
+            (13, (13, 14)),
+        ] {
+            assert_eq!(
+                disp.modal_word_bounds(&bus, handle, pos),
+                expected,
+                "pos={pos}"
+            );
+        }
+        assert_eq!(disp.te_find_word_bounds(&bus, handle, 1), (0, 5));
+    }
+
+    #[test]
     fn modal_word_selection_groups_spaces_without_crossing_line_breaks() {
         let (mut disp, _, mut bus) = setup();
         let handle = make_te_with_text(&mut disp, &mut bus, b"ab   \r cd");
