@@ -23156,6 +23156,8 @@ fn standard_file_minus_one_where_centres_get_and_put_dialogs() {
 
     let centred_get = disp.standard_file_get_dialog_bounds(None);
     assert_eq!(disp.standard_file_get_dialog_bounds(Some((-1, -1))), centred_get);
+    assert_eq!(disp.standard_file_get_dialog_bounds(Some((0, 0))), centred_get);
+    assert!(centred_get.2 < 600 && centred_get.3 < 800);
     assert!(centred_get.1 > 4 && centred_get.0 > 24, "centred, not pinned: {centred_get:?}");
     assert_eq!(disp.standard_file_get_dialog_bounds(Some((60, 80))).0, 60);
     assert_eq!(disp.standard_file_get_dialog_bounds(Some((60, 80))).1, 80);

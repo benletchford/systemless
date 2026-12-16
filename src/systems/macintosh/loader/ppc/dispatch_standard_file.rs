@@ -852,7 +852,8 @@ impl PpcStandardFileOperation {
             Self::StandardGetFile | Self::StandardPutFile | Self::NavPutFile => return None,
         };
         let origin = ppc_standard_file_point_from_gpr(point);
-        if origin == (-1, -1) {
+        // System 8.1 also centres a legacy Get dialog when where is zero.
+        if origin == (-1, -1) || (origin == (0, 0) && matches!(self, Self::SfGetFile | Self::SfpGetFile)) {
             None
         } else {
             Some(origin)
