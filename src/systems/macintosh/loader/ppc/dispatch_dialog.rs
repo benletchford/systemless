@@ -6778,7 +6778,7 @@ fn ppc_modal_dialog(
                 let te_handle = memory
                     .read_u32_be(dialog + DIALOG_TEXT_HANDLE_OFFSET)
                     .unwrap_or(0);
-                ppc_with_dialog_edit_style(
+                let anchor = ppc_with_dialog_edit_style(
                     window_list,
                     memory,
                     handles,
@@ -6799,16 +6799,10 @@ fn ppc_modal_dialog(
                         )
                     },
                 );
-                // Preserve Shift-click selections. A quick drag
-                // can already have its release queued on this pass.
+                // A quick drag can already have its release queued on this pass.
                 let queued_release = event_queue.iter().find(|e| matches!(e.what, 1 | 2))
                     .is_some_and(|e| e.what == 2);
                 if input.mouse_button || queued_release {
-                    let anchor = ppc_te_record_ptr(memory, te_handle).and_then(|ptr| {
-                        let start = memory.read_u16_be(ptr + PPC_TE_SEL_START_OFFSET)?;
-                        let end = memory.read_u16_be(ptr + PPC_TE_SEL_END_OFFSET)?;
-                        (start == end || event.modifiers & 0x0200 == 0).then_some((start, end))
-                    });
                     if let Some(anchor) = anchor {
                         startup.modal_edit_drag = Some((dialog, item_index, te_handle, anchor));
                     }

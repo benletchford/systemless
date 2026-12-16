@@ -1709,6 +1709,7 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
     (word_start, word_end)
 }
 
+/// Returns the fixed caret or word bounds for subsequent drag tracking.
 pub(super) fn ppc_te_click(
     memory: &mut PpcSectionMem,
     handles: &[PpcHandleRecord],
@@ -1717,16 +1718,10 @@ pub(super) fn ppc_te_click(
     h: i16,
     extend: bool,
     tick_count: u32,
-) {
-    let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle) else {
-        return;
-    };
-    let Some(text) = ppc_te_text_bytes(memory, handles, te_handle) else {
-        return;
-    };
-    let Some((offset, glyph)) = ppc_te_hit_test(memory, handles, te_handle, v, h) else {
-        return;
-    };
+) -> Option<(u16, u16)> {
+    let te_ptr = ppc_te_record_ptr(memory, te_handle)?;
+    let text = ppc_te_text_bytes(memory, handles, te_handle)?;
+    let (offset, glyph) = ppc_te_hit_test(memory, handles, te_handle, v, h)?;
 
     let previous_time = memory
         .read_u32_be(te_ptr + PPC_TE_CLICK_TIME_OFFSET)
@@ -1740,8 +1735,9 @@ pub(super) fn ppc_te_click(
     let is_double = previous_time != 0
         && previous_offset == offset as u16
         && tick_count.wrapping_sub(previous_time) <= double_time;
-    let (selection_start, selection_end) = if is_double && !text.is_empty() {
-        ppc_te_word_bounds(&text, glyph)
+    let (selection_start, selection_end, anchor) = if is_double && !text.is_empty() {
+        let (start, end) = ppc_te_word_bounds(&text, glyph);
+        (start, end, (start, end))
     } else if extend {
         let old_start = usize::from(
             memory
@@ -1754,12 +1750,12 @@ pub(super) fn ppc_te_click(
                 .unwrap_or(0),
         );
         if offset < old_start {
-            (offset, old_end)
+            (offset, old_end, (old_end, old_end))
         } else {
-            (old_start, offset)
+            (old_start, offset, (old_start, old_start))
         }
     } else {
-        (offset, offset)
+        (offset, offset, (offset, offset))
     };
     let _ = memory.write_u16_be(
         te_ptr + PPC_TE_SEL_START_OFFSET,
@@ -1774,6 +1770,10 @@ pub(super) fn ppc_te_click(
     let _ = memory.write_u16_be(te_ptr + PPC_TE_CLICK_LOC_OFFSET, offset as u16);
     let _ = memory.write_u32_be(te_ptr + PPC_TE_CLICK_TIME_OFFSET, tick_count);
     let _ = memory.write_u32_be(te_ptr + PPC_TE_CARET_TIME_OFFSET, tick_count);
+    Some((
+        anchor.0.min(i16::MAX as usize) as u16,
+        anchor.1.min(i16::MAX as usize) as u16,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
