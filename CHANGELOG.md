@@ -1,5 +1,81 @@
 # Changelog
 
+## [0.142.0](https://github.com/benletchford/systemless/compare/v0.141.0...v0.142.0) (2026-12-16)
+
+
+### Features
+
+* **catalogue:** add 3D Brick Bash! 2.0 ([#7807](https://github.com/benletchford/systemless/issues/7807)) ([bee11dc](https://github.com/benletchford/systemless/commit/bee11dc2a3c6d78571675d0301b66ce962eba7b1))
+* **catalogue:** add 500 Cards 1.4 ([#7879](https://github.com/benletchford/systemless/issues/7879)) ([0a7fb71](https://github.com/benletchford/systemless/commit/0a7fb71bd2f442bbf47c33545903fb05b7a9e07f))
+* **catalogue:** add AmoebArena Demo ([#7883](https://github.com/benletchford/systemless/issues/7883)) ([0d8811a](https://github.com/benletchford/systemless/commit/0d8811aecb2131b550b9187895b88a2db5421f0d))
+* **catalogue:** add Awesome BlackJack 1.5 ([#7829](https://github.com/benletchford/systemless/issues/7829)) ([e15f687](https://github.com/benletchford/systemless/commit/e15f68795e0e583cb488bf0f35d9f749671ca29b))
+* **catalogue:** add aWorm 1.0.2 ([#7813](https://github.com/benletchford/systemless/issues/7813)) ([0200730](https://github.com/benletchford/systemless/commit/0200730a969fee920d8089780ae0e6da505101b9))
+* **catalogue:** add Battuere 1.0 ([#7890](https://github.com/benletchford/systemless/issues/7890)) ([9b0c780](https://github.com/benletchford/systemless/commit/9b0c780274539538c2781408640ee4592946d392))
+* **catalogue:** add Boxcars Casino 1.0b ([#7881](https://github.com/benletchford/systemless/issues/7881)) ([516e35b](https://github.com/benletchford/systemless/commit/516e35b06db89d38f06df94bc04066631e935d46))
+* **catalogue:** add Carotto 1.0.4 ([#7805](https://github.com/benletchford/systemless/issues/7805)) ([838b2f0](https://github.com/benletchford/systemless/commit/838b2f05ea3aa28ac08826b06e55e7e760eb8cc1))
+* **catalogue:** add ChessMate 6.3.5 ([#7827](https://github.com/benletchford/systemless/issues/7827)) ([a403958](https://github.com/benletchford/systemless/commit/a4039586ebae96a6335b6c6200746020c4691cc2))
+* **catalogue:** add Chinese Chess Pro 1.0.1 ([#7801](https://github.com/benletchford/systemless/issues/7801)) ([a567d08](https://github.com/benletchford/systemless/commit/a567d08c08bccf485da133da4966af99d1cb7b22))
+* **catalogue:** add Columns PowerPC ([#7795](https://github.com/benletchford/systemless/issues/7795)) ([4e07717](https://github.com/benletchford/systemless/commit/4e07717082dfb8d000358096ed640fd1b5a5d94c))
+* **catalogue:** add Cube Strategy 2.3 ([#7855](https://github.com/benletchford/systemless/issues/7855)) ([9743a09](https://github.com/benletchford/systemless/commit/9743a09513b9a4f8978936804b003ac2b7d82cb6))
+* **catalogue:** add Double 1.1 ([#7839](https://github.com/benletchford/systemless/issues/7839)) ([13fadea](https://github.com/benletchford/systemless/commit/13fadea430188ebf4f541f2aa06bec285fe67465))
+* **catalogue:** add Dr. Max 1.0 ([#7815](https://github.com/benletchford/systemless/issues/7815)) ([ad3a539](https://github.com/benletchford/systemless/commit/ad3a539c090945006f5574bc94dafaa7d840a684))
+* **catalogue:** add Etoile 2.0 ([#7869](https://github.com/benletchford/systemless/issues/7869)) ([df903ae](https://github.com/benletchford/systemless/commit/df903aeecf981994cc597996f95ff74a19aed637))
+* **catalogue:** add Fortune Hangman 1.0 ([#7896](https://github.com/benletchford/systemless/issues/7896)) ([46c9abe](https://github.com/benletchford/systemless/commit/46c9abe3297d7fd5088100237afbbab3a0d005dd))
+* **catalogue:** add Game of Kalah ([#7849](https://github.com/benletchford/systemless/issues/7849)) ([fb3ffa4](https://github.com/benletchford/systemless/commit/fb3ffa49e309775fd52b2ba7b8d69762d0d4b515))
+* **catalogue:** add GnuChessMac 4.0 ([#7859](https://github.com/benletchford/systemless/issues/7859)) ([68d4f8f](https://github.com/benletchford/systemless/commit/68d4f8ff85a9a7e4d6be7a6da73e054c32175b23))
+* **catalogue:** add GoldPusher 1.4 ([#7817](https://github.com/benletchford/systemless/issues/7817)) ([70de83c](https://github.com/benletchford/systemless/commit/70de83cd0adfebe8e1dcfb19bf96b5fbca734c82))
+* **catalogue:** add Macjong 0.20 ([#7892](https://github.com/benletchford/systemless/issues/7892)) ([931fcbf](https://github.com/benletchford/systemless/commit/931fcbfa52e5aa8ce5b31c8fcb71534f874ba00b))
+* **catalogue:** add MacPatience 2.01 ([#7841](https://github.com/benletchford/systemless/issues/7841)) ([b0e9bc6](https://github.com/benletchford/systemless/commit/b0e9bc611cf852a1b0aa36739d9ddc206978d3f7))
+* **catalogue:** add MacQubic 3.2 ([#7851](https://github.com/benletchford/systemless/issues/7851)) ([1546f27](https://github.com/benletchford/systemless/commit/1546f27f780c528d1fe3ba439d22488755986016))
+* **catalogue:** add MacSnails ([#7867](https://github.com/benletchford/systemless/issues/7867)) ([2ece868](https://github.com/benletchford/systemless/commit/2ece86833a05b79bac1d2e9f6114d5eed6cb7db5))
+* **catalogue:** add Mazeworld 1.0.3 ([#7863](https://github.com/benletchford/systemless/issues/7863)) ([99a3d84](https://github.com/benletchford/systemless/commit/99a3d844b5d9317d3eb730e16f4675d08ac6c75e))
+* **catalogue:** add Monte Carlo Solitaire 1.0 ([#7871](https://github.com/benletchford/systemless/issues/7871)) ([80efbdd](https://github.com/benletchford/systemless/commit/80efbdd0f2532b65732bd0ab452da120670659e2))
+* **catalogue:** add Poing! 1.1 ([#7784](https://github.com/benletchford/systemless/issues/7784)) ([1f66a35](https://github.com/benletchford/systemless/commit/1f66a354c560964bb41d47dba7c2e116be7aa8de))
+* **catalogue:** add Poker Solitaire 0.9B ([#7877](https://github.com/benletchford/systemless/issues/7877)) ([c14b6b1](https://github.com/benletchford/systemless/commit/c14b6b153b92a13b2969e1e33edbcdbb22d64dce))
+* **catalogue:** add Poor Man's Solitaire 2.2 ([#7837](https://github.com/benletchford/systemless/issues/7837)) ([d4e0941](https://github.com/benletchford/systemless/commit/d4e09418c715f7a9ed74baa4fc13e1d69e678a17))
+* **catalogue:** add SCS Mines 1.0 ([#7823](https://github.com/benletchford/systemless/issues/7823)) ([02fc86e](https://github.com/benletchford/systemless/commit/02fc86e6fbaface498293982aaf89bc14be1b7a8))
+* **catalogue:** add Sphaera 1.0 ([#7793](https://github.com/benletchford/systemless/issues/7793)) ([8efde8c](https://github.com/benletchford/systemless/commit/8efde8c3167eb20a0d287a3db7fd3373c2b8e0b2))
+* **catalogue:** add Spider 1.3 ([#7831](https://github.com/benletchford/systemless/issues/7831)) ([c0c0c58](https://github.com/benletchford/systemless/commit/c0c0c585172ee85b5c309e30509781fb5b7c86b1))
+* **catalogue:** add Star Flick 1.0.3 ([#7819](https://github.com/benletchford/systemless/issues/7819)) ([83f2a19](https://github.com/benletchford/systemless/commit/83f2a19b30cddd42583eeb5a03fbd8ca72a79fce))
+
+
+### Bug Fixes
+
+* **68k:** accept MacRoman characters in modal text fields ([8e649c6](https://github.com/benletchford/systemless/commit/8e649c6409f292364c5e909efe78a0290688c61f))
+* **68k:** extend modal text selections on Shift-click ([ae97de2](https://github.com/benletchford/systemless/commit/ae97de26aa9daaf8c9db4d98e81867d356869dcd))
+* **68k:** handle Up and Down in single-line modal text fields ([02e4f6c](https://github.com/benletchford/systemless/commit/02e4f6c66beff6a823e505a30f4618f9a6179d40))
+* **68k:** hit-test custom controls at the mouse-up position ([#7799](https://github.com/benletchford/systemless/issues/7799)) ([6ada956](https://github.com/benletchford/systemless/commit/6ada956ccdef0c6cdf4a9ba92fb82723918a26c5))
+* **68k:** move the caret and edit at its position in modal dialogs ([e43d7ba](https://github.com/benletchford/systemless/commit/e43d7ba77a2307b76d4c53590d18b236fb2cf101))
+* **68k:** place the caret at the click in modal text fields ([7c7201b](https://github.com/benletchford/systemless/commit/7c7201b2c14df965fa7965cc64e6c1f6adf3e187))
+* **68k:** preserve classic checkbox and radio button frames while pressed ([#7811](https://github.com/benletchford/systemless/issues/7811)) ([5becd72](https://github.com/benletchford/systemless/commit/5becd72722a499dd7e499bb766b5c02d6e6b3ab0))
+* **68k:** preserve classic modal checkbox and radio frames during presses ([132504b](https://github.com/benletchford/systemless/commit/132504bc2bdd983bad5a730206f0fd0ed00a00ec))
+* **68k:** select popup items at the mouse-up position ([#7786](https://github.com/benletchford/systemless/issues/7786)) ([03cf7c0](https://github.com/benletchford/systemless/commit/03cf7c06999ab7ad1d9b992d827e9390e745d6a5))
+* **68k:** track drag selections in modal text fields ([8251dbd](https://github.com/benletchford/systemless/commit/8251dbd97ad7554bb1d93dd5807c18d7a7f783c1))
+* **catalogue:** force HTTP/1.1 for R2 uploads ([#7900](https://github.com/benletchford/systemless/issues/7900)) ([92094b4](https://github.com/benletchford/systemless/commit/92094b4cc0362d537a1992dc951411cf5a2c9766))
+* **ppc:** accept MacRoman characters in modal text fields ([52c5e72](https://github.com/benletchford/systemless/commit/52c5e723a996a173eebb2a8d79450d96eec9f840))
+* **ppc:** delete the character after the caret on Forward Delete ([#7845](https://github.com/benletchford/systemless/issues/7845)) ([87a7dfd](https://github.com/benletchford/systemless/commit/87a7dfdb6420e16fc2e5920919a3989eca62e79b))
+* **ppc:** extend single-line modal selections with Shift-Up and Shift-Down ([3fc3f55](https://github.com/benletchford/systemless/commit/3fc3f55d6ba64ef7be319cf60c204e64fe684882))
+* **ppc:** handle left and right arrows in modal dialog text fields ([186896d](https://github.com/benletchford/systemless/commit/186896d3aabec6c3704d95b1d3c8fde01f451c46))
+* **ppc:** keep unhandled Command shortcuts out of modal text fields ([1a5512b](https://github.com/benletchford/systemless/commit/1a5512b660c8c71b0c5fe352c706bc705aa468ce))
+* **ppc:** move the caret with Up and Down in single-line modal fields ([#7861](https://github.com/benletchford/systemless/issues/7861)) ([34e6c1b](https://github.com/benletchford/systemless/commit/34e6c1b63af14603086808dbc4ef23c8125aa436))
+* **ppc:** preserve classic checkbox frames while pressed ([5213a25](https://github.com/benletchford/systemless/commit/5213a2565dc8bb3322c7d2d4a40951c1d111cf6c))
+* **ppc:** preserve classic radio button frames while pressed ([addc715](https://github.com/benletchford/systemless/commit/addc715f69ab98a9aa2c7ac7ff3ae3d46b55453a))
+* **ppc:** preserve the thumb grab point in modal dialog sliders ([#7809](https://github.com/benletchford/systemless/issues/7809)) ([00996e5](https://github.com/benletchford/systemless/commit/00996e5da09ad62fe3147d92c2a27049037ab1c2))
+* **ppc:** show the selection immediately after Command-A in modal fields ([#7873](https://github.com/benletchford/systemless/issues/7873)) ([f976c17](https://github.com/benletchford/systemless/commit/f976c17ff4d5a342ee3d018c5b7be5ed4008a076))
+
+
+### Performance Improvements
+
+* **classic_gl:** optimize software rasterization and texture uploads ([6d3b782](https://github.com/benletchford/systemless/commit/6d3b782170dbbd7bbb346c98f02ef0946b82e35f))
+* **idle:** admit paired self-posted application events to idle cycles ([5c03c3d](https://github.com/benletchford/systemless/commit/5c03c3d1e8930aed05cab1ac3d4ba80f07540fef))
+* **runner:** skip exact trapless 68K spin loops in RAM ([d3ce6e6](https://github.com/benletchford/systemless/commit/d3ce6e6bce7807b3528f2ede5fac756ed62d9cf9))
+
+
+### Code Refactoring
+
+* **idle:** replace TickCount spin templates with a bounded evaluator ([52ffd28](https://github.com/benletchford/systemless/commit/52ffd28331e0aeb6357eda075a397d65cdb06b8f))
+* **ppc:** dispatch supported imports directly by target ([921d86a](https://github.com/benletchford/systemless/commit/921d86ac317ab84158b36cf2d8f7cdf5b206f5ba))
+
 ## [0.141.0](https://github.com/benletchford/systemless/compare/v0.140.0...v0.141.0) (2026-12-15)
 
 
