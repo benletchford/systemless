@@ -3,12 +3,13 @@ id: colorfall
 kind: game
 title: ColorFall 1.11
 summary: >-
-  Classic Macintosh color-matching falling-block puzzle game by John V. Holder
-  where four-color squares drop down the playfield to form lines, diagonals, or boxes
-  of four or more matching colors.
+  Classic Macintosh falling-block puzzle game by John V. Holder where players
+  position and rotate 2x2 colored blocks to match four or more of the same color
+  in a row, column, diagonal, or square while handling random events like bombs
+  and falling weights.
 developer: John V. Holder
 publisher: John V. Holder
-year: 1996
+year: 1995
 architectures:
 - 68k
 default_architecture: 68k
@@ -17,78 +18,69 @@ launch_enabled: true
 compatibility:
   status: playable
   verified:
-  - date: "2026-12-13"
+  - date: "2026-12-17"
     tester: Catalogue maintainer
-    systemless_version: 0afaee260
+    systemless_version: 6c96cb705
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged ColorFall 1.11 .sit archive
-      (ColorFall (1.11)/ColorFall) on 68K at 800x600. Starts a new game via File -> New
-      Game..., moves and drops falling 2x2 color blocks with keyboard input, lands blocks
-      on the playfield, clears a 4-in-a-row match advancing SCORE from 0000000 to
-      0000009, and spawns subsequent pieces with updated Next Piece preview across 1,745
-      frontend ticks (2,312 guest ticks) with zero budget-exhausted frames.
+      Native headless ci-test replay of the unchanged ColorFall 1.11 BinHex
+      archive on Classic 68K. Selects File -> New Game, moves the first 2x2
+      colored block right with the right arrow key, lands the first piece cleanly
+      at the bottom of the playfield, clears the second all-blue 2x2 block to
+      increment SCORE from 0000000 to 0000009, and spawns the third falling
+      piece with next-piece preview across 1,800 frontend ticks (2,367 guest
+      ticks) with zero budget-exhausted frames.
     status: playable
-    evidence: https://github.com/benletchford/systemless/issues/7392
-runtime:
-  executable_path: ColorFall (1.11)/ColorFall
+    evidence: https://github.com/benletchford/systemless/issues/8000
 artifacts:
 - id: archive
   role: archive
-  format: sit
+  format: hqx
   source:
-    type: sha256
-    sha256: e98a95c1c2b867e4b448e46cecedab917947696aa4f8b20f422ec9c45390b661
-    size_bytes: 113595
+    type: incoming
+    path: catalogue/incoming/colorfall/color-fall-111.hqx
   provenance:
     redistribution: permitted
     original: true
     sources:
-    - https://www.vintageapplemac.com/software/games/c/
-    - https://www.vintageapplemac.com/files/games/ColorFall%20(1.11).sit
-    - https://github.com/benletchford/systemless/issues/7392
+    - >-
+      https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/color-fall-111.hqx
+    - https://github.com/benletchford/systemless/issues/8000
+    license: Shareware
     rights_holder: John V. Holder
-    permission: "Unchanged original Macintosh StuffIt archive of ColorFall 1.11 (1994-1996). The bundled ColorFall Help resource states under Distribution: \"It's OK to upload this program to any BBS (or place on CD's) as long as the two documents accompany the game and I am sent a copy of the CD.\""
+    permission: >-
+      Freely redistributable shareware Info-Mac archive submitted directly by
+      author John V. Holder (jvholder@northcoast.com).
     notes: >-
-      Original StuffIt archive containing ColorFall, ColorFall - Help Manual,
-      ColorFall - Read Me!, and Registration (open me!) (113,595 bytes, SHA-256
-      e98a95c1c2b867e4b448e46cecedab917947696aa4f8b20f422ec9c45390b661).
+      Original BinHex-encoded Macintosh archive for ColorFall 1.11 (154,219
+      bytes, SHA-256
+      37847a4d020d1b705182319bf48e142ee04f299ca15d43e4de46de71f2d35752).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: sha256
-    sha256: cc8b163419dccf91c6e53b28d5d26941ee2d91e98868fc9e9cbe3df308e43be5
-    size_bytes: 1506
+    type: incoming
+    path: catalogue/incoming/colorfall/gameplay.png
   provenance:
     redistribution: permitted
     original: true
     content_only: true
     sources:
-    - https://github.com/benletchford/systemless/issues/7392
+    - https://github.com/benletchford/systemless/issues/8000
     rights_holder: John V. Holder
     permission: >-
       Fresh Systemless capture from the freely redistributable ColorFall 1.11
-      Macintosh application.
-    notes: >-
-      386-by-293 content-only 68K gameplay capture showing a landed 2x2 color block,
-      an active falling block, the Next Piece preview, and SCORE 0000009 on Level 01,
-      excluding window title bars, borders, Classic Mac menu bar, and host UI.
+      distribution.
+    notes: "389-by-314 content-only Classic 68K gameplay capture showing the ColorFall playfield with a landed 2x2 block, a falling 2x2 block, the next-piece preview, LEVEL 01, and SCORE 0000009 after clearing a four-block blue match."
 references:
-- https://www.vintageapplemac.com/software/games/c/
-- https://github.com/benletchford/systemless/issues/7392
+- >-
+  https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/color-fall-111.hqx
+- https://github.com/benletchford/systemless/issues/8000
 ---
 
-![ColorFall 1.11 gameplay](https://assets.systemless.org/catalogue/media/sha256/cc/cc8b163419dccf91c6e53b28d5d26941ee2d91e98868fc9e9cbe3df308e43be5.png)
+ColorFall 1.11 is a classic Macintosh falling-block puzzle game by John V.
+Holder. Position and rotate falling 2x2 colored blocks to align four or more
+matching tiles horizontally, vertically, diagonally, or in a 2x2 square.
 
-Play **ColorFall 1.11** (1996), John V. Holder's classic Macintosh shareware
-falling-block puzzle game. Position and rotate falling four-color squares to match
-four or more identical colors horizontally, vertically, diagonally, or in a 2×2 box
-before the stack reaches the top of the playfield.
-
-## Controls
-
-- **File → New Game…** — Start a new game
-- **Left / Right Arrow** — Move the falling block horizontally
-- **Space** — Drop the falling block
-- **Options → Configure Keys…** — Customize Left, Right, Rotate, and Drop keys
+Choose **File → New Game** to begin, then use the arrow keys to position and
+rotate falling blocks as they descend.
