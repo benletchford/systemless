@@ -61,6 +61,10 @@ fn insert_disc(
         return;
     };
     input.set_value("");
+    if let Err(error) = crate::discs::check_image_size(file.size()) {
+        disc_error(state, error);
+        return;
+    }
     begin_disc_change(state);
     let session = state.with_untracked(|s| s.session.clone());
     spawn_local(async move {
@@ -73,7 +77,7 @@ fn insert_disc(
             .and_then(|buffer| match runtime {
                 RuntimeHandle::Local(machine) => {
                     let mut machine = machine.borrow_mut();
-                    machine.insert_disc(Uint8Array::new(&buffer).to_vec())?;
+                    machine.insert_disc(crate::discs::copy_image(&Uint8Array::new(&buffer))?)?;
                     update_discs(&mut machine, state, true);
                     Ok(())
                 }
