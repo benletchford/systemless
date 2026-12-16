@@ -1645,6 +1645,10 @@ pub struct TrapDispatcher {
     pub(crate) movie_states: FastHashMap<u32, MovieState>,
     /// Classic movie-controller state, shared by Toolbox and component calls.
     pub(crate) movie_controllers: FastHashMap<u32, ClassicMovieController>,
+    /// Movie-controller calls waiting on their guest action filters.
+    pub(crate) movie_controller_filter_frames: Vec<ClassicControllerFilterFrame>,
+    /// Glue the action filter returns to, re-entering the Component Manager.
+    pub(crate) movie_controller_filter_trampoline: u32,
     /// Movie Toolbox current error value for GetMoviesError.
     pub(crate) movie_error: i16,
     /// Movie Toolbox sticky error value for GetMoviesStickyError.
@@ -2784,6 +2788,30 @@ pub(crate) struct ClassicMovieController {
     pub control_flags: u32,
     pub keys_enabled: bool,
     pub palette: Option<ClassicMovieControllerPalette>,
+    /// Guest action filter installed with MCSetActionFilter or
+    /// MCSetActionFilterWithRefCon; zero when none is installed.
+    pub action_filter: u32,
+    /// Reference constant of a MCSetActionFilterWithRefCon filter. `None`
+    /// selects the original filter form, which receives the action by address.
+    pub action_filter_ref_con: Option<u32>,
+}
+
+/// A movie-controller call suspended while its guest action filter runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ClassicControllerFilterFrame {
+    pub instance: u32,
+    pub call_num: u16,
+    pub param_size: u32,
+    /// Stack pointer of the suspended call, at its component selector.
+    pub sp: u32,
+    pub return_pc: u32,
+    pub action: u16,
+    /// Set when the filter is being told that idle time ended playback; the
+    /// suspended call then returns this result without acting again.
+    pub stop_notice_result: Option<i32>,
+    /// Whether the filter was called in the original form, which takes the
+    /// action by address, rather than the WithRefCon form.
+    pub original_form: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -4332,6 +4360,8 @@ impl TrapDispatcher {
             standalone_memory_manager: SharedProcessMemoryManager::default(),
             movie_states: HashMap::default(),
             movie_controllers: HashMap::default(),
+            movie_controller_filter_frames: Vec::new(),
+            movie_controller_filter_trampoline: 0,
             movie_error: 0,
             movie_sticky_error: 0,
             dialogs_drawn_by_app: std::collections::HashSet::default(),
