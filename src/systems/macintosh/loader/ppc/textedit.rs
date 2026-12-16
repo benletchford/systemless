@@ -1687,9 +1687,9 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
         }
         return (word_start, word_end);
     }
-    // Roman TextEdit selects each slash separately, even between digits.
+    // Roman TextEdit keeps only commas inside numbers among these separators.
     let is_separator = |i: usize| match text[i] {
-        b'/' => true,
+        b'/' | b';' | b':' | b'=' | b'(' | b')' | b'[' | b']' => true,
         b',' => {
             !(i > 0
                 && text[i - 1].is_ascii_digit()
