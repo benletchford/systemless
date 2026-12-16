@@ -63,7 +63,7 @@ impl super::TrapDispatcher {
             if dce == 0 {
                 return Self::MEM_FULL_ERR;
             }
-            handle = bus.alloc(4);
+            handle = bus.alloc_master_pointer();
             if handle == 0 {
                 bus.free(dce);
                 return Self::MEM_FULL_ERR;

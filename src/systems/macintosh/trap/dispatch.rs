@@ -1180,6 +1180,8 @@ pub(crate) struct ResourceCheckLoadState {
     pub return_pc: u32,
     pub result_sp: Option<u32>,
     pub reference: u32,
+    /// Handle of the resource map `reference` points into.
+    pub map_handle: u32,
     pub temporary_map: Option<(u32, u32)>,
     pub res_load_before: Option<u8>,
     pub d_regs: [u32; 8],
@@ -9049,7 +9051,7 @@ impl TrapDispatcher {
             bus.write_long(map_ptr + 16, 0); // no older map in this minimal chain
             bus.write_word(map_ptr + 20, 0); // application resource-map refnum
 
-            let map_handle = bus.alloc(4);
+            let map_handle = bus.alloc_master_pointer();
             bus.write_long(map_handle, map_ptr);
             bus.write_long(0x0A50, map_handle); // TopMapHndl
 

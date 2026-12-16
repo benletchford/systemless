@@ -1406,7 +1406,7 @@ impl super::TrapDispatcher {
     }
 
     fn alloc_handle_with_bytes(&mut self, bus: &mut MacMemoryBus, bytes: &[u8]) -> u32 {
-        let handle = bus.alloc(4);
+        let handle = bus.alloc_master_pointer();
         if handle == 0 {
             return 0;
         }
@@ -1443,7 +1443,7 @@ impl super::TrapDispatcher {
         }
 
         let menu_ptr = bus.alloc(256);
-        let handle = bus.alloc(4);
+        let handle = bus.alloc_master_pointer();
         if menu_ptr == 0 || handle == 0 {
             return 0;
         }
@@ -2022,7 +2022,7 @@ impl super::TrapDispatcher {
                 };
                 let menu_record = new_standard_menu_record(menu_id, menu_proc, &title_bytes);
                 let menu_ptr = bus.alloc(menu_record.len().max(256) as u32);
-                let handle = bus.alloc(4);
+                let handle = bus.alloc_master_pointer();
                 bus.write_long(handle, menu_ptr);
                 self.track_handle_ptr(menu_ptr, handle);
                 bus.write_bytes(menu_ptr, &menu_record);
@@ -2292,7 +2292,7 @@ impl super::TrapDispatcher {
                     let list_bytes = menu_list.encode();
                     let list_block = bus.alloc(list_bytes.len() as u32);
                     bus.write_bytes(list_block, &list_bytes);
-                    let list_handle = bus.alloc(4);
+                    let list_handle = bus.alloc_master_pointer();
                     bus.write_long(list_handle, list_block);
                     if self.guest_calls.begin_menu_bar_build(
                         SharedMenuBarBuild::new(list_handle, menu_handles),
@@ -4067,7 +4067,7 @@ impl super::TrapDispatcher {
                 let bytes = menu_list.encode();
                 let block = bus.alloc(bytes.len() as u32);
                 bus.write_bytes(block, &bytes);
-                let handle = bus.alloc(4);
+                let handle = bus.alloc_master_pointer();
                 bus.write_long(handle, block);
                 bus.write_long(sp, handle);
                 Ok(())

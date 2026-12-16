@@ -117,7 +117,7 @@ impl TrapDispatcher {
         if table == 0 {
             return;
         }
-        let handle = bus.alloc(4);
+        let handle = bus.alloc_master_pointer();
         if handle == 0 {
             bus.free(table);
             return;

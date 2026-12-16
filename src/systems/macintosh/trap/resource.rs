@@ -2007,6 +2007,7 @@ impl super::TrapDispatcher {
                 return_pc: cpu.read_reg(Register::PC),
                 result_sp,
                 reference,
+                map_handle,
                 temporary_map,
                 res_load_before,
                 d_regs: Self::save_d_regs(cpu),

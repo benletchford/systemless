@@ -625,7 +625,7 @@ impl super::TrapDispatcher {
         }
         let seed = self.next_color_table_seed();
         bus.write_long(ctab_ptr, seed);
-        let ctab_handle = bus.alloc(4);
+        let ctab_handle = bus.alloc_master_pointer();
         bus.write_long(ctab_handle, ctab_ptr);
         Some(ctab_handle)
     }
@@ -802,7 +802,7 @@ impl super::TrapDispatcher {
         }
 
         let aux_ptr = bus.alloc(Self::AUX_WIN_RECORD_SIZE);
-        let aux_handle = bus.alloc(4);
+        let aux_handle = bus.alloc_master_pointer();
         bus.write_long(aux_handle, aux_ptr);
         bus.write_long(aux_ptr + Self::AUX_WIN_NEXT_OFFSET, 0);
         bus.write_long(aux_ptr + Self::AUX_WIN_OWNER_OFFSET, window_ptr);
@@ -1015,7 +1015,7 @@ impl super::TrapDispatcher {
 
     fn alloc_rect_region_handle(bus: &mut MacMemoryBus, rect: Option<(i16, i16, i16, i16)>) -> u32 {
         let ptr = bus.alloc(10);
-        let handle = bus.alloc(4);
+        let handle = bus.alloc_master_pointer();
         bus.write_long(handle, ptr);
         Self::write_region_handle_rect(bus, handle, rect);
         handle
@@ -1953,7 +1953,7 @@ impl super::TrapDispatcher {
         for offset in 0..50u32 {
             bus.write_byte(pixmap + offset, bus.read_byte(gd_pmap + offset));
         }
-        let pixmap_handle = bus.alloc(4);
+        let pixmap_handle = bus.alloc_master_pointer();
         bus.write_long(pixmap_handle, pixmap);
 
         let color_port = bus.alloc(256);
@@ -4024,7 +4024,7 @@ impl super::TrapDispatcher {
             // handle must exist as soon as NewWindow/GetNewWindow returns.
             // Macintosh Toolbox Essentials (1992), pp. 4-53 through 4-54.
             let state = bus.alloc(16);
-            let state_handle = bus.alloc(4);
+            let state_handle = bus.alloc_master_pointer();
             bus.write_long(state_handle, state);
 
             // userState begins at the window's requested global content
@@ -4148,7 +4148,7 @@ impl super::TrapDispatcher {
         for (i, &b) in title.iter().take(len as usize).enumerate() {
             bus.write_byte(str_block + 1 + i as u32, b);
         }
-        let handle = bus.alloc(4);
+        let handle = bus.alloc_master_pointer();
         bus.write_long(handle, str_block);
         bus.write_long(window_ptr + Self::WINDOW_TITLE_HANDLE_OFFSET, handle);
     }
@@ -4854,7 +4854,7 @@ impl super::TrapDispatcher {
         let gd_pmap = bus.read_long(gd_pmap_handle);
         let gd_ctab_handle = bus.read_long(gd_pmap + 42);
         bus.write_long(pixmap + 42, gd_ctab_handle); // pmTable
-        let pixmap_handle = bus.alloc(4);
+        let pixmap_handle = bus.alloc_master_pointer();
         bus.write_long(pixmap_handle, pixmap);
         self.window_original_pixmaps
             .insert(window_ptr, pixmap_handle);
@@ -4927,7 +4927,7 @@ impl super::TrapDispatcher {
         bus.write_word(vis_rgn + 4, 0u16);
         bus.write_word(vis_rgn + 6, content_rect.2 as u16);
         bus.write_word(vis_rgn + 8, content_rect.3 as u16);
-        let vis_rgn_handle = bus.alloc(4);
+        let vis_rgn_handle = bus.alloc_master_pointer();
         bus.write_long(vis_rgn_handle, vis_rgn);
         bus.write_long(window_ptr + 24, vis_rgn_handle);
 
@@ -4938,7 +4938,7 @@ impl super::TrapDispatcher {
         bus.write_word(clip_rgn + 4, 0u16);
         bus.write_word(clip_rgn + 6, content_rect.2 as u16);
         bus.write_word(clip_rgn + 8, content_rect.3 as u16);
-        let clip_rgn_handle = bus.alloc(4);
+        let clip_rgn_handle = bus.alloc_master_pointer();
         bus.write_long(clip_rgn_handle, clip_rgn);
         bus.write_long(window_ptr + 28, clip_rgn_handle);
 

@@ -261,6 +261,15 @@ impl ProcessControlManagerState {
         }
     }
 
+    /// Follow a ControlRecord the Memory Manager moved to `new_pointer`.
+    pub(crate) fn note_record_moved(&mut self, old_pointer: u32, new_pointer: u32) {
+        for record in &mut self.records {
+            if record.pointer == old_pointer {
+                record.pointer = new_pointer;
+            }
+        }
+    }
+
     pub(crate) fn proc_id(&self, pointer: u32) -> i16 {
         self.records
             .iter()

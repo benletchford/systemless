@@ -975,7 +975,7 @@ impl super::TrapDispatcher {
         new_size: u32,
         upper_bound: u32,
     ) -> u32 {
-        let pinned = self.gworld_blocks(bus);
+        let pinned = self.unmovable_blocks(bus);
         let result = {
             let memory_manager = self.process_memory_manager();
             let mut memory_manager = memory_manager.borrow_mut();
@@ -992,16 +992,57 @@ impl super::TrapDispatcher {
         }
     }
 
-    /// Follow relocatable blocks the Memory Manager moved: the Resource
-    /// Manager's records track resource data, and the application zone
+    /// Follow relocatable blocks the Memory Manager moved: the Resource and
+    /// Control Managers' records track their data, and the application zone
     /// grows to cover a block moved past its limit.
     fn note_classic_blocks_moved(&mut self, bus: &mut MacMemoryBus, moves: Vec<ProcessHandleMove>) {
         for moved in moves {
             self.note_resource_data_moved(moved.handle, moved.old_ptr, moved.new_ptr);
+            self.control_manager
+                .note_record_moved(moved.old_ptr, moved.new_ptr);
             if let Some(size) = bus.get_alloc_size(moved.new_ptr) {
                 include_application_allocation_in_zone(bus, moved.new_ptr, size);
             }
         }
+    }
+
+    /// Blocks whose addresses the Toolbox holds while it works with them, so
+    /// the Memory Manager must not move them: GWorld PixMaps and pixel
+    /// buffers (LockPixels records its lock outside the handle state), the
+    /// ControlRecords under TrackControl or a dialog's popup tracking, and
+    /// the blocks a picture callback frame owns, and the resource maps of
+    /// unfinished CheckLoad calls.
+    fn unmovable_blocks(&self, bus: &MacMemoryBus) -> std::collections::HashSet<u32> {
+        let mut blocks = self.gworld_blocks(bus);
+        blocks.extend(
+            [
+                self.control_tracking.as_ref().map(|state| state.ctrl_ptr),
+                self.custom_control_tracking
+                    .as_ref()
+                    .map(|state| state.pointer),
+                self.scrollbar_thumb_tracking
+                    .as_ref()
+                    .map(|state| state.ctrl_ptr),
+                self.dialog_tracking
+                    .as_ref()
+                    .and_then(|tracking| tracking.active_popup.as_ref())
+                    .map(|popup| popup.ctrl_ptr),
+            ]
+            .into_iter()
+            .flatten(),
+        );
+        for frame in &self.picture_callback_stack {
+            blocks.extend(frame.owned_blocks());
+        }
+        let mask = if bus.addressing_32_bit() {
+            u32::MAX
+        } else {
+            0x00ff_ffff
+        };
+        for state in &self.resource_checkload_stack {
+            blocks.insert(bus.read_long(state.map_handle) & mask);
+        }
+        blocks
     }
 
     /// The PixMap records and pixel buffers of the GWorlds QuickDraw tracks.

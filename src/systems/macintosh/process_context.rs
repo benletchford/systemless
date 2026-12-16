@@ -4431,6 +4431,10 @@ impl SharedProcessControlManager {
         self.with_ref(|manager| manager.proc_id(pointer))
     }
 
+    pub(crate) fn note_record_moved(&self, old_pointer: u32, new_pointer: u32) {
+        self.with_mut(|manager| manager.note_record_moved(old_pointer, new_pointer));
+    }
+
     pub(crate) fn contains_pointer(&self, pointer: u32) -> bool {
         self.with_ref(|manager| manager.contains_pointer(pointer))
     }
@@ -6639,6 +6643,18 @@ impl SharedClassicHeapAllocator {
     /// Inside Macintosh: Memory (1992), pp. 1-18--1-20 and 2-85--2-86.
     const MASTER_POINTERS_PER_BLOCK: u32 = 1024;
 
+    /// The master pointers handed out from master pointer blocks and not
+    /// yet freed.
+    pub(crate) fn live_master_pointers(&self) -> Vec<u32> {
+        let state = self.0.borrow();
+        state
+            .master_pointer_blocks
+            .iter()
+            .flat_map(|&(start, end)| (start..end).step_by(4))
+            .filter(|slot| state.alloc_sizes.contains_key(slot))
+            .collect()
+    }
+
     fn in_master_pointer_block(state: &ClassicHeapAllocatorState, address: u32) -> bool {
         state
             .master_pointer_blocks
@@ -8106,13 +8122,53 @@ impl ProcessNativeMemoryManager {
         Ok(Vec::new())
     }
 
-    /// Whether `block` is the data of a live, unlocked classic handle, so
-    /// the Memory Manager may move it. Inside Macintosh: Memory (1992),
-    /// pp. 1-18--1-20.
-    fn classic_block_is_movable(&self, bus: &MacMemoryBus, block: u32) -> bool {
-        let Some(handle) = self.ptr_to_handle.get(&block) else {
-            return false;
+    /// The handle whose data is `block`, if it is a live, unlocked classic
+    /// handle the Memory Manager may move. The handle is the one tracked for
+    /// `block`, or else the only master pointer in a master pointer block
+    /// that points at it. A block more than one master pointer points at
+    /// never moves. Inside Macintosh: Memory (1992), pp. 1-18--1-20.
+    fn movable_classic_block_handle(
+        &self,
+        bus: &MacMemoryBus,
+        block: u32,
+        master_pointer_owners: &HashMap<u32, Option<u32>>,
+    ) -> Option<u32> {
+        if matches!(master_pointer_owners.get(&block), Some(None)) {
+            return None;
+        }
+        [
+            self.ptr_to_handle.get(&block),
+            master_pointer_owners.get(&block).copied().flatten(),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|&handle| self.classic_handle_is_movable(bus, handle, block))
+    }
+
+    /// Map each block a live master pointer in a master pointer block points
+    /// at to that master pointer; `None` marks a block more than one points
+    /// at.
+    fn classic_master_pointer_owners(&self, bus: &MacMemoryBus) -> HashMap<u32, Option<u32>> {
+        let mask = if bus.addressing_32_bit() {
+            u32::MAX
+        } else {
+            0x00ff_ffff
         };
+        let mut owners = HashMap::new();
+        for slot in self.classic_allocator().live_master_pointers() {
+            let block = bus.read_long(slot) & mask;
+            if block == 0 {
+                continue;
+            }
+            owners
+                .entry(block)
+                .and_modify(|owner| *owner = None)
+                .or_insert(Some(slot));
+        }
+        owners
+    }
+
+    fn classic_handle_is_movable(&self, bus: &MacMemoryBus, handle: u32, block: u32) -> bool {
         let master = bus.read_long(handle);
         // In 24-bit mode the master pointer's high byte holds the handle's
         // flags, and an application may lock it by setting bit 7 directly.
@@ -8147,21 +8203,31 @@ impl ProcessNativeMemoryManager {
         } else {
             process_ceiling
         };
+        let mut owners = HashMap::new();
         let block_moves = {
             let bus: &MacMemoryBus = bus;
+            let master_pointer_owners = self.classic_master_pointer_owners(bus);
             self.classic_allocator()
                 .grow_allocation_in_place(ptr, new_size, ceiling, |block| {
-                    !pinned.contains(&block) && self.classic_block_is_movable(bus, block)
+                    if pinned.contains(&block) {
+                        return false;
+                    }
+                    let handle =
+                        self.movable_classic_block_handle(bus, block, &master_pointer_owners);
+                    if let Some(handle) = handle {
+                        owners.insert(block, handle);
+                    }
+                    handle.is_some()
                 })?
         };
         let mut moves = Vec::with_capacity(block_moves.len());
         for block_move in block_moves {
             let bytes = bus.read_bytes(block_move.old_ptr, block_move.size as usize);
             bus.write_bytes(block_move.new_ptr, &bytes);
-            let handle = self
-                .ptr_to_handle
-                .remove(&block_move.old_ptr)
-                .expect("a moved block belongs to a handle");
+            let handle = owners[&block_move.old_ptr];
+            if self.ptr_to_handle.get(&block_move.old_ptr) == Some(handle) {
+                self.ptr_to_handle.remove(&block_move.old_ptr);
+            }
             let master = bus.read_long(handle);
             let master = if bus.addressing_32_bit() {
                 block_move.new_ptr
