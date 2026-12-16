@@ -6956,13 +6956,27 @@ fn ppc_modal_dialog(
                     if let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle).filter(|ptr| {
                         matches!(memory.read_u16_be(*ptr + PPC_TE_N_LINES_OFFSET), Some(0 | 1))
                     }) {
-                        let caret = if character == 0x1e {
-                            0
+                        let length = memory.read_u16_be(te_ptr + PPC_TE_LENGTH_OFFSET).unwrap_or(0);
+                        let caret = if character == 0x1e { 0 } else { length };
+                        let anchor = if event.modifiers & 0x0200 != 0 {
+                            // Shift keeps the opposite endpoint fixed. When reversing
+                            // from a line boundary, keep the interior endpoint.
+                            let start = memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET).unwrap_or(0);
+                            let end = memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET).unwrap_or(0);
+                            if start == 0 && end < length {
+                                end
+                            } else if end == length && start > 0 {
+                                start
+                            } else if character == 0x1e {
+                                end
+                            } else {
+                                start
+                            }
                         } else {
-                            memory.read_u16_be(te_ptr + PPC_TE_LENGTH_OFFSET).unwrap_or(0)
+                            caret
                         };
-                        let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET, caret);
-                        let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET, caret);
+                        let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET, caret.min(anchor));
+                        let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET, caret.max(anchor));
                         handled_edit_event = true;
                     }
                 } else if !command || character.is_ascii_control() {
