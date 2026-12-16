@@ -3241,6 +3241,8 @@ impl FixtureRunner {
         let (v, h) = self.host_mouse_position(v, h);
         self.dispatcher.set_mouse_position(v, h);
         if self.dispatcher.input_state.mouse_button_pressed() {
+            // An idle modal wait need not re-fire until the next key event.
+            self.dispatcher.track_modal_edit_drag(&mut self.bus);
             if self.dispatcher.dialog_tracking.as_ref().is_some_and(|tracking| tracking.active_button.is_some()) {
                 self.dispatcher.handle_dialog_button_tracking(&mut self.bus);
             }
@@ -3469,6 +3471,7 @@ impl FixtureRunner {
         self.dispatcher.read_tick_count(&self.bus);
         self.dispatcher
             .with_process_state(|d| d.push_mouse_up(v, h));
+        self.dispatcher.track_modal_edit_drag(&mut self.bus);
         self.sync_mouse_lowmem();
         self.wake_pending_wait_next_event_if_input_available();
         self.wake_foreground_after_input();

@@ -677,6 +677,14 @@ pub(crate) struct PendingWaitNextEventReturn {
     pub resume_sp: Option<u32>,
 }
 
+pub(crate) struct ModalEditDrag {
+    pub dialog: u32,
+    pub item: i16,
+    pub anchor: i16,
+    pub last: (i16, i16),
+    pub release: Option<(i16, i16)>,
+}
+
 /// State for ModalDialog mouse/key tracking across frames.
 /// Mirrors MenuTrackingState; follows the same re-fire pattern.
 /// Inside Macintosh Volume I, I-415
@@ -2234,6 +2242,7 @@ pub struct TrapDispatcher {
     pub(crate) input_trace_log: Vec<String>,
     /// Queued events (mouseDown, mouseUp, etc.) to deliver via GetNextEvent
     pub(crate) event_queue: SharedProcessEventQueue,
+    pub(crate) modal_edit_drag: Option<ModalEditDrag>,
     /// A mouseDown consumed by ModalDialog can return to the application
     /// before the physical release arrives. Keep ownership of that release
     /// even if the application disposes the dialog in the meantime.
@@ -4508,6 +4517,7 @@ impl TrapDispatcher {
             input_trace_enabled: false,
             input_trace_log: Vec::new(),
             event_queue: SharedProcessEventQueue::default(),
+            modal_edit_drag: None,
             pending_modal_dialog_mouse_up: false,
             pending_modal_dialog_mouse_down: None,
             flushed_update_events: VecDeque::new(),
@@ -6566,6 +6576,9 @@ impl TrapDispatcher {
         // at injection time so event masks or FlushEvents cannot leave stale
         // ownership behind to swallow a later, unrelated click.
         if self.pending_modal_dialog_mouse_up {
+            if let Some(drag) = self.modal_edit_drag.as_mut() {
+                drag.release = Some((v, h));
+            }
             self.pending_modal_dialog_mouse_up = false;
             self.pending_modal_dialog_mouse_down = None;
             return;
