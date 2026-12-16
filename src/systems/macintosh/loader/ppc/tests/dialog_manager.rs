@@ -2835,6 +2835,24 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
     assert_eq!(selection(&mut loaded), (0, 0));
     modal(&mut loaded, PpcQueuedEvent { when: 6010, ..pointer(1, 81) });
     assert_eq!(selection(&mut loaded), (0, 6));
+
+    // Shift-drag from the end of "PPilot Pilot". Keep the original
+    // caret fixed as the pointer moves back and forth before release.
+    modal(&mut loaded, PpcQueuedEvent { when: 6100, ..pointer(1, 200) });
+    assert_eq!(selection(&mut loaded), (12, 12));
+    for (button, what, h, start) in [
+        (true, 1, 81, 0),
+        (true, 0, 200, 12),
+        (false, 2, 81, 0),
+    ] {
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_button: button, mouse_v: 62, mouse_h: h, ..PpcInputSnapshot::default()
+        });
+        modal(&mut loaded, PpcQueuedEvent {
+            when: 6200, modifiers: 0x0200, ..pointer(what, h)
+        });
+        assert_eq!(selection(&mut loaded), (start, 12));
+    }
 }
 
 #[test]
