@@ -2823,6 +2823,18 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
     }
     assert_eq!(selection(&mut loaded), (5, 6));
     assert_eq!(edge_probe(&mut loaded), white);
+
+    // Typing breaks a double-click sequence even at the same insertion point.
+    modal(&mut loaded, PpcQueuedEvent { when: 6000, ..pointer(1, 81) });
+    assert_eq!(selection(&mut loaded), (0, 0));
+    modal(&mut loaded, PpcQueuedEvent {
+        when: 6002, message: u32::from(b'P'), ..pointer(3, 81)
+    });
+    assert_eq!(selection(&mut loaded), (1, 1));
+    modal(&mut loaded, PpcQueuedEvent { when: 6005, ..pointer(1, 81) });
+    assert_eq!(selection(&mut loaded), (0, 0));
+    modal(&mut loaded, PpcQueuedEvent { when: 6010, ..pointer(1, 81) });
+    assert_eq!(selection(&mut loaded), (0, 6));
 }
 
 #[test]

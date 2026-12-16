@@ -1346,6 +1346,8 @@ pub(super) fn ppc_te_set_text(
     let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle) else {
         return PPC_PARAM_ERR;
     };
+    // A click before the text was replaced cannot start a double-click in the new text.
+    let _ = memory.write_u32_be(te_ptr + PPC_TE_CLICK_TIME_OFFSET, 0);
     let _ = memory.write_u16_be(te_ptr + PPC_TE_LENGTH_OFFSET, length as u16);
     let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET, length as u16);
     let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET, length as u16);
