@@ -6720,6 +6720,9 @@ fn ppc_modal_dialog(
     };
     let mut handled_edit_event = false;
     let mut popup_action = None;
+    if event.as_ref().is_some_and(|event| event.what == 1) {
+        startup.modal_shift_selection = None;
+    }
     let hit = match event.as_ref().map(|event| event.what) {
         Some(1) => event.as_ref().and_then(|event| {
             let hit = ppc_dialog_item_at_global_point(
@@ -6926,6 +6929,8 @@ fn ppc_modal_dialog(
         }),
         Some(3 | 5) => {
             let event = event.as_ref().unwrap();
+            let previous_selection = startup.modal_shift_selection.take();
+            let shift = event.modifiers & 0x0200 != 0;
             let character = event.message as u8;
             let command = event.modifiers & crate::dialog_manager::MODIFIER_CMD_KEY != 0;
             let decision = crate::dialog_manager::evaluate_modal_dialog_key(
@@ -7014,28 +7019,35 @@ fn ppc_modal_dialog(
                         let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET, length);
                         handled_edit_event = true;
                     }
-                } else if matches!(character, 0x1e | 0x1f) {
-                    // With no adjacent line, Up and Down move to the start
-                    // and end of the field. Never insert the control byte.
+                } else if matches!(character, 0x1e | 0x1f)
+                    || (shift && matches!(character, 0x1c | 0x1d))
+                {
+                    // TEKey only gets a character byte. Handle Shift here, while
+                    // the event modifiers and direction of selection are available.
+                    let horizontal = matches!(character, 0x1c | 0x1d);
                     if let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle).filter(|ptr| {
-                        matches!(memory.read_u16_be(*ptr + PPC_TE_N_LINES_OFFSET), Some(0 | 1))
+                        horizontal || matches!(memory.read_u16_be(*ptr + PPC_TE_N_LINES_OFFSET), Some(0 | 1))
                     }) {
                         let length = memory.read_u16_be(te_ptr + PPC_TE_LENGTH_OFFSET).unwrap_or(0);
-                        let caret = if character == 0x1e { 0 } else { length };
-                        let anchor = if event.modifiers & 0x0200 != 0 {
-                            // Shift keeps the opposite endpoint fixed. When reversing
-                            // from a line boundary, keep the interior endpoint.
-                            let start = memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET).unwrap_or(0);
-                            let end = memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET).unwrap_or(0);
-                            if start == 0 && end < length {
-                                end
-                            } else if end == length && start > 0 {
-                                start
-                            } else if character == 0x1e {
-                                end
-                            } else {
-                                start
-                            }
+                        let start = memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET).unwrap_or(0).min(length);
+                        let end = memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET).unwrap_or(0).min(length);
+                        // TERec stores sorted endpoints. Reuse direction only
+                        // while the guest still has the same selection.
+                        let (anchor, focus) = match previous_selection {
+                            Some((handle, a, f)) if handle == te_handle
+                                && (a.min(f), a.max(f)) == (start, end) => (a, f),
+                            _ if matches!(character, 0x1c | 0x1e) => (end, start),
+                            _ => (start, end),
+                        };
+                        let caret = match character {
+                            0x1c => focus.saturating_sub(1),
+                            0x1d => focus.saturating_add(1).min(length),
+                            0x1e => 0,
+                            _ => length,
+                        };
+                        let anchor = if shift {
+                            startup.modal_shift_selection = Some((te_handle, anchor, caret));
+                            anchor
                         } else {
                             caret
                         };

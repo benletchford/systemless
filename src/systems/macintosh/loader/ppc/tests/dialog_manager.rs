@@ -2376,13 +2376,23 @@ fn modal_dialog_tab_selects_the_next_field_and_arrows_move_its_caret() {
     let tab = (0x30 << 8) | 0x09;
     let left = (0x7b << 8) | 0x1c;
     let right = (0x7c << 8) | 0x1d;
-    for (message, expected_field, start, end) in [
-        (tab, 1usize, 0, 5),
-        (right, 1, 5, 5),
-        (left, 1, 4, 4),
-        (right, 1, 5, 5),
-        (tab, 0, 0, 5),
-        (left, 0, 0, 0),
+    let shift = 0x0200;
+    for (message, modifiers, expected_field, start, end) in [
+        (tab, 0, 1usize, 0, 5),
+        (right, 0, 1, 5, 5),
+        (left, 0, 1, 4, 4),
+        (left, shift, 1, 3, 4),
+        (left, shift, 1, 2, 4),
+        (right, shift, 1, 3, 4),
+        (right, shift, 1, 4, 4),
+        (right, shift, 1, 4, 5),
+        (right, shift, 1, 4, 5),
+        (right, 0, 1, 5, 5),
+        (tab, 0, 0, 0, 5),
+        (left, 0, 0, 0, 0),
+        (left, shift, 0, 0, 0),
+        (right, shift, 0, 0, 1),
+        (left, shift, 0, 0, 0),
     ] {
         loaded.cpu.pc = loaded.entry_pc;
         loaded.cpu.lr = PPC_HALT_PC;
@@ -2394,7 +2404,7 @@ fn modal_dialog_tab_selects_the_next_field_and_arrows_move_its_caret() {
             when: 0,
             where_v: 0,
             where_h: 0,
-            modifiers: 0,
+            modifiers,
         }]);
 
         let probe = loaded.run_with_hle_imports(64);
