@@ -11493,12 +11493,19 @@ impl super::TrapDispatcher {
             }
             let point = global_to_dialog_local_point(tracking.bounds, pos.0, pos.1);
             let end = self.te_point_to_char(bus, handle, point);
+            // Keep the original word selected even when reversing direction.
+            let (start, end) = if let Some(word_end) = drag.word_end {
+                let (left, right) = self.te_find_word_bounds(bus, handle, end as usize);
+                (drag.anchor.min(left as i16), word_end.max(right as i16))
+            } else {
+                (drag.anchor.min(end), drag.anchor.max(end))
+            };
             let tracking = self.dialog_tracking.as_mut().unwrap();
             let Some(item) = tracking.items.get_mut((drag.item - 1) as usize) else {
                 return;
             };
-            item.sel_start = drag.anchor.min(end);
-            item.sel_end = drag.anchor.max(end);
+            item.sel_start = start;
+            item.sel_end = end;
             bus.write_word(te + Self::TE_SEL_START_OFFSET, item.sel_start as u16);
             bus.write_word(te + Self::TE_SEL_END_OFFSET, item.sel_end as u16);
             self.refresh_dialog_tracking_snapshot(bus, Some(drag.item));
@@ -14012,11 +14019,13 @@ impl super::TrapDispatcher {
                                                 self.dialog_saved_pixels
                                                     .insert(saved_dialog_ptr, saved.saved_pixels);
                                                 self.consume_or_retain_dialog_mouse_up(&e);
-                                                if self.pending_modal_dialog_mouse_up && selection == EditSelection::Caret {
+                                                if self.pending_modal_dialog_mouse_up && selection != EditSelection::Extend {
+                                                    let field = &saved.items[(hit - 1) as usize];
                                                     self.modal_edit_drag = Some(super::dispatch::ModalEditDrag {
                                                         dialog: dialog_ptr,
                                                         item: hit,
-                                                        anchor: saved.items[(hit - 1) as usize].sel_start,
+                                                        anchor: field.sel_start,
+                                                        word_end: (selection == EditSelection::Word).then_some(field.sel_end),
                                                         last: (e.where_v, e.where_h),
                                                         release: None,
                                                     });
