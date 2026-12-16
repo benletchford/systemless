@@ -2778,6 +2778,28 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
             Some(start)
         );
     }
+
+    // Double-click and hold the first word. Moving into the second
+    // selects it in full, and reversing restores the original word.
+    for &byte in b"Pilot Pilot" {
+        modal(&mut loaded, PpcQueuedEvent {
+            what: 3, message: u32::from(byte), ..pointer(3, 86)
+        });
+    }
+    modal(&mut loaded, PpcQueuedEvent { when: 100, ..pointer(1, 86) });
+    for (button, what, h, expected) in [
+        (true, 1, 86, (0, 5)),
+        (true, 0, 200, (0, 11)),
+        (true, 0, 86, (0, 5)),
+        (false, 2, 200, (0, 11)),
+    ] {
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_button: button, mouse_v: 62, mouse_h: h, ..PpcInputSnapshot::default()
+        });
+        modal(&mut loaded, PpcQueuedEvent { when: 105, ..pointer(what, h) });
+        assert_eq!(selection(&mut loaded), expected);
+        assert_eq!(edge_probe(&mut loaded) != white, expected.1 == 11);
+    }
 }
 
 #[test]

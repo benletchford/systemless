@@ -1661,6 +1661,18 @@ pub(super) fn ppc_te_point_to_offset(
     Some(offset)
 }
 
+pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
+    let mut word_start = offset.min(text.len().saturating_sub(1));
+    let mut word_end = word_start;
+    while word_start > 0 && text[word_start - 1] > b' ' {
+        word_start -= 1;
+    }
+    while word_end < text.len() && text[word_end] > b' ' {
+        word_end += 1;
+    }
+    (word_start, word_end)
+}
+
 pub(super) fn ppc_te_click(
     memory: &mut PpcSectionMem,
     handles: &[PpcHandleRecord],
@@ -1693,15 +1705,7 @@ pub(super) fn ppc_te_click(
         && previous_offset == offset as u16
         && tick_count.wrapping_sub(previous_time) <= double_time;
     let (selection_start, selection_end) = if is_double && !text.is_empty() {
-        let mut word_start = offset.min(text.len().saturating_sub(1));
-        let mut word_end = word_start;
-        while word_start > 0 && text[word_start - 1] > b' ' {
-            word_start -= 1;
-        }
-        while word_end < text.len() && text[word_end] > b' ' {
-            word_end += 1;
-        }
-        (word_start, word_end)
+        ppc_te_word_bounds(&text, offset)
     } else if extend {
         let old_start = usize::from(
             memory
