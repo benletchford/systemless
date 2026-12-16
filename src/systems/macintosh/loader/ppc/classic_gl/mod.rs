@@ -261,17 +261,21 @@ impl GlContext {
     }
 
     fn sync_depth_to_cpu(&self, framebuffer: &mut ClassicGlFramebuffer) {
-        if !framebuffer.depth_cpu_stale() {
+        let Some(batch) = framebuffer.deferred_depth.take() else {
             return;
-        }
+        };
         let fb_id = framebuffer.id();
         let rev = framebuffer.depth_revision();
         let w = framebuffer.width();
         let h = framebuffer.height();
-        let _ = self
-            .gpu
-            .readback_depth(fb_id, rev, w, h, framebuffer.depth_mut());
-        framebuffer.set_depth_cpu_stale(false);
+        if !matches!(
+            self.gpu.readback_depth(fb_id, rev, w, h, framebuffer.depth_mut()),
+            Ok(true)
+        ) {
+            // The batch starts with a full depth clear. Rebuild only depth,
+            // leaving the already presented color planes untouched.
+            gpu::replay_depth_on_cpu(&batch, framebuffer);
+        }
     }
 
     /// Flush any pending GPU commands into `framebuffer` (replaying on CPU if
@@ -308,6 +312,11 @@ impl GlContext {
         let mut batch = std::mem::take(&mut self.gpu_batch);
         let result = if let Some(buffer) = batch.target_buffer {
             if batch.width == framebuffer.width() && batch.height == framebuffer.height() {
+                // Keep at most one recoverable batch. Never seed a new GPU
+                // target from stale CPU depth after eviction or device loss.
+                if framebuffer.depth_cpu_stale() && !batch.starts_with_full_depth_clear() {
+                    self.sync_depth_to_cpu(framebuffer);
+                }
                 if self.gpu.is_available() {
                     let (color_plane_id, color_revision) = framebuffer.color_plane_state(buffer);
                     batch.fb_id = framebuffer.id();
@@ -324,8 +333,9 @@ impl GlContext {
                     } else {
                         batch.depth_revision
                     };
-                    batch.skip_depth_readback =
-                        defer_depth_readback && self.gpu.supports_deferred_depth_readback();
+                    batch.skip_depth_readback = defer_depth_readback
+                        && batch.starts_with_full_depth_clear()
+                        && self.gpu.supports_deferred_depth_readback();
                     let gpu_res = if let Some(target) = framebuffer.gpu_target_mut(buffer) {
                         self.gpu.execute_batch(&batch, target.color, target.depth)
                     } else {
@@ -338,7 +348,12 @@ impl GlContext {
                             }
                             if batch.writes_depth {
                                 framebuffer.bump_depth_revision();
-                                framebuffer.set_depth_cpu_stale(!stats.readback_depth);
+                                let previous = framebuffer.deferred_depth.take();
+                                if batch.skip_depth_readback && !stats.readback_depth {
+                                    let mut saved = previous.unwrap_or_default();
+                                    std::mem::swap(&mut *saved, &mut batch);
+                                    framebuffer.deferred_depth = Some(saved);
+                                }
                             }
                             if !defer_depth_readback && framebuffer.depth_cpu_stale() {
                                 self.sync_depth_to_cpu(framebuffer);
@@ -346,18 +361,11 @@ impl GlContext {
                             Some(stats)
                         }
                         Err(_) => {
-                            if framebuffer.depth_cpu_stale() && !batch.starts_with_full_depth_clear()
-                            {
-                                self.sync_depth_to_cpu(framebuffer);
-                            }
                             gpu::replay_batch_on_cpu(&batch, framebuffer);
                             None
                         }
                     }
                 } else {
-                    if framebuffer.depth_cpu_stale() && !batch.starts_with_full_depth_clear() {
-                        self.sync_depth_to_cpu(framebuffer);
-                    }
                     gpu::replay_batch_on_cpu(&batch, framebuffer);
                     None
                 }

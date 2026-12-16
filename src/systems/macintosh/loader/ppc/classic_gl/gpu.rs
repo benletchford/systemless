@@ -727,6 +727,14 @@ pub fn append_draw_to_batch(
 /// Used when the GPU backend fails or declines mid-frame so earlier draws are
 /// neither dropped nor replayed.
 pub fn replay_batch_on_cpu(batch: &ClassicGlGpuBatch, framebuffer: &mut ClassicGlFramebuffer) {
+    replay_planes(batch, framebuffer, true);
+}
+
+pub(crate) fn replay_depth_on_cpu(batch: &ClassicGlGpuBatch, framebuffer: &mut ClassicGlFramebuffer) {
+    replay_planes(batch, framebuffer, false);
+}
+
+fn replay_planes(batch: &ClassicGlGpuBatch, framebuffer: &mut ClassicGlFramebuffer, color: bool) {
     let Some(buffer) = batch.target_buffer else {
         return;
     };
@@ -735,7 +743,7 @@ pub fn replay_batch_on_cpu(batch: &ClassicGlGpuBatch, framebuffer: &mut ClassicG
         match command {
             ClassicGlGpuCommand::Clear(clear) => {
                 framebuffer.clear(ClassicGlClear {
-                    color: clear.color_u8.map(|rgba| (buffer, rgba)),
+                    color: clear.color_u8.filter(|_| color).map(|rgba| (buffer, rgba)),
                     color_mask: clear.color_mask,
                     depth: clear.depth,
                     depth_mask: clear.depth_mask,
@@ -756,7 +764,7 @@ pub fn replay_batch_on_cpu(batch: &ClassicGlGpuBatch, framebuffer: &mut ClassicG
                 if let Some([sx, sy, sw, sh]) = state.scissor {
                     raster.scissor = [sx as i32, sy as i32, sw as i32, sh as i32];
                 }
-                raster.color_mask = state.color_mask;
+                raster.color_mask = if color { state.color_mask } else { [false; 4] };
                 raster.enables.depth_test = state.depth_test;
                 raster.depth_func = state.depth_func;
                 raster.depth_mask = state.depth_mask;

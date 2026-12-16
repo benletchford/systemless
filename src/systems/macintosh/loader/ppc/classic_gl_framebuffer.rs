@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+use super::classic_gl::gpu::{self, ClassicGlGpuBatch};
 use super::{PpcFrontBuffer, PpcSectionMem};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -38,7 +39,7 @@ pub struct ClassicGlFramebuffer {
     back_color_id: u64,
     back_color_revision: u64,
     depth_revision: u64,
-    depth_cpu_stale: bool,
+    pub(crate) deferred_depth: Option<Box<ClassicGlGpuBatch>>,
     width: usize,
     height: usize,
     front: Vec<[u8; 4]>,
@@ -49,21 +50,25 @@ pub struct ClassicGlFramebuffer {
 
 impl Clone for ClassicGlFramebuffer {
     fn clone(&self) -> Self {
-        Self {
+        let mut copy = Self {
             id: NEXT_FRAMEBUFFER_ID.fetch_add(1, Ordering::Relaxed),
             front_color_id: NEXT_COLOR_PLANE_ID.fetch_add(1, Ordering::Relaxed),
             front_color_revision: self.front_color_revision,
             back_color_id: NEXT_COLOR_PLANE_ID.fetch_add(1, Ordering::Relaxed),
             back_color_revision: self.back_color_revision,
             depth_revision: self.depth_revision,
-            depth_cpu_stale: false,
+            deferred_depth: None,
             width: self.width,
             height: self.height,
             front: self.front.clone(),
             back: self.back.clone(),
             depth: self.depth.clone(),
             stencil: self.stencil.clone(),
+        };
+        if let Some(batch) = &self.deferred_depth {
+            gpu::replay_depth_on_cpu(batch, &mut copy);
         }
+        copy
     }
 }
 
@@ -84,11 +89,7 @@ impl ClassicGlFramebuffer {
     }
 
     pub(crate) fn depth_cpu_stale(&self) -> bool {
-        self.depth_cpu_stale
-    }
-
-    pub(crate) fn set_depth_cpu_stale(&mut self, stale: bool) {
-        self.depth_cpu_stale = stale;
+        self.deferred_depth.is_some()
     }
 
     pub(crate) fn depth_mut(&mut self) -> &mut [f32] {
@@ -117,7 +118,7 @@ impl ClassicGlFramebuffer {
             back_color_id: NEXT_COLOR_PLANE_ID.fetch_add(1, Ordering::Relaxed),
             back_color_revision: 1,
             depth_revision: 1,
-            depth_cpu_stale: false,
+            deferred_depth: None,
             width,
             height,
             front: color.clone(),
@@ -211,7 +212,7 @@ impl ClassicGlFramebuffer {
             if clear.depth.is_some() && clear.depth_mask {
                 self.depth_revision = self.depth_revision.wrapping_add(1);
                 if left == 0 && bottom == 0 && right == self.width && top == self.height {
-                    self.depth_cpu_stale = false;
+                    self.deferred_depth = None;
                 }
             }
         }
