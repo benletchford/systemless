@@ -126,6 +126,7 @@ impl R2Store {
             client: Client::builder()
                 .no_proxy()
                 .https_only(true)
+                .http1_only()
                 .redirect(Policy::none())
                 .connect_timeout(Duration::from_secs(15))
                 .timeout(Duration::from_secs(900))
