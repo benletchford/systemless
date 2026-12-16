@@ -31,10 +31,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/sky-dive-10.hqx
-    expected_sha256: 40ae48376371ea4ce7fcaf2ecd66755fcc03e3d8eca13c5d93d18c9eaed4eba6
-    expected_size: 199435
+    type: sha256
+    sha256: 40ae48376371ea4ce7fcaf2ecd66755fcc03e3d8eca13c5d93d18c9eaed4eba6
+    size_bytes: 199435
   provenance:
     redistribution: permitted
     original: true
@@ -52,8 +51,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/skydive-10/gameplay.png
+    type: sha256
+    sha256: e44868a0369012c8616473556ddc1495d03b7ace8fefd4d034e09e3b21e0845b
+    size_bytes: 1898
   provenance:
     redistribution: permitted
     original: true
@@ -62,13 +62,12 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/7970
     rights_holder: Joe Flores / PURGE
     permission: >-
-      Fresh Systemless capture from the freely redistributable SkyDive 1.0
-      Macintosh shareware distribution.
+      Fresh Systemless capture from the freely redistributable SkyDive 1.0 Macintosh
+      shareware distribution.
     notes: >-
-      450-by-330 content-only 68K 8-bit gameplay capture showing rival skydivers
-      in freefall, active projectiles, health and ammo meters, and the altitude
-      bar, excluding the Classic Mac window title bar, menu bar, and desktop
-      framing.
+      450-by-330 content-only 68K 8-bit gameplay capture showing rival skydivers in
+      freefall, active projectiles, health and ammo meters, and the altitude bar,
+      excluding the Classic Mac window title bar, menu bar, and desktop framing.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/sky-dive-10.hqx
 - https://github.com/benletchford/systemless/issues/7970
@@ -78,7 +77,7 @@ SkyDive 1.0 is a Classic 68K Macintosh shareware freefall arcade shooter by Joe
 Flores (PURGE). Blast rival skydivers in mid-air while watching your health,
 ammunition, and remaining altitude.
 
-![SkyDive 1.0 gameplay](incoming/skydive-10/gameplay.png)
+![SkyDive 1.0 gameplay](https://assets.systemless.org/catalogue/media/sha256/e4/e44868a0369012c8616473556ddc1495d03b7ace8fefd4d034e09e3b21e0845b.png)
 
 Choose **New Game** from the **File** menu to jump, and click the mouse to
 shoot.
