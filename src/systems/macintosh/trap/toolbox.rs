@@ -2211,7 +2211,8 @@ impl super::TrapDispatcher {
         &self,
         requested_origin: Option<(i16, i16)>,
     ) -> (i16, i16, i16, i16) {
-        let requested_origin = standard_file_explicit_origin(requested_origin);
+        // System 7.5.5 centres legacy Get dialogs at the zero origin too.
+        let requested_origin = standard_file_explicit_origin(requested_origin).filter(|&point| point != (0, 0));
         let (_, _, screen_width, screen_height, _) = self.screen_mode;
         let centered_left = (screen_width as i16 - STANDARD_FILE_GET_DIALOG_WIDTH) / 2;
         let centered_top = (screen_height as i16 - STANDARD_FILE_GET_DIALOG_HEIGHT) / 2;

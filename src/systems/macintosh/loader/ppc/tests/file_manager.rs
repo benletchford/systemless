@@ -3747,7 +3747,14 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         loaded.cpu.gpr[9] = reply;
         let probe = loaded.run_with_hle_imports(64);
         assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
-        assert!(loaded.toolbox_startup.standard_file_get_tracking.is_some());
+        let tracking = loaded.toolbox_startup.standard_file_get_tracking.as_ref().unwrap();
+        let front = tracking.front_buffer;
+        let (top, left, bottom, right) = tracking.bounds;
+        assert_eq!(top, (front.height as i16 - PPC_STANDARD_FILE_GET_DIALOG_HEIGHT) / 2);
+        assert_eq!(left, (front.width as i16 - PPC_STANDARD_FILE_GET_DIALOG_WIDTH) / 2);
+        // The outer frame extends one pixel beyond the dialog on every side.
+        assert!(top > 0 && left > 0);
+        assert!(bottom < front.height as i16 && right < front.width as i16);
         loaded.set_event_queue([PpcQueuedEvent {
             what: 3,
             message: u32::from(PPC_KEY_ESCAPE) << 8,
