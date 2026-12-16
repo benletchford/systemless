@@ -4353,7 +4353,7 @@ impl FixtureRunner {
             data_ptr
         };
 
-        let handle = self.bus.alloc(4);
+        let handle = self.bus.alloc_master_pointer();
         if handle == 0 {
             if data_ptr != 0 {
                 self.bus.free(data_ptr);

@@ -7456,7 +7456,7 @@ impl TrapDispatcher {
             bus.write_word(0x0A60, (-108i16) as u16);
             return u16::MAX;
         }
-        let map_handle = bus.alloc(4);
+        let map_handle = bus.alloc_master_pointer();
         if map_handle == 0 {
             bus.free(map_ptr);
             bus.write_word(0x0A60, (-108i16) as u16);

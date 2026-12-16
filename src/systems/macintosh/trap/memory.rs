@@ -12,7 +12,8 @@ use crate::machine_profile::{
 use crate::memory::{globals::addr, MacMemoryBus, MemoryBus};
 use crate::notification_manager;
 use crate::process_context::{
-    ProcessHandleHeap, ProcessNewHandleBackend, ProcessNewHandleRequest, ProcessNewHandleResult,
+    ProcessHandleHeap, ProcessHandleMove, ProcessNewHandleBackend, ProcessNewHandleRequest,
+    ProcessNewHandleResult,
 };
 use crate::{Error, Result};
 use std::sync::OnceLock;
@@ -962,11 +963,75 @@ impl super::TrapDispatcher {
         memory_manager.process_ptr_size(bus, ptr)
     }
 
-    fn set_process_ptr_size(&mut self, bus: &mut MacMemoryBus, ptr: u32, new_size: u32) -> u32 {
-        let memory_manager = self.process_memory_manager();
-        let mut memory_manager = memory_manager.borrow_mut();
-        memory_manager.attach_classic_memory_bus(bus);
-        memory_manager.set_process_ptr_size(bus, ptr, new_size) as i32 as u32
+    /// SetPtrSize for the 68K trap: the block may grow in place below the
+    /// live A7, moving unlocked relocatable blocks that are in the way. The
+    /// Resource Manager's records follow any resource data that moved.
+    /// GWorld PixMaps and pixel buffers stay put: LockPixels records their
+    /// lock outside the Memory Manager's handle state.
+    fn set_process_ptr_size(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        ptr: u32,
+        new_size: u32,
+        upper_bound: u32,
+    ) -> u32 {
+        let pinned = self.gworld_blocks(bus);
+        let result = {
+            let memory_manager = self.process_memory_manager();
+            let mut memory_manager = memory_manager.borrow_mut();
+            memory_manager.attach_classic_memory_bus(bus);
+            memory_manager.set_process_ptr_size_below(bus, ptr, new_size, upper_bound, &pinned)
+        };
+        match result {
+            Ok(moves) => {
+                include_application_allocation_in_zone(bus, ptr, new_size);
+                self.note_classic_blocks_moved(bus, moves);
+                0
+            }
+            Err(error) => error as i32 as u32,
+        }
+    }
+
+    /// Follow relocatable blocks the Memory Manager moved: the Resource
+    /// Manager's records track resource data, and the application zone
+    /// grows to cover a block moved past its limit.
+    fn note_classic_blocks_moved(&mut self, bus: &mut MacMemoryBus, moves: Vec<ProcessHandleMove>) {
+        for moved in moves {
+            self.note_resource_data_moved(moved.handle, moved.old_ptr, moved.new_ptr);
+            if let Some(size) = bus.get_alloc_size(moved.new_ptr) {
+                include_application_allocation_in_zone(bus, moved.new_ptr, size);
+            }
+        }
+    }
+
+    /// The PixMap records and pixel buffers of the GWorlds QuickDraw tracks.
+    fn gworld_blocks(&self, bus: &MacMemoryBus) -> std::collections::HashSet<u32> {
+        let mask = if bus.addressing_32_bit() {
+            u32::MAX
+        } else {
+            0x00ff_ffff
+        };
+        let pixmap_handles: Vec<u32> = self
+            .gworld_pixel_states
+            .with_ref(|states| states.keys().copied().collect());
+        let mut blocks = std::collections::HashSet::new();
+        for pixmap_handle in pixmap_handles {
+            let pixmap = bus.read_long(pixmap_handle) & mask;
+            if pixmap == 0 {
+                continue;
+            }
+            blocks.insert(pixmap);
+            let pixels_handle = Self::offscreen_pixmap_base_handle(bus, pixmap);
+            let pixels = if pixels_handle != 0 {
+                bus.read_long(pixels_handle)
+            } else {
+                bus.read_long(pixmap)
+            } & mask;
+            if pixels != 0 {
+                blocks.insert(pixels);
+            }
+        }
+        blocks
     }
 
     pub(crate) fn process_handle_size(&self, bus: &mut MacMemoryBus, handle: u32) -> Option<u32> {
@@ -1750,10 +1815,9 @@ impl super::TrapDispatcher {
             // master pointers) for your application at launch
             // time, and you can call MoreMasters to request that
             // additional master pointer blocks be allocated."
-            // HLE no-op: Systemless doesn't model a fixed-capacity
-            // master-pointer table — handles are allocated via
-            // bus.alloc(4) on demand, so there's no master-
-            // pointer pool to grow. Apps that call MoreMasters
+            // HLE no-op: Systemless adds master pointer blocks on
+            // demand, each larger than the block MoreMasters adds,
+            // so it has no table that runs out. Apps that call MoreMasters
             // multiple times at startup (the canonical
             // "MoreMasters * 4" pattern that pre-allocates 256
             // handles to avoid fragmentation later) see no
@@ -1762,9 +1826,9 @@ impl super::TrapDispatcher {
             // was called.
             // MoreMasters ($A036): PROCEDURE MoreMasters — per IM:Memory 1992 1-43
             // and IM:II II-31 allocates an additional master pointer block
-            // (64 master pointers). HLE no-op: Systemless doesn't model a fixed-capacity
-            // master-pointer table, so the startup pre-allocation pattern has no
-            // observable effect. Return noErr in D0 for assembly-language callers.
+            // (64 master pointers). HLE no-op: Systemless adds master pointer blocks on
+            // demand, so the startup pre-allocation pattern has no observable
+            // effect. Return noErr in D0 for assembly-language callers.
             (false, 0x36) => {
                 cpu.write_reg(Register::D0, 0); // noErr
                 Ok(())
@@ -2158,16 +2222,16 @@ impl super::TrapDispatcher {
             // "SetPtrSize doesn't move the pointer" — the block stays at
             // its current address whether shrinking or growing.
             //
-            // The current allocator is a bump allocator with a free-list;
-            // in-place grow beyond the original 4-byte-aligned capacity
-            // isn't tractable without a compaction pass. For shrink +
-            // in-capacity-grow we update the stored logical size and keep
-            // the pointer stable. For grow beyond the aligned capacity we
-            // return memFullErr.
+            // Growing past the block's capacity claims the memory after it
+            // when that memory is free or held only by unlocked relocatable
+            // blocks, which move elsewhere with their master pointers
+            // updated. Anything else in the way returns memFullErr. A7
+            // bounds the growth so it cannot reach live stack frames.
             (false, 0x20) => {
                 let ptr = cpu.read_reg(Register::A0);
                 let new_size = cpu.read_reg(Register::D0);
-                let result = self.set_process_ptr_size(bus, ptr, new_size);
+                let upper_bound = cpu.read_reg(Register::A7);
+                let result = self.set_process_ptr_size(bus, ptr, new_size, upper_bound);
                 write_memory_result(cpu, bus, result);
                 Ok(())
             }
