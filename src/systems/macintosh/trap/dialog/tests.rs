@@ -5944,7 +5944,7 @@
         click_h: i16,
         active: i16,
         modifiers: u16,
-        drag: Option<(i16, i16)>,
+        drag: Option<(i16, i16, i16)>,
         repeat_after: Option<u32>,
     ) -> ModalDialogEditTextMouseSnapshot {
         let (mut disp, mut cpu, mut bus) = setup();
@@ -6085,7 +6085,7 @@
                 .unwrap()
                 .unwrap();
         }
-        if let Some((held, release)) = drag {
+        if let Some((held, release, expected_start)) = drag {
             // The enabled item returned on mouseDown. Resume with the saved
             // field, as a game calling ModalDialog again would do.
             let mut tracking = dialog_tracking_state_for_test(dialog_ptr);
@@ -6099,7 +6099,6 @@
             disp.input_state.set_mouse_position_for_test((150, held));
             disp.track_modal_edit_drag(&mut bus);
             let field = &disp.dialog_tracking.as_ref().unwrap().items[1];
-            let expected_start = if repeat_after.is_some() { 0 } else { 1 };
             assert_eq!((field.sel_start, field.sel_end), (expected_start, 6));
             disp.push_mouse_up(150, release);
             disp.input_state.set_mouse_position_for_test((150, held));
@@ -8517,7 +8516,7 @@
         // Start inside "ab", drag through "cde", then release inside either word.
         for (release, expected) in [(250, (0, 6)), (228, (0, 2))] {
             let result = modal_dialog_edit_text_mouse_results_for_theme(
-                UiThemeId::ClassicSystem7, 228, 1, 0, Some((310, release)), Some(107),
+                UiThemeId::ClassicSystem7, 228, 1, 0, Some((310, release, 0)), Some(107),
             );
             assert_eq!(result.item_selection, expected);
             assert_eq!(result.te_selection, (0, expected.1 as u16));
@@ -8528,11 +8527,24 @@
     #[test]
     fn modal_edit_drag_keeps_anchor_when_crossing_it_on_release() {
         let result = modal_dialog_edit_text_mouse_results_for_theme(
-            UiThemeId::ClassicSystem7, 228, 1, 0, Some((310, 220)), None,
+            UiThemeId::ClassicSystem7, 228, 1, 0, Some((310, 220, 1)), None,
         );
         assert_eq!(result.item_selection, (0, 1));
         assert_eq!(result.te_selection, (0, 1));
         assert!(result.queued_mouse_up_consumed);
+    }
+
+    #[test]
+    fn modal_shift_drag_keeps_the_opposite_endpoint_across_the_anchor() {
+        // Starting from 2..4, press on either side, hold at the end and release at zero.
+        for (press, anchor) in [(228, 4), (310, 2)] {
+            let result = modal_dialog_edit_text_mouse_results_for_theme(
+                UiThemeId::ClassicSystem7, press, 2, 0x0200, Some((310, 220, anchor)), None,
+            );
+            assert_eq!(result.item_selection, (0, anchor));
+            assert_eq!(result.te_selection, (0, anchor as u16));
+            assert!(result.queued_mouse_up_consumed);
+        }
     }
 
     #[test]

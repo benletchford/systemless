@@ -5298,6 +5298,7 @@ impl super::TrapDispatcher {
         false
     }
 
+    /// Return the fixed end of a mouse selection before its offsets are sorted.
     fn activate_dialog_edit_item<C: CpuOps>(
         &mut self,
         bus: &mut MacMemoryBus,
@@ -5306,17 +5307,15 @@ impl super::TrapDispatcher {
         items: &mut [DialogItem],
         edit_item: i16,
         click: Option<((i16, i16), EditSelection)>,
-    ) -> bool {
+    ) -> Option<i16> {
         if edit_item <= 0 {
-            return false;
+            return None;
         }
-        let Some(item) = items.get_mut((edit_item - 1) as usize) else {
-            return false;
-        };
+        let item = items.get_mut((edit_item - 1) as usize)?;
         if dialog_item_base_type(item.item_type) != DIALOG_ITEM_EDIT_TEXT
             || is_dialog_item_disabled(item.item_type)
         {
-            return false;
+            return None;
         }
 
         bus.write_word(
@@ -5328,10 +5327,11 @@ impl super::TrapDispatcher {
             bus.read_long(dialog_ptr + crate::dialog_manager::DIALOG_TEXT_HANDLE_OFFSET);
         let te_ptr = Self::te_record_ptr(bus, text_handle);
         if te_ptr == 0 {
-            return true;
+            return None;
         }
 
         self.bind_dialog_edit_text(bus, dialog_ptr, edit_item, item);
+        let mut drag_anchor = None;
         if let Some((point, selection)) = click {
             // Hit-test after binding the shared TERecord to the clicked field.
             let caret = self.te_point_to_char(bus, text_handle, point);
@@ -5350,9 +5350,11 @@ impl super::TrapDispatcher {
                 let (start, end) = self.te_find_word_bounds(bus, text_handle, caret as usize);
                 item.sel_start = start as i16;
                 item.sel_end = end as i16;
+                drag_anchor = Some(item.sel_start);
             } else {
                 item.sel_start = caret.min(anchor);
                 item.sel_end = caret.max(anchor);
+                drag_anchor = Some(anchor);
             }
             bus.write_word(te_ptr + Self::TE_SEL_START_OFFSET, item.sel_start as u16);
             bus.write_word(te_ptr + Self::TE_SEL_END_OFFSET, item.sel_end as u16);
@@ -5370,7 +5372,7 @@ impl super::TrapDispatcher {
         bus.write_long(te_ptr + Self::TE_CARET_TIME_OFFSET, caret_time);
         bus.write_word(te_ptr + Self::TE_CARET_STATE_OFFSET, caret_state);
         self.draw_te_contents(cpu, bus, text_handle, true);
-        true
+        drag_anchor
     }
 
     fn dialog_item_selection_range(item: &DialogItem, text_len: usize) -> Option<(usize, usize)> {
@@ -14006,7 +14008,7 @@ impl super::TrapDispatcher {
                                                 } else {
                                                     EditSelection::Caret
                                                 };
-                                                self.activate_dialog_edit_item(
+                                                let drag_anchor = self.activate_dialog_edit_item(
                                                     bus, cpu, dialog_ptr, &mut saved.items, hit, Some((point, selection)),
                                                 );
                                                 saved.edit_text_modified = self.dialog_edit_text_modified_items.contains(&(dialog_ptr, hit));
@@ -14019,12 +14021,12 @@ impl super::TrapDispatcher {
                                                 self.dialog_saved_pixels
                                                     .insert(saved_dialog_ptr, saved.saved_pixels);
                                                 self.consume_or_retain_dialog_mouse_up(&e);
-                                                if self.pending_modal_dialog_mouse_up && selection != EditSelection::Extend {
+                                                if let Some(anchor) = drag_anchor.filter(|_| self.pending_modal_dialog_mouse_up) {
                                                     let field = &saved.items[(hit - 1) as usize];
                                                     self.modal_edit_drag = Some(super::dispatch::ModalEditDrag {
                                                         dialog: dialog_ptr,
                                                         item: hit,
-                                                        anchor: field.sel_start,
+                                                        anchor,
                                                         word_end: (selection == EditSelection::Word).then_some(field.sel_end),
                                                         last: (e.where_v, e.where_h),
                                                         release: None,
