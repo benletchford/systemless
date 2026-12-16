@@ -8512,6 +8512,30 @@
     }
 
     #[test]
+    fn modal_double_click_hits_the_character_under_the_pointer() {
+        // Right half of b, then the space before c in "ab cde".
+        for (h, expected) in [(233, (0, 2)), (238, (2, 3)), (239, (2, 3))] {
+            let result = modal_dialog_edit_text_mouse_results_for_theme(
+                UiThemeId::ClassicSystem7, h, 1, 0, None, Some(107),
+            );
+            assert_eq!(result.item_selection, expected, "h={h}");
+            assert_eq!(result.te_selection, (expected.0 as u16, expected.1 as u16));
+            assert!(result.queued_mouse_up_consumed);
+        }
+    }
+
+    #[test]
+    fn modal_word_selection_groups_spaces_without_crossing_line_breaks() {
+        let (mut disp, _, mut bus) = setup();
+        let handle = make_te_with_text(&mut disp, &mut bus, b"ab   \r cd");
+        for pos in 2..5 {
+            assert_eq!(disp.modal_word_bounds(&bus, handle, pos), (2, 5));
+        }
+        assert_eq!(disp.modal_word_bounds(&bus, handle, 6), (6, 7));
+        assert_eq!(disp.te_find_word_bounds(&bus, handle, 3), (3, 3));
+    }
+
+    #[test]
     fn modal_double_click_drag_selects_whole_words_and_can_retract() {
         // Start inside "ab", drag through "cde", then release inside either word.
         for (release, expected) in [(250, (0, 6)), (228, (0, 2))] {
