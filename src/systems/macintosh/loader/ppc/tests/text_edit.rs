@@ -2191,3 +2191,26 @@ fn te_cal_text_takes_the_text_length_from_a_replaced_text_handle() {
         .unwrap();
     assert_eq!(text, b"Really attack?y");
 }
+
+#[test]
+fn ppc_te_word_bounds_separates_commas_except_between_digits() {
+    for (text, ranges) in [
+        ("a,c", &[(0, 1), (1, 2), (2, 3)][..]),
+        ("12,34", &[(0, 5)][..]),
+        ("a,,c", &[(0, 1), (1, 2), (2, 3), (3, 4)][..]),
+        (
+            ",1,a,2,",
+            &[(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7)][..],
+        ),
+    ] {
+        for &(start, end) in ranges {
+            for offset in start..end {
+                assert_eq!(
+                    ppc_te_word_bounds(text.as_bytes(), offset),
+                    (start, end),
+                    "{text} at {offset}"
+                );
+            }
+        }
+    }
+}

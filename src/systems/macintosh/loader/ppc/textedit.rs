@@ -1687,10 +1687,20 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
         }
         return (word_start, word_end);
     }
-    while word_start > 0 && text[word_start - 1] > b' ' {
+    // Roman TextEdit selects a comma separately unless it joins digits.
+    let is_separator = |i: usize| {
+        text[i] == b','
+            && !(i > 0
+                && text[i - 1].is_ascii_digit()
+                && text.get(i + 1).is_some_and(u8::is_ascii_digit))
+    };
+    if word_start < text.len() && is_separator(word_start) {
+        return (word_start, word_start + 1);
+    }
+    while word_start > 0 && text[word_start - 1] > b' ' && !is_separator(word_start - 1) {
         word_start -= 1;
     }
-    while word_end < text.len() && text[word_end] > b' ' {
+    while word_end < text.len() && text[word_end] > b' ' && !is_separator(word_end) {
         word_end += 1;
     }
     (word_start, word_end)
