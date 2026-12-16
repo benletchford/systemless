@@ -22,12 +22,12 @@ compatibility:
     systemless_version: 516e35b06
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged AmoebArena Demo BinHex
-      archive on Classic 68K at 800x600. Skips the intro movie and splash screen,
-      reveals the hidden menu bar, selects Game -> Play Demo Game, confirms the
-      Player Setup dialog, transitions to the 9x9 battle arena (Lord Hogg vs
-      Callipygia), and places all 6 initial amoeba cells with GrowSound audio
-      across 1,685 frontend ticks with zero budget-exhausted frames.
+      Native headless ci-test replay of the unchanged AmoebArena Demo BinHex archive
+      on Classic 68K at 800x600. Skips the intro movie and splash screen, reveals the
+      hidden menu bar, selects Game -> Play Demo Game, confirms the Player Setup dialog,
+      transitions to the 9x9 battle arena (Lord Hogg vs Callipygia), and places all 6
+      initial amoeba cells with GrowSound audio across 1,685 frontend ticks with zero
+      budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7882
 runtime:
@@ -39,10 +39,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/com/amoeb-arena-demo.hqx
-    expected_sha256: e5beda7e8275e4a045039fdf4a1021d9f0e4697ac7721176b8dcdc6ae39affd9
-    expected_size: 3072835
+    type: sha256
+    sha256: e5beda7e8275e4a045039fdf4a1021d9f0e4697ac7721176b8dcdc6ae39affd9
+    size_bytes: 3072835
   provenance:
     redistribution: permitted
     original: true
@@ -51,20 +50,17 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/7882
     license: Commercial Demo
     rights_holder: Nathan Tenny / Casady & Greene
-    permission: >-
-      Author-submitted official playable demo uploaded to Info-Mac by Nathan Tenny
-      ("Subject: AmoebArena Demo"; "It's a commercial product, of which this is
-      the demo version.").
+    permission: "Author-submitted official playable demo uploaded to Info-Mac by Nathan Tenny (\"Subject: AmoebArena Demo\"; \"It's a commercial product, of which this is the demo version.\")."
     notes: >-
-      Original BinHex-encoded archive of AmoebArena Demo
-      (3,072,835 bytes, SHA-256
+      Original BinHex-encoded archive of AmoebArena Demo (3,072,835 bytes, SHA-256
       e5beda7e8275e4a045039fdf4a1021d9f0e4697ac7721176b8dcdc6ae39affd9).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/amoeb-arena-demo/gameplay.png
+    type: sha256
+    sha256: 08df181b85ce9d035293ca226119fe9ec113b2e9a8132fb29e357ecd3e5ece18
+    size_bytes: 55763
   provenance:
     redistribution: permitted
     original: true
@@ -73,12 +69,12 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/7882
     rights_holder: Nathan Tenny / Casady & Greene
     permission: >-
-      Fresh Systemless capture from the freely redistributable Info-Mac
-      AmoebArena Demo distribution.
+      Fresh Systemless capture from the freely redistributable Info-Mac AmoebArena
+      Demo distribution.
     notes: >-
       512-by-320 content-only Classic 68K gameplay capture showing the active 9x9
-      battle arena (Lord Hogg vs Callipygia) with 6 placed red amoeba cells and
-      the status bar, with no Classic Mac menu bar or window chrome.
+      battle arena (Lord Hogg vs Callipygia) with 6 placed red amoeba cells and the status
+      bar, with no Classic Mac menu bar or window chrome.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/com/amoeb-arena-demo.hqx
 - https://github.com/benletchford/systemless/issues/7882
