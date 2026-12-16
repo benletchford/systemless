@@ -4,8 +4,8 @@ kind: game
 title: Despair 1.4
 summary: >-
   Classic black-and-white Macintosh arcade toy by Lloyd Burchill where tiny
-  animated figures traverse multi-tiered platforms while you unleash hazards
-  from the Threats menu.
+  animated figures traverse multi-tiered platforms while you unleash hazards from the
+  Threats menu.
 developer: Lloyd Burchill
 publisher: Lloyd Burchill
 year: 1995
@@ -35,10 +35,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/despair-14.hqx
-    expected_sha256: 2dbe9a4676f0f337e62903e546ecbcd92cb14d0a004ffdbf2be5022a3bd6715b
-    expected_size: 185047
+    type: sha256
+    sha256: 2dbe9a4676f0f337e62903e546ecbcd92cb14d0a004ffdbf2be5022a3bd6715b
+    size_bytes: 185047
   provenance:
     redistribution: permitted
     original: true
@@ -49,15 +48,16 @@ artifacts:
     rights_holder: Lloyd Burchill
     permission: Freely redistributable Info-Mac freeware release of Despair 1.4.
     notes: >-
-      Original BinHex-encoded Compact Pro archive of Despair 1.4 for Classic
-      68K Macintosh by Lloyd Burchill (185,047 bytes, SHA-256
+      Original BinHex-encoded Compact Pro archive of Despair 1.4 for Classic 68K
+      Macintosh by Lloyd Burchill (185,047 bytes, SHA-256
       2dbe9a4676f0f337e62903e546ecbcd92cb14d0a004ffdbf2be5022a3bd6715b).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/despair-14/gameplay.png
+    type: sha256
+    sha256: 58e36d8a2b3d8d011ff649b4ea696e8daf2a28fb106618c0dd0248ee54328987
+    size_bytes: 3003
   provenance:
     redistribution: permitted
     original: true
@@ -66,12 +66,12 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/7941
     rights_holder: Lloyd Burchill
     permission: >-
-      Fresh Systemless capture from the freely redistributable Despair 1.4
-      Macintosh Info-Mac distribution.
+      Fresh Systemless capture from the freely redistributable Despair 1.4 Macintosh
+      Info-Mac distribution.
     notes: >-
-      504-by-307 content-only Classic 68K gameplay capture showing animated
-      figures walking across the multi-tiered platform playfield, excluding the
-      Classic Mac menu bar and window chrome.
+      504-by-307 content-only Classic 68K gameplay capture showing animated figures
+      walking across the multi-tiered platform playfield, excluding the Classic Mac menu
+      bar and window chrome.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/despair-14.hqx
 - https://github.com/benletchford/systemless/issues/7941
