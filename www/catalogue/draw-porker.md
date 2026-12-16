@@ -3,11 +3,11 @@ id: draw-porker
 kind: game
 title: Draw Porker
 summary: >-
-  Classic Macintosh 68K color casino-style 5-card video draw poker game by Daniel
-  J. Gardner featuring Bet One and Bet Max wagering, click-to-hold card selection,
-  and credit tracking.
+  Classic Macintosh 68K casino-style five-card draw video poker game by Daniel J.
+  Gardner with custom color playing cards, betting controls, card holding, and
+  credit tracking.
 developer: Daniel J. Gardner
-publisher: Daniel J. Gardner
+publisher: Info-Mac Archive
 year: 1994
 architectures:
 - 68k
@@ -17,84 +17,73 @@ launch_enabled: true
 compatibility:
   status: playable
   verified:
-  - date: "2026-12-14"
+  - date: "2026-12-17"
     tester: Catalogue maintainer
-    systemless_version: "682136461"
+    systemless_version: e42154eba
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged Draw Porker BinHex archive
-      (draw-poker.hqx) on Classic 68K. Boots to the 508x302 color poker table with 100
-      starting credits, bets max (10 credits, reducing credits to 90) to deal five color
-      cards (5H, 10S, 4D, 8D, AD), clicks 4D, 8D, and AD to toggle HELD indicators, and
-      clicks DEAL DRAW to replace the two unheld cards (9H, 3H) while retaining the
-      three held diamonds and completing the hand across 440 frontend ticks (1,040 guest
-      ticks) with zero budget-exhausted frames.
+      Native headless ci-test replay of the unchanged Draw Porker BinHex archive on
+      Classic 68K. Places a bet (BET ONE, credits 100 to 99), deals a five-card
+      hand, holds the 5 of Hearts, draws four replacement cards, and evaluates the
+      completed hand across 280 frontend ticks (880 guest ticks) with zero
+      budget-exhausted frames.
     status: playable
-    evidence: https://github.com/benletchford/systemless/issues/7600
-runtime:
-  screen_size:
-  - 800
-  - 600
+    evidence: https://github.com/benletchford/systemless/issues/8025
 artifacts:
 - id: archive
   role: archive
   format: hqx
   source:
-    type: sha256
-    sha256: bd947ae9efacba813f64aad2e4a8a30f62cf73224f21e9e27a59fb907ed17bcf
-    size_bytes: 54379
+    type: url
+    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/draw-poker.hqx
+    expected_sha256: bd947ae9efacba813f64aad2e4a8a30f62cf73224f21e9e27a59fb907ed17bcf
+    expected_size: 54379
   provenance:
     redistribution: permitted
     original: true
     sources:
     - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/draw-poker.hqx
-    - https://github.com/benletchford/systemless/issues/7600
+    - https://github.com/benletchford/systemless/issues/8025
     license: Freeware
     rights_holder: Daniel J. Gardner
     permission: >-
-      Author-submitted classic Macintosh game explicitly uploaded by Daniel J.
-      Gardner (gard0048@maroon.tc.umn.edu) to the Info-Mac archive on 25 December 1994 for
-      public redistribution.
+      Freely redistributable Info-Mac archive submitted directly by author Daniel J.
+      Gardner on December 25, 1994.
     notes: >-
-      Original BinHex-encoded archive containing Draw Porker for Classic 68K
-      Macintosh (54,379 bytes, SHA-256
+      Original BinHex-encoded 68K Macintosh application for Draw Porker (54,379
+      bytes, SHA-256
       bd947ae9efacba813f64aad2e4a8a30f62cf73224f21e9e27a59fb907ed17bcf).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: sha256
-    sha256: b4a668ef5069b1015c701ea41e3b6916a6dc5c9f314eca99cb041f7ceb08dc50
-    size_bytes: 4542
+    type: incoming
+    path: catalogue/incoming/draw-porker/gameplay.png
   provenance:
     redistribution: permitted
     original: true
     content_only: true
     sources:
-    - https://github.com/benletchford/systemless/issues/7600
+    - https://github.com/benletchford/systemless/issues/8025
     rights_holder: Daniel J. Gardner
     permission: >-
-      Fresh Systemless capture from the freely redistributable Draw Porker Macintosh
-      application.
+      Fresh Systemless capture from the freely redistributable Draw Porker
+      distribution.
     notes: >-
-      508-by-302 content-only Classic 68K gameplay capture showing Draw Porker
-      mid-hand after betting max (BET 10, CREDITS 90) and holding three diamonds (4D, 8D, AD)
-      before drawing replacement cards, excluding the Classic Mac menu bar and host UI.
+      508-by-301 content-only Classic 68K gameplay capture showing a completed
+      five-card draw hand with a held 5 of Hearts, custom color face cards, betting
+      buttons, and remaining credits.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/draw-poker.hqx
-- https://github.com/benletchford/systemless/issues/7600
+- https://github.com/benletchford/systemless/issues/8025
 ---
 
-Play **Draw Porker** (1994), **Daniel J. Gardner's** classic Macintosh 68K color
-casino-style 5-card video draw poker game. Place your wager with **BET ONE** or
-**BET MAX**, click cards to toggle **HELD** status, and press **DEAL DRAW** to
-draw replacement cards and build winning poker hands.
+Draw Porker is a classic Macintosh 68K casino-style five-card draw video poker
+game by Daniel J. Gardner featuring custom color playing cards, simple betting
+controls, and credit tracking.
 
-## Getting Started
+![Draw Porker gameplay](incoming/draw-porker/gameplay.png)
 
-- Click **BET ONE** to wager a single credit or **BET MAX** to wager 10 credits
-  and immediately deal a 5-card hand.
-- Click any dealt card to toggle **HELD** above it.
-- Click **DEAL DRAW** to replace unheld cards and score the finished hand.
-- Use the **Game Options** and **Game** menus to adjust gameplay settings or
-  start a fresh session.
+Choose **Bet One** or **Bet Max** to wager credits, click **Deal Draw** to deal
+five cards, select any cards you want to hold, and draw replacements to complete
+your hand.
