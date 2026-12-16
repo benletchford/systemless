@@ -1687,12 +1687,15 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
         }
         return (word_start, word_end);
     }
-    // Roman TextEdit selects a comma separately unless it joins digits.
-    let is_separator = |i: usize| {
-        text[i] == b','
-            && !(i > 0
+    // Roman TextEdit selects each slash separately, even between digits.
+    let is_separator = |i: usize| match text[i] {
+        b'/' => true,
+        b',' => {
+            !(i > 0
                 && text[i - 1].is_ascii_digit()
                 && text.get(i + 1).is_some_and(u8::is_ascii_digit))
+        }
+        _ => false,
     };
     if word_start < text.len() && is_separator(word_start) {
         return (word_start, word_start + 1);
