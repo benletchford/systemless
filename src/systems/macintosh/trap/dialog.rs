@@ -5305,15 +5305,16 @@ impl super::TrapDispatcher {
             }
             return (start as u16, end as u16);
         }
-        // Roman TextEdit treats a comma as a separate selection except
-        // between digits, where it belongs to the number.
+        // Roman TextEdit selects slashes and commas individually. Only
+        // commas between digits stay part of the number.
         let (start, end) = Self::te_word_bounds_in_text(&text, pos);
         let mut left = start as usize;
         for i in left..end as usize {
-            if text[i] != b',' {
+            if !matches!(text[i], b',' | b'/') {
                 continue;
             }
-            if i > 0
+            if text[i] == b','
+                && i > 0
                 && text[i - 1].is_ascii_digit()
                 && text.get(i + 1).is_some_and(u8::is_ascii_digit)
             {

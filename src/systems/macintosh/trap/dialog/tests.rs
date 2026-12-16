@@ -8547,6 +8547,27 @@
     }
 
     #[test]
+    fn modal_word_selection_stops_at_each_slash_even_between_digits() {
+        let (mut disp, _, mut bus) = setup();
+        let handle = make_te_with_text(&mut disp, &mut bus, b"ab//cd 12/34");
+        for (pos, expected) in [
+            (0, (0, 2)),
+            (2, (2, 3)),
+            (3, (3, 4)),
+            (4, (4, 6)),
+            (7, (7, 9)),
+            (9, (9, 10)),
+            (10, (10, 12)),
+        ] {
+            assert_eq!(
+                disp.modal_word_bounds(&bus, handle, pos),
+                expected,
+                "pos={pos}"
+            );
+        }
+    }
+
+    #[test]
     fn modal_word_selection_groups_spaces_without_crossing_line_breaks() {
         let (mut disp, _, mut bus) = setup();
         let handle = make_te_with_text(&mut disp, &mut bus, b"ab   \r cd");
