@@ -2193,9 +2193,11 @@ fn te_cal_text_takes_the_text_length_from_a_replaced_text_handle() {
 }
 
 #[test]
-fn ppc_te_word_bounds_separates_commas_except_between_digits() {
+fn ppc_te_word_bounds_handles_slashes_and_numeric_commas() {
     for (text, ranges) in [
         ("a,c", &[(0, 1), (1, 2), (2, 3)][..]),
+        ("a//c", &[(0, 1), (1, 2), (2, 3), (3, 4)][..]),
+        ("12/34", &[(0, 2), (2, 3), (3, 5)][..]),
         ("12,34", &[(0, 5)][..]),
         ("a,,c", &[(0, 1), (1, 2), (2, 3), (3, 4)][..]),
         (
