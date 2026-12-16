@@ -6727,6 +6727,97 @@ impl SharedClassicHeapAllocator {
         slot
     }
 
+    /// Place a nonrelocatable block low in the heap by moving one relocatable
+    /// block up, as the Memory Manager moves relocatable blocks to keep
+    /// nonrelocatable ones together at the bottom of the zone. Applies only
+    /// when no free block can take the request; the lowest block that
+    /// `movable` accepts and that is big enough, but not wastefully so,
+    /// moves to the top of the heap and the new block takes its place, with
+    /// any rest of its space left free. Returns `None`, leaving the heap
+    /// unchanged, when no such block exists or the move would cross
+    /// `heap_limit`. Inside Macintosh: Memory (1992), pp. 1-18--1-20 and
+    /// 2-36--2-37.
+    pub(crate) fn place_nonrelocatable_low(
+        &self,
+        size: u32,
+        heap_limit: u32,
+        mut movable: impl FnMut(u32) -> bool,
+    ) -> Option<(u32, ClassicBlockMove)> {
+        let aligned = Self::checked_allocation_bucket_size(size)?;
+        let fits =
+            |bucket: u32| bucket >= aligned && Self::can_reuse_bucket_for_request(bucket, aligned);
+        let usable = |state: &ClassicHeapAllocatorState, block: u32, len: u32| {
+            !Self::range_overlaps_reserved(state, block, len)
+                && !Self::in_master_pointer_block(state, block)
+                && !state
+                    .sub_zones
+                    .iter()
+                    .any(|zone| zone.start <= block && block < zone.limit)
+        };
+        // Choose the block under a shared borrow; the heap changes only once
+        // a relocation is certain.
+        let (block, block_size, capacity, new_ptr, next_heap_ptr) = {
+            let state = self.0.borrow();
+            if state.free_blocks.iter().any(|(&bucket, blocks)| {
+                fits(bucket) && blocks.iter().any(|&block| usable(&state, block, bucket))
+            }) {
+                return None;
+            }
+            let mut candidates: Vec<(u32, u32, u32)> = state
+                .alloc_sizes
+                .iter()
+                .filter_map(|(&block, &block_size)| {
+                    let capacity = state
+                        .alloc_bucket_sizes
+                        .get(&block)
+                        .copied()
+                        .unwrap_or_else(|| Self::allocation_bucket_size(block_size));
+                    (fits(capacity)
+                        && block.saturating_add(capacity) <= state.heap_ptr
+                        && !state.adopted_image_allocations.contains(&block)
+                        && usable(&state, block, capacity))
+                    .then_some((block, block_size, capacity))
+                })
+                .collect();
+            candidates.sort_unstable();
+            let &(block, block_size, capacity) =
+                candidates.iter().find(|&&(block, _, _)| movable(block))?;
+            let (new_ptr, next_heap_ptr) = Self::bump_allocation_address(&state, capacity, 4)?;
+            if next_heap_ptr >= heap_limit {
+                return None;
+            }
+            (block, block_size, capacity, new_ptr, next_heap_ptr)
+        };
+
+        let mut state = self.0.borrow_mut();
+        forget_unprepared_fragments(&mut state.unprepared_fragments, block, capacity);
+        state.heap_ptr = next_heap_ptr;
+        state.alloc_sizes.remove(&block);
+        state.alloc_bucket_sizes.remove(&block);
+        state.alloc_sizes.insert(new_ptr, block_size);
+        if capacity != Self::allocation_bucket_size(block_size) {
+            state.alloc_bucket_sizes.insert(new_ptr, capacity);
+        }
+        state.alloc_sizes.insert(block, size);
+        if capacity > aligned {
+            state
+                .free_blocks
+                .entry(capacity - aligned)
+                .or_default()
+                .push(block + aligned);
+        }
+        drop(state);
+        crate::memory::bus::trace_alloc_event("low", block, size, aligned);
+        Some((
+            block,
+            ClassicBlockMove {
+                old_ptr: block,
+                new_ptr,
+                size: block_size,
+            },
+        ))
+    }
+
     /// Grow a block in place to `new_size`, moving relocatable blocks out of
     /// the way. The memory after the block must be free, beyond the bump
     /// pointer, or held by blocks that `movable` accepts; anything else (a
@@ -8263,6 +8354,18 @@ impl ProcessNativeMemoryManager {
                     handle.is_some()
                 })?
         };
+        Some(self.apply_classic_block_moves(bus, block_moves, &owners))
+    }
+
+    /// Copy each moved relocatable block to its new address and point its
+    /// master pointer in `owners` there, keeping a 24-bit master pointer's
+    /// flag byte.
+    fn apply_classic_block_moves(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        block_moves: Vec<ClassicBlockMove>,
+        owners: &HashMap<u32, u32>,
+    ) -> Vec<ProcessHandleMove> {
         let mut moves = Vec::with_capacity(block_moves.len());
         for block_move in block_moves {
             let bytes = bus.read_bytes(block_move.old_ptr, block_move.size as usize);
@@ -8285,7 +8388,64 @@ impl ProcessNativeMemoryManager {
                 new_ptr: block_move.new_ptr,
             });
         }
-        Some(moves)
+        moves
+    }
+
+    /// NewPtr for the 68K trap in the current heap: like
+    /// [`Self::new_classic_ptr_below`], but when no free block fits, the new
+    /// block takes the place of the lowest unlocked relocatable block that
+    /// is big enough, which moves up, instead of going on top of the heap.
+    /// Blocks in `pinned` never move. Returns the pointer and the handles
+    /// whose blocks moved. Inside Macintosh: Memory (1992), pp. 1-18--1-20
+    /// and 2-36--2-37.
+    pub(crate) fn new_classic_ptr_low_below(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        size: u32,
+        upper_bound: u32,
+        pinned: &HashSet<u32>,
+    ) -> (u32, Vec<ProcessHandleMove>) {
+        self.assert_classic_memory_bus_attached(bus);
+        let in_sub_zone = self
+            .classic_allocator()
+            .sub_zone_at(bus.read_long(crate::memory::globals::addr::THE_ZONE))
+            .is_some();
+        let process_ceiling = self.classic_heap_ceiling();
+        let heap_floor = self.classic_allocator().heap_bump_ptr();
+        // A stack at or below the heap cursor leaves no room to move a block
+        // up; neither does one outside the process heap, whose bound is
+        // unknown.
+        if !in_sub_zone && upper_bound > heap_floor && upper_bound <= process_ceiling {
+            let ceiling = upper_bound;
+            let mut owners = HashMap::new();
+            let placed = {
+                let bus: &MacMemoryBus = bus;
+                // Only a heap without a suitable free block needs these.
+                let mut master_pointer_owners = None;
+                self.classic_allocator()
+                    .place_nonrelocatable_low(size, ceiling, |block| {
+                        if pinned.contains(&block) {
+                            return false;
+                        }
+                        let master_pointer_owners = master_pointer_owners
+                            .get_or_insert_with(|| self.classic_master_pointer_owners(bus));
+                        let handle =
+                            self.movable_classic_block_handle(bus, block, master_pointer_owners);
+                        if let Some(handle) = handle {
+                            owners.insert(block, handle);
+                        }
+                        handle.is_some()
+                    })
+            };
+            if let Some((ptr, block_move)) = placed {
+                let moves = self.apply_classic_block_moves(bus, vec![block_move], &owners);
+                return (ptr, moves);
+            }
+        }
+        (
+            self.new_classic_ptr_below(bus, size, upper_bound),
+            Vec::new(),
+        )
     }
 
     /// Return the logical size of a native or classic relocatable block.
