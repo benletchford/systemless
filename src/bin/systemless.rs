@@ -4294,9 +4294,13 @@ fn run_headless(
             .runner_mut()
             .set_quickdraw_gpu_renderer(Box::new(wgpu_quickdraw::QuickDrawRenderer::new()));
     }
-    let (app, mounted) = session
-        .load_path_with_volumes(game_path, mounts)
-        .expect("Failed to load game");
+    let (app, mounted) = name_programs_on_panic(
+        &mut session,
+        |session| session.runner(),
+        |session| session.load_path_with_volumes(game_path, mounts),
+    )
+    .inspect_err(|_| report_failed_launch(session.runner()))
+    .expect("Failed to load game");
     report_launch_media(session.runner(), &mounted);
     let mut save_store = DesktopSaveStore::for_loaded_archive(game_path, session.runner_mut())
         .expect("Failed to open desktop save store");
@@ -4433,13 +4437,19 @@ impl Cli {
 }
 
 /// Load GAME with its `--mount` volumes, then report what was mounted and
-/// which executable was chosen.
+/// which executable was chosen. A load that fails after choosing one still
+/// reports it, and returns the original error.
 fn load_launch_media(
     runner: &mut FixtureRunner,
     game_path: &std::path::Path,
     mounts: &[PathBuf],
 ) -> Result<systemless::systems::macintosh::loader::LoadedApp, String> {
-    let (app, mounted) = game::load_game_from_path_with_volumes(runner, game_path, mounts)?;
+    let (app, mounted) = name_programs_on_panic(
+        runner,
+        |runner| runner,
+        |runner| game::load_game_from_path_with_volumes(runner, game_path, mounts),
+    )
+    .inspect_err(|_| report_failed_launch(runner))?;
     report_launch_media(runner, &mounted);
     Ok(app)
 }
@@ -4451,6 +4461,41 @@ fn report_launch_media(runner: &FixtureRunner, mounted: &[game::MountedVolume]) 
             volume.name, volume.ref_num, volume.file_count
         );
     }
+    report_launch_programs(runner);
+}
+
+/// Run LOAD. If it panics, name the programs it knew of and let the same panic
+/// continue, so its message and the exit status do not change.
+fn name_programs_on_panic<S, T>(
+    source: &mut S,
+    runner: fn(&S) -> &FixtureRunner,
+    load: impl FnOnce(&mut S) -> T,
+) -> T {
+    // After a panic the runner is only read for two names, then unwinds.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(source))).unwrap_or_else(
+        |panic| {
+            report_failed_launch(runner(source));
+            std::panic::resume_unwind(panic)
+        },
+    )
+}
+
+/// Name the selected program and the others found, if the load got as far as
+/// selecting one. The launched path alone is not enough: a file opened directly
+/// for its resource fork sets it before anything shows the file is a program.
+fn report_failed_launch(runner: &FixtureRunner) {
+    let selected = runner.dispatcher().launched_app_path();
+    if runner
+        .executable_candidates()
+        .iter()
+        .any(|candidate| Some(candidate.as_str()) == selected)
+    {
+        report_launch_programs(runner);
+    }
+}
+
+/// Print the launchable programs found on the media and the one selected.
+fn report_launch_programs(runner: &FixtureRunner) {
     let launched = runner.dispatcher().launched_app_path();
     let candidates = runner.executable_candidates();
     if candidates.len() > 1 {

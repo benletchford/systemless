@@ -129,3 +129,184 @@ fn failures_are_nonzero_with_machine_readable_reports() {
     .success());
     assert!(report(&output)["error"].as_str().unwrap().contains("load"));
 }
+
+/// A resource fork holding one resource, ID 0.
+fn resource_fork(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let data_len = 4 + data.len() as u32;
+    let mut fork = vec![0; 256];
+    for (at, value) in [(0, 256), (4, 256 + data_len), (8, data_len), (12, 50)] {
+        fork[at..at + 4].copy_from_slice(&u32::to_be_bytes(value));
+    }
+    fork.extend((data.len() as u32).to_be_bytes());
+    fork.extend(data);
+    let map = fork.len();
+    fork.resize(map + 50, 0);
+    fork[map + 24..map + 28].copy_from_slice(&[0, 28, 0, 50]);
+    fork[map + 30..map + 34].copy_from_slice(kind);
+    fork[map + 36..map + 38].copy_from_slice(&[0, 10]);
+    fork[map + 40..map + 42].copy_from_slice(&[0xFF, 0xFF]);
+    fork
+}
+
+/// A MacBinary application whose `CODE` 0 resource is `code0`.
+fn macbinary_application(name: &str, code0: &[u8]) -> Vec<u8> {
+    let fork = resource_fork(b"CODE", code0);
+    let mut file = vec![0; 128];
+    file[1] = name.len() as u8;
+    file[2..2 + name.len()].copy_from_slice(name.as_bytes());
+    file[65..73].copy_from_slice(b"APPLTEST");
+    file[87..91].copy_from_slice(&(fork.len() as u32).to_be_bytes());
+    file.extend(&fork);
+    file.resize(file.len().next_multiple_of(128), 0);
+    file
+}
+
+/// Run `game` with `args`, choosing `program` if given; return the exit status
+/// and stderr.
+fn failed_launch(game: &Path, args: &[&str], program: Option<&str>) -> (Option<i32>, String) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_systemless"));
+    cmd.arg(game)
+        .args(args)
+        .env_remove("SYSTEMLESS_LOAD_EXECUTABLE")
+        .env_remove("SYSTEMLESS_DESKTOP_RUNTIME");
+    if let Some(program) = program {
+        cmd.env("SYSTEMLESS_LOAD_EXECUTABLE", program);
+    }
+    let output = cmd.output().expect("run Systemless");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    (output.status.code(), stderr)
+}
+
+#[test]
+fn failed_launch_names_the_selected_program_and_the_others() {
+    let temp = tempfile::tempdir().unwrap();
+    let disc = temp.path().join("Titanic1");
+    fs::create_dir(&disc).unwrap();
+    // `CODE` 0 is too short to launch from.
+    fs::write(
+        disc.join("Click Me"),
+        macbinary_application("Click Me", &[0; 2]),
+    )
+    .unwrap();
+    fs::write(
+        disc.join("Titanic"),
+        macbinary_application("Titanic", &[0; 128]),
+    )
+    .unwrap();
+    let script = root().join("tests/play/toolbox-showcase.json");
+    let play = temp.path().join("play");
+
+    for (args, status, error) in [
+        (
+            vec!["--headless", "--max-ticks", "1"],
+            101,
+            "Failed to load game: \"Failed to load app\"",
+        ),
+        (
+            vec!["--headless", "--max-instructions", "1"],
+            101,
+            "Failed to load game: \"Failed to load app\"",
+        ),
+        (
+            vec![
+                "--headless",
+                "--play-script",
+                script.to_str().unwrap(),
+                "--play-output",
+                play.to_str().unwrap(),
+            ],
+            1,
+            "Failed to load app",
+        ),
+    ] {
+        let (code, stderr) = failed_launch(&disc, &args, Some("Click Me"));
+        assert_eq!(code, Some(status), "{args:?}: {stderr}");
+        assert!(stderr.contains(error), "{args:?}: {stderr}");
+        assert_eq!(
+            stderr.matches("Selected executable: Click Me\n").count(),
+            1,
+            "{args:?}: {stderr}"
+        );
+        assert!(stderr.contains("  * Click Me\n"), "{args:?}: {stderr}");
+        assert!(stderr.contains("    Titanic\n"), "{args:?}: {stderr}");
+    }
+}
+
+/// The loader panics on some malformed programs instead of returning an error.
+#[test]
+fn launch_that_panics_names_the_programs() {
+    let temp = tempfile::tempdir().unwrap();
+    let disc = temp.path().join("Titanic1");
+    fs::create_dir(&disc).unwrap();
+    // An odd size above A5 puts `CODE` 0 at an odd address.
+    let mut code0 = [0; 128];
+    code0[3] = 1;
+    fs::write(
+        disc.join("Click Me"),
+        macbinary_application("Click Me", &code0),
+    )
+    .unwrap();
+    fs::write(
+        disc.join("Titanic"),
+        macbinary_application("Titanic", &[0; 128]),
+    )
+    .unwrap();
+
+    let mut launches = vec![
+        vec!["--headless", "--max-ticks", "1"],
+        vec!["--headless", "--max-instructions", "1"],
+    ];
+    // The native identity check loads the program before any window opens. Keep
+    // this last: the launches above prove that loading it panics.
+    if cfg!(target_os = "macos") {
+        launches.push(vec![]);
+    }
+    for args in launches {
+        let (code, stderr) = failed_launch(&disc, &args, Some("Click Me"));
+        assert_eq!(code, Some(101), "{args:?}: {stderr}");
+        for (line, count) in [
+            ("CODE allocation must be word-aligned", 1),
+            ("Selected executable: Click Me\n", 1),
+            ("  * Click Me\n", 1),
+            ("    Titanic\n", 1),
+        ] {
+            assert_eq!(stderr.matches(line).count(), count, "{args:?}: {stderr}");
+        }
+    }
+}
+
+#[test]
+fn unreadable_file_names_no_programs() {
+    let temp = tempfile::tempdir().unwrap();
+    let notes = temp.path().join("notes.txt");
+    fs::write(&notes, "not a Mac file\n").unwrap();
+    let (code, stderr) = failed_launch(&notes, &["--headless", "--max-ticks", "1"], None);
+    assert_eq!(code, Some(101), "{stderr}");
+    assert!(stderr.contains("Failed to load game"), "{stderr}");
+    assert!(!stderr.contains("executable"), "{stderr}");
+    assert!(!stderr.contains("candidates"), "{stderr}");
+}
+
+/// Opening a file for its resource fork records its path before anything shows
+/// that it is a program.
+#[test]
+#[cfg(target_os = "macos")]
+fn document_with_a_resource_fork_is_not_named_as_a_program() {
+    let temp = tempfile::tempdir().unwrap();
+    let letter = temp.path().join("letter.txt");
+    fs::write(&letter, "Dear Sir\n".repeat(40)).unwrap();
+    fs::write(
+        letter.join("..namedfork/rsrc"),
+        resource_fork(b"STR ", b"\x05Hello"),
+    )
+    .unwrap();
+    for args in [
+        ["--headless", "--max-ticks", "1"],
+        ["--headless", "--max-instructions", "1"],
+    ] {
+        let (code, stderr) = failed_launch(&letter, &args, None);
+        assert_eq!(code, Some(101), "{stderr}");
+        assert!(stderr.contains("Failed to load app"), "{stderr}");
+        assert!(!stderr.contains("executable"), "{stderr}");
+    }
+}

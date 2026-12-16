@@ -71,8 +71,14 @@ pub fn prepare_for_game(game_path: &Path) -> Result<Option<NativeBundle>, String
         Err(error) => eprintln!("[SYSTEMLESS] Could not inspect native bundle cache: {error}"),
     }
     let mut runner = systemless::systems::macintosh::game::new_runner();
-    systemless::systems::macintosh::game::load_game_from_path(&mut runner, game_path)
-        .map_err(|error| format!("could not inspect guest application: {error}"))?;
+    // A returned error falls back to the normal load, which names the programs;
+    // a panic ends the launch here.
+    super::name_programs_on_panic(
+        &mut runner,
+        |runner| runner,
+        |runner| systemless::systems::macintosh::game::load_game_from_path(runner, game_path),
+    )
+    .map_err(|error| format!("could not inspect guest application: {error}"))?;
     let Some(app_path) = runner.dispatcher().launched_app_path() else {
         return Ok(None);
     };
