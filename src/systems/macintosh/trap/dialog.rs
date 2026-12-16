@@ -11526,8 +11526,17 @@ impl super::TrapDispatcher {
             let end = self.te_point_to_char(bus, handle, point);
             // Keep the original word selected even when reversing direction.
             let (start, end) = if let Some(word_end) = drag.word_end {
-                let (left, right) = self.te_find_word_bounds(bus, handle, end as usize);
-                (drag.anchor.min(left as i16), word_end.max(right as i16))
+                // The moving caret is exclusive on the right. Expand the
+                // character inside the drag, including a run of spaces.
+                if end > word_end {
+                    let (_, right) = self.modal_word_bounds(bus, handle, (end - 1) as usize);
+                    (drag.anchor, end.max(right as i16))
+                } else if end < drag.anchor {
+                    let (left, _) = self.modal_word_bounds(bus, handle, end as usize);
+                    (left as i16, word_end)
+                } else {
+                    (drag.anchor, word_end)
+                }
             } else {
                 (drag.anchor.min(end), drag.anchor.max(end))
             };

@@ -8537,13 +8537,21 @@
 
     #[test]
     fn modal_double_click_drag_selects_whole_words_and_can_retract() {
-        // Start inside "ab", drag through "cde", then release inside either word.
-        for (release, expected) in [(250, (0, 6)), (228, (0, 2))] {
+        // In "ab cde", drag across both words, then retract to either
+        // side of the space. The caret is exclusive only on the right.
+        for (press, held, release, expected) in [
+            (228, 310, 250, (0, 6)),
+            (228, 310, 241, (0, 3)),
+            (228, 310, 238, (0, 2)),
+            (228, 310, 228, (0, 2)),
+            (250, 220, 238, (2, 6)),
+            (250, 220, 241, (3, 6)),
+        ] {
             let result = modal_dialog_edit_text_mouse_results_for_theme(
-                UiThemeId::ClassicSystem7, 228, 1, 0, Some((310, release, 0)), Some(107),
+                UiThemeId::ClassicSystem7, press, 1, 0, Some((held, release, 0)), Some(107),
             );
-            assert_eq!(result.item_selection, expected);
-            assert_eq!(result.te_selection, (0, expected.1 as u16));
+            assert_eq!(result.item_selection, expected, "{press} -> {release}");
+            assert_eq!(result.te_selection, (expected.0 as u16, expected.1 as u16));
             assert!(result.queued_mouse_up_consumed);
         }
     }
