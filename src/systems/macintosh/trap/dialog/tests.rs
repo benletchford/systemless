@@ -8575,6 +8575,33 @@
     }
 
     #[test]
+    fn modal_word_selection_separates_repeated_joiners() {
+        let (mut disp, _, mut bus) = setup();
+        for text in [b"ab--cd", b"ab..cd", b"ab''cd"] {
+            let handle = make_te_with_text(&mut disp, &mut bus, text);
+            for (pos, expected) in [(0, (0, 2)), (2, (2, 3)), (3, (3, 4)), (5, (4, 6))] {
+                assert_eq!(disp.modal_word_bounds(&bus, handle, pos), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn modal_word_selection_requires_compatible_neighbors() {
+        let (mut disp, _, mut bus) = setup();
+        for text in [b"12-34", b"ab-12", b"12.cd", b"ab'12", b"ab- c"] {
+            let handle = make_te_with_text(&mut disp, &mut bus, text);
+            assert_eq!(disp.modal_word_bounds(&bus, handle, 0), (0, 2));
+            assert_eq!(disp.modal_word_bounds(&bus, handle, 2), (2, 3));
+        }
+        for text in [b"ab.cd", b"12'34", b"ab-cd", b"12,34"] {
+            let handle = make_te_with_text(&mut disp, &mut bus, text);
+            assert_eq!(disp.modal_word_bounds(&bus, handle, 2), (0, 5));
+        }
+        let handle = make_te_with_text(&mut disp, &mut bus, b"-ab.");
+        assert_eq!(disp.modal_word_bounds(&bus, handle, 1), (1, 3));
+    }
+
+    #[test]
     fn modal_word_selection_keeps_joiners_inside_words() {
         let (mut disp, _, mut bus) = setup();
         let handle = make_te_with_text(&mut disp, &mut bus, b"can't+ab-cd!12.34");
