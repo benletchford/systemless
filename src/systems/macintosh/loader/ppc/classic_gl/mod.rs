@@ -260,26 +260,72 @@ impl GlContext {
         self.gpu_batch.clear();
     }
 
+    fn sync_depth_to_cpu(&self, framebuffer: &mut ClassicGlFramebuffer) {
+        if !framebuffer.depth_cpu_stale() {
+            return;
+        }
+        let fb_id = framebuffer.id();
+        let rev = framebuffer.depth_revision();
+        let w = framebuffer.width();
+        let h = framebuffer.height();
+        let _ = self
+            .gpu
+            .readback_depth(fb_id, rev, w, h, framebuffer.depth_mut());
+        framebuffer.set_depth_cpu_stale(false);
+    }
+
     /// Flush any pending GPU commands into `framebuffer` (replaying on CPU if
-    /// the GPU backend fails or is unavailable).
+    /// the GPU backend fails or is unavailable), synchronizing both color and
+    /// depth back to CPU memory.
     pub fn flush_gpu_into(
         &mut self,
         framebuffer: &mut ClassicGlFramebuffer,
     ) -> Option<gpu::ClassicGlGpuFlushStats> {
+        self.flush_gpu_into_mode(framebuffer, false)
+    }
+
+    /// Flush any pending GPU commands into `framebuffer` for `aglSwapBuffers`,
+    /// where only the color buffer is presented and depth can stay resident on
+    /// the GPU until a CPU consumer needs it.
+    pub fn flush_gpu_into_for_swap(
+        &mut self,
+        framebuffer: &mut ClassicGlFramebuffer,
+    ) -> Option<gpu::ClassicGlGpuFlushStats> {
+        self.flush_gpu_into_mode(framebuffer, true)
+    }
+
+    fn flush_gpu_into_mode(
+        &mut self,
+        framebuffer: &mut ClassicGlFramebuffer,
+        defer_depth_readback: bool,
+    ) -> Option<gpu::ClassicGlGpuFlushStats> {
         if self.gpu_batch.is_empty() {
+            if !defer_depth_readback && framebuffer.depth_cpu_stale() {
+                self.sync_depth_to_cpu(framebuffer);
+            }
             return None;
         }
         let mut batch = std::mem::take(&mut self.gpu_batch);
         let result = if let Some(buffer) = batch.target_buffer {
             if batch.width == framebuffer.width() && batch.height == framebuffer.height() {
                 if self.gpu.is_available() {
+                    let (color_plane_id, color_revision) = framebuffer.color_plane_state(buffer);
                     batch.fb_id = framebuffer.id();
+                    batch.color_plane_id = color_plane_id;
+                    batch.color_revision = color_revision;
+                    batch.next_color_revision = if batch.writes_color {
+                        color_revision.wrapping_add(1)
+                    } else {
+                        color_revision
+                    };
                     batch.depth_revision = framebuffer.depth_revision();
                     batch.next_depth_revision = if batch.writes_depth {
                         batch.depth_revision.wrapping_add(1)
                     } else {
                         batch.depth_revision
                     };
+                    batch.skip_depth_readback =
+                        defer_depth_readback && self.gpu.supports_deferred_depth_readback();
                     let gpu_res = if let Some(target) = framebuffer.gpu_target_mut(buffer) {
                         self.gpu.execute_batch(&batch, target.color, target.depth)
                     } else {
@@ -287,17 +333,31 @@ impl GlContext {
                     };
                     match gpu_res {
                         Ok(stats) => {
+                            if batch.writes_color {
+                                framebuffer.bump_color_revision(buffer);
+                            }
                             if batch.writes_depth {
                                 framebuffer.bump_depth_revision();
+                                framebuffer.set_depth_cpu_stale(!stats.readback_depth);
+                            }
+                            if !defer_depth_readback && framebuffer.depth_cpu_stale() {
+                                self.sync_depth_to_cpu(framebuffer);
                             }
                             Some(stats)
                         }
                         Err(_) => {
+                            if framebuffer.depth_cpu_stale() && !batch.starts_with_full_depth_clear()
+                            {
+                                self.sync_depth_to_cpu(framebuffer);
+                            }
                             gpu::replay_batch_on_cpu(&batch, framebuffer);
                             None
                         }
                     }
                 } else {
+                    if framebuffer.depth_cpu_stale() && !batch.starts_with_full_depth_clear() {
+                        self.sync_depth_to_cpu(framebuffer);
+                    }
                     gpu::replay_batch_on_cpu(&batch, framebuffer);
                     None
                 }

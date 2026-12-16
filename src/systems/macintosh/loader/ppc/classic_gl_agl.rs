@@ -513,6 +513,17 @@ impl PpcAglState {
         memory: &mut PpcSectionMem,
         surface: PpcFrontBuffer,
     ) -> bool {
+        if self.contexts.len() > 1 {
+            for other in &mut self.contexts {
+                if other.handle != handle {
+                    if let Some(framebuffer) = other.framebuffer.as_mut() {
+                        if framebuffer.depth_cpu_stale() {
+                            other.gl.flush_gpu_into(framebuffer);
+                        }
+                    }
+                }
+            }
+        }
         let Some(context) = self.context_mut(handle) else {
             return false;
         };
@@ -521,7 +532,7 @@ impl PpcAglState {
         };
         #[cfg(not(target_arch = "wasm32"))]
         let trace_start = classic_gl_gpu_trace_enabled().then(std::time::Instant::now);
-        let gpu_stats = context.gl.flush_gpu_into(framebuffer);
+        let gpu_stats = context.gl.flush_gpu_into_for_swap(framebuffer);
         #[cfg(not(target_arch = "wasm32"))]
         let present_start = trace_start.map(|_| std::time::Instant::now());
         let buffer = if context.format.double_buffered {

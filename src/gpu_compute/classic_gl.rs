@@ -88,11 +88,18 @@ struct CachedTexture {
     view: wgpu::TextureView,
 }
 
+struct ColorTargetSlot {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    /// `(fb_id, color_plane_id, color_revision)` currently resident in `texture`.
+    resident: Option<(u64, u64, u64)>,
+}
+
 struct RenderTargets {
     width: u32,
     height: u32,
-    color_texture: wgpu::Texture,
-    color_view: wgpu::TextureView,
+    color_slots: [ColorTargetSlot; 2],
+    next_evict_slot: usize,
     depth_texture: wgpu::Texture,
     depth_view: wgpu::TextureView,
     seed_depth_texture: wgpu::Texture,
@@ -452,25 +459,73 @@ impl ClassicGlCompute {
             cmd_start += 1;
         }
 
+        let (color_slot_idx, color_already_resident) = {
+            let targets = st.targets.as_mut().unwrap();
+            if !need_targets && batch.fb_id != 0 && batch.color_plane_id != 0 {
+                let exact = Some((batch.fb_id, batch.color_plane_id, batch.color_revision));
+                if targets.color_slots[0].resident == exact {
+                    (0, true)
+                } else if targets.color_slots[1].resident == exact {
+                    (1, true)
+                } else if targets.color_slots[0]
+                    .resident
+                    .is_some_and(|(f, p, _)| f == batch.fb_id && p == batch.color_plane_id)
+                {
+                    (0, false)
+                } else if targets.color_slots[1]
+                    .resident
+                    .is_some_and(|(f, p, _)| f == batch.fb_id && p == batch.color_plane_id)
+                {
+                    (1, false)
+                } else {
+                    let slot = targets.next_evict_slot;
+                    targets.next_evict_slot ^= 1;
+                    (slot, false)
+                }
+            } else {
+                (0, false)
+            }
+        };
         let depth_already_resident = !need_targets
             && batch.fb_id != 0
             && st.resident_depth == Some((batch.fb_id, batch.depth_revision));
-        let seed_color = batch.needs_color_upload && !color_overwritten_by_load;
+        let seed_color =
+            batch.needs_color_upload && !color_overwritten_by_load && !color_already_resident;
         let seed_depth =
             batch.needs_depth_upload && !depth_overwritten_by_load && !depth_already_resident;
 
-        // 4. Upload CPU framebuffer color/depth if needed before the pass.
+        // 4. Compute vertex and uniform buffer sizes and reject oversized
+        //    batches before mutating any resident GPU render targets.
+        let remaining_cmds = &batch.commands[cmd_start..];
+        let extra_clear_quads = remaining_cmds
+            .iter()
+            .filter(|cmd| matches!(cmd, ClassicGlGpuCommand::Clear(_)))
+            .count();
+        let total_vertices = batch.vertices.len() + extra_clear_quads * 6;
+        let vertex_bytes = (total_vertices as u64 * VERTEX_STRIDE).max(VERTEX_STRIDE);
+        let uniform_slots = remaining_cmds.len().max(1);
+        let uniform_bytes = (uniform_slots * self.uniform_stride) as u64;
+
+        if vertex_bytes > limits.max_buffer_size || uniform_bytes > limits.max_buffer_size {
+            drop(st);
+            let _ = scopes.pop_unrecorded().await;
+            return Err("Classic GL batch exceeds adapter max_buffer_size".to_owned());
+        }
+
+        // 5. Upload CPU framebuffer color/depth if needed before the pass.
         if seed_color {
-            let targets = st.targets.as_ref().unwrap();
+            let slot = &mut st.targets.as_mut().unwrap().color_slots[color_slot_idx];
+            slot.resident = None;
+            let color_tex = &slot.texture;
             self.queue.write_texture(
-                targets.color_texture.as_image_copy(),
+                color_tex.as_image_copy(),
                 color.as_flattened(),
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(width * 4),
                     rows_per_image: Some(height),
                 },
-                targets.color_texture.size(),
+                color_tex.size(),
             );
         }
         if seed_depth {
@@ -488,23 +543,8 @@ impl ClassicGlCompute {
             );
         }
 
-        // 5. Pack vertex buffer (batch vertices + any mid-pass clear quads) and
+        // 6. Pack vertex buffer (batch vertices + any mid-pass clear quads) and
         //    dynamic uniform buffer (one slot per non-folded command).
-        let remaining_cmds = &batch.commands[cmd_start..];
-        let extra_clear_quads = remaining_cmds
-            .iter()
-            .filter(|cmd| matches!(cmd, ClassicGlGpuCommand::Clear(_)))
-            .count();
-        let total_vertices = batch.vertices.len() + extra_clear_quads * 6;
-        let vertex_bytes = (total_vertices as u64 * VERTEX_STRIDE).max(VERTEX_STRIDE);
-        let uniform_slots = remaining_cmds.len().max(1);
-        let uniform_bytes = (uniform_slots * self.uniform_stride) as u64;
-
-        if vertex_bytes > limits.max_buffer_size || uniform_bytes > limits.max_buffer_size {
-            drop(st);
-            let _ = scopes.pop_unrecorded().await;
-            return Err("Classic GL batch exceeds adapter max_buffer_size".to_owned());
-        }
 
         st.vertex_staging.clear();
         st.vertex_staging.reserve(total_vertices * VERTEX_STRIDE as usize);
@@ -784,7 +824,7 @@ impl ClassicGlCompute {
         let padded_row = unpadded_row.div_ceil(align) * align;
         let plane_bytes = u64::from(padded_row) * u64::from(height);
         let readback_color = batch.writes_color;
-        let readback_depth = batch.writes_depth;
+        let readback_depth = batch.writes_depth && !batch.skip_depth_readback;
         let readback_bytes = (if readback_color { plane_bytes } else { 0 })
             + (if readback_depth { plane_bytes } else { 0 });
 
@@ -810,6 +850,7 @@ impl ClassicGlCompute {
         });
 
         let targets = st.targets.as_ref().unwrap();
+        let color_slot = &targets.color_slots[color_slot_idx];
         if seed_depth {
             let mut seed_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Classic GL seed depth"),
@@ -843,7 +884,7 @@ impl ClassicGlCompute {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Classic GL render"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &targets.color_view,
+                    view: &color_slot.view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -911,7 +952,7 @@ impl ClassicGlCompute {
             let rbuf = &st.readback_buffer.as_ref().unwrap().0;
             if readback_color {
                 encoder.copy_texture_to_buffer(
-                    targets.color_texture.as_image_copy(),
+                    color_slot.texture.as_image_copy(),
                     wgpu::TexelCopyBufferInfo {
                         buffer: rbuf,
                         layout: wgpu::TexelCopyBufferLayout {
@@ -920,7 +961,7 @@ impl ClassicGlCompute {
                             rows_per_image: Some(height),
                         },
                     },
-                    targets.color_texture.size(),
+                    color_slot.texture.size(),
                 );
             }
             if readback_depth {
@@ -944,6 +985,9 @@ impl ClassicGlCompute {
             }
         }
 
+        if seed_color || color_overwritten_by_load || batch.writes_color {
+            st.targets.as_mut().unwrap().color_slots[color_slot_idx].resident = None;
+        }
         if seed_depth || depth_overwritten_by_load || batch.writes_depth {
             st.resident_depth = None;
         }
@@ -980,10 +1024,17 @@ impl ClassicGlCompute {
                 readback_bytes,
                 |mapped| {
                     if readback_color {
-                        for row in 0..h_usize {
-                            let src = &mapped[row * row_stride..row * row_stride + w_usize * 4];
-                            let dst = &mut color[row * w_usize..(row + 1) * w_usize];
-                            dst.as_flattened_mut().copy_from_slice(src);
+                        if row_stride == w_usize * 4 {
+                            color
+                                .as_flattened_mut()
+                                .copy_from_slice(&mapped[..h_usize * row_stride]);
+                        } else {
+                            for row in 0..h_usize {
+                                let src =
+                                    &mapped[row * row_stride..row * row_stride + w_usize * 4];
+                                let dst = &mut color[row * w_usize..(row + 1) * w_usize];
+                                dst.as_flattened_mut().copy_from_slice(src);
+                            }
                         }
                     }
                     if readback_depth {
@@ -1000,6 +1051,26 @@ impl ClassicGlCompute {
             {
                 st.resident_depth = None;
                 return Err(error);
+            }
+        }
+
+        {
+            let targets = st.targets.as_mut().unwrap();
+            if batch.fb_id != 0
+                && batch.color_plane_id != 0
+                && (batch.writes_color
+                    || color_overwritten_by_load
+                    || seed_color
+                    || color_already_resident)
+            {
+                targets.color_slots[color_slot_idx].resident = Some((
+                    batch.fb_id,
+                    batch.color_plane_id,
+                    batch.next_color_revision,
+                ));
+                targets.next_evict_slot = color_slot_idx ^ 1;
+            } else if color_overwritten_by_load || seed_color || batch.writes_color {
+                targets.color_slots[color_slot_idx].resident = None;
             }
         }
 
@@ -1030,25 +1101,141 @@ impl ClassicGlCompute {
         })
     }
 
+    pub async fn readback_depth(
+        &self,
+        fb_id: u64,
+        depth_revision: u64,
+        width: u32,
+        height: u32,
+        depth: &mut [f32],
+    ) -> Result<bool, String> {
+        self.health.check()?;
+        let pixel_count = width as usize * height as usize;
+        if width == 0 || height == 0 || depth.len() != pixel_count {
+            return Err("Classic GL depth readback dimensions mismatch framebuffer".to_owned());
+        }
+        let mut st = self
+            .state
+            .try_borrow_mut()
+            .map_err(|_| "Classic GL GPU backend is busy".to_owned())?;
+        if fb_id == 0 || st.resident_depth != Some((fb_id, depth_revision)) {
+            return Ok(false);
+        }
+        let Some(targets) = st.targets.as_ref() else {
+            return Ok(false);
+        };
+        if targets.width != width || targets.height != height {
+            return Ok(false);
+        }
+
+        let unpadded_row = width * 4;
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let padded_row = unpadded_row.div_ceil(align) * align;
+        let plane_bytes = u64::from(padded_row) * u64::from(height);
+        if st
+            .readback_buffer
+            .as_ref()
+            .is_none_or(|(_, cap)| *cap < plane_bytes)
+        {
+            let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Classic GL readback"),
+                size: plane_bytes,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            st.readback_buffer = Some((buf, plane_bytes));
+        }
+
+        let scopes = Scopes::push(&self.device);
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Classic GL depth readback"),
+        });
+        let targets = st.targets.as_ref().unwrap();
+        let rbuf = &st.readback_buffer.as_ref().unwrap().0;
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &targets.depth_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::DepthOnly,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: rbuf,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded_row),
+                    rows_per_image: Some(height),
+                },
+            },
+            targets.depth_texture.size(),
+        );
+        self.queue.submit([encoder.finish()]);
+
+        let scope_err = scopes.pop(self.health.as_ref()).await;
+        if let Some(error) = scope_err {
+            st.resident_depth = None;
+            return Err(error);
+        }
+        if let Err(error) = self.health.check() {
+            st.resident_depth = None;
+            return Err(error);
+        }
+
+        let row_stride = padded_row as usize;
+        let w_usize = width as usize;
+        let h_usize = height as usize;
+        if let Err(error) = read_mapped(
+            self.health.as_ref(),
+            &self.device,
+            rbuf,
+            plane_bytes,
+            |mapped| {
+                for row in 0..h_usize {
+                    let base = row * row_stride;
+                    let src = &mapped[base..base + w_usize * 4];
+                    let dst = &mut depth[row * w_usize..(row + 1) * w_usize];
+                    copy_le_f32_row(dst, src);
+                }
+            },
+        )
+        .await
+        {
+            st.resident_depth = None;
+            return Err(error);
+        }
+        Ok(true)
+    }
+
     fn create_render_targets(&self, width: u32, height: u32) -> RenderTargets {
         let size = wgpu::Extent3d {
             width,
             height,
             depth_or_array_layers: 1,
         };
-        let color_texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Classic GL color target"),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::COPY_SRC
-                | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        let color_view = color_texture.create_view(&Default::default());
+        let make_color_slot = |label| {
+            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&Default::default());
+            ColorTargetSlot {
+                texture,
+                view,
+                resident: None,
+            }
+        };
+        let color_slots = [
+            make_color_slot("Classic GL color target 0"),
+            make_color_slot("Classic GL color target 1"),
+        ];
 
         let depth_texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Classic GL depth target"),
@@ -1085,8 +1272,8 @@ impl ClassicGlCompute {
         RenderTargets {
             width,
             height,
-            color_texture,
-            color_view,
+            color_slots,
+            next_evict_slot: 0,
             depth_texture,
             depth_view,
             seed_depth_texture,
