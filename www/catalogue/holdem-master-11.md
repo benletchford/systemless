@@ -23,12 +23,11 @@ compatibility:
     architecture: 68k
     environment: >-
       Native headless ci-test replay of the unchanged HoldemMaster 1.1 Demo BinHex
-      archive on Classic 68K (--prefer-classic-68k). Launches directly into the
-      10-player Texas Hold'em table, clicks Deal to deal pocket cards (3 of Hearts,
-      King of Spades) and blinds, clicks Check/Call to call $3 into an $18 pot, and
-      deals the flop (Queen of Spades, Queen of Hearts, 5 of Diamonds) with live pot
-      odds calculation across 550 frontend ticks (1,145 guest ticks) with zero
-      budget-exhausted frames.
+      archive on Classic 68K (--prefer-classic-68k). Launches directly into the 10-player
+      Texas Hold'em table, clicks Deal to deal pocket cards (3 of Hearts, King of
+      Spades) and blinds, clicks Check/Call to call $3 into an $18 pot, and deals the flop
+      (Queen of Spades, Queen of Hearts, 5 of Diamonds) with live pot odds calculation
+      across 550 frontend ticks (1,145 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8039
 artifacts:
@@ -36,10 +35,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/holdem-master-11.hqx
-    expected_sha256: d4bae6210ed7e309ff42b79ed5effcea3d6cab75b20325ae7d8f6a88ecdcd523
-    expected_size: 971393
+    type: sha256
+    sha256: d4bae6210ed7e309ff42b79ed5effcea3d6cab75b20325ae7d8f6a88ecdcd523
+    size_bytes: 971393
   provenance:
     redistribution: permitted
     original: true
@@ -59,8 +57,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/holdem-master-11/screenshot.png
+    type: sha256
+    sha256: 7e9be36f2df65103a3cc074c9adf223acebcc4818002d88754ac04c53d8fae34
+    size_bytes: 20200
   provenance:
     redistribution: permitted
     original: true
@@ -80,4 +79,4 @@ Play against up to nine computer opponents with distinct playing profiles, track
 real-time pot odds and possible hands for every board, and customize betting limits,
 blinds, and table appearance.
 
-![HoldemMaster 1.1 Demo gameplay screenshot](incoming/holdem-master-11/screenshot.png)
+![HoldemMaster 1.1 Demo gameplay screenshot](https://assets.systemless.org/catalogue/media/sha256/7e/7e9be36f2df65103a3cc074c9adf223acebcc4818002d88754ac04c53d8fae34.png)
