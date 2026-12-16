@@ -421,6 +421,49 @@ fn exit_to_shell_launches_best_application_created_by_installer() {
 }
 
 #[test]
+fn restored_application_launches_in_place_of_archive_installer() {
+    let app_code0 = minimal_code0(0, 0x2000, 0, 0);
+    let app_fork = make_resource_fork_bytes(&[(*b"CODE", 0, &app_code0)]);
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+
+    assert!(
+        !runner.launch_restored_application(),
+        "without recorded launch media nothing is replaced"
+    );
+    runner.record_launch_media_files();
+    runner.arm_installer_handoff();
+    runner
+        .dispatcher
+        .vfs
+        .insert("Installed/Main Game".to_string(), Vec::new());
+    runner
+        .dispatcher
+        .vfs_rsrc
+        .insert("Installed/Main Game".to_string(), app_fork);
+    runner.dispatcher.set_vfs_entry_finfo(
+        "Installed/Main Game",
+        u32::from_be_bytes(*b"APPL"),
+        u32::from_be_bytes(*b"GAME"),
+        0,
+    );
+
+    runner.set_quickdraw_gpu_renderer(Box::new(crate::quickdraw::gpu::ReferenceRenderer {
+        calls: Default::default(),
+        failure: 0,
+    }));
+
+    assert!(runner.launch_restored_application());
+    assert_eq!(
+        runner.dispatcher.launched_app_path(),
+        Some("Installed/Main Game")
+    );
+    assert!(
+        runner.bus.quickdraw_gpu_renderer.is_some(),
+        "the frontend's GPU backend stays attached"
+    );
+}
+
+#[test]
 fn halted_by_exit_to_shell_rejects_invalid_pc_halts() {
     let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
     runner
