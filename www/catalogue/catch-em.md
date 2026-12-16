@@ -31,10 +31,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/catch-em.hqx
-    expected_sha256: 2c121e3aca9ffe73474b2e86fdd9802e78d9a3938a9e7940d22bc0e8573f0e49
-    expected_size: 491643
+    type: sha256
+    sha256: 2c121e3aca9ffe73474b2e86fdd9802e78d9a3938a9e7940d22bc0e8573f0e49
+    size_bytes: 491643
   provenance:
     redistribution: permitted
     original: true
@@ -52,8 +51,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/catch-em/gameplay.png
+    type: sha256
+    sha256: c8b2cd1f8b59ceb21614290e4950690b737c1b7e5262e4796c9699d9e2abeff4
+    size_bytes: 22994
   provenance:
     redistribution: permitted
     original: true
@@ -62,12 +62,12 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/7976
     rights_holder: Joseph Fish
     permission: >-
-      Fresh Systemless capture from the freely redistributable CatchEm
-      Macintosh freeware distribution.
+      Fresh Systemless capture from the freely redistributable CatchEm Macintosh
+      freeware distribution.
     notes: >-
-      640-by-480 content-only 68K 8-bit gameplay capture showing the simulated
-      Mac desktop with dodging icons (DropStuff™, StuffIt Expander™, Documents,
-      The Mac, and Trash), excluding emulator letterboxing.
+      640-by-480 content-only 68K 8-bit gameplay capture showing the simulated Mac
+      desktop with dodging icons (DropStuff™, StuffIt Expander™, Documents, The Mac, and
+      Trash), excluding emulator letterboxing.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/catch-em.hqx
 - https://github.com/benletchford/systemless/issues/7976
@@ -77,7 +77,7 @@ CatchEm is a Classic 68K Macintosh arcade prank game by Joseph Fish (1995).
 Disguised as a Macintosh desktop, the game challenges you to catch dancing
 desktop icons as they dodge your cursor across the screen.
 
-![CatchEm gameplay](incoming/catch-em/gameplay.png)
+![CatchEm gameplay](https://assets.systemless.org/catalogue/media/sha256/c8/c8b2cd1f8b59ceb21614290e4950690b737c1b7e5262e4796c9699d9e2abeff4.png)
 
 Move the mouse over the icons and click to try to catch them as they jump
 around the desktop.
