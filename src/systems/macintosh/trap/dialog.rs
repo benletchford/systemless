@@ -5305,20 +5305,24 @@ impl super::TrapDispatcher {
             }
             return (start as u16, end as u16);
         }
-        // Roman TextEdit keeps apostrophes, hyphens and periods in words.
-        // Other ASCII punctuation stands alone except commas between digits.
+        // Roman TextEdit joins letters across a single apostrophe, hyphen
+        // or period. Between digits, a comma replaces the hyphen in that set.
         let (start, end) = Self::te_word_bounds_in_text(&text, pos);
         let mut left = start as usize;
         for i in left..end as usize {
-            if !text[i].is_ascii_punctuation() || matches!(text[i], b'\'' | b'-' | b'.') {
+            if !text[i].is_ascii_punctuation() {
                 continue;
             }
-            if text[i] == b','
-                && i > 0
-                && text[i - 1].is_ascii_digit()
-                && text.get(i + 1).is_some_and(u8::is_ascii_digit)
-            {
-                continue;
+            if i > left && i + 1 < end as usize {
+                let (prev, next) = (text[i - 1], text[i + 1]);
+                let letter = |b: u8| b.is_ascii_alphabetic() || !b.is_ascii();
+                if (matches!(text[i], b'\'' | b'-' | b'.') && letter(prev) && letter(next))
+                    || (matches!(text[i], b'\'' | b',' | b'.')
+                        && prev.is_ascii_digit()
+                        && next.is_ascii_digit())
+                {
+                    continue;
+                }
             }
             if i == pos {
                 return (i as u16, (i + 1) as u16);
