@@ -2633,7 +2633,13 @@ impl Presentation {
         if !single_row_visible && self.row_bytes != self.width {
             return false;
         }
-        self.finish_cpu_recolor();
+        if self.cpu_recolor.is_some() {
+            self.finish_cpu_recolor();
+        }
+        if single_row_visible {
+            self.paste_plain_screen_run(x, y, bytes);
+            return true;
+        }
         let mut rest = bytes;
         while !rest.is_empty() {
             let take = rest.len().min((self.width - x) as usize);
@@ -3305,9 +3311,39 @@ impl Presentation {
     /// its first and last changed byte (a tile in between counts as changed,
     /// which only makes an unchanged-since check more conservative).
     fn paste_plain_screen_run(&mut self, x0: u32, y: u32, values: &[u8]) {
+        if values.is_empty() {
+            return;
+        }
         let start = (y * self.width + x0) as usize;
         let end = start + values.len();
         let row_has_text = self.text_row_counts[y as usize] != 0;
+        if !row_has_text && values.len() < PLAIN_RUN_MIN {
+            let held = &mut self.guest_values[start..end];
+            if held == values {
+                return;
+            }
+            let last_x = x0 + values.len() as u32 - 1;
+            if x0 / SCREEN_TILE == last_x / SCREEN_TILE {
+                held.copy_from_slice(values);
+                self.touch_screen(x0, y);
+                self.changed(true);
+                return;
+            }
+            let first = held
+                .iter()
+                .zip(values)
+                .position(|(a, b)| a != b)
+                .unwrap();
+            let last = held
+                .iter()
+                .zip(values)
+                .rposition(|(a, b)| a != b)
+                .unwrap();
+            held[first..=last].copy_from_slice(&values[first..=last]);
+            self.touch_screen_span(x0 + first as u32, x0 + last as u32, y);
+            self.changed(true);
+            return;
+        }
         // Short runs (the gaps between glyph cells in a line of text) cost
         // less a byte at a time than the run setup below.
         let first = if values.len() < PLAIN_RUN_MIN {
@@ -9423,5 +9459,56 @@ mod tests {
         }
         bus.presentation.end_presentation_text_run();
         assert!(bus.presentation.as_ref().unwrap().offscreen_run_ink.is_empty());
+    }
+
+    #[test]
+    fn short_plain_screen_writes_preserve_exact_tile_dirtying_and_guest_values() {
+        let palette = std::array::from_fn(|i| [i as u8; 3]);
+        let mut bus = MacMemoryBus::new(1024 * 1024);
+        let base = 0x1000u32;
+        bus.enable_outline_presentation((base, 64, 64, 8, 8), palette, 2);
+
+        // 1. Unchanged 4-byte write does not bump revision or screen_epoch.
+        let (rev0, epoch0) = {
+            let p = bus.presentation.as_ref().unwrap();
+            (p.revision, p.screen_epoch)
+        };
+        bus.presentation.write_bytes(base + 4, &[0, 0, 0, 0]);
+        {
+            let p = bus.presentation.as_ref().unwrap();
+            assert_eq!(p.revision, rev0);
+            assert_eq!(p.screen_epoch, epoch0);
+        }
+
+        // 2. Changed 4-byte write within tile 0 updates guest_values and touches only tile 0.
+        let mark1 = bus.presentation.as_ref().unwrap().screen_mark();
+        bus.presentation.write_bytes(base + 4, &[1, 2, 3, 4]);
+        {
+            let p = bus.presentation.as_ref().unwrap();
+            assert_eq!(&p.guest_values[4..8], &[1, 2, 3, 4]);
+            assert!(!p.screen_rect_unchanged_since(mark1, (0, 0, 16, 1)));
+            assert!(p.screen_rect_unchanged_since(mark1, (0, 16, 16, 1)));
+        }
+
+        // 3. Tile-straddling 4-byte write at x=14..18 where only x=14..15 change must not dirty tile 1.
+        let mark2 = bus.presentation.as_ref().unwrap().screen_mark();
+        bus.presentation.write_bytes(base + 14, &[9, 8, 0, 0]);
+        {
+            let p = bus.presentation.as_ref().unwrap();
+            assert_eq!(&p.guest_values[14..18], &[9, 8, 0, 0]);
+            assert!(!p.screen_rect_unchanged_since(mark2, (0, 0, 16, 1)));
+            assert!(p.screen_rect_unchanged_since(mark2, (0, 16, 16, 1)));
+        }
+
+        // 4. Tile-straddling 4-byte write at x=14..18 where both sides change dirties tiles 0 and 1, not tile 2.
+        let mark3 = bus.presentation.as_ref().unwrap().screen_mark();
+        bus.presentation.write_bytes(base + 14, &[7, 8, 0, 5]);
+        {
+            let p = bus.presentation.as_ref().unwrap();
+            assert_eq!(&p.guest_values[14..18], &[7, 8, 0, 5]);
+            assert!(!p.screen_rect_unchanged_since(mark3, (0, 0, 16, 1)));
+            assert!(!p.screen_rect_unchanged_since(mark3, (0, 16, 16, 1)));
+            assert!(p.screen_rect_unchanged_since(mark3, (0, 32, 16, 1)));
+        }
     }
 }
