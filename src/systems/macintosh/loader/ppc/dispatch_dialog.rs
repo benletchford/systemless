@@ -6742,7 +6742,7 @@ fn ppc_modal_dialog(
                             event.where_v.saturating_sub(bounds.0),
                             event.where_h.saturating_sub(bounds.1),
                             event.modifiers & 0x0200 != 0,
-                            0,
+                            event.when,
                         )
                     },
                 );
