@@ -5279,7 +5279,7 @@ impl super::TrapDispatcher {
         dialog_ptr: u32,
         items: &mut [DialogItem],
         edit_item: i16,
-        click: Option<(i16, i16)>,
+        click: Option<((i16, i16), bool)>,
     ) -> bool {
         if edit_item <= 0 {
             return false;
@@ -5306,13 +5306,24 @@ impl super::TrapDispatcher {
         }
 
         self.bind_dialog_edit_text(bus, dialog_ptr, edit_item, item);
-        if let Some(point) = click {
+        if let Some((point, extend)) = click {
             // Hit-test after binding the shared TERecord to the clicked field.
             let caret = self.te_point_to_char(bus, text_handle, point);
-            item.sel_start = caret;
-            item.sel_end = caret;
-            bus.write_word(te_ptr + Self::TE_SEL_START_OFFSET, caret as u16);
-            bus.write_word(te_ptr + Self::TE_SEL_END_OFFSET, caret as u16);
+            // As in TEClick, Shift keeps the opposite end of the selection fixed.
+            let anchor = if extend {
+                let start = bus.read_word(te_ptr + Self::TE_SEL_START_OFFSET) as i16;
+                if caret < start {
+                    bus.read_word(te_ptr + Self::TE_SEL_END_OFFSET) as i16
+                } else {
+                    start
+                }
+            } else {
+                caret
+            };
+            item.sel_start = caret.min(anchor);
+            item.sel_end = caret.max(anchor);
+            bus.write_word(te_ptr + Self::TE_SEL_START_OFFSET, item.sel_start as u16);
+            bus.write_word(te_ptr + Self::TE_SEL_END_OFFSET, item.sel_end as u16);
             // Preserve an explicit insertion point on the next ModalDialog call,
             // even if the user has not typed in this field yet.
             self.dialog_edit_text_modified_items.insert((dialog_ptr, edit_item));
@@ -13712,7 +13723,12 @@ impl super::TrapDispatcher {
                     };
 
                     if let Some(mut e) = event {
-                        if e.what == 0 && self.input_state.mouse_button_pressed() {
+                        // A filter can return null events while the same press is
+                        // held. Replaying it would collapse a Shift-click selection.
+                        if e.what == 0
+                            && self.input_state.mouse_button_pressed()
+                            && !self.pending_modal_dialog_mouse_up
+                        {
                             e.what = 1;
                             e.where_v = self.input_state.mouse_position().0;
                             e.where_h = self.input_state.mouse_position().1;
@@ -13886,12 +13902,13 @@ impl super::TrapDispatcher {
                                             // EditText click: set as active
                                             16 => {
                                                 let mut saved = self.dialog_tracking.take().unwrap();
+                                                let extend = saved.edit_item == hit && e.modifiers & 0x0200 != 0;
                                                 Self::sync_tracking_active_edit_item(&mut saved);
                                                 saved.edit_item = hit;
                                                 saved.edit_text = saved.items[(hit - 1) as usize].text.clone();
                                                 let point = global_to_dialog_local_point(bounds, e.where_v, e.where_h);
                                                 self.activate_dialog_edit_item(
-                                                    bus, cpu, dialog_ptr, &mut saved.items, hit, Some(point),
+                                                    bus, cpu, dialog_ptr, &mut saved.items, hit, Some((point, extend)),
                                                 );
                                                 saved.edit_text_modified = self.dialog_edit_text_modified_items.contains(&(dialog_ptr, hit));
                                                 self.flush_dialog_edit_item_texts(

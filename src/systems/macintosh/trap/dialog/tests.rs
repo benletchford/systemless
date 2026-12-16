@@ -5942,6 +5942,8 @@
     fn modal_dialog_edit_text_mouse_results_for_theme(
         theme_id: UiThemeId,
         click_h: i16,
+        active: i16,
+        modifiers: u16,
     ) -> ModalDialogEditTextMouseSnapshot {
         let (mut disp, mut cpu, mut bus) = setup();
         disp.set_ui_theme_id(theme_id);
@@ -5963,7 +5965,7 @@
         bus.write_word(dialog_ptr + 22, 160);
         bus.write_long(dialog_ptr + 156, items_handle);
         bus.write_long(dialog_ptr + 160, text_h);
-        bus.write_word(dialog_ptr + 164, 0); // editField = first item
+        bus.write_word(dialog_ptr + 164, (active - 1) as u16);
 
         bus.write_long(items_handle, ditl_ptr);
         bus.write_word(ditl_ptr, 1); // two items
@@ -6011,17 +6013,22 @@
                 sel_end: 4,
             },
         ];
+        if active == 2 {
+            disp.te_set_text_contents(&mut bus, text_h, b"Second");
+            bus.write_word(te_ptr + TrapDispatcher::TE_SEL_START_OFFSET, 2);
+            bus.write_word(te_ptr + TrapDispatcher::TE_SEL_END_OFFSET, 4);
+        }
         disp.dialog_items.insert(dialog_ptr, items.clone());
         disp.dialog_tracking = Some(crate::trap::dispatch::DialogTrackingState {
             dialog_ptr,
             bounds: (100, 200, 200, 360),
             title: String::new(),
             proc_id: 2,
+            edit_text: items[(active - 1) as usize].text.clone(),
             items,
             default_item: 0,
             cancel_item: 0,
-            edit_text: "First".to_string(),
-            edit_item: 1,
+            edit_item: active,
             saved_pixels: vec![0x11, 0x22, 0x33].into(),
             stack_ptr: TEST_SP,
             item_hit_ptr,
@@ -6053,7 +6060,7 @@
                 when: 0,
                 where_v: 150,
                 where_h: click_h,
-                modifiers: 0,
+                modifiers,
             });
         disp.event_queue
             .push_back(crate::trap::dispatch::QueuedEvent {
@@ -6062,7 +6069,7 @@
                 when: 0,
                 where_v: 150,
                 where_h: click_h,
-                modifiers: 0,
+                modifiers,
             });
 
         disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)
@@ -8414,6 +8421,72 @@
     }
 
     #[test]
+    fn modal_shift_selection_survives_filter_null_event_and_redraw() {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let base = 0x300000;
+        disp.set_screen_mode_for_test(base, 64, 512, 342, 1);
+        let dialog = bus.alloc(170);
+        disp.front_window = dialog;
+        let mut tracking = dialog_tracking_state_for_test(dialog);
+        tracking.bounds = (40, 40, 120, 240);
+        tracking.filter_proc = 0x1234;
+        tracking.edit_item = 1;
+        tracking.edit_text = "ab".into();
+        tracking.edit_text_modified = true;
+        tracking.items.push(DialogItem {
+            item_type: 16,
+            rect: (20, 20, 40, 120),
+            text: tracking.edit_text.clone(),
+            resource_id: 0,
+            proc_ptr: 0,
+            sel_start: 1,
+            sel_end: 2,
+        });
+        tracking.last_filter_event = Some(crate::trap::dispatch::QueuedEvent {
+            what: 0,
+            message: 0,
+            when: 0,
+            where_v: 70,
+            where_h: 68,
+            modifiers: 0x0200,
+        });
+        disp.dialog_tracking = Some(tracking);
+        disp.pending_modal_dialog_mouse_up = true;
+        disp.input_state.set_mouse_button_for_test(true);
+        disp.input_state.set_mouse_position_for_test((70, 68));
+        cpu.write_reg(Register::A7, TEST_SP);
+        disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert!(disp.dialog_tracking.is_some());
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP);
+        disp.redraw_chrome(&mut bus);
+        // Selecting the final character inverts through the right margin.
+        assert!(screen_pixel_is_set(&bus, base, 64, 140, 65));
+        assert!(!screen_pixel_is_set(&bus, base, 64, 61, 61));
+    }
+
+    #[test]
+    fn modal_shift_click_extends_only_the_active_edit_field() {
+        // "Second" has bytes 2..4 selected. Extend from either side, then
+        // check that neither a plain click nor switching fields extends it.
+        for (x, active, modifiers, expected) in [
+            (228, 2, 0x0200, (1, 4)),
+            (310, 2, 0x0200, (2, 6)),
+            (228, 2, 0, (1, 1)),
+            (228, 1, 0x0200, (1, 1)),
+        ] {
+            let result = modal_dialog_edit_text_mouse_results_for_theme(
+                UiThemeId::ClassicSystem7, x, active, modifiers,
+            );
+            assert_eq!(result.item_selection, expected);
+            assert_eq!(result.te_selection, (expected.0 as u16, expected.1 as u16));
+            assert_eq!(result.item_hit, 2);
+            assert!(result.queued_mouse_up_consumed);
+        }
+    }
+
+    #[test]
     fn systemless_theme_does_not_change_modaldialog_edit_text_mouse_handling() {
         // IM:I I-415: ModalDialog handles mouseDown in an editText item using
         // TextEdit and returns the item when it is enabled. Theme rendering
@@ -8423,8 +8496,12 @@
         // The field starts at screen x=220 with bytes 2..4 selected.
         // Clicking before, within or beyond "Second" must collapse that range.
         for (x, offset) in [(220, 0), (228, 1), (310, 6)] {
-            let classic = modal_dialog_edit_text_mouse_results_for_theme(UiThemeId::ClassicSystem7, x);
-            let themed = modal_dialog_edit_text_mouse_results_for_theme(UiThemeId::SystemlessDefault, x);
+            let classic = modal_dialog_edit_text_mouse_results_for_theme(
+                UiThemeId::ClassicSystem7, x, 1, 0,
+            );
+            let themed = modal_dialog_edit_text_mouse_results_for_theme(
+                UiThemeId::SystemlessDefault, x, 1, 0,
+            );
             assert_eq!(classic.item_selection, (offset, offset));
             assert_eq!(classic.te_selection, (offset as u16, offset as u16));
             assert_eq!(classic.item_hit, 2);
