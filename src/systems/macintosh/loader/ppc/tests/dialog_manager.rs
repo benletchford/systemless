@@ -2810,6 +2810,19 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
         assert_eq!(selection(&mut loaded), expected);
         assert_eq!(edge_probe(&mut loaded) != white, expected.1 == 11);
     }
+
+    // Find the trailing half of the space using single clicks. The caret
+    // belongs before the second Pilot, but a double-click hits the space.
+    for h in 81..160 {
+        let when = 200 + u32::from(h as u16) * 30;
+        modal(&mut loaded, PpcQueuedEvent { when, ..pointer(1, h) });
+        if selection(&mut loaded) == (6, 6) {
+            modal(&mut loaded, PpcQueuedEvent { when: when + 5, ..pointer(1, h) });
+            break;
+        }
+    }
+    assert_eq!(selection(&mut loaded), (5, 6));
+    assert_eq!(edge_probe(&mut loaded), white);
 }
 
 #[test]
@@ -11076,4 +11089,14 @@ fn modal_radio_uses_mouse_up_before_later_pointer_motion() {
             assert_eq!(loaded.memory.read_u16_be(hit), Some(if down { 0 } else { expected }));
         }
     }
+}
+
+#[test]
+fn double_click_selects_the_entire_space_run_without_adjacent_words() {
+    for offset in 1..=2 {
+        assert_eq!(ppc_te_word_bounds(b"a  c", offset), (1, 3));
+    }
+    assert_eq!(ppc_te_word_bounds(b"  a", 0), (0, 2));
+    assert_eq!(ppc_te_word_bounds(b"a  ", 3), (1, 3));
+    assert_eq!(ppc_te_word_bounds(b"a  c", 3), (3, 4));
 }

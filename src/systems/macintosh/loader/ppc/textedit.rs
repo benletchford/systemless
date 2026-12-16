@@ -1592,6 +1592,18 @@ pub(super) fn ppc_te_point_to_offset(
     v: i16,
     h: i16,
 ) -> Option<usize> {
+    ppc_te_hit_test(memory, handles, te_handle, v, h).map(|(caret, _)| caret)
+}
+
+// The caret snaps to the nearest edge, but a double-click anywhere
+// within a character selects the word containing that character.
+pub(super) fn ppc_te_hit_test(
+    memory: &mut PpcSectionMem,
+    handles: &[PpcHandleRecord],
+    te_handle: u32,
+    v: i16,
+    h: i16,
+) -> Option<(usize, usize)> {
     let te_ptr = ppc_te_record_ptr(memory, te_handle)?;
     let text = ppc_te_text_bytes(memory, handles, te_handle)?;
     let (top, left, _, right) =
@@ -1641,7 +1653,6 @@ pub(super) fn ppc_te_point_to_offset(
     let alignment = memory.read_u16_be(te_ptr + PPC_TE_JUST_OFFSET).unwrap_or(0) as i16;
     let line_left = crate::text_edit::aligned_line_left(left, right, width, alignment, 1);
     let target_x = h.saturating_sub(line_left);
-    let mut offset = start;
     let mut advance = 0i16;
     for (index, byte) in text[start..visible_end].iter().copied().enumerate() {
         let char_width = if styled {
@@ -1650,20 +1661,30 @@ pub(super) fn ppc_te_point_to_offset(
         } else {
             ppc_text_byte_advance_for_font(byte, font, size)
         };
-        if target_x < advance.saturating_add(char_width / 2) {
-            offset = start + index;
-            break;
+        let next = advance.saturating_add(char_width);
+        if target_x < next {
+            let glyph = start + index;
+            let trailing = target_x >= advance.saturating_add(char_width / 2);
+            return Some((glyph + usize::from(trailing), glyph));
         }
-        advance = advance.saturating_add(char_width);
-        offset = start + index + 1;
+        advance = next;
     }
 
-    Some(offset)
+    Some((visible_end, visible_end))
 }
 
 pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
     let mut word_start = offset.min(text.len().saturating_sub(1));
     let mut word_end = word_start;
+    if text.get(word_start) == Some(&b' ') {
+        while word_start > 0 && text[word_start - 1] == b' ' {
+            word_start -= 1;
+        }
+        while text.get(word_end) == Some(&b' ') {
+            word_end += 1;
+        }
+        return (word_start, word_end);
+    }
     while word_start > 0 && text[word_start - 1] > b' ' {
         word_start -= 1;
     }
@@ -1688,7 +1709,7 @@ pub(super) fn ppc_te_click(
     let Some(text) = ppc_te_text_bytes(memory, handles, te_handle) else {
         return;
     };
-    let Some(offset) = ppc_te_point_to_offset(memory, handles, te_handle, v, h) else {
+    let Some((offset, glyph)) = ppc_te_hit_test(memory, handles, te_handle, v, h) else {
         return;
     };
 
@@ -1705,7 +1726,7 @@ pub(super) fn ppc_te_click(
         && previous_offset == offset as u16
         && tick_count.wrapping_sub(previous_time) <= double_time;
     let (selection_start, selection_end) = if is_double && !text.is_empty() {
-        ppc_te_word_bounds(&text, offset)
+        ppc_te_word_bounds(&text, glyph)
     } else if extend {
         let old_start = usize::from(
             memory
