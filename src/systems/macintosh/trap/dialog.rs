@@ -5305,12 +5305,12 @@ impl super::TrapDispatcher {
             }
             return (start as u16, end as u16);
         }
-        // Roman TextEdit selects these separators individually. Only
-        // commas between digits stay part of the number.
+        // Roman TextEdit keeps apostrophes, hyphens and periods in words.
+        // Other ASCII punctuation stands alone except commas between digits.
         let (start, end) = Self::te_word_bounds_in_text(&text, pos);
         let mut left = start as usize;
         for i in left..end as usize {
-            if !b",/;:=()[]".contains(&text[i]) {
+            if !text[i].is_ascii_punctuation() || matches!(text[i], b'\'' | b'-' | b'.') {
                 continue;
             }
             if text[i] == b','

@@ -8549,7 +8549,7 @@
     #[test]
     fn modal_word_selection_stops_at_separators_even_between_digits() {
         let (mut disp, _, mut bus) = setup();
-        for &sep in b"/;:=()[]" {
+        for &sep in br##"!"#$%&()*+/:;<=>?@[\]^_`{|}~"## {
             let mut text = *b"ab//cd 12/34";
             for index in [2, 3, 9] {
                 text[index] = sep;
@@ -8571,6 +8571,15 @@
                     sep as char
                 );
             }
+        }
+    }
+
+    #[test]
+    fn modal_word_selection_keeps_joiners_inside_words() {
+        let (mut disp, _, mut bus) = setup();
+        let handle = make_te_with_text(&mut disp, &mut bus, b"can't+ab-cd!12.34");
+        for (pos, expected) in [(3, (0, 5)), (8, (6, 11)), (14, (12, 17))] {
+            assert_eq!(disp.modal_word_bounds(&bus, handle, pos), expected);
         }
     }
 
