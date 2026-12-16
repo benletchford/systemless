@@ -677,6 +677,13 @@ pub(crate) struct PendingWaitNextEventReturn {
     pub resume_sp: Option<u32>,
 }
 
+pub(crate) struct ModalEditClick {
+    pub dialog: u32,
+    pub item: i16,
+    pub point: (i16, i16),
+    pub when: u32,
+}
+
 pub(crate) struct ModalEditDrag {
     pub dialog: u32,
     pub item: i16,
@@ -2242,6 +2249,7 @@ pub struct TrapDispatcher {
     pub(crate) input_trace_log: Vec<String>,
     /// Queued events (mouseDown, mouseUp, etc.) to deliver via GetNextEvent
     pub(crate) event_queue: SharedProcessEventQueue,
+    pub(crate) modal_edit_click: Option<ModalEditClick>,
     pub(crate) modal_edit_drag: Option<ModalEditDrag>,
     /// A mouseDown consumed by ModalDialog can return to the application
     /// before the physical release arrives. Keep ownership of that release
@@ -4517,6 +4525,7 @@ impl TrapDispatcher {
             input_trace_enabled: false,
             input_trace_log: Vec::new(),
             event_queue: SharedProcessEventQueue::default(),
+            modal_edit_click: None,
             modal_edit_drag: None,
             pending_modal_dialog_mouse_up: false,
             pending_modal_dialog_mouse_down: None,

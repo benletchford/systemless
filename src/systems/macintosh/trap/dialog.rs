@@ -3,7 +3,7 @@
 use super::dispatch::{
     selector_operation_route, DialogItem, DialogPopupDraw, DialogPopupTrackingState,
     DialogTrackingState, PendingDialogPopupMenu, PersistentDialogSnapshot, QueuedEvent,
-    RetainedModalDialogClickState, SelectorOperationRoute,
+    ModalEditClick, RetainedModalDialogClickState, SelectorOperationRoute,
 };
 use super::types::{decode_mac_roman, encode_mac_roman_lossy, Rect, ShapeOp};
 use crate::cpu::{CpuOps, Register};
@@ -199,6 +199,13 @@ fn input_trace_text_bytes(value: &str) -> String {
         out.push_str(&format!("{byte:02X}"));
     }
     out
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditSelection {
+    Caret,
+    Extend,
+    Word,
 }
 
 impl super::TrapDispatcher {
@@ -5272,6 +5279,25 @@ impl super::TrapDispatcher {
         );
     }
 
+    fn modal_edit_click_is_double(
+        &mut self,
+        bus: &MacMemoryBus,
+        click: ModalEditClick,
+    ) -> bool {
+        let limit = bus.read_long(crate::memory::globals::addr::DOUBLE_TIME);
+        if self.modal_edit_click.take().is_some_and(|last| {
+            last.dialog == click.dialog
+                && last.item == click.item
+                && last.point.0.abs_diff(click.point.0) <= 3
+                && last.point.1.abs_diff(click.point.1) <= 3
+                && click.when.wrapping_sub(last.when) <= limit
+        }) {
+            return true;
+        }
+        self.modal_edit_click = Some(click);
+        false
+    }
+
     fn activate_dialog_edit_item<C: CpuOps>(
         &mut self,
         bus: &mut MacMemoryBus,
@@ -5279,7 +5305,7 @@ impl super::TrapDispatcher {
         dialog_ptr: u32,
         items: &mut [DialogItem],
         edit_item: i16,
-        click: Option<((i16, i16), bool)>,
+        click: Option<((i16, i16), EditSelection)>,
     ) -> bool {
         if edit_item <= 0 {
             return false;
@@ -5306,11 +5332,11 @@ impl super::TrapDispatcher {
         }
 
         self.bind_dialog_edit_text(bus, dialog_ptr, edit_item, item);
-        if let Some((point, extend)) = click {
+        if let Some((point, selection)) = click {
             // Hit-test after binding the shared TERecord to the clicked field.
             let caret = self.te_point_to_char(bus, text_handle, point);
             // As in TEClick, Shift keeps the opposite end of the selection fixed.
-            let anchor = if extend {
+            let anchor = if selection == EditSelection::Extend {
                 let start = bus.read_word(te_ptr + Self::TE_SEL_START_OFFSET) as i16;
                 if caret < start {
                     bus.read_word(te_ptr + Self::TE_SEL_END_OFFSET) as i16
@@ -5320,8 +5346,14 @@ impl super::TrapDispatcher {
             } else {
                 caret
             };
-            item.sel_start = caret.min(anchor);
-            item.sel_end = caret.max(anchor);
+            if selection == EditSelection::Word {
+                let (start, end) = self.te_find_word_bounds(bus, text_handle, caret as usize);
+                item.sel_start = start as i16;
+                item.sel_end = end as i16;
+            } else {
+                item.sel_start = caret.min(anchor);
+                item.sel_end = caret.max(anchor);
+            }
             bus.write_word(te_ptr + Self::TE_SEL_START_OFFSET, item.sel_start as u16);
             bus.write_word(te_ptr + Self::TE_SEL_END_OFFSET, item.sel_end as u16);
             // Preserve an explicit insertion point on the next ModalDialog call,
@@ -10912,6 +10944,9 @@ impl super::TrapDispatcher {
             self.retained_modal_dialog_click = None;
         }
 
+        if self.modal_edit_click.as_ref().is_some_and(|c| c.dialog == dialog_ptr) {
+            self.modal_edit_click = None;
+        }
         if self.modal_edit_drag.as_ref().is_some_and(|d| d.dialog == dialog_ptr) {
             self.modal_edit_drag = None;
         }
@@ -11450,6 +11485,7 @@ impl super::TrapDispatcher {
         }
         let pos = drag.release.unwrap_or_else(|| self.input_state.mouse_position());
         if pos != drag.last {
+            self.modal_edit_click = None;
             let handle = bus.read_long(drag.dialog + crate::dialog_manager::DIALOG_TEXT_HANDLE_OFFSET);
             let te = Self::te_record_ptr(bus, handle);
             if te == 0 {
@@ -13775,6 +13811,9 @@ impl super::TrapDispatcher {
                             e.where_v = self.input_state.mouse_position().0;
                             e.where_h = self.input_state.mouse_position().1;
                         }
+                        if matches!(e.what, 3 | 5) || (e.what == 1 && e.modifiers & 0x0200 != 0) {
+                            self.modal_edit_click = None;
+                        }
                         match e.what {
                             // updateEvt — re-snapshot rendered_pixels.
                             // Redraw HLE popup controls first, since the game
@@ -13949,8 +13988,19 @@ impl super::TrapDispatcher {
                                                 saved.edit_item = hit;
                                                 saved.edit_text = saved.items[(hit - 1) as usize].text.clone();
                                                 let point = global_to_dialog_local_point(bounds, e.where_v, e.where_h);
+                                                let selection = if extend {
+                                                    EditSelection::Extend
+                                                } else if e.modifiers & 0x0200 == 0
+                                                    && self.modal_edit_click_is_double(bus, ModalEditClick {
+                                                        dialog: dialog_ptr, item: hit, point, when: e.when,
+                                                    })
+                                                {
+                                                    EditSelection::Word
+                                                } else {
+                                                    EditSelection::Caret
+                                                };
                                                 self.activate_dialog_edit_item(
-                                                    bus, cpu, dialog_ptr, &mut saved.items, hit, Some((point, extend)),
+                                                    bus, cpu, dialog_ptr, &mut saved.items, hit, Some((point, selection)),
                                                 );
                                                 saved.edit_text_modified = self.dialog_edit_text_modified_items.contains(&(dialog_ptr, hit));
                                                 self.flush_dialog_edit_item_texts(
@@ -13962,7 +14012,7 @@ impl super::TrapDispatcher {
                                                 self.dialog_saved_pixels
                                                     .insert(saved_dialog_ptr, saved.saved_pixels);
                                                 self.consume_or_retain_dialog_mouse_up(&e);
-                                                if self.pending_modal_dialog_mouse_up && !extend {
+                                                if self.pending_modal_dialog_mouse_up && selection == EditSelection::Caret {
                                                     self.modal_edit_drag = Some(super::dispatch::ModalEditDrag {
                                                         dialog: dialog_ptr,
                                                         item: hit,
