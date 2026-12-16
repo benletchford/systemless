@@ -6077,7 +6077,7 @@
                     where_h: click_h,
                     modifiers,
                 });
-            if drag.is_none() {
+            if drag.is_none() || repeat_after.is_some_and(|second_press| when != second_press) {
                 disp.push_mouse_up(150, click_h);
             }
 
@@ -6092,14 +6092,15 @@
             tracking.bounds = (100, 200, 200, 360);
             tracking.items = disp.dialog_items[&dialog_ptr].clone();
             tracking.edit_item = 2;
-            tracking.edit_text = "Second".into();
+            tracking.edit_text = second.into();
             tracking.edit_text_modified = true;
             tracking.rendered_pixels_final = false;
             disp.dialog_tracking = Some(tracking);
             disp.input_state.set_mouse_position_for_test((150, held));
             disp.track_modal_edit_drag(&mut bus);
             let field = &disp.dialog_tracking.as_ref().unwrap().items[1];
-            assert_eq!((field.sel_start, field.sel_end), (1, 6));
+            let expected_start = if repeat_after.is_some() { 0 } else { 1 };
+            assert_eq!((field.sel_start, field.sel_end), (expected_start, 6));
             disp.push_mouse_up(150, release);
             disp.input_state.set_mouse_position_for_test((150, held));
             disp.track_modal_edit_drag(&mut bus);
@@ -8507,6 +8508,19 @@
             assert_eq!(result.item_selection, expected);
             assert_eq!(result.te_selection, (expected.0 as u16, expected.1 as u16));
             assert_eq!(result.item_hit, 2);
+            assert!(result.queued_mouse_up_consumed);
+        }
+    }
+
+    #[test]
+    fn modal_double_click_drag_selects_whole_words_and_can_retract() {
+        // Start inside "ab", drag through "cde", then release inside either word.
+        for (release, expected) in [(250, (0, 6)), (228, (0, 2))] {
+            let result = modal_dialog_edit_text_mouse_results_for_theme(
+                UiThemeId::ClassicSystem7, 228, 1, 0, Some((310, release)), Some(107),
+            );
+            assert_eq!(result.item_selection, expected);
+            assert_eq!(result.te_selection, (0, expected.1 as u16));
             assert!(result.queued_mouse_up_consumed);
         }
     }
