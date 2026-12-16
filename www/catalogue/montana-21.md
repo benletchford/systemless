@@ -24,9 +24,9 @@ compatibility:
     environment: >-
       Native headless ci-test replay of the unchanged Montana 2.1 BinHex archive on
       Classic 68K (--prefer-classic-68k). Dismisses the shareware title screen, deals
-      the 4x13 color tableau, drags 3 of Spades into the gap after 2 of Spades and
-      Jack of Diamonds into the gap after 10 of Diamonds, and advances the score from
-      2 to 5 (out of 336) across 485 frontend ticks (1,085 guest ticks) with zero
+      the 4x13 color tableau, drags 3 of Spades into the gap after 2 of Spades and Jack
+      of Diamonds into the gap after 10 of Diamonds, and advances the score from 2 to 5
+      (out of 336) across 485 frontend ticks (1,085 guest ticks) with zero
       budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8035
@@ -35,10 +35,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/montana-21.hqx
-    expected_sha256: 8cb796e796e37554d181f6ab9b92d76a6a5efb20a88d5c0a627a062682576722
-    expected_size: 109665
+    type: sha256
+    sha256: 8cb796e796e37554d181f6ab9b92d76a6a5efb20a88d5c0a627a062682576722
+    size_bytes: 109665
   provenance:
     redistribution: permitted
     original: true
@@ -49,9 +48,8 @@ artifacts:
     rights_holder: Eric Snider
     permission: >-
       Freely redistributable Info-Mac shareware archive; the in-game title screen
-      explicitly permits non-commercial sharing ("You may share this program with
-      friends but it may not be distributed for profit without the permission of
-      the author.").
+      explicitly permits non-commercial sharing ("You may share this program with friends
+      but it may not be distributed for profit without the permission of the author.").
     notes: >-
       Original BinHex-encoded Compact Pro archive containing the 68K Macintosh
       application Montana 2.1 (109,665 bytes, SHA-256
@@ -60,8 +58,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/montana-21/screenshot.png
+    type: sha256
+    sha256: 41d6e1b12e7a205d8ab4e1190f012cb6131bc8d4106b7823e9437ff634389bf3
+    size_bytes: 10915
   provenance:
     redistribution: permitted
     original: true
@@ -84,4 +83,4 @@ card immediately to its left in the same suit and ascending rank, starting with
 a Two in the leftmost column of each row, until every row runs cleanly from Two
 through King.
 
-![Montana 2.1 gameplay screenshot](incoming/montana-21/screenshot.png)
+![Montana 2.1 gameplay screenshot](https://assets.systemless.org/catalogue/media/sha256/41/41d6e1b12e7a205d8ab4e1190f012cb6131bc8d4106b7823e9437ff634389bf3.png)
