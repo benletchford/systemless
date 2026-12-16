@@ -1,5 +1,25 @@
 use systemless::systems::macintosh::{game, runner::FixtureRunner};
 
+// A wasm32 Vec<u8> cannot span more than isize::MAX bytes.
+pub(crate) fn check_image_size(size: f64) -> Result<(), String> {
+    if size > f64::from(i32::MAX) {
+        return Err("Choose a disc image smaller than 2 GiB for browser play.".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn copy_image(bytes: &js_sys::Uint8Array) -> Result<Vec<u8>, String> {
+    let len = bytes.length();
+    check_image_size(f64::from(len))?;
+    let mut image = Vec::new();
+    image
+        .try_reserve_exact(len as usize)
+        .map_err(|_| "Not enough memory to load this disc image.".to_owned())?;
+    image.resize(len as usize, 0);
+    bytes.copy_to(&mut image);
+    Ok(image)
+}
+
 #[derive(Default)]
 pub(crate) struct Discs {
     mounted: Vec<(i16, String)>,
@@ -41,6 +61,14 @@ impl Discs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disc_size_is_checked_before_narrowing_to_wasm32() {
+        let limit = f64::from(i32::MAX);
+        assert!(check_image_size(limit).is_ok());
+        assert!(check_image_size(limit + 1.0).is_err());
+        assert!(check_image_size(f64::from(u32::MAX) + 1.0).is_err());
+    }
 
     #[test]
     fn browser_disc_list_follows_guest_and_host_removal() {

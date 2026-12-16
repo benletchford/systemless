@@ -451,7 +451,7 @@ impl WorkerMachine {
     #[wasm_bindgen(js_name = insertDisc)]
     pub fn insert_disc(&mut self, bytes: Uint8Array) -> Result<(), JsValue> {
         self.machine
-            .insert_disc(bytes.to_vec())
+            .insert_disc(crate::discs::copy_image(&bytes)?)
             .map_err(|error| JsValue::from_str(&error))
     }
 
