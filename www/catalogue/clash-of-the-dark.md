@@ -4,8 +4,7 @@ kind: game
 title: Clash of the Dark
 summary: >-
   Classic 68K Macintosh two-player 256-color one-on-one martial arts fighting
-  game by Slipped Disk Software featuring jump kicks, magic moves, and
-  fatalities.
+  game by Slipped Disk Software featuring jump kicks, magic moves, and fatalities.
 developer: John Dalgliesh, Richard Salter, Marc Lane
 publisher: Slipped Disk Software
 year: 1995
@@ -32,10 +31,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/clash-of-the-dark.hqx
-    expected_sha256: 6771adb398c5a102b800fa592fbc4ccb059c7e13b8a0b251fb33ea5bb58dc149
-    expected_size: 549742
+    type: sha256
+    sha256: 6771adb398c5a102b800fa592fbc4ccb059c7e13b8a0b251fb33ea5bb58dc149
+    size_bytes: 549742
   provenance:
     redistribution: permitted
     original: true
@@ -45,8 +43,8 @@ artifacts:
     license: Freeware
     rights_holder: Slipped Disk Software
     permission: >-
-      Freely redistributable Info-Mac archive submitted by John Dalgliesh
-      (Slipped Disk Software).
+      Freely redistributable Info-Mac archive submitted by John Dalgliesh (Slipped
+      Disk Software).
     notes: >-
       Original BinHex-encoded Macintosh archive containing Dark folder/Clash/Dark
       (549,742 bytes, SHA-256
@@ -55,8 +53,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/clash-of-the-dark/gameplay.png
+    type: sha256
+    sha256: 5acf58bab5bde3e746131e2c9f948fd7138202ac205918dfef2584123f274623
+    size_bytes: 20290
   provenance:
     redistribution: permitted
     original: true
@@ -68,9 +67,9 @@ artifacts:
       Fresh Systemless capture from the freely redistributable Clash of the Dark
       distribution.
     notes: >-
-      434-by-290 content-only 68K 8-bit gameplay capture showing both martial
-      arts fighters in the stone-framed arena mid-punch with health bars and
-      title banner, excluding emulator letterboxing.
+      434-by-290 content-only 68K 8-bit gameplay capture showing both martial arts
+      fighters in the stone-framed arena mid-punch with health bars and title banner,
+      excluding emulator letterboxing.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/clash-of-the-dark.hqx
 - https://github.com/benletchford/systemless/issues/7989
@@ -81,7 +80,7 @@ fighting game by Slipped Disk Software (John Dalgliesh, Richard Salter, and
 Marc Lane), featuring 256-color graphics, jump kicks, magic moves, and
 fatalities.
 
-![Clash of the Dark gameplay](incoming/clash-of-the-dark/gameplay.png)
+![Clash of the Dark gameplay](https://assets.systemless.org/catalogue/media/sha256/5a/5acf58bab5bde3e746131e2c9f948fd7138202ac205918dfef2584123f274623.png)
 
 Click through the opening screens and choose **START** to enter a best-of-three
 bout. Player 1 moves with **A**/**D**, jumps with **Q**/**W**/**E**, punches
