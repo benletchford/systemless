@@ -6595,7 +6595,7 @@ fn ppc_modal_dialog(
                 let changed = ppc_with_dialog_edit_style(
                     window_list, memory, handles, vfs_resources, dialog, index, handle, fore_color,
                     |memory, _| {
-                        let offset = ppc_te_point_to_offset(
+                        let (offset, glyph) = ppc_te_hit_test(
                             memory, handles, handle,
                             tracking.mouse_v.saturating_sub(bounds.0),
                             tracking.mouse_h.saturating_sub(bounds.1),
@@ -6607,7 +6607,7 @@ fn ppc_modal_dialog(
                             (offset, offset)
                         } else {
                             let text = ppc_te_text_bytes(memory, handles, handle)?;
-                            ppc_te_word_bounds(&text, offset)
+                            ppc_te_word_bounds(&text, glyph)
                         };
                         let range = (
                             start.min(left.min(i16::MAX as usize) as u16),
