@@ -6585,6 +6585,46 @@ fn ppc_modal_dialog(
         inside
     };
     if event.is_none() {
+        // TEClick tracks a held press synchronously. Keep the original
+        // insertion point fixed even when the pointer crosses it.
+        if let Some(drag @ (owner, index, handle, anchor)) = startup.modal_edit_drag.take() {
+            if owner == dialog && index < items.len()
+                && memory.read_u32_be(dialog + DIALOG_TEXT_HANDLE_OFFSET) == Some(handle)
+            {
+                let tracking = ppc_button_tracking_input(event_queue, input);
+                let changed = ppc_with_dialog_edit_style(
+                    window_list, memory, handles, vfs_resources, dialog, index, handle, fore_color,
+                    |memory, _| {
+                        let offset = ppc_te_point_to_offset(
+                            memory, handles, handle,
+                            tracking.mouse_v.saturating_sub(bounds.0),
+                            tracking.mouse_h.saturating_sub(bounds.1),
+                        )?;
+                        let ptr = ppc_te_record_ptr(memory, handle)?;
+                        let end = offset.min(i16::MAX as usize) as u16;
+                        let range = (anchor.min(end), anchor.max(end));
+                        let start_ptr = ptr + PPC_TE_SEL_START_OFFSET;
+                        let end_ptr = ptr + PPC_TE_SEL_END_OFFSET;
+                        if (memory.read_u16_be(start_ptr)?, memory.read_u16_be(end_ptr)?) == range {
+                            return Some(false);
+                        }
+                        let _ = memory.write_u16_be(start_ptr, range.0);
+                        let _ = memory.write_u16_be(end_ptr, range.1);
+                        Some(true)
+                    },
+                );
+                if changed == Some(true) {
+                    let _ = ppc_draw_dialog(
+                        window_list, param_text, memory, handles, controls, gworlds,
+                        screen_clut, vfs_resources, current_resource_refnum, dialog,
+                    );
+                }
+                if tracking.mouse_button && changed.is_some() {
+                    startup.modal_edit_drag = Some(drag);
+                    return Done(PpcImportAction::Yield(u64::MAX));
+                }
+            }
+        }
         if let Some((owner, item_no, pressed)) = startup.modal_dialog_button.take() {
             if owner == dialog && usize::from(item_no) <= items.len() {
                 let tracking = ppc_button_tracking_input(event_queue, input);
@@ -6746,6 +6786,20 @@ fn ppc_modal_dialog(
                         )
                     },
                 );
+                // Preserve word and Shift-click selections. A quick drag
+                // can already have its release queued on this pass.
+                let queued_release = event_queue.iter().find(|e| matches!(e.what, 1 | 2))
+                    .is_some_and(|e| e.what == 2);
+                if input.mouse_button || queued_release {
+                    let anchor = ppc_te_record_ptr(memory, te_handle).and_then(|ptr| {
+                        let start = memory.read_u16_be(ptr + PPC_TE_SEL_START_OFFSET)?;
+                        let end = memory.read_u16_be(ptr + PPC_TE_SEL_END_OFFSET)?;
+                        (start == end).then_some(start)
+                    });
+                    if let Some(anchor) = anchor {
+                        startup.modal_edit_drag = Some((dialog, item_index, te_handle, anchor));
+                    }
+                }
                 // TEClick redraws the selection it sets (Text (1993),
                 // p. 2-79); a click in a newly opened field collapses the
                 // whole-text selection to an insertion point.

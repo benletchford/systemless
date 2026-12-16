@@ -2566,6 +2566,28 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
         assert_eq!(edge_probe(&mut loaded) != white, selected);
     }
 
+    // Drag backwards from the end, then release halfway back. The queued
+    // release wins even if the pointer has already returned to the end.
+    let pointer = |what, where_h| PpcQueuedEvent {
+        what, message: 0, when: 70, where_v: 62, where_h, modifiers: 0,
+    };
+    let selection = |loaded: &mut PpcLoadedApp| (
+        loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET).unwrap(),
+        loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET).unwrap(),
+    );
+    for (button, h, event, expected) in [
+        (true, 200, pointer(1, 200), (5, 5)),
+        (true, 81, pointer(0, 81), (0, 5)),
+        (false, 200, pointer(2, 86), (1, 5)),
+    ] {
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_button: button, mouse_v: 62, mouse_h: h, ..PpcInputSnapshot::default()
+        });
+        modal(&mut loaded, event);
+        assert_eq!(selection(&mut loaded), expected);
+        assert_eq!(edge_probe(&mut loaded) != white, expected.0 != expected.1);
+    }
+
     // A click past the end of the text leaves an insertion point there.
     modal(
         &mut loaded,
