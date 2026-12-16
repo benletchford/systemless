@@ -23,9 +23,9 @@ compatibility:
     environment: >-
       Native headless ci-test replay of the unchanged 500 Supreme 1.0 BinHex archive
       on Classic 68K. Dismisses the shareware dialog via Not Yet after its countdown,
-      opens Game -> New Game to deal a 10-card hand, passes the bid so opponents win
-      an 8 Hearts contract, and plays 8 of Clubs to follow suit in trick 1 across
-      1,053 frontend ticks (1,620 guest ticks) with zero budget-exhausted frames.
+      opens Game -> New Game to deal a 10-card hand, passes the bid so opponents win an
+      8 Hearts contract, and plays 8 of Clubs to follow suit in trick 1 across 1,053
+      frontend ticks (1,620 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8008
 artifacts:
@@ -33,10 +33,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/five-hundred-supreme.hqx
-    expected_sha256: 4b7e6234647633e6df057c650c79d1ecb171bf86113083e477f3210c2a918997
-    expected_size: 320189
+    type: sha256
+    sha256: 4b7e6234647633e6df057c650c79d1ecb171bf86113083e477f3210c2a918997
+    size_bytes: 320189
   provenance:
     redistribution: permitted
     original: true
@@ -55,8 +54,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/500-supreme/gameplay-screenshot.png
+    type: sha256
+    sha256: 3ed651c1952c769575fbc580fa782fdd9853f1f9ebf2048eb0b5aafc89c52c69
+    size_bytes: 7134
   provenance:
     redistribution: permitted
     original: true
