@@ -23,11 +23,11 @@ compatibility:
     systemless_version: f502acdb5
     architecture: ppc
     environment: >-
-      Native headless ci-test replay of the unchanged MacQubic 3.2 BinHex archive
-      on PowerPC (--prefer-powerpc). Dismisses the shareware splash dialog, opens
-      the 4x4x4 3D perspective game board, places player X moves across multiple
-      planes, and receives AI O counter-moves across 620 frontend ticks (620 guest
-      ticks) with zero budget-exhausted frames.
+      Native headless ci-test replay of the unchanged MacQubic 3.2 BinHex archive on
+      PowerPC (--prefer-powerpc). Dismisses the shareware splash dialog, opens the
+      4x4x4 3D perspective game board, places player X moves across multiple planes, and
+      receives AI O counter-moves across 620 frontend ticks (620 guest ticks) with zero
+      budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8033
   - date: "2026-12-17"
@@ -35,11 +35,11 @@ compatibility:
     systemless_version: f502acdb5
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged MacQubic 3.2 BinHex archive
-      on Classic 68K (--prefer-classic-68k). Dismisses the shareware splash dialog,
-      opens the 4x4x4 3D perspective game board, places player X moves across
-      multiple planes, and receives AI O counter-moves across 620 frontend ticks
-      (1,220 guest ticks) with zero budget-exhausted frames.
+      Native headless ci-test replay of the unchanged MacQubic 3.2 BinHex archive on
+      Classic 68K (--prefer-classic-68k). Dismisses the shareware splash dialog, opens
+      the 4x4x4 3D perspective game board, places player X moves across multiple
+      planes, and receives AI O counter-moves across 620 frontend ticks (1,220 guest ticks)
+      with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8033
 artifacts:
@@ -47,10 +47,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/mac-qubic-32.hqx
-    expected_sha256: cdb49ac84a55058a5a3f857be4e053e0e005aa799eb75e0e390bd1256cb16b6c
-    expected_size: 65888
+    type: sha256
+    sha256: cdb49ac84a55058a5a3f857be4e053e0e005aa799eb75e0e390bd1256cb16b6c
+    size_bytes: 65888
   provenance:
     redistribution: permitted
     original: true
@@ -63,15 +62,16 @@ artifacts:
       Freely redistributable Info-Mac shareware archive submitted directly by
       co-author David A. Belsley on 16 Aug 1995.
     notes: >-
-      Original BinHex-encoded fat-binary (PowerPC and 68K) Macintosh application
-      for MacQubic 3.2 (65,888 bytes, SHA-256
+      Original BinHex-encoded fat-binary (PowerPC and 68K) Macintosh application for
+      MacQubic 3.2 (65,888 bytes, SHA-256
       cdb49ac84a55058a5a3f857be4e053e0e005aa799eb75e0e390bd1256cb16b6c).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/macqubic-32/gameplay.png
+    type: sha256
+    sha256: 4924a7b5f3694bef58829a8e9c3e3cf04600f323d372b47a705250584db8e7d2
+    size_bytes: 2073
   provenance:
     redistribution: permitted
     original: true
@@ -95,7 +95,7 @@ game by Eric David Belsley and David A. Belsley. Compete against the computer
 across four stacked 4×4 planes to complete a line of four in any row, column,
 vertical stack, or 3D diagonal.
 
-![MacQubic 3.2 gameplay](incoming/macqubic-32/gameplay.png)
+![MacQubic 3.2 gameplay](https://assets.systemless.org/catalogue/media/sha256/49/4924a7b5f3694bef58829a8e9c3e3cf04600f323d372b47a705250584db8e7d2.png)
 
 Click anywhere on the splash dialog to open the 3D board, then click any open
 square on the four perspective planes to place your **X** and challenge the AI.
