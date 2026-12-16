@@ -4,8 +4,7 @@ kind: game
 title: Wheel of Fortune
 summary: >-
   Classic 68K Macintosh word-puzzle game where players spin the wheel, guess
-  consonants, buy vowels, and solve hidden phrases across multiple puzzle
-  categories.
+  consonants, buy vowels, and solve hidden phrases across multiple puzzle categories.
 developer: Info-Mac contributor (submitted by Stuart Watson)
 publisher: Info-Mac Archive
 year: 1994
@@ -22,12 +21,11 @@ compatibility:
     systemless_version: 154f61352
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged Wheel of Fortune BinHex
-      archive on 68K. Enters a player name, dismisses the extra-player prompt,
-      spins the wheel four times, guesses consonants (R, S, N, L), reveals
-      matching letter tiles (L and S) on the puzzle board, and enables Buy a
-      Vowel across 942 frontend ticks (1,526 guest ticks) with zero
-      budget-exhausted frames.
+      Native headless ci-test replay of the unchanged Wheel of Fortune BinHex archive
+      on 68K. Enters a player name, dismisses the extra-player prompt, spins the wheel
+      four times, guesses consonants (R, S, N, L), reveals matching letter tiles (L
+      and S) on the puzzle board, and enables Buy a Vowel across 942 frontend ticks
+      (1,526 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8018
 artifacts:
@@ -35,10 +33,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/word/wheel-of-fortune.hqx
-    expected_sha256: 89a307335f4ea028de1b01dff308a24b510289f71c2f5d38680fdf82ddaac01d
-    expected_size: 15281
+    type: sha256
+    sha256: 89a307335f4ea028de1b01dff308a24b510289f71c2f5d38680fdf82ddaac01d
+    size_bytes: 15281
   provenance:
     redistribution: permitted
     original: true
@@ -49,14 +46,15 @@ artifacts:
     rights_holder: Original author (submitted to Info-Mac by Stuart Watson)
     permission: Freely redistributable Info-Mac freeware archive for Wheel of Fortune.
     notes: >-
-      Original BinHex-encoded 68K Macintosh application for Wheel of Fortune
-      (15,281 bytes, SHA-256 89a307335f4ea028de1b01dff308a24b510289f71c2f5d38680fdf82ddaac01d).
+      Original BinHex-encoded 68K Macintosh application for Wheel of Fortune (15,281
+      bytes, SHA-256 89a307335f4ea028de1b01dff308a24b510289f71c2f5d38680fdf82ddaac01d).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/wheel-of-fortune/gameplay.png
+    type: sha256
+    sha256: fd88709c5b48db09615519db2e27d60e279e0ebcc814112744040fd2819c2f16
+    size_bytes: 1770
   provenance:
     redistribution: permitted
     original: true
@@ -69,8 +67,8 @@ artifacts:
       distribution.
     notes: >-
       511-by-321 content-only 68K gameplay capture showing the puzzle board with
-      revealed L and S tiles, the spinning wheel at 250, unused letter tracker,
-      and enabled Buy a Vowel control.
+      revealed L and S tiles, the spinning wheel at 250, unused letter tracker, and enabled
+      Buy a Vowel control.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/word/wheel-of-fortune.hqx
 - https://github.com/benletchford/systemless/issues/8018
@@ -81,7 +79,7 @@ television game show, featuring multi-player turns, selectable puzzle
 categories, a spinning prize wheel, consonant guessing, vowel buying, and
 phrase solving.
 
-![Wheel of Fortune gameplay](incoming/wheel-of-fortune/gameplay.png)
+![Wheel of Fortune gameplay](https://assets.systemless.org/catalogue/media/sha256/fd/fd88709c5b48db09615519db2e27d60e279e0ebcc814112744040fd2819c2f16.png)
 
 Enter one or more player names at startup and click **No More** to begin. Click
 **Spin**, pick a consonant from the **Unused Letters** row to reveal matching
