@@ -6863,6 +6863,7 @@ fn ppc_modal_dialog(
         Some(3 | 5) => {
             let event = event.as_ref().unwrap();
             let character = event.message as u8;
+            let command = event.modifiers & crate::dialog_manager::MODIFIER_CMD_KEY != 0;
             let decision = crate::dialog_manager::evaluate_modal_dialog_key(
                 event.what,
                 event.message,
@@ -6940,7 +6941,7 @@ fn ppc_modal_dialog(
                 let te_handle = memory
                     .read_u32_be(dialog + DIALOG_TEXT_HANDLE_OFFSET)
                     .unwrap_or(0);
-                if character.eq_ignore_ascii_case(&b'a') && event.modifiers & 0x0100 != 0 {
+                if command && character.eq_ignore_ascii_case(&b'a') {
                     if let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle) {
                         let length = memory
                             .read_u16_be(te_ptr + PPC_TE_LENGTH_OFFSET)
@@ -6964,7 +6965,9 @@ fn ppc_modal_dialog(
                         let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET, caret);
                         handled_edit_event = true;
                     }
-                } else {
+                } else if !command || character.is_ascii_control() {
+                    // TEKey sees only the byte, so an unhandled printable Command
+                    // shortcut would replace the selection with its character.
                     let mut allocator = PpcProcessAllocatorView {
                         memory_manager: process_memory_manager,
                     };
