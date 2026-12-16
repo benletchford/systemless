@@ -5305,12 +5305,12 @@ impl super::TrapDispatcher {
             }
             return (start as u16, end as u16);
         }
-        // Roman TextEdit selects slashes and commas individually. Only
+        // Roman TextEdit selects these separators individually. Only
         // commas between digits stay part of the number.
         let (start, end) = Self::te_word_bounds_in_text(&text, pos);
         let mut left = start as usize;
         for i in left..end as usize {
-            if !matches!(text[i], b',' | b'/') {
+            if !b",/;:=()[]".contains(&text[i]) {
                 continue;
             }
             if text[i] == b','
