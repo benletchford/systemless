@@ -2549,6 +2549,23 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
         assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
         assert_eq!(loaded.memory.read_u16_be(item_hit_ptr), Some(0));
     };
+    // Two slow clicks place the caret. A quick repeat selects the word.
+    let _ = loaded.memory.write_u32_be(crate::memory::globals::addr::DOUBLE_TIME, 20);
+    for (when, selected) in [(10, false), (31, false), (36, true)] {
+        modal(
+            &mut loaded,
+            PpcQueuedEvent { what: 1, message: 0, when, where_v: 62, where_h: 86, modifiers: 0 },
+        );
+        let start = loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET).unwrap();
+        let end = loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET).unwrap();
+        if selected {
+            assert_eq!((start, end), (0, 5));
+        } else {
+            assert_eq!(start, end);
+        }
+        assert_eq!(edge_probe(&mut loaded) != white, selected);
+    }
+
     // A click past the end of the text leaves an insertion point there.
     modal(
         &mut loaded,
