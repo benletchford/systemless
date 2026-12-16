@@ -3,11 +3,13 @@
 
 #![allow(dead_code)]
 
+use super::classic_gl::gpu::{self, ClassicGlGpuBatch};
 use super::{PpcFrontBuffer, PpcSectionMem};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAX_DRAWABLE_PIXELS: usize = 4096 * 4096;
 static NEXT_FRAMEBUFFER_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_COLOR_PLANE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClassicGlColorBuffer {
@@ -32,7 +34,12 @@ pub struct ClassicGlClear {
 #[derive(Debug)]
 pub struct ClassicGlFramebuffer {
     id: u64,
+    front_color_id: u64,
+    front_color_revision: u64,
+    back_color_id: u64,
+    back_color_revision: u64,
     depth_revision: u64,
+    pub(crate) deferred_depth: Option<Box<ClassicGlGpuBatch>>,
     width: usize,
     height: usize,
     front: Vec<[u8; 4]>,
@@ -43,16 +50,25 @@ pub struct ClassicGlFramebuffer {
 
 impl Clone for ClassicGlFramebuffer {
     fn clone(&self) -> Self {
-        Self {
+        let mut copy = Self {
             id: NEXT_FRAMEBUFFER_ID.fetch_add(1, Ordering::Relaxed),
+            front_color_id: NEXT_COLOR_PLANE_ID.fetch_add(1, Ordering::Relaxed),
+            front_color_revision: self.front_color_revision,
+            back_color_id: NEXT_COLOR_PLANE_ID.fetch_add(1, Ordering::Relaxed),
+            back_color_revision: self.back_color_revision,
             depth_revision: self.depth_revision,
+            deferred_depth: None,
             width: self.width,
             height: self.height,
             front: self.front.clone(),
             back: self.back.clone(),
             depth: self.depth.clone(),
             stencil: self.stencil.clone(),
+        };
+        if let Some(batch) = &self.deferred_depth {
+            gpu::replay_depth_on_cpu(batch, &mut copy);
         }
+        copy
     }
 }
 
@@ -61,8 +77,23 @@ impl ClassicGlFramebuffer {
         self.id
     }
 
+    pub fn color_plane_state(&self, buffer: ClassicGlColorBuffer) -> (u64, u64) {
+        match buffer {
+            ClassicGlColorBuffer::Front => (self.front_color_id, self.front_color_revision),
+            ClassicGlColorBuffer::Back => (self.back_color_id, self.back_color_revision),
+        }
+    }
+
     pub fn depth_revision(&self) -> u64 {
         self.depth_revision
+    }
+
+    pub(crate) fn depth_cpu_stale(&self) -> bool {
+        self.deferred_depth.is_some()
+    }
+
+    pub(crate) fn depth_mut(&mut self) -> &mut [f32] {
+        &mut self.depth
     }
 
     pub fn width(&self) -> u32 {
@@ -82,7 +113,12 @@ impl ClassicGlFramebuffer {
         let color = vec![[0, 0, 0, 0]; len];
         Some(Self {
             id: NEXT_FRAMEBUFFER_ID.fetch_add(1, Ordering::Relaxed),
+            front_color_id: NEXT_COLOR_PLANE_ID.fetch_add(1, Ordering::Relaxed),
+            front_color_revision: 1,
+            back_color_id: NEXT_COLOR_PLANE_ID.fetch_add(1, Ordering::Relaxed),
+            back_color_revision: 1,
             depth_revision: 1,
+            deferred_depth: None,
             width,
             height,
             front: color.clone(),
@@ -111,11 +147,21 @@ impl ClassicGlFramebuffer {
         (x < self.width && y < self.height).then(|| y * self.width + x)
     }
 
+    pub(crate) fn bump_color_revision(&mut self, buffer: ClassicGlColorBuffer) -> u64 {
+        let rev = match buffer {
+            ClassicGlColorBuffer::Front => &mut self.front_color_revision,
+            ClassicGlColorBuffer::Back => &mut self.back_color_revision,
+        };
+        *rev = rev.wrapping_add(1);
+        *rev
+    }
+
     pub fn clear_color(&mut self, buffer: ClassicGlColorBuffer, rgba: [u8; 4]) -> bool {
         let Some(pixels) = self.color_mut(buffer) else {
             return false;
         };
         pixels.fill(rgba);
+        self.bump_color_revision(buffer);
         true
     }
 
@@ -157,8 +203,18 @@ impl ClassicGlFramebuffer {
                 }
             }
         }
-        if clear.depth.is_some() && clear.depth_mask && left < right && bottom < top {
-            self.depth_revision = self.depth_revision.wrapping_add(1);
+        if left < right && bottom < top {
+            if let Some((buffer, _)) = clear.color {
+                if clear.color_mask.iter().any(|&m| m) {
+                    self.bump_color_revision(buffer);
+                }
+            }
+            if clear.depth.is_some() && clear.depth_mask {
+                self.depth_revision = self.depth_revision.wrapping_add(1);
+                if left == 0 && bottom == 0 && right == self.width && top == self.height {
+                    self.deferred_depth = None;
+                }
+            }
         }
         true
     }
@@ -192,6 +248,7 @@ impl ClassicGlFramebuffer {
             return false;
         };
         *pixel = rgba;
+        self.bump_color_revision(buffer);
         true
     }
 
@@ -266,6 +323,7 @@ impl ClassicGlFramebuffer {
         &mut self,
         buffer: ClassicGlColorBuffer,
     ) -> Option<super::classic_gl::RasterTarget<'_>> {
+        self.bump_color_revision(buffer);
         self.depth_revision = self.depth_revision.wrapping_add(1);
         self.gpu_target_mut(buffer)
     }
@@ -351,6 +409,11 @@ impl ClassicGlFramebuffer {
             return false;
         };
         std::mem::swap(&mut self.front, back);
+        std::mem::swap(&mut self.front_color_id, &mut self.back_color_id);
+        std::mem::swap(
+            &mut self.front_color_revision,
+            &mut self.back_color_revision,
+        );
         true
     }
 }

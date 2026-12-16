@@ -133,12 +133,18 @@ pub struct ClassicGlGpuBatch {
     pub target_buffer: Option<ClassicGlColorBuffer>,
     pub width: u32,
     pub height: u32,
-    /// Framebuffer identity and depth revision stamped at flush time so the
-    /// GPU backend can skip re-uploading depth when its `Depth32Float` target
-    /// already holds the unmodified CPU depth plane.
+    /// Framebuffer identity and plane revisions stamped at flush time so the
+    /// GPU backend can skip re-uploading color/depth when its targets already
+    /// hold the unmodified CPU planes.
     pub fb_id: u64,
+    pub color_plane_id: u64,
+    pub color_revision: u64,
+    pub next_color_revision: u64,
     pub depth_revision: u64,
     pub next_depth_revision: u64,
+    /// When true, the caller only needs color on CPU (e.g. `aglSwapBuffers`)
+    /// and defers depth readback until a CPU consumer needs depth.
+    pub skip_depth_readback: bool,
     /// Whether the GPU must upload existing CPU color pixels before executing
     /// this batch. False when the batch begins with a full-screen unmasked
     /// color clear.
@@ -164,13 +170,21 @@ impl ClassicGlGpuBatch {
         self.commands.is_empty()
     }
 
+    pub fn starts_with_full_depth_clear(&self) -> bool {
+        self.depth_initialized && !self.needs_depth_upload
+    }
+
     pub fn clear(&mut self) {
         self.target_buffer = None;
         self.width = 0;
         self.height = 0;
         self.fb_id = 0;
+        self.color_plane_id = 0;
+        self.color_revision = 0;
+        self.next_color_revision = 0;
         self.depth_revision = 0;
         self.next_depth_revision = 0;
+        self.skip_depth_readback = false;
         self.needs_color_upload = false;
         self.needs_depth_upload = false;
         self.writes_color = false;
@@ -294,12 +308,27 @@ pub trait ClassicGlGpuRenderer {
         true
     }
 
+    fn supports_deferred_depth_readback(&self) -> bool {
+        false
+    }
+
     fn execute_batch(
         &mut self,
         batch: &ClassicGlGpuBatch,
         color: &mut [[u8; 4]],
         depth: &mut [f32],
     ) -> Result<ClassicGlGpuFlushStats, String>;
+
+    fn readback_depth(
+        &mut self,
+        _fb_id: u64,
+        _depth_revision: u64,
+        _width: u32,
+        _height: u32,
+        _depth: &mut [f32],
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 /// Shared handle to an optional [`ClassicGlGpuRenderer`], preserving `Clone`
@@ -328,6 +357,14 @@ impl ClassicGlGpuSlot {
         })
     }
 
+    pub(crate) fn supports_deferred_depth_readback(&self) -> bool {
+        self.0.as_ref().is_some_and(|renderer| {
+            renderer
+                .try_borrow()
+                .is_ok_and(|renderer| renderer.supports_deferred_depth_readback())
+        })
+    }
+
     pub(crate) fn execute_batch(
         &self,
         batch: &ClassicGlGpuBatch,
@@ -340,6 +377,22 @@ impl ClassicGlGpuSlot {
             .try_borrow_mut()
             .map_err(|_| "Classic GL GPU backend is busy".to_owned())?
             .execute_batch(batch, color, depth)
+    }
+
+    pub(crate) fn readback_depth(
+        &self,
+        fb_id: u64,
+        depth_revision: u64,
+        width: u32,
+        height: u32,
+        depth: &mut [f32],
+    ) -> Result<bool, String> {
+        self.0
+            .as_ref()
+            .ok_or_else(|| "Classic GL GPU backend missing".to_owned())?
+            .try_borrow_mut()
+            .map_err(|_| "Classic GL GPU backend is busy".to_owned())?
+            .readback_depth(fb_id, depth_revision, width, height, depth)
     }
 }
 
@@ -674,6 +727,14 @@ pub fn append_draw_to_batch(
 /// Used when the GPU backend fails or declines mid-frame so earlier draws are
 /// neither dropped nor replayed.
 pub fn replay_batch_on_cpu(batch: &ClassicGlGpuBatch, framebuffer: &mut ClassicGlFramebuffer) {
+    replay_planes(batch, framebuffer, true);
+}
+
+pub(crate) fn replay_depth_on_cpu(batch: &ClassicGlGpuBatch, framebuffer: &mut ClassicGlFramebuffer) {
+    replay_planes(batch, framebuffer, false);
+}
+
+fn replay_planes(batch: &ClassicGlGpuBatch, framebuffer: &mut ClassicGlFramebuffer, color: bool) {
     let Some(buffer) = batch.target_buffer else {
         return;
     };
@@ -682,7 +743,7 @@ pub fn replay_batch_on_cpu(batch: &ClassicGlGpuBatch, framebuffer: &mut ClassicG
         match command {
             ClassicGlGpuCommand::Clear(clear) => {
                 framebuffer.clear(ClassicGlClear {
-                    color: clear.color_u8.map(|rgba| (buffer, rgba)),
+                    color: clear.color_u8.filter(|_| color).map(|rgba| (buffer, rgba)),
                     color_mask: clear.color_mask,
                     depth: clear.depth,
                     depth_mask: clear.depth_mask,
@@ -703,7 +764,7 @@ pub fn replay_batch_on_cpu(batch: &ClassicGlGpuBatch, framebuffer: &mut ClassicG
                 if let Some([sx, sy, sw, sh]) = state.scissor {
                     raster.scissor = [sx as i32, sy as i32, sw as i32, sh as i32];
                 }
-                raster.color_mask = state.color_mask;
+                raster.color_mask = if color { state.color_mask } else { [false; 4] };
                 raster.enables.depth_test = state.depth_test;
                 raster.depth_func = state.depth_func;
                 raster.depth_mask = state.depth_mask;

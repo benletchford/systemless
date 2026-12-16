@@ -1603,3 +1603,66 @@ fn multipass_equal_depth_matches_between_specialized_and_generic_paths() {
         assert_eq!(ctx.state.error, NO_ERROR);
     }
 }
+
+#[test]
+fn deferred_depth_survives_missing_or_failed_readback() {
+    use gpu::{ClassicGlGpuBatch, ClassicGlGpuFlushStats, ClassicGlGpuRenderer};
+    struct LostDepth(bool);
+    impl ClassicGlGpuRenderer for LostDepth {
+        fn supports_deferred_depth_readback(&self) -> bool {
+            true
+        }
+
+        fn execute_batch(
+            &mut self,
+            batch: &ClassicGlGpuBatch,
+            color: &mut [[u8; 4]],
+            _: &mut [f32],
+        ) -> Result<ClassicGlGpuFlushStats, String> {
+            if !batch.starts_with_full_depth_clear() {
+                return Err("device lost".into());
+            }
+            assert!(batch.skip_depth_readback);
+            color.fill([123, 45, 67, 255]);
+            Ok(ClassicGlGpuFlushStats::default())
+        }
+
+        fn readback_depth(
+            &mut self,
+            _: u64,
+            _: u64,
+            _: u32,
+            _: u32,
+            _: &mut [f32],
+        ) -> Result<bool, String> {
+            if self.0 {
+                Err("device lost".into())
+            } else {
+                Ok(false)
+            }
+        }
+    }
+
+    for fail in [false, true] {
+        let (mut ctx, mut fb) = context();
+        ctx.set_gpu_renderer(Box::new(LostDepth(fail)));
+        let mut calls = ortho();
+        calls.extend([
+            GlCall::Enable(DEPTH_TEST, true),
+            GlCall::ClearDepth(1.0),
+            GlCall::Clear(DEPTH_BUFFER_BIT | COLOR_BUFFER_BIT),
+        ]);
+        calls.extend(quad(0.0, 0.0, 8.0, 8.0, 0.5));
+        run(&mut ctx, &mut fb, calls);
+        ctx.flush_gpu_into_for_swap(&mut fb).unwrap();
+        assert!(fb.depth_cpu_stale());
+        assert_eq!(fb.clone().depth_at(4, 4), Some(0.25));
+        let mut far = vec![GlCall::Color([0.0, 0.0, 1.0, 1.0])];
+        far.extend(quad(0.0, 0.0, 8.0, 8.0, -0.5));
+        run(&mut ctx, &mut fb, far);
+        ctx.flush_gpu_into(&mut fb);
+        assert_eq!(pixel(&fb, 4, 4), [123, 45, 67, 255]);
+        assert_eq!(fb.depth_at(4, 4), Some(0.25));
+        assert!(!fb.depth_cpu_stale());
+    }
+}

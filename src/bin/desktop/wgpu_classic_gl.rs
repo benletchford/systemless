@@ -68,6 +68,20 @@ impl State {
     ) -> Result<ClassicGlGpuFlushStats, String> {
         pollster::block_on(self.core.execute_batch(batch, color, depth))
     }
+
+    fn readback_depth(
+        &self,
+        fb_id: u64,
+        depth_revision: u64,
+        width: u32,
+        height: u32,
+        depth: &mut [f32],
+    ) -> Result<bool, String> {
+        pollster::block_on(
+            self.core
+                .readback_depth(fb_id, depth_revision, width, height, depth),
+        )
+    }
 }
 
 impl ClassicGlGpuRenderer for ClassicGlRenderer {
@@ -78,6 +92,10 @@ impl ClassicGlGpuRenderer for ClassicGlRenderer {
         self.state
             .as_ref()
             .is_none_or(|state| state.health.check().is_ok())
+    }
+
+    fn supports_deferred_depth_readback(&self) -> bool {
+        true
     }
 
     fn execute_batch(
@@ -106,6 +124,23 @@ impl ClassicGlGpuRenderer for ClassicGlRenderer {
         } else {
             self.last_fallback = None;
         }
+        result
+    }
+
+    fn readback_depth(
+        &mut self,
+        fb_id: u64,
+        depth_revision: u64,
+        width: u32,
+        height: u32,
+        depth: &mut [f32],
+    ) -> Result<bool, String> {
+        self.retire_failed_state();
+        let Some(state) = self.state.as_ref() else {
+            return Ok(false);
+        };
+        let result = state.readback_depth(fb_id, depth_revision, width, height, depth);
+        self.retire_failed_state();
         result
     }
 }
@@ -1097,5 +1132,98 @@ mod tests {
         );
         assert_eq!(flushes.get(), 2);
         assert_eq!(fb.pixel(ClassicGlColorBuffer::Back, 8, 8), Some([0, 255, 0, 255]));
+    }
+
+    #[test]
+    fn resident_double_buffered_color_skips_seed_and_invalidates_on_cpu_write() {
+        let Some(gpu) = gpu_renderer_or_skip() else {
+            return;
+        };
+        let mut ctx = GlContext::new(true);
+        ctx.attach_drawable(16, 16);
+        ctx.set_gpu_renderer(Box::new(gpu));
+        let mut fb = ClassicGlFramebuffer::new(16, 16, true).unwrap();
+
+        // Warm both color planes (plane A on frame 1, plane B on frame 2 after swap).
+        {
+            let mut opt = Some(&mut fb);
+            ctx.submit(GlCall::ClearColor([1.0, 0.0, 0.0, 1.0]), &mut opt);
+            ctx.submit(GlCall::Clear(COLOR_BUFFER_BIT), &mut opt);
+        }
+        draw_quad(&mut ctx, &mut fb, -0.5, -0.5, 0.5, 0.5, 0.0, [0.0, 1.0, 0.0, 1.0]);
+        let s1 = ctx.flush_gpu_into_for_swap(&mut fb).unwrap();
+        assert!(!s1.seeded_color);
+        assert!(fb.swap());
+
+        {
+            let mut opt = Some(&mut fb);
+            ctx.submit(GlCall::ClearColor([0.0, 0.0, 1.0, 1.0]), &mut opt);
+            ctx.submit(GlCall::Clear(COLOR_BUFFER_BIT), &mut opt);
+        }
+        draw_quad(&mut ctx, &mut fb, -0.5, -0.5, 0.5, 0.5, 0.0, [1.0, 1.0, 0.0, 1.0]);
+        let s2 = ctx.flush_gpu_into_for_swap(&mut fb).unwrap();
+        assert!(!s2.seeded_color);
+        assert!(fb.swap());
+
+        // Frame 3 renders onto plane A WITHOUT a color clear: GPU already holds plane A!
+        draw_quad(&mut ctx, &mut fb, -0.25, -0.25, 0.25, 0.25, 0.0, [1.0, 1.0, 1.0, 1.0]);
+        let s3 = ctx.flush_gpu_into_for_swap(&mut fb).unwrap();
+        assert!(
+            !s3.seeded_color,
+            "double-buffered ping-pong must reuse resident GPU color slot without re-uploading"
+        );
+        // Corner pixel (1, 1) untouched by frame 3 must still hold plane A's red background.
+        assert_eq!(fb.pixel(ClassicGlColorBuffer::Back, 1, 1), Some([255, 0, 0, 255]));
+        // Center pixel (8, 8) was overwritten white.
+        assert_eq!(fb.pixel(ClassicGlColorBuffer::Back, 8, 8), Some([255, 255, 255, 255]));
+        assert!(fb.swap());
+
+        // Frame 4 renders onto plane B WITHOUT a color clear: GPU already holds plane B!
+        draw_quad(&mut ctx, &mut fb, -0.25, -0.25, 0.25, 0.25, 0.0, [0.0, 1.0, 1.0, 1.0]);
+        let s4 = ctx.flush_gpu_into_for_swap(&mut fb).unwrap();
+        assert!(!s4.seeded_color);
+        // Corner pixel (1, 1) must still hold plane B's blue background.
+        assert_eq!(fb.pixel(ClassicGlColorBuffer::Back, 1, 1), Some([0, 0, 255, 255]));
+        assert_eq!(fb.pixel(ClassicGlColorBuffer::Back, 8, 8), Some([0, 255, 255, 255]));
+
+        // CPU modification to Back invalidates plane B's resident color slot.
+        assert!(fb.set_pixel(ClassicGlColorBuffer::Back, 1, 1, [42, 84, 126, 255]));
+        draw_quad(&mut ctx, &mut fb, -0.25, -0.25, 0.25, 0.25, 0.0, [1.0, 0.0, 1.0, 1.0]);
+        let s5 = ctx.flush_gpu_into_for_swap(&mut fb).unwrap();
+        assert!(s5.seeded_color, "CPU color write must re-seed GPU color target");
+        assert_eq!(fb.pixel(ClassicGlColorBuffer::Back, 1, 1), Some([42, 84, 126, 255]));
+        assert_eq!(fb.pixel(ClassicGlColorBuffer::Back, 8, 8), Some([255, 0, 255, 255]));
+    }
+
+    #[test]
+    fn deferred_depth_readback_skips_swap_copy_and_syncs_on_cpu_flush() {
+        let Some(gpu) = gpu_renderer_or_skip() else {
+            return;
+        };
+        let mut ctx = GlContext::new(true);
+        ctx.attach_drawable(16, 16);
+        ctx.set_gpu_renderer(Box::new(gpu));
+        let mut fb = ClassicGlFramebuffer::new(16, 16, true).unwrap();
+
+        {
+            let mut opt = Some(&mut fb);
+            ctx.submit(GlCall::Enable(DEPTH_TEST, true), &mut opt);
+            ctx.submit(GlCall::ClearColor([0.0, 0.0, 0.0, 1.0]), &mut opt);
+            ctx.submit(GlCall::ClearDepth(1.0), &mut opt);
+            ctx.submit(GlCall::Clear(COLOR_BUFFER_BIT | DEPTH_BUFFER_BIT), &mut opt);
+        }
+        // NDC z = -0.5 maps to window depth 0.25.
+        draw_quad(&mut ctx, &mut fb, -0.5, -0.5, 0.5, 0.5, -0.5, [1.0, 0.0, 0.0, 1.0]);
+        let stats = ctx.flush_gpu_into_for_swap(&mut fb).unwrap();
+        assert!(
+            !stats.readback_depth,
+            "swap flush should defer GPU-to-CPU depth readback"
+        );
+        // CPU depth has not been synced yet, so flushing for CPU sync must pull 0.25 from GPU.
+        assert!(ctx.flush_gpu_into(&mut fb).is_none());
+        let d = fb.depth_at(8, 8).unwrap();
+        assert!((d - 0.25).abs() < 1e-3, "expected synced depth ~0.25, got {d}");
+        let bg_d = fb.depth_at(1, 1).unwrap();
+        assert!((bg_d - 1.0).abs() < 1e-3, "expected background depth ~1.0, got {bg_d}");
     }
 }
