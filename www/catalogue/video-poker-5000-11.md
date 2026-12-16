@@ -25,9 +25,9 @@ compatibility:
       Native headless ci-test replay of the unchanged Video Poker 5000 1.1 BinHex
       archive on PowerPC. Dismisses the shareware dialog, accepts the Large Card Deck
       options, clicks past the Slovis Software splash screen, creates a player profile,
-      places a 5-coin max bet, deals a 5-card hand, holds two cards, and draws
-      replacement cards across 1,238 frontend ticks (1,238 guest ticks) with zero
-      budget-exhausted frames.
+      places a 5-coin max bet, deals a 5-card hand, holds two cards, and draws replacement
+      cards across 1,238 frontend ticks (1,238 guest ticks) with zero budget-exhausted
+      frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8016
 artifacts:
@@ -35,10 +35,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/video-poker-5000-11.hqx
-    expected_sha256: b4d02287bf124be0629bef3caf6e4a53e80ef80fdb697d33d0cb3e678ad79558
-    expected_size: 1689635
+    type: sha256
+    sha256: b4d02287bf124be0629bef3caf6e4a53e80ef80fdb697d33d0cb3e678ad79558
+    size_bytes: 1689635
   provenance:
     redistribution: permitted
     original: true
@@ -55,8 +54,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/video-poker-5000-11/gameplay.png
+    type: sha256
+    sha256: 810d51e0269645b5594ea64e73a495aff1b62dec393ff45326e33203bf762f88
+    size_bytes: 162292
   provenance:
     redistribution: permitted
     original: true
@@ -79,7 +79,7 @@ Video Poker 5000 1.1 is a PowerPC Macintosh Jacks-or-Better video poker game by
 Slovis Software with up to four saved player profiles, a Bank of Slovis ledger,
 animated dealing, and configurable card sizes.
 
-![Video Poker 5000 1.1 gameplay](incoming/video-poker-5000-11/gameplay.png)
+![Video Poker 5000 1.1 gameplay](https://assets.systemless.org/catalogue/media/sha256/81/810d51e0269645b5594ea64e73a495aff1b62dec393ff45326e33203bf762f88.png)
 
 Click **Not Yet** on the shareware dialog, press **Return** to accept the display
 options, and click the Slovis Software splash screen to enter the table. Add a
