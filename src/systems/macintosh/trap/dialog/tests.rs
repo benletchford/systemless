@@ -5944,6 +5944,7 @@
         click_h: i16,
         active: i16,
         modifiers: u16,
+        drag: Option<(i16, i16)>,
     ) -> ModalDialogEditTextMouseSnapshot {
         let (mut disp, mut cpu, mut bus) = setup();
         disp.set_ui_theme_id(theme_id);
@@ -6062,19 +6063,34 @@
                 where_h: click_h,
                 modifiers,
             });
-        disp.event_queue
-            .push_back(crate::trap::dispatch::QueuedEvent {
-                what: 2,
-                message: 0,
-                when: 0,
-                where_v: 150,
-                where_h: click_h,
-                modifiers,
-            });
+        if drag.is_none() {
+            disp.push_mouse_up(150, click_h);
+        }
 
         disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)
             .unwrap()
             .unwrap();
+        if let Some((held, release)) = drag {
+            // The enabled item returned on mouseDown. Resume with the saved
+            // field, as a game calling ModalDialog again would do.
+            let mut tracking = dialog_tracking_state_for_test(dialog_ptr);
+            tracking.bounds = (100, 200, 200, 360);
+            tracking.items = disp.dialog_items[&dialog_ptr].clone();
+            tracking.edit_item = 2;
+            tracking.edit_text = "Second".into();
+            tracking.edit_text_modified = true;
+            tracking.rendered_pixels_final = false;
+            disp.dialog_tracking = Some(tracking);
+            disp.input_state.set_mouse_position_for_test((150, held));
+            disp.track_modal_edit_drag(&mut bus);
+            let field = &disp.dialog_tracking.as_ref().unwrap().items[1];
+            assert_eq!((field.sel_start, field.sel_end), (1, 6));
+            disp.push_mouse_up(150, release);
+            disp.input_state.set_mouse_position_for_test((150, held));
+            disp.track_modal_edit_drag(&mut bus);
+            assert!(disp.modal_edit_drag.is_none());
+            disp.dialog_items.insert(dialog_ptr, disp.dialog_tracking.take().unwrap().items);
+        }
         let item = &disp.dialog_items[&dialog_ptr][1];
 
         assert!(disp
@@ -8467,6 +8483,16 @@
     }
 
     #[test]
+    fn modal_edit_drag_keeps_anchor_when_crossing_it_on_release() {
+        let result = modal_dialog_edit_text_mouse_results_for_theme(
+            UiThemeId::ClassicSystem7, 228, 1, 0, Some((310, 220)),
+        );
+        assert_eq!(result.item_selection, (0, 1));
+        assert_eq!(result.te_selection, (0, 1));
+        assert!(result.queued_mouse_up_consumed);
+    }
+
+    #[test]
     fn modal_shift_click_extends_only_the_active_edit_field() {
         // "Second" has bytes 2..4 selected. Extend from either side, then
         // check that neither a plain click nor switching fields extends it.
@@ -8477,7 +8503,7 @@
             (228, 1, 0x0200, (1, 1)),
         ] {
             let result = modal_dialog_edit_text_mouse_results_for_theme(
-                UiThemeId::ClassicSystem7, x, active, modifiers,
+                UiThemeId::ClassicSystem7, x, active, modifiers, None,
             );
             assert_eq!(result.item_selection, expected);
             assert_eq!(result.te_selection, (expected.0 as u16, expected.1 as u16));
@@ -8497,10 +8523,10 @@
         // Clicking before, within or beyond "Second" must collapse that range.
         for (x, offset) in [(220, 0), (228, 1), (310, 6)] {
             let classic = modal_dialog_edit_text_mouse_results_for_theme(
-                UiThemeId::ClassicSystem7, x, 1, 0,
+                UiThemeId::ClassicSystem7, x, 1, 0, None,
             );
             let themed = modal_dialog_edit_text_mouse_results_for_theme(
-                UiThemeId::SystemlessDefault, x, 1, 0,
+                UiThemeId::SystemlessDefault, x, 1, 0, None,
             );
             assert_eq!(classic.item_selection, (offset, offset));
             assert_eq!(classic.te_selection, (offset as u16, offset as u16));

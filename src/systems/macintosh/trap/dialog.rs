@@ -10912,6 +10912,9 @@ impl super::TrapDispatcher {
             self.retained_modal_dialog_click = None;
         }
 
+        if self.modal_edit_drag.as_ref().is_some_and(|d| d.dialog == dialog_ptr) {
+            self.modal_edit_drag = None;
+        }
         if was_front && self.pending_modal_dialog_mouse_up {
             // A ModalDialog-owned mouseDown and its matching mouseUp are one
             // press lifecycle (Macintosh Toolbox Essentials 1992, pp. 2-33,
@@ -11430,6 +11433,43 @@ impl super::TrapDispatcher {
                 !click.delivered_to_app
             }
             _ => false,
+        }
+    }
+
+    // ModalDialog returns an enabled edit item on mouseDown. Continue the
+    // same TextEdit selection across re-entry, including the final mouseUp.
+    pub(crate) fn track_modal_edit_drag(&mut self, bus: &mut MacMemoryBus) {
+        let Some(tracking) = self.dialog_tracking.as_ref() else {
+            return;
+        };
+        let Some(mut drag) = self.modal_edit_drag.take() else {
+            return;
+        };
+        if tracking.dialog_ptr != drag.dialog || tracking.edit_item != drag.item {
+            return;
+        }
+        let pos = drag.release.unwrap_or_else(|| self.input_state.mouse_position());
+        if pos != drag.last {
+            let handle = bus.read_long(drag.dialog + crate::dialog_manager::DIALOG_TEXT_HANDLE_OFFSET);
+            let te = Self::te_record_ptr(bus, handle);
+            if te == 0 {
+                return;
+            }
+            let point = global_to_dialog_local_point(tracking.bounds, pos.0, pos.1);
+            let end = self.te_point_to_char(bus, handle, point);
+            let tracking = self.dialog_tracking.as_mut().unwrap();
+            let Some(item) = tracking.items.get_mut((drag.item - 1) as usize) else {
+                return;
+            };
+            item.sel_start = drag.anchor.min(end);
+            item.sel_end = drag.anchor.max(end);
+            bus.write_word(te + Self::TE_SEL_START_OFFSET, item.sel_start as u16);
+            bus.write_word(te + Self::TE_SEL_END_OFFSET, item.sel_end as u16);
+            self.refresh_dialog_tracking_snapshot(bus, Some(drag.item));
+            drag.last = pos;
+        }
+        if drag.release.is_none() {
+            self.modal_edit_drag = Some(drag);
         }
     }
 
@@ -13694,6 +13734,8 @@ impl super::TrapDispatcher {
                         return Some(Ok(()));
                     }
 
+                    self.track_modal_edit_drag(bus);
+
                     // With a non-NIL filterProc, ModalDialog passes each event
                     // to the filter before Dialog Manager default handling.
                     // Leave queued events alone here; runner.rs will inject the
@@ -13920,6 +13962,15 @@ impl super::TrapDispatcher {
                                                 self.dialog_saved_pixels
                                                     .insert(saved_dialog_ptr, saved.saved_pixels);
                                                 self.consume_or_retain_dialog_mouse_up(&e);
+                                                if self.pending_modal_dialog_mouse_up && !extend {
+                                                    self.modal_edit_drag = Some(super::dispatch::ModalEditDrag {
+                                                        dialog: dialog_ptr,
+                                                        item: hit,
+                                                        anchor: saved.items[(hit - 1) as usize].sel_start,
+                                                        last: (e.where_v, e.where_h),
+                                                        release: None,
+                                                    });
+                                                }
                                                 if item_hit_ptr != 0 {
                                                     bus.write_word(item_hit_ptr, hit as u16);
                                                 }
