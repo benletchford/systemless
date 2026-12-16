@@ -1344,6 +1344,16 @@ impl super::TrapDispatcher {
     /// glyph cell contains `point` (vertical, horizontal). Used by
     /// TEGetOffset ($A83C) per Inside Macintosh Volume V, V-172.
     fn te_point_to_char(&self, bus: &MacMemoryBus, te_handle: u32, point: (i16, i16)) -> i16 {
+        self.te_hit_test(bus, te_handle, point, false)
+    }
+
+    fn te_hit_test(
+        &self,
+        bus: &MacMemoryBus,
+        te_handle: u32,
+        point: (i16, i16),
+        hit_glyph: bool,
+    ) -> i16 {
         let te_ptr = Self::te_record_ptr(bus, te_handle);
         if te_ptr == 0 {
             return 0;
@@ -1434,11 +1444,10 @@ impl super::TrapDispatcher {
             } else {
                 self.te_char_width(font, face as u8, Self::font_lookup_size(size), *byte)
             };
-            // Hit-test against the glyph midpoint so a click on the right
-            // half of a character lands on the next offset, matching the
-            // semantics described in Inside Macintosh Volume V, V-172.
-            let mid = x_cursor.saturating_add(advance / 2);
-            if point_h < mid {
+            // A caret snaps to the nearer edge. A word selection needs the
+            // character under the pointer, including its right half.
+            let threshold = if hit_glyph { advance } else { advance / 2 };
+            if point_h < x_cursor.saturating_add(threshold) {
                 return index.min(i16::MAX as usize) as i16;
             }
             x_cursor = x_cursor.saturating_add(advance);
@@ -2710,7 +2719,10 @@ impl super::TrapDispatcher {
         te_handle: u32,
         current_pos: usize,
     ) -> (u16, u16) {
-        let text_bytes = Self::te_text_bytes(bus, te_handle);
+        Self::te_word_bounds_in_text(&Self::te_text_bytes(bus, te_handle), current_pos)
+    }
+
+    fn te_word_bounds_in_text(text_bytes: &[u8], current_pos: usize) -> (u16, u16) {
         let len = text_bytes.len();
         if len == 0 {
             return (0, 0);
@@ -5279,6 +5291,23 @@ impl super::TrapDispatcher {
         );
     }
 
+    fn modal_word_bounds(&self, bus: &MacMemoryBus, handle: u32, pos: usize) -> (u16, u16) {
+        let text = Self::te_text_bytes(bus, handle);
+        // Classic TextEdit selects a contiguous run of spaces as one word.
+        if text.get(pos) == Some(&b' ') {
+            let mut start = pos;
+            let mut end = pos + 1;
+            while start > 0 && text[start - 1] == b' ' {
+                start -= 1;
+            }
+            while text.get(end) == Some(&b' ') {
+                end += 1;
+            }
+            return (start as u16, end as u16);
+        }
+        Self::te_word_bounds_in_text(&text, pos)
+    }
+
     fn modal_edit_click_is_double(
         &mut self,
         bus: &MacMemoryBus,
@@ -5334,7 +5363,7 @@ impl super::TrapDispatcher {
         let mut drag_anchor = None;
         if let Some((point, selection)) = click {
             // Hit-test after binding the shared TERecord to the clicked field.
-            let caret = self.te_point_to_char(bus, text_handle, point);
+            let caret = self.te_hit_test(bus, text_handle, point, selection == EditSelection::Word);
             // As in TEClick, Shift keeps the opposite end of the selection fixed.
             let anchor = if selection == EditSelection::Extend {
                 let start = bus.read_word(te_ptr + Self::TE_SEL_START_OFFSET) as i16;
@@ -5347,7 +5376,7 @@ impl super::TrapDispatcher {
                 caret
             };
             if selection == EditSelection::Word {
-                let (start, end) = self.te_find_word_bounds(bus, text_handle, caret as usize);
+                let (start, end) = self.modal_word_bounds(bus, text_handle, caret as usize);
                 item.sel_start = start as i16;
                 item.sel_end = end as i16;
                 drag_anchor = Some(item.sel_start);
