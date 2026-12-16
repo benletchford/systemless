@@ -6587,7 +6587,7 @@ fn ppc_modal_dialog(
     if event.is_none() {
         // TEClick tracks a held press synchronously. Keep the original
         // insertion point fixed even when the pointer crosses it.
-        if let Some(drag @ (owner, index, handle, anchor)) = startup.modal_edit_drag.take() {
+        if let Some(drag @ (owner, index, handle, (start, end))) = startup.modal_edit_drag.take() {
             if owner == dialog && index < items.len()
                 && memory.read_u32_be(dialog + DIALOG_TEXT_HANDLE_OFFSET) == Some(handle)
             {
@@ -6601,8 +6601,18 @@ fn ppc_modal_dialog(
                             tracking.mouse_h.saturating_sub(bounds.1),
                         )?;
                         let ptr = ppc_te_record_ptr(memory, handle)?;
-                        let end = offset.min(i16::MAX as usize) as u16;
-                        let range = (anchor.min(end), anchor.max(end));
+                        // Extend a double-click by whole words, keeping the
+                        // original word selected across direction changes.
+                        let (left, right) = if start == end {
+                            (offset, offset)
+                        } else {
+                            let text = ppc_te_text_bytes(memory, handles, handle)?;
+                            ppc_te_word_bounds(&text, offset)
+                        };
+                        let range = (
+                            start.min(left.min(i16::MAX as usize) as u16),
+                            end.max(right.min(i16::MAX as usize) as u16),
+                        );
                         let start_ptr = ptr + PPC_TE_SEL_START_OFFSET;
                         let end_ptr = ptr + PPC_TE_SEL_END_OFFSET;
                         if (memory.read_u16_be(start_ptr)?, memory.read_u16_be(end_ptr)?) == range {
@@ -6786,7 +6796,7 @@ fn ppc_modal_dialog(
                         )
                     },
                 );
-                // Preserve word and Shift-click selections. A quick drag
+                // Preserve Shift-click selections. A quick drag
                 // can already have its release queued on this pass.
                 let queued_release = event_queue.iter().find(|e| matches!(e.what, 1 | 2))
                     .is_some_and(|e| e.what == 2);
@@ -6794,7 +6804,7 @@ fn ppc_modal_dialog(
                     let anchor = ppc_te_record_ptr(memory, te_handle).and_then(|ptr| {
                         let start = memory.read_u16_be(ptr + PPC_TE_SEL_START_OFFSET)?;
                         let end = memory.read_u16_be(ptr + PPC_TE_SEL_END_OFFSET)?;
-                        (start == end).then_some(start)
+                        (start == end || event.modifiers & 0x0200 == 0).then_some((start, end))
                     });
                     if let Some(anchor) = anchor {
                         startup.modal_edit_drag = Some((dialog, item_index, te_handle, anchor));
