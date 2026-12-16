@@ -702,12 +702,19 @@ pub fn decode_vise_fork(packed: &[u8], expected_len: usize) -> Result<Vec<u8>, S
         return Ok(output);
     }
 
-    let concatenated_result = decode_concatenated_deflate(&transformed, expected_len);
-    if let Ok(mut concatenated) = concatenated_result {
-        concatenated.truncate(expected_len);
-        return Ok(concatenated);
-    }
-    let concatenated_error = concatenated_result.unwrap_err();
+    let concatenated_error = if standard_result.is_ok() {
+        let concatenated_result = decode_concatenated_deflate(&transformed, expected_len);
+        if let Ok(mut concatenated) = concatenated_result {
+            concatenated.truncate(expected_len);
+            return Ok(concatenated);
+        }
+        concatenated_result.unwrap_err()
+    } else {
+        format!(
+            "member at 0x0: {}",
+            standard_result.as_ref().unwrap_err()
+        )
+    };
 
     // Installer VISE's decompressor consumes 16-bit words. Unlike RFC 1951,
     // its stored blocks skip to the next word boundary rather than merely the
@@ -821,30 +828,31 @@ fn decode_vise_word_aligned_deflate(data: &[u8], required_len: usize) -> Result<
         match block_type {
             0 => {
                 bits.align_to_word()?;
-                let len = bits.read_bits(16)? as u16;
-                let inverse_len = bits.read_bits(16)? as u16;
+                let header = bits.read_aligned_slice(4)?;
+                let len = u16::from_le_bytes([header[0], header[1]]);
+                let inverse_len = u16::from_le_bytes([header[2], header[3]]);
                 if len != !inverse_len {
                     return Err(format!(
                         "stored block length check failed ({len} != !{inverse_len})"
                     ));
                 }
-                for _ in 0..len {
-                    output.push(bits.read_bits(8)? as u8);
-                    if output.len() == required_len {
-                        return Ok(output);
-                    }
+                let take = usize::from(len).min(required_len.saturating_sub(output.len()));
+                let raw = bits.read_aligned_slice(take)?;
+                output.extend_from_slice(raw);
+                if output.len() == required_len {
+                    return Ok(output);
                 }
                 // The next block also starts on a word boundary when LEN is odd.
                 bits.align_to_word()?;
             }
             1 => {
-                let (literal_lengths, distance_lengths) = fixed_huffman_lengths();
+                let (literal_tree, distance_tree) = fixed_huffman_trees();
                 decode_huffman_block(
                     &mut bits,
                     &mut output,
                     required_len,
-                    &HuffmanTree::new(&literal_lengths)?,
-                    &HuffmanTree::new(&distance_lengths)?,
+                    literal_tree,
+                    distance_tree,
                 )?;
             }
             2 => {
@@ -872,49 +880,105 @@ fn decode_vise_word_aligned_deflate(data: &[u8], required_len: usize) -> Result<
     }
 }
 
+const HUFFMAN_FAST_BITS: u8 = 10;
+const HUFFMAN_FAST_SIZE: usize = 1 << HUFFMAN_FAST_BITS;
+const HUFFMAN_FAST_MASK: u64 = (HUFFMAN_FAST_SIZE - 1) as u64;
+
 struct DeflateBitReader<'a> {
     data: &'a [u8],
-    bit_pos: usize,
+    byte_pos: usize,
+    bit_buf: u64,
+    bits_in_buf: u32,
 }
 
 impl<'a> DeflateBitReader<'a> {
     fn new(data: &'a [u8]) -> Self {
-        Self { data, bit_pos: 0 }
+        Self {
+            data,
+            byte_pos: 0,
+            bit_buf: 0,
+            bits_in_buf: 0,
+        }
     }
 
+    #[inline(always)]
+    fn refill(&mut self) {
+        if self.bits_in_buf <= 32 {
+            if let Some(chunk) = self.data.get(self.byte_pos..self.byte_pos + 4) {
+                let word = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                self.bit_buf |= u64::from(word) << self.bits_in_buf;
+                self.byte_pos += 4;
+                self.bits_in_buf += 32;
+                return;
+            }
+            while self.bits_in_buf <= 56 && self.byte_pos < self.data.len() {
+                self.bit_buf |= u64::from(self.data[self.byte_pos]) << self.bits_in_buf;
+                self.byte_pos += 1;
+                self.bits_in_buf += 8;
+            }
+        }
+    }
+
+    #[inline(always)]
     fn read_bits(&mut self, count: u8) -> Result<u32, String> {
-        let end = self
-            .bit_pos
-            .checked_add(count as usize)
-            .ok_or_else(|| "DEFLATE bit offset overflow".to_string())?;
-        if end > self.data.len() * 8 {
-            return Err("DEFLATE input truncated".to_string());
+        let count_u32 = u32::from(count);
+        if count_u32 == 0 {
+            return Ok(0);
         }
-        let mut value = 0u32;
-        for bit_index in 0..count {
-            let byte = self.data[self.bit_pos / 8];
-            let bit = (byte >> (self.bit_pos % 8)) & 1;
-            value |= u32::from(bit) << bit_index;
-            self.bit_pos += 1;
+        if self.bits_in_buf < count_u32 {
+            self.refill();
+            if self.bits_in_buf < count_u32 {
+                return Err("DEFLATE input truncated".to_string());
+            }
         }
+        let value = (self.bit_buf & ((1u64 << count_u32) - 1)) as u32;
+        self.bit_buf >>= count_u32;
+        self.bits_in_buf -= count_u32;
         Ok(value)
     }
 
     fn align_to_word(&mut self) -> Result<(), String> {
-        self.bit_pos = self
-            .bit_pos
+        let bit_pos = self
+            .byte_pos
+            .checked_mul(8)
+            .ok_or_else(|| "DEFLATE word alignment overflow".to_string())?
+            - self.bits_in_buf as usize;
+        let aligned = bit_pos
             .checked_add(15)
             .ok_or_else(|| "DEFLATE word alignment overflow".to_string())?
             & !15;
-        if self.bit_pos > self.data.len() * 8 {
+        let aligned_byte = aligned / 8;
+        if aligned_byte > self.data.len() {
             return Err("DEFLATE input truncated at word boundary".to_string());
         }
+        self.byte_pos = aligned_byte;
+        self.bit_buf = 0;
+        self.bits_in_buf = 0;
         Ok(())
+    }
+
+    fn read_aligned_slice(&mut self, len: usize) -> Result<&'a [u8], String> {
+        debug_assert_eq!(self.bits_in_buf % 8, 0);
+        let start = self.byte_pos - (self.bits_in_buf as usize / 8);
+        let end = start
+            .checked_add(len)
+            .ok_or_else(|| "DEFLATE bit offset overflow".to_string())?;
+        if end > self.data.len() {
+            return Err("DEFLATE input truncated".to_string());
+        }
+        self.byte_pos = end;
+        self.bit_buf = 0;
+        self.bits_in_buf = 0;
+        Ok(&self.data[start..end])
     }
 }
 
 struct HuffmanTree {
-    codes_by_len: Vec<Vec<(u16, u16)>>,
+    fast_table: Box<[u16; HUFFMAN_FAST_SIZE]>,
+    first_code: [u32; 16],
+    max_code: [u32; 16],
+    first_symbol: [u16; 16],
+    symbols: Vec<u16>,
     max_len: u8,
 }
 
@@ -924,46 +988,110 @@ impl HuffmanTree {
         if max_len == 0 || max_len > 15 {
             return Err(format!("invalid Huffman maximum code length {max_len}"));
         }
-        let mut counts = vec![0u16; max_len as usize + 1];
+        let mut counts = [0u16; 16];
+        let mut total_symbols = 0usize;
         for &len in lengths {
             if len != 0 {
                 counts[len as usize] += 1;
+                total_symbols += 1;
             }
         }
-        let mut next_code = vec![0u16; max_len as usize + 1];
-        let mut code = 0u16;
+        let mut first_code = [0u32; 16];
+        let mut max_code = [0u32; 16];
+        let mut first_symbol = [0u16; 16];
+        let mut next_code = [0u32; 16];
+        let mut next_symbol = [0usize; 16];
+        let mut code = 0u32;
+        let mut sym_offset = 0usize;
         for len in 1..=max_len as usize {
-            code = (code + counts[len - 1]) << 1;
+            code = (code + u32::from(counts[len - 1])) << 1;
+            let count = u32::from(counts[len]);
+            if code + count > (1u32 << len) {
+                return Err(format!("oversubscribed Huffman code length {len}"));
+            }
+            first_code[len] = code;
+            max_code[len] = code + count;
+            first_symbol[len] = sym_offset as u16;
             next_code[len] = code;
+            next_symbol[len] = sym_offset;
+            sym_offset += counts[len] as usize;
         }
-        let mut codes_by_len = vec![Vec::new(); max_len as usize + 1];
+        let mut fast_table = Box::new([0u16; HUFFMAN_FAST_SIZE]);
+        let mut symbols = vec![0u16; total_symbols];
         for (symbol, &len) in lengths.iter().enumerate() {
             if len == 0 {
                 continue;
             }
-            let canonical = next_code[len as usize];
-            next_code[len as usize] += 1;
-            codes_by_len[len as usize].push((reverse_low_bits(canonical, len), symbol as u16));
+            let len_usize = len as usize;
+            let canonical = next_code[len_usize];
+            next_code[len_usize] += 1;
+            let slot = next_symbol[len_usize];
+            next_symbol[len_usize] += 1;
+            symbols[slot] = symbol as u16;
+
+            if len <= HUFFMAN_FAST_BITS {
+                let reversed = reverse_low_bits(canonical as u16, len) as usize;
+                let entry = (u16::from(len) << 12) | (symbol as u16);
+                let step = 1usize << len;
+                let mut idx = reversed;
+                while idx < HUFFMAN_FAST_SIZE {
+                    fast_table[idx] = entry;
+                    idx += step;
+                }
+            }
         }
         Ok(Self {
-            codes_by_len,
+            fast_table,
+            first_code,
+            max_code,
+            first_symbol,
+            symbols,
             max_len,
         })
     }
 
+    #[inline(always)]
     fn decode(&self, bits: &mut DeflateBitReader<'_>) -> Result<u16, String> {
-        let mut code = 0u16;
-        for len in 1..=self.max_len {
-            code |= (bits.read_bits(1)? as u16) << (len - 1);
-            if let Some((_, symbol)) = self.codes_by_len[len as usize]
-                .iter()
-                .find(|(candidate, _)| *candidate == code)
-            {
-                return Ok(*symbol);
+        if bits.bits_in_buf < u32::from(HUFFMAN_FAST_BITS) {
+            bits.refill();
+        }
+        let entry = self.fast_table[(bits.bit_buf & HUFFMAN_FAST_MASK) as usize];
+        if entry != 0 {
+            let len = u32::from(entry >> 12);
+            if len <= bits.bits_in_buf {
+                bits.bit_buf >>= len;
+                bits.bits_in_buf -= len;
+                return Ok(entry & 0x0FFF);
+            }
+            return Err("DEFLATE input truncated".to_string());
+        }
+        self.decode_slow(bits)
+    }
+
+    #[cold]
+    fn decode_slow(&self, bits: &mut DeflateBitReader<'_>) -> Result<u16, String> {
+        let mut code = 0u32;
+        for len in 1..=self.max_len as usize {
+            code = (code << 1) | bits.read_bits(1)?;
+            if code < self.max_code[len] {
+                let idx =
+                    usize::from(self.first_symbol[len]) + (code - self.first_code[len]) as usize;
+                return Ok(self.symbols[idx]);
             }
         }
         Err("invalid Huffman code".to_string())
     }
+}
+
+fn fixed_huffman_trees() -> &'static (HuffmanTree, HuffmanTree) {
+    static FIXED: std::sync::OnceLock<(HuffmanTree, HuffmanTree)> = std::sync::OnceLock::new();
+    FIXED.get_or_init(|| {
+        let (literal_lengths, distance_lengths) = fixed_huffman_lengths();
+        (
+            HuffmanTree::new(&literal_lengths).expect("valid RFC 1951 fixed literal tree"),
+            HuffmanTree::new(&distance_lengths).expect("valid RFC 1951 fixed distance tree"),
+        )
+    })
 }
 
 fn reverse_low_bits(mut code: u16, len: u8) -> u16 {
@@ -1076,12 +1204,26 @@ fn decode_huffman_block(
                         output.len()
                     ));
                 }
-                for _ in 0..length {
-                    let byte = output[output.len() - distance];
-                    output.push(byte);
-                    if output.len() == required_len {
-                        return Ok(());
+                let copy_len = length.min(required_len.saturating_sub(output.len()));
+                if distance == 1 {
+                    let byte = output[output.len() - 1];
+                    output.resize(output.len() + copy_len, byte);
+                } else {
+                    let start = output.len() - distance;
+                    if distance >= copy_len {
+                        output.extend_from_within(start..start + copy_len);
+                    } else {
+                        let mut remaining = copy_len;
+                        while remaining > 0 {
+                            let avail = output.len() - start;
+                            let chunk = remaining.min(avail);
+                            output.extend_from_within(start..start + chunk);
+                            remaining -= chunk;
+                        }
                     }
+                }
+                if output.len() == required_len {
+                    return Ok(());
                 }
             }
             symbol => return Err(format!("invalid literal/length symbol {symbol}")),
@@ -2216,5 +2358,98 @@ pub(crate) mod tests {
         let parsed = parse_vise(&archive).unwrap().unwrap();
         assert_eq!(parsed.entries.len(), 1);
         assert_eq!(parsed.entries[0].path, "Game");
+    }
+
+    #[test]
+    fn word_aligned_deflate_matches_flate2_on_dynamic_and_overlapping_lz77() {
+        let mut payload = Vec::new();
+        // Exercise distance=1, distance=2, distance=3, distance=5 overlapping LZ77 matches.
+        payload.extend(std::iter::repeat_n(b'A', 512));
+        for _ in 0..200 {
+            payload.extend_from_slice(b"XY");
+        }
+        for _ in 0..200 {
+            payload.extend_from_slice(b"123");
+        }
+        for _ in 0..150 {
+            payload.extend_from_slice(b"ABCDE");
+        }
+        // Skewed byte distribution so flate2 emits dynamic Huffman codes > 10 bits.
+        let mut lcg = 0x1234_5678u32;
+        for i in 0..32_768usize {
+            lcg = lcg.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let b = if i % 64 == 0 {
+                (lcg >> 24) as u8
+            } else {
+                (lcg >> 28) as u8 & 0x0F
+            };
+            payload.push(b);
+        }
+
+        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+        encoder.write_all(&payload).unwrap();
+        let compressed = encoder.finish().unwrap();
+
+        let decoded = decode_vise_word_aligned_deflate(&compressed, payload.len()).unwrap();
+        assert_eq!(decoded, payload);
+    }
+
+    #[test]
+    fn word_aligned_deflate_handles_odd_stored_block_and_early_required_len() {
+        // Non-final stored block (3 header bits = 0b000), padded to 16-bit word (2 bytes),
+        // LEN=3, NLEN=!3, 3 payload bytes + 1 padding byte to word boundary,
+        // followed by a final fixed-Huffman block encoding "DE" + EOB (256).
+        let mut stream = Vec::new();
+        stream.extend_from_slice(&[0x00, 0x00]); // BFINAL=0, BTYPE=00, word-aligned
+        stream.extend_from_slice(&3u16.to_le_bytes());
+        stream.extend_from_slice(&(!3u16).to_le_bytes());
+        stream.extend_from_slice(b"ABC");
+        stream.push(0xFF); // odd LEN word-alignment pad byte
+
+        // Encode "DE" as a final fixed-Huffman block using flate2.
+        let mut fixed_block = DeflateEncoder::new(Vec::new(), Compression::fast());
+        fixed_block.write_all(b"DE").unwrap();
+        let tail = fixed_block.finish().unwrap();
+        stream.extend_from_slice(&tail);
+
+        assert_eq!(
+            decode_vise_word_aligned_deflate(&stream, 5).unwrap(),
+            b"ABCDE"
+        );
+        // Stopping early inside the stored block must not require subsequent bytes.
+        assert_eq!(
+            decode_vise_word_aligned_deflate(&stream[..8], 2).unwrap(),
+            b"AB"
+        );
+    }
+
+    #[test]
+    fn huffman_tree_decodes_15_bit_codes_and_detects_eof_truncation() {
+        // Construct a valid canonical tree with code lengths 1..=15 (16 symbols:
+        // lengths 1,2,3,...,14,15,15 form a complete prefix tree).
+        let mut lengths = vec![0u8; 16];
+        for (sym, len) in (1u8..=14).enumerate() {
+            lengths[sym] = len;
+        }
+        lengths[14] = 15;
+        lengths[15] = 15;
+        let tree = HuffmanTree::new(&lengths).unwrap();
+
+        // Symbol 14 has canonical code 0b1111_1111_1111_110 (15 bits),
+        // reversed = 0b0111_1111_1111_111 = 0x3FFF; followed by symbol 0 (code 0, 1 bit).
+        // Total = 16 bits = [0xFF, 0x3F].
+        let bytes = [0xFFu8, 0x3Fu8];
+        let mut reader = DeflateBitReader::new(&bytes);
+        assert_eq!(tree.decode(&mut reader).unwrap(), 14);
+        assert_eq!(tree.decode(&mut reader).unwrap(), 0);
+        assert!(tree.decode(&mut reader).is_err());
+
+        // Symbol 15 has 15 ones; only 14 bits available -> must fail as truncated.
+        let short_tree = HuffmanTree::new(&[0, 3]).unwrap();
+        let mut short_reader = DeflateBitReader::new(&[0u8]);
+        assert_eq!(short_tree.decode(&mut short_reader).unwrap(), 1);
+        assert_eq!(short_tree.decode(&mut short_reader).unwrap(), 1);
+        // Only 2 bits left for a 3-bit symbol -> must report truncation.
+        assert!(short_tree.decode(&mut short_reader).is_err());
     }
 }
