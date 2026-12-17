@@ -6613,6 +6613,15 @@ fn ppc_modal_dialog(
                             start.min(left.min(i16::MAX as usize) as u16),
                             end.max(right.min(i16::MAX as usize) as u16),
                         );
+                        // TERec sorts the endpoints. Preserve the moving edge for
+                        // Shift-arrows even when mouse-up repeats the last position.
+                        if !tracking.mouse_button && range != (start, end) {
+                            startup.modal_shift_selection = Some(if range.0 < start {
+                                (handle, range.1, range.0)
+                            } else {
+                                (handle, range.0, range.1)
+                            });
+                        }
                         let start_ptr = ptr + PPC_TE_SEL_START_OFFSET;
                         let end_ptr = ptr + PPC_TE_SEL_END_OFFSET;
                         if (memory.read_u16_be(start_ptr)?, memory.read_u16_be(end_ptr)?) == range {
