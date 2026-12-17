@@ -5308,12 +5308,13 @@ impl super::TrapDispatcher {
         // Roman TextEdit joins letters across a single apostrophe, hyphen
         // or period. Between digits, a comma replaces the hyphen in that set.
         let (start, end) = Self::te_word_bounds_in_text(&text, pos);
-        // MacRoman currency signs, legal symbols and punctuation separate words.
+        // MacRoman currency signs, legal symbols, math symbols and punctuation separate words.
         // A right single quote also acts as an apostrophe between letters or digits.
         let is_separator = |b: u8| {
             matches!(
                 b,
-                0xA2 | 0xA3 | 0xA5 | 0xA8..=0xAA | 0xB4 | 0xC0 | 0xC1 | 0xC7..=0xC9 | 0xD0..=0xD5
+                0xA2 | 0xA3 | 0xA5 | 0xA8..=0xAA | 0xAD | 0xB0..=0xB4 | 0xB9 | 0xC0
+                    | 0xC1 | 0xC5 | 0xC7..=0xC9 | 0xD0..=0xD5
             )
         };
         let letter = |b: u8| b.is_ascii_alphabetic() || (!b.is_ascii() && !is_separator(b));
