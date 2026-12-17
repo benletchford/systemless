@@ -5336,6 +5336,16 @@ impl super::TrapDispatcher {
                     continue;
                 }
             }
+            // Roman TextEdit starts a new word at a leading decimal
+            // point, even immediately after letters ("ab.12" -> "ab", ".12").
+            // A period between two digits was already joined above.
+            if text[i] == b'.' && text.get(i + 1).is_some_and(u8::is_ascii_digit) {
+                if pos < i {
+                    return (left as u16, i as u16);
+                }
+                left = i;
+                continue;
+            }
             if i == pos {
                 return (i as u16, (i + 1) as u16);
             }
