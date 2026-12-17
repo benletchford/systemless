@@ -4,8 +4,8 @@ kind: game
 title: AntiQuadra 2.0.2
 summary: >-
   Classic Macintosh Patience card game by George Stepanek featuring smooth card
-  animations, colour playing cards, infinite undo/redo, and native PowerPC and
-  68K support.
+  animations, colour playing cards, infinite undo/redo, and native PowerPC and 68K
+  support.
 developer: George Stepanek
 publisher: George Stepanek
 year: 1997
@@ -23,13 +23,12 @@ compatibility:
     systemless_version: addd2a7f4
     architecture: ppc
     environment: >-
-      Native headless ci-test replay of the unchanged AntiQuadra 2.0.2 BinHex
-      archive on PowerPC (--prefer-powerpc). Boots cleanly to the card table
-      (52 cards remaining, 0 discards), deals four cards on deck click with
-      smooth animation, discards a lower same-suit card (2 of Spades under 6 of
-      Spades) incrementing the discard counter to 1, and deals the next round
-      across 798 frontend ticks (798 guest ticks) with zero budget-exhausted
-      frames.
+      Native headless ci-test replay of the unchanged AntiQuadra 2.0.2 BinHex archive
+      on PowerPC (--prefer-powerpc). Boots cleanly to the card table (52 cards
+      remaining, 0 discards), deals four cards on deck click with smooth animation, discards a
+      lower same-suit card (2 of Spades under 6 of Spades) incrementing the discard
+      counter to 1, and deals the next round across 798 frontend ticks (798 guest ticks)
+      with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8097
   - date: "2026-12-17"
@@ -37,11 +36,11 @@ compatibility:
     systemless_version: addd2a7f4
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged AntiQuadra 2.0.2 BinHex
-      archive on Classic 68K (--prefer-classic-68k). Boots cleanly to the card
-      table, deals four cards on deck click, discards a lower same-suit card
-      incrementing the discard counter to 1, and deals the next round across
-      798 frontend ticks (1,398 guest ticks) with zero budget-exhausted frames.
+      Native headless ci-test replay of the unchanged AntiQuadra 2.0.2 BinHex archive
+      on Classic 68K (--prefer-classic-68k). Boots cleanly to the card table, deals
+      four cards on deck click, discards a lower same-suit card incrementing the discard
+      counter to 1, and deals the next round across 798 frontend ticks (1,398 guest
+      ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8097
 artifacts:
@@ -49,10 +48,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/anti-quadra-202.hqx
-    expected_sha256: 82b13e813c33c9ee3a8c4855d35bd27e32b39f9604119487c57dc98c4a52d533
-    expected_size: 192013
+    type: sha256
+    sha256: 82b13e813c33c9ee3a8c4855d35bd27e32b39f9604119487c57dc98c4a52d533
+    size_bytes: 192013
   provenance:
     redistribution: permitted
     original: true
@@ -62,18 +60,19 @@ artifacts:
     license: Freeware
     rights_holder: George Stepanek
     permission: >-
-      Freely redistributable freeware submitted directly to the Info-Mac
-      Archive by author George Stepanek (mephisto@ihug.co.nz).
+      Freely redistributable freeware submitted directly to the Info-Mac Archive by
+      author George Stepanek (mephisto@ihug.co.nz).
     notes: >-
       Original BinHex-encoded StuffIt archive (192,013 bytes, SHA-256
-      82b13e813c33c9ee3a8c4855d35bd27e32b39f9604119487c57dc98c4a52d533)
-      containing the fat binary AntiQuadra 2.0.2.
+      82b13e813c33c9ee3a8c4855d35bd27e32b39f9604119487c57dc98c4a52d533) containing the fat binary
+      AntiQuadra 2.0.2.
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/anti-quadra-202/screenshot.png
+    type: sha256
+    sha256: 9d9201d8090e5e58d9515fc39d0777fe3ef9162a9788883eaf9cf8aba29ab70d
+    size_bytes: 18911
   provenance:
     redistribution: permitted
     original: true
