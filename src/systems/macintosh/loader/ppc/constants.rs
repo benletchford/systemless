@@ -147,10 +147,10 @@ pub(crate) const PPC_PICT_INFO_SIZE: u32 = 104;
 pub(crate) const PPC_CFM_MAIN_STUB_COUNT: u32 = 256;
 pub const PPC_IMPORT_CAPACITY: u32 = 32_768;
 // The final mapped traps are reserved for guest-call and thread returns, the
-// Dialog Manager's guest-callable standard filter procedure, RAVE draw-context
-// methods and AGL renderer methods. They do not reduce the application/CFM binding
-// capacity.
-pub(crate) const PPC_QA_METHOD_IMPORT_BASE: u32 = PPC_IMPORT_CAPACITY + 3;
+// Dialog Manager's guest-callable standard filter procedure, the Mixed Mode
+// fragment-preparation entry, RAVE draw-context methods and AGL renderer
+// methods. They do not reduce the application/CFM binding capacity.
+pub(crate) const PPC_QA_METHOD_IMPORT_BASE: u32 = PPC_IMPORT_CAPACITY + 4;
 pub(crate) const PPC_AGL_METHOD_IMPORT_BASE: u32 =
     PPC_QA_METHOD_IMPORT_BASE + super::rave::PPC_QA_METHOD_COUNT;
 pub(crate) const PPC_IMPORT_SLOT_COUNT: u32 =
@@ -159,6 +159,11 @@ pub(crate) const PPC_THREAD_RETURN_IMPORT_INDEX: u32 = PPC_IMPORT_CAPACITY + 1;
 pub const PPC_THREAD_RETURN_PC: u32 = PPC_IMPORT_TRAP_BASE + PPC_THREAD_RETURN_IMPORT_INDEX * 4;
 pub(crate) const PPC_GUEST_CALL_RETURN_IMPORT_INDEX: u32 = PPC_IMPORT_CAPACITY;
 pub(crate) const PPC_STD_FILTER_IMPORT_INDEX: u32 = PPC_IMPORT_CAPACITY + 2;
+/// Entry a 68K caller is parked on while Mixed Mode prepares the fragment its
+/// RoutineDescriptor selects.
+pub(crate) const PPC_GUEST_CALL_PREPARE_IMPORT_INDEX: u32 = PPC_IMPORT_CAPACITY + 3;
+pub(crate) const PPC_GUEST_CALL_PREPARE_PC: u32 =
+    PPC_IMPORT_TRAP_BASE + PPC_GUEST_CALL_PREPARE_IMPORT_INDEX * 4;
 pub const PPC_STD_FILTER_TVECTOR: u32 = PPC_IMPORT_TVECTOR_BASE + PPC_STD_FILTER_IMPORT_INDEX * 8;
 pub const PPC_FIRST_CFM_CONNECTION_ID: u32 = 1;
 pub const PPC_CFM_FIND_LIB: u32 = 2;

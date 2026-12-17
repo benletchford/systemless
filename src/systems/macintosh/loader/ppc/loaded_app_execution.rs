@@ -694,6 +694,42 @@ impl PpcLoadedApp {
                     unsupported_import_index = Some(index);
                     return PpcImportAction::Halt;
                 }
+                if index == PPC_GUEST_CALL_PREPARE_IMPORT_INDEX {
+                    // A 68K caller entered a RoutineDescriptor whose native
+                    // fragment needs preparing; prepare it and call main on
+                    // the caller's behalf.
+                    let Some((request, arguments)) = guest_calls.take_resource_preparation()
+                    else {
+                        return PpcImportAction::Halt;
+                    };
+                    let Some(native_heap) = process_memory_manager.native_heap_state() else {
+                        return PpcImportAction::Halt;
+                    };
+                    let mut heap_cursor = native_heap.heap_cursor;
+                    let mut last_mem_error = native_heap.last_mem_error;
+                    let heap_limit =
+                        process_memory_manager.native_allocation_limit(native_heap.heap_limit);
+                    let action = ppc_prepare_resource_for_m68k(
+                        cpu,
+                        memory,
+                        &mut *process_memory_manager,
+                        &guest_calls,
+                        &mut heap_cursor,
+                        heap_limit,
+                        &mut cfm_connections,
+                        &mut next_cfm_connection_id,
+                        &mut import_run_state,
+                        request,
+                        arguments,
+                    );
+                    ppc_apply_process_native_allocator(
+                        process_memory_manager,
+                        memory,
+                        &mut heap_cursor,
+                        &mut last_mem_error,
+                    );
+                    return action;
+                }
                 if index == PPC_STD_FILTER_IMPORT_INDEX {
                     return PpcImportAction::Return(ppc_standard_filter_proc(cpu, memory));
                 }

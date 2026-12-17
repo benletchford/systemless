@@ -8,7 +8,7 @@
 //! while each adapter remains responsible for its architectural registers and
 //! ABI frame.
 
-use crate::cfm::{CfmLoadId, CfmLoadOperation, CfmOperation};
+use crate::cfm::{CfmLoadId, CfmLoadOperation, CfmOperation, CfmResourcePreparation};
 use crate::cpu::{CpuOps, M68kCpu, M68kExtendedContext, Register};
 #[cfg(test)]
 pub(crate) use crate::execution_kernel::MAX_POWERPC_GUEST_ARGUMENTS;
@@ -220,6 +220,9 @@ struct PowerPcExecution {
     arguments: PowerPcArguments,
     return_pc: Option<u32>,
     completed: Option<PowerPcReturnState>,
+    /// A needs-preparing fragment the native adapter must prepare and enter
+    /// in place of a callable target.
+    preparation: Option<CfmResourcePreparation>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -409,6 +412,7 @@ impl GuestCallEffect {
                     arguments,
                     return_pc: None,
                     completed: None,
+                    preparation: None,
                 }),
             }),
             (
@@ -2729,6 +2733,75 @@ impl SharedGuestCallStack {
             .expect("submitted native call")
             .operation = operation;
         true
+    }
+
+    /// Park a 68K caller whose RoutineDescriptor selects a PowerPC fragment
+    /// that still needs preparing. The native adapter prepares the fragment,
+    /// runs its initialization routine and calls its main entry with
+    /// `arguments`; the 68K caller then resumes exactly as after an ordinary
+    /// native call. No executable target exists until preparation succeeds,
+    /// so the frame carries a placeholder target that is never entered.
+    /// PowerPC System Software (1994), pp. 2-27--2-28 and 2-36.
+    pub(crate) fn begin_m68k_to_powerpc_preparing(
+        &self,
+        preparation: CfmResourcePreparation,
+        arguments: PowerPcArguments,
+        return_pc: u32,
+        final_sp: u32,
+        result: Option<M68kResultTarget>,
+    ) -> bool {
+        if self.has_powerpc_from_m68k() {
+            return false;
+        }
+        let target = GuestCallTarget {
+            isa: GuestIsa::PowerPc,
+            entry: 0,
+            rtoc: 0,
+        };
+        let Some(id) = self.submit_effect(GuestCallEffect::call_guest(
+            GuestCallRequest::for_task(self.current_task(), target)
+                .with_powerpc_arguments(arguments),
+            GuestCallContinuation::to_m68k(return_pc, final_sp, result),
+        )) else {
+            return false;
+        };
+        self.0
+            .borrow_mut()
+            .frames
+            .get_mut(&id)
+            .and_then(|frame| frame.powerpc_execution.as_mut())
+            .expect("submitted native call")
+            .preparation = Some(preparation);
+        true
+    }
+
+    /// The fragment preparation requested by the 68K caller now parked in
+    /// native code, if its preparation has not started yet.
+    pub(crate) fn pending_resource_preparation(
+        &self,
+    ) -> Option<(CfmResourcePreparation, PowerPcArguments)> {
+        let (_, frame) = self.top_frame()?;
+        if !matches!(frame.origin, GuestCallOrigin::M68k(_)) {
+            return None;
+        }
+        let execution = frame.powerpc_execution.as_ref()?;
+        Some((execution.preparation?, execution.arguments))
+    }
+
+    /// Claim the pending preparation so it starts exactly once.
+    pub(crate) fn take_resource_preparation(
+        &self,
+    ) -> Option<(CfmResourcePreparation, PowerPcArguments)> {
+        let pending = self.pending_resource_preparation()?;
+        let mut tasks = self.0.borrow_mut();
+        let call_id = tasks.kernel.peek(tasks.kernel.current_task())?.call_id();
+        tasks
+            .frames
+            .get_mut(&call_id)?
+            .powerpc_execution
+            .as_mut()?
+            .preparation = None;
+        Some(pending)
     }
 
     /// Prepare the emulated 68K interval for a native caller. Activation
