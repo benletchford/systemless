@@ -1666,3 +1666,186 @@ fn deferred_depth_survives_missing_or_failed_readback() {
         assert!(!fb.depth_cpu_stale());
     }
 }
+
+#[test]
+fn deferred_depth_spans_non_clear_swaps_and_recovers_on_device_loss() {
+    use gpu::{ClassicGlGpuBatch, ClassicGlGpuFlushStats, ClassicGlGpuRenderer};
+    struct ResidentDepthMock {
+        resident: Option<(u64, u64)>,
+        fail_next: bool,
+        skip_flags: Vec<bool>,
+    }
+
+    impl ClassicGlGpuRenderer for ResidentDepthMock {
+        fn supports_deferred_depth_readback(&self) -> bool {
+            true
+        }
+
+        fn has_resident_depth(
+            &self,
+            fb_id: u64,
+            depth_revision: u64,
+            _width: u32,
+            _height: u32,
+        ) -> bool {
+            self.resident == Some((fb_id, depth_revision))
+        }
+
+        fn execute_batch(
+            &mut self,
+            batch: &ClassicGlGpuBatch,
+            color: &mut [[u8; 4]],
+            _depth: &mut [f32],
+        ) -> Result<ClassicGlGpuFlushStats, String> {
+            if self.fail_next {
+                self.resident = None;
+                return Err("device lost".into());
+            }
+            self.skip_flags.push(batch.skip_depth_readback);
+            color.fill([10, 20, 30, 255]);
+            if batch.writes_depth {
+                self.resident = Some((batch.fb_id, batch.next_depth_revision));
+            }
+            Ok(ClassicGlGpuFlushStats {
+                readback_depth: batch.writes_depth && !batch.skip_depth_readback,
+                ..Default::default()
+            })
+        }
+
+        fn readback_depth(
+            &mut self,
+            _: u64,
+            _: u64,
+            _: u32,
+            _: u32,
+            _: &mut [f32],
+        ) -> Result<bool, String> {
+            Ok(false)
+        }
+    }
+
+    let mock = std::rc::Rc::new(std::cell::RefCell::new(ResidentDepthMock {
+        resident: None,
+        fail_next: false,
+        skip_flags: Vec::new(),
+    }));
+    struct SharedMock(std::rc::Rc<std::cell::RefCell<ResidentDepthMock>>);
+    impl ClassicGlGpuRenderer for SharedMock {
+        fn supports_deferred_depth_readback(&self) -> bool {
+            self.0.borrow().supports_deferred_depth_readback()
+        }
+        fn has_resident_depth(&self, f: u64, r: u64, w: u32, h: u32) -> bool {
+            self.0.borrow().has_resident_depth(f, r, w, h)
+        }
+        fn execute_batch(
+            &mut self,
+            batch: &ClassicGlGpuBatch,
+            color: &mut [[u8; 4]],
+            depth: &mut [f32],
+        ) -> Result<ClassicGlGpuFlushStats, String> {
+            self.0.borrow_mut().execute_batch(batch, color, depth)
+        }
+        fn readback_depth(
+            &mut self,
+            f: u64,
+            r: u64,
+            w: u32,
+            h: u32,
+            d: &mut [f32],
+        ) -> Result<bool, String> {
+            self.0.borrow_mut().readback_depth(f, r, w, h, d)
+        }
+    }
+
+    let (mut ctx, mut fb) = context();
+    ctx.set_gpu_renderer(Box::new(SharedMock(std::rc::Rc::clone(&mock))));
+
+    // Frame 0: full depth clear + draw at NDC z = 0.5 -> depth 0.25.
+    let mut calls = ortho();
+    calls.extend([
+        GlCall::Enable(DEPTH_TEST, true),
+        GlCall::ClearDepth(1.0),
+        GlCall::Clear(DEPTH_BUFFER_BIT | COLOR_BUFFER_BIT),
+    ]);
+    calls.extend(quad(0.0, 0.0, 8.0, 8.0, 0.5));
+    run(&mut ctx, &mut fb, calls);
+    ctx.flush_gpu_into_for_swap(&mut fb).unwrap();
+    assert!(fb.depth_cpu_stale());
+
+    // Frame 1: NO full depth clear (just draws a closer quad at NDC z = 0.7 -> depth 0.15).
+    // With resident GPU depth, depth readback stays deferred!
+    let closer = quad(0.0, 0.0, 8.0, 8.0, 0.7);
+    run(&mut ctx, &mut fb, closer);
+    ctx.flush_gpu_into_for_swap(&mut fb).unwrap();
+    assert!(fb.depth_cpu_stale());
+    assert_eq!(mock.borrow().skip_flags, vec![true, true]);
+
+    // Frame 2: GPU fails mid-batch while drawing a farther quad (NDC z = 0.0 -> depth 0.5).
+    // Recovery must replay BOTH deferred batches in order so depth stays 0.15 and rejects z=0.5!
+    mock.borrow_mut().fail_next = true;
+    let mut farther = vec![GlCall::Color([0.0, 1.0, 0.0, 1.0])];
+    farther.extend(quad(0.0, 0.0, 8.0, 8.0, 0.0));
+    run(&mut ctx, &mut fb, farther);
+    assert!(ctx.flush_gpu_into_for_swap(&mut fb).is_none());
+    assert!(!fb.depth_cpu_stale());
+    assert!(
+        (fb.depth_at(4, 4).unwrap() - 0.15).abs() < 1e-4,
+        "expected recovered depth ~0.15, got {:?}",
+        fb.depth_at(4, 4)
+    );
+    assert_eq!(pixel(&fb, 4, 4), [10, 20, 30, 255]);
+}
+
+#[test]
+fn finish_defers_double_buffered_back_flush_but_flushes_front_buffer() {
+    use gpu::{ClassicGlGpuBatch, ClassicGlGpuFlushStats, ClassicGlGpuRenderer};
+    let flushes = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    struct CountRenderer(std::rc::Rc<std::cell::Cell<usize>>);
+    impl ClassicGlGpuRenderer for CountRenderer {
+        fn execute_batch(
+            &mut self,
+            _batch: &ClassicGlGpuBatch,
+            color: &mut [[u8; 4]],
+            _depth: &mut [f32],
+        ) -> Result<ClassicGlGpuFlushStats, String> {
+            self.0.set(self.0.get() + 1);
+            color.fill([9, 8, 7, 255]);
+            Ok(ClassicGlGpuFlushStats::default())
+        }
+    }
+
+    let cpu = ppc::PpcCpu::new();
+    let mut mem = PpcSectionMem::new();
+
+    // Double-buffered Back draw + glFinish does NOT flush eagerly.
+    let mut db_ctx = GlContext::new(true);
+    let mut db_fb = ClassicGlFramebuffer::new(8, 8, true).unwrap();
+    db_ctx.attach_drawable(8, 8);
+    db_ctx.set_gpu_renderer(Box::new(CountRenderer(std::rc::Rc::clone(&flushes))));
+    run(&mut db_ctx, &mut db_fb, vec![GlCall::Clear(COLOR_BUFFER_BIT)]);
+    call(
+        &mut db_ctx,
+        Some(&mut db_fb),
+        GlFunction::Named(GlNamed::Finish),
+        &cpu,
+        &mut mem,
+    );
+    assert_eq!(flushes.get(), 0);
+    db_ctx.flush_gpu_into_for_swap(&mut db_fb);
+    assert_eq!(flushes.get(), 1);
+
+    // Single-buffered Front draw + glFinish flushes eagerly.
+    let mut sb_ctx = GlContext::new(false);
+    let mut sb_fb = ClassicGlFramebuffer::new(8, 8, false).unwrap();
+    sb_ctx.attach_drawable(8, 8);
+    sb_ctx.set_gpu_renderer(Box::new(CountRenderer(std::rc::Rc::clone(&flushes))));
+    run(&mut sb_ctx, &mut sb_fb, vec![GlCall::Clear(COLOR_BUFFER_BIT)]);
+    call(
+        &mut sb_ctx,
+        Some(&mut sb_fb),
+        GlFunction::Named(GlNamed::Finish),
+        &cpu,
+        &mut mem,
+    );
+    assert_eq!(flushes.get(), 2);
+}

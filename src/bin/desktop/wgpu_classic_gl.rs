@@ -98,6 +98,18 @@ impl ClassicGlGpuRenderer for ClassicGlRenderer {
         true
     }
 
+    fn has_resident_depth(
+        &self,
+        fb_id: u64,
+        depth_revision: u64,
+        width: u32,
+        height: u32,
+    ) -> bool {
+        self.state
+            .as_ref()
+            .is_some_and(|state| state.core.has_resident_depth(fb_id, depth_revision, width, height))
+    }
+
     fn execute_batch(
         &mut self,
         batch: &ClassicGlGpuBatch,
@@ -1225,5 +1237,168 @@ mod tests {
         assert!((d - 0.25).abs() < 1e-3, "expected synced depth ~0.25, got {d}");
         let bg_d = fb.depth_at(1, 1).unwrap();
         assert!((bg_d - 1.0).abs() < 1e-3, "expected background depth ~1.0, got {bg_d}");
+    }
+
+    #[test]
+    fn deferred_depth_spans_non_clear_swaps_on_real_wgpu() {
+        let Some(gpu) = gpu_renderer_or_skip() else {
+            return;
+        };
+        let mut ctx = GlContext::new(true);
+        ctx.attach_drawable(16, 16);
+        ctx.set_gpu_renderer(Box::new(gpu));
+        let mut fb = ClassicGlFramebuffer::new(16, 16, true).unwrap();
+
+        // Frame 0: full depth clear + quad at NDC z = 0.0 (window depth 0.5).
+        {
+            let mut opt = Some(&mut fb);
+            ctx.submit(GlCall::Enable(DEPTH_TEST, true), &mut opt);
+            ctx.submit(GlCall::ClearColor([0.0, 0.0, 0.0, 1.0]), &mut opt);
+            ctx.submit(GlCall::ClearDepth(1.0), &mut opt);
+            ctx.submit(GlCall::Clear(COLOR_BUFFER_BIT | DEPTH_BUFFER_BIT), &mut opt);
+        }
+        draw_quad(&mut ctx, &mut fb, -1.0, -1.0, 1.0, 1.0, 0.0, [1.0, 0.0, 0.0, 1.0]);
+        let s0 = ctx.flush_gpu_into_for_swap(&mut fb).unwrap();
+        assert!(!s0.readback_depth);
+        assert!(fb.swap());
+
+        // Frame 1: NO depth clear, draw closer quad (NDC z = -0.6 -> depth 0.2) in center.
+        // GPU must keep resident depth (seed_depth == false) and still defer depth readback!
+        draw_quad(&mut ctx, &mut fb, -0.5, -0.5, 0.5, 0.5, -0.6, [0.0, 1.0, 0.0, 1.0]);
+        let s1 = ctx.flush_gpu_into_for_swap(&mut fb).unwrap();
+        assert!(!s1.seeded_depth, "resident GPU depth should not re-upload");
+        assert!(!s1.readback_depth, "non-clear swap should defer depth readback under cap");
+        assert_eq!(fb.pixel(ClassicGlColorBuffer::Back, 8, 8), Some([0, 255, 0, 255]));
+        assert!(fb.swap());
+
+        // Frame 2: NO depth clear, draw farther quad (NDC z = 0.4 -> depth 0.7) over whole screen.
+        // Must be occluded everywhere by the resident GPU depth (0.2 in center, 0.5 in corners).
+        draw_quad(&mut ctx, &mut fb, -1.0, -1.0, 1.0, 1.0, 0.4, [0.0, 0.0, 1.0, 1.0]);
+        let s2 = ctx.flush_gpu_into_for_swap(&mut fb).unwrap();
+        assert!(!s2.seeded_depth);
+        assert!(!s2.readback_depth);
+        assert_eq!(fb.pixel(ClassicGlColorBuffer::Back, 8, 8), Some([255, 0, 0, 255]));
+
+        // CPU sync pulls live resident depth directly from GPU: 0.2 in center, 0.5 in corner.
+        assert!(ctx.flush_gpu_into(&mut fb).is_none());
+        let center_d = fb.depth_at(8, 8).unwrap();
+        let corner_d = fb.depth_at(1, 1).unwrap();
+        assert!((center_d - 0.2).abs() < 1e-3, "expected ~0.2, got {center_d}");
+        assert!((corner_d - 0.5).abs() < 1e-3, "expected ~0.5, got {corner_d}");
+    }
+
+    #[test]
+    fn dynamic_texture_in_place_reuse_and_multi_revision_batch_isolation() {
+        let Some(gpu) = gpu_renderer_or_skip() else {
+            return;
+        };
+        let mut ctx = GlContext::new(true);
+        ctx.attach_drawable(16, 16);
+        ctx.set_gpu_renderer(Box::new(gpu));
+        let mut fb = ClassicGlFramebuffer::new(16, 16, true).unwrap();
+
+        let draw_tex_quad = |ctx: &mut GlContext, fb: &mut ClassicGlFramebuffer, x0: f32, x1: f32| {
+            let mut opt = Some(fb);
+            ctx.submit(GlCall::Begin(TRIANGLES), &mut opt);
+            for (x, y, s, t) in [
+                (x0, -1.0, 0.0, 0.0),
+                (x1, -1.0, 1.0, 0.0),
+                (x1, 1.0, 1.0, 1.0),
+                (x0, -1.0, 0.0, 0.0),
+                (x1, 1.0, 1.0, 1.0),
+                (x0, 1.0, 0.0, 1.0),
+            ] {
+                ctx.submit(GlCall::Color([1.0, 1.0, 1.0, 1.0]), &mut opt);
+                ctx.submit(GlCall::TexCoord(0, [s, t, 0.0, 1.0]), &mut opt);
+                ctx.submit(GlCall::Vertex([x, y, 0.0, 1.0]), &mut opt);
+            }
+            ctx.submit(GlCall::End, &mut opt);
+        };
+
+        // Specify a 2x2 red texture (rev 1) and draw full screen.
+        {
+            let mut opt = Some(&mut fb);
+            ctx.submit(GlCall::Enable(TEXTURE_2D, true), &mut opt);
+            ctx.submit(GlCall::BindTexture(TEXTURE_2D, 1), &mut opt);
+            ctx.submit(
+                GlCall::TexParameter(TEXTURE_2D, TEXTURE_MIN_FILTER, [NEAREST as f32, 0.0, 0.0, 0.0]),
+                &mut opt,
+            );
+            ctx.submit(
+                GlCall::TexParameter(TEXTURE_2D, TEXTURE_MAG_FILTER, [NEAREST as f32, 0.0, 0.0, 0.0]),
+                &mut opt,
+            );
+            ctx.submit(
+                GlCall::TexImage2DU8 {
+                    level: 0,
+                    internal: RGB,
+                    width: 2,
+                    height: 2,
+                    pixels: Some(std::rc::Rc::new(vec![[255, 0, 0, 255]; 4])),
+                },
+                &mut opt,
+            );
+            ctx.submit(GlCall::Clear(COLOR_BUFFER_BIT), &mut opt);
+        }
+        draw_tex_quad(&mut ctx, &mut fb, -1.0, 1.0);
+        let s1 = ctx.flush_gpu_into_for_swap(&mut fb).unwrap();
+        assert_eq!(s1.texture_uploads, 1);
+        assert_eq!(fb.pixel(ClassicGlColorBuffer::Back, 8, 8), Some([255, 0, 0, 255]));
+
+        // Single-revision dynamic update (rev 2 = green): reuses wgpu::Texture in place!
+        {
+            let mut opt = Some(&mut fb);
+            ctx.submit(
+                GlCall::TexSubImage2DU8 {
+                    level: 0,
+                    x: 0,
+                    y: 0,
+                    width: 2,
+                    height: 2,
+                    pixels: std::rc::Rc::new(vec![[0, 255, 0, 10]; 4]),
+                },
+                &mut opt,
+            );
+        }
+        draw_tex_quad(&mut ctx, &mut fb, -1.0, 1.0);
+        let s2 = ctx.flush_gpu_into_for_swap(&mut fb).unwrap();
+        assert_eq!(s2.texture_uploads, 1);
+        assert_eq!(fb.pixel(ClassicGlColorBuffer::Back, 8, 8), Some([0, 255, 0, 255]));
+
+        // Multi-revision SAME-BATCH isolation: left half samples rev 2 (green),
+        // then TexSubImage2D updates to rev 3 (blue), right half samples rev 3 (blue).
+        draw_tex_quad(&mut ctx, &mut fb, -1.0, 0.0);
+        {
+            let mut opt = Some(&mut fb);
+            ctx.submit(
+                GlCall::TexSubImage2DU8 {
+                    level: 0,
+                    x: 0,
+                    y: 0,
+                    width: 2,
+                    height: 2,
+                    pixels: std::rc::Rc::new(vec![[0, 0, 255, 0]; 4]),
+                },
+                &mut opt,
+            );
+        }
+        draw_tex_quad(&mut ctx, &mut fb, 0.0, 1.0);
+        let _ = ctx.flush_gpu_into_for_swap(&mut fb).unwrap();
+        assert_eq!(
+            fb.pixel(ClassicGlColorBuffer::Back, 3, 8),
+            Some([0, 255, 0, 255]),
+            "left half must sample earlier revision (green)"
+        );
+        assert_eq!(
+            fb.pixel(ClassicGlColorBuffer::Back, 12, 8),
+            Some([0, 0, 255, 255]),
+            "right half must sample updated revision (blue)"
+        );
+
+        // Follow-up single-revision batch must sample rev 3 (blue) cleanly via slot reuse.
+        draw_tex_quad(&mut ctx, &mut fb, -1.0, 1.0);
+        let _ = ctx.flush_gpu_into_for_swap(&mut fb).unwrap();
+        assert_eq!(fb.pixel(ClassicGlColorBuffer::Back, 3, 8), Some([0, 0, 255, 255]));
+        assert_eq!(fb.pixel(ClassicGlColorBuffer::Back, 12, 8), Some([0, 0, 255, 255]));
     }
 }

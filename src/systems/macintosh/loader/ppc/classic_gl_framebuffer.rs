@@ -8,8 +8,15 @@ use super::{PpcFrontBuffer, PpcSectionMem};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAX_DRAWABLE_PIXELS: usize = 4096 * 4096;
+const MAX_DEFERRED_DEPTH_BATCHES: usize = 32;
+const MAX_DEFERRED_DEPTH_VERTICES: usize = 65_536;
+const MAX_RETAINED_PRESENT_SCRATCH_BYTES: usize = 4 * 1024 * 1024;
 static NEXT_FRAMEBUFFER_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_COLOR_PLANE_ID: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    static PRESENT_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClassicGlColorBuffer {
@@ -39,7 +46,7 @@ pub struct ClassicGlFramebuffer {
     back_color_id: u64,
     back_color_revision: u64,
     depth_revision: u64,
-    pub(crate) deferred_depth: Option<Box<ClassicGlGpuBatch>>,
+    pub(crate) deferred_depth: Vec<ClassicGlGpuBatch>,
     width: usize,
     height: usize,
     front: Vec<[u8; 4]>,
@@ -57,7 +64,7 @@ impl Clone for ClassicGlFramebuffer {
             back_color_id: NEXT_COLOR_PLANE_ID.fetch_add(1, Ordering::Relaxed),
             back_color_revision: self.back_color_revision,
             depth_revision: self.depth_revision,
-            deferred_depth: None,
+            deferred_depth: Vec::new(),
             width: self.width,
             height: self.height,
             front: self.front.clone(),
@@ -65,7 +72,7 @@ impl Clone for ClassicGlFramebuffer {
             depth: self.depth.clone(),
             stencil: self.stencil.clone(),
         };
-        if let Some(batch) = &self.deferred_depth {
+        for batch in &self.deferred_depth {
             gpu::replay_depth_on_cpu(batch, &mut copy);
         }
         copy
@@ -89,7 +96,19 @@ impl ClassicGlFramebuffer {
     }
 
     pub(crate) fn depth_cpu_stale(&self) -> bool {
-        self.deferred_depth.is_some()
+        !self.deferred_depth.is_empty()
+    }
+
+    pub(crate) fn can_defer_additional_depth_batch(&self, additional_vertices: usize) -> bool {
+        if self.deferred_depth.len() >= MAX_DEFERRED_DEPTH_BATCHES {
+            return false;
+        }
+        let queued_vertices: usize = self
+            .deferred_depth
+            .iter()
+            .map(|batch| batch.vertices.len())
+            .sum();
+        queued_vertices.saturating_add(additional_vertices) <= MAX_DEFERRED_DEPTH_VERTICES
     }
 
     pub(crate) fn depth_mut(&mut self) -> &mut [f32] {
@@ -118,7 +137,7 @@ impl ClassicGlFramebuffer {
             back_color_id: NEXT_COLOR_PLANE_ID.fetch_add(1, Ordering::Relaxed),
             back_color_revision: 1,
             depth_revision: 1,
-            deferred_depth: None,
+            deferred_depth: Vec::new(),
             width,
             height,
             front: color.clone(),
@@ -212,7 +231,7 @@ impl ClassicGlFramebuffer {
             if clear.depth.is_some() && clear.depth_mask {
                 self.depth_revision = self.depth_revision.wrapping_add(1);
                 if left == 0 && bottom == 0 && right == self.width && top == self.height {
-                    self.deferred_depth = None;
+                    self.deferred_depth.clear();
                 }
             }
         }
@@ -294,27 +313,54 @@ impl ClassicGlFramebuffer {
         let Some(pixels) = self.color(buffer) else {
             return false;
         };
-        let mut row = vec![0; self.width * 2];
-        for guest_y in 0..self.height {
-            let source_y = self.height - guest_y - 1;
-            for x in 0..self.width {
-                let [r, g, b, _] = pixels[source_y * self.width + x];
-                let rgb555 =
-                    (u16::from(r >> 3) << 10) | (u16::from(g >> 3) << 5) | u16::from(b >> 3);
-                row[x * 2..x * 2 + 2].copy_from_slice(&rgb555.to_be_bytes());
-            }
-            let Some(address) = u32::try_from(guest_y)
-                .ok()
-                .and_then(|y| y.checked_mul(surface.row_bytes))
-                .and_then(|offset| surface.base_addr.checked_add(offset))
-            else {
-                return false;
+        let row_bytes = self.width * 2;
+        let contiguous = surface.row_bytes as usize == row_bytes;
+        PRESENT_SCRATCH.with(|scratch| {
+            let mut buf = scratch.borrow_mut();
+            let result = if contiguous {
+                let total_bytes = row_bytes * self.height;
+                if u64::from(surface.base_addr)
+                    .checked_add(total_bytes as u64)
+                    .is_none_or(|end| end > (1u64 << 32))
+                {
+                    return false;
+                }
+                buf.resize(total_bytes, 0);
+                for guest_y in 0..self.height {
+                    let source_y = self.height - guest_y - 1;
+                    let src = &pixels[source_y * self.width..(source_y + 1) * self.width];
+                    let dst = &mut buf[guest_y * row_bytes..(guest_y + 1) * row_bytes];
+                    pack_rgba8_to_rgb555_be_row(src, dst);
+                }
+                memory.write_bytes(surface.base_addr, &buf).is_some()
+            } else {
+                buf.resize(row_bytes, 0);
+                let mut ok = true;
+                for guest_y in 0..self.height {
+                    let source_y = self.height - guest_y - 1;
+                    let src = &pixels[source_y * self.width..(source_y + 1) * self.width];
+                    pack_rgba8_to_rgb555_be_row(src, &mut buf);
+                    let Some(address) = u32::try_from(guest_y)
+                        .ok()
+                        .and_then(|y| y.checked_mul(surface.row_bytes))
+                        .and_then(|offset| surface.base_addr.checked_add(offset))
+                    else {
+                        ok = false;
+                        break;
+                    };
+                    if memory.write_bytes(address, &buf).is_none() {
+                        ok = false;
+                        break;
+                    }
+                }
+                ok
             };
-            if memory.write_bytes(address, &row).is_none() {
-                return false;
+            if buf.capacity() > MAX_RETAINED_PRESENT_SCRATCH_BYTES {
+                buf.clear();
+                buf.shrink_to(MAX_RETAINED_PRESENT_SCRATCH_BYTES);
             }
-        }
-        true
+            result
+        })
     }
 
     /// Mutable views of one color buffer with the shared depth and stencil
@@ -383,25 +429,54 @@ impl ClassicGlFramebuffer {
         let Some(pixels) = self.color(buffer) else {
             return false;
         };
-        let mut row = vec![0; self.width * 4];
-        for guest_y in 0..self.height {
-            let source_y = self.height - guest_y - 1;
-            for x in 0..self.width {
-                let [r, g, b, _] = pixels[source_y * self.width + x];
-                row[x * 4..x * 4 + 4].copy_from_slice(&[0, r, g, b]);
-            }
-            let Some(address) = u32::try_from(guest_y)
-                .ok()
-                .and_then(|y| y.checked_mul(surface.row_bytes))
-                .and_then(|offset| surface.base_addr.checked_add(offset))
-            else {
-                return false;
+        let row_bytes = self.width * 4;
+        let contiguous = surface.row_bytes as usize == row_bytes;
+        PRESENT_SCRATCH.with(|scratch| {
+            let mut buf = scratch.borrow_mut();
+            let result = if contiguous {
+                let total_bytes = row_bytes * self.height;
+                if u64::from(surface.base_addr)
+                    .checked_add(total_bytes as u64)
+                    .is_none_or(|end| end > (1u64 << 32))
+                {
+                    return false;
+                }
+                buf.resize(total_bytes, 0);
+                for guest_y in 0..self.height {
+                    let source_y = self.height - guest_y - 1;
+                    let src = &pixels[source_y * self.width..(source_y + 1) * self.width];
+                    let dst = &mut buf[guest_y * row_bytes..(guest_y + 1) * row_bytes];
+                    pack_rgba8_to_xrgb8888_row(src, dst);
+                }
+                memory.write_bytes(surface.base_addr, &buf).is_some()
+            } else {
+                buf.resize(row_bytes, 0);
+                let mut ok = true;
+                for guest_y in 0..self.height {
+                    let source_y = self.height - guest_y - 1;
+                    let src = &pixels[source_y * self.width..(source_y + 1) * self.width];
+                    pack_rgba8_to_xrgb8888_row(src, &mut buf);
+                    let Some(address) = u32::try_from(guest_y)
+                        .ok()
+                        .and_then(|y| y.checked_mul(surface.row_bytes))
+                        .and_then(|offset| surface.base_addr.checked_add(offset))
+                    else {
+                        ok = false;
+                        break;
+                    };
+                    if memory.write_bytes(address, &buf).is_none() {
+                        ok = false;
+                        break;
+                    }
+                }
+                ok
             };
-            if memory.write_bytes(address, &row).is_none() {
-                return false;
+            if buf.capacity() > MAX_RETAINED_PRESENT_SCRATCH_BYTES {
+                buf.clear();
+                buf.shrink_to(MAX_RETAINED_PRESENT_SCRATCH_BYTES);
             }
-        }
-        true
+            result
+        })
     }
 
     pub fn swap(&mut self) -> bool {
@@ -415,6 +490,25 @@ impl ClassicGlFramebuffer {
             &mut self.back_color_revision,
         );
         true
+    }
+}
+
+#[inline]
+fn pack_rgba8_to_rgb555_be_row(src: &[[u8; 4]], dst: &mut [u8]) {
+    for (out, &[r, g, b, _]) in dst.chunks_exact_mut(2).zip(src) {
+        let rgb555 = (u16::from(r >> 3) << 10) | (u16::from(g >> 3) << 5) | u16::from(b >> 3);
+        out[0] = (rgb555 >> 8) as u8;
+        out[1] = rgb555 as u8;
+    }
+}
+
+#[inline]
+fn pack_rgba8_to_xrgb8888_row(src: &[[u8; 4]], dst: &mut [u8]) {
+    for (out, &[r, g, b, _]) in dst.chunks_exact_mut(4).zip(src) {
+        out[0] = 0;
+        out[1] = r;
+        out[2] = g;
+        out[3] = b;
     }
 }
 
@@ -515,5 +609,55 @@ mod tests {
         );
         assert!(!frame.swap());
         assert!(ClassicGlFramebuffer::new(4097, 4097, true).is_none());
+    }
+
+    #[test]
+    fn presenting_rgb555_and_xrgb8888_matches_between_contiguous_and_padded_rows() {
+        let mut frame = ClassicGlFramebuffer::new(2, 2, false).unwrap();
+        assert!(frame.set_pixel(ClassicGlColorBuffer::Front, 0, 0, [255, 8, 16, 128]));
+        assert!(frame.set_pixel(ClassicGlColorBuffer::Front, 1, 0, [32, 240, 48, 255]));
+        assert!(frame.set_pixel(ClassicGlColorBuffer::Front, 0, 1, [64, 96, 248, 0]));
+        assert!(frame.set_pixel(ClassicGlColorBuffer::Front, 1, 1, [120, 180, 210, 99]));
+
+        for (depth, bpp) in [(16u32, 2u32), (32u32, 4u32)] {
+            let mut mem_contig = PpcSectionMem::new();
+            mem_contig.add_region(0x1000, vec![0xAA; (2 * 2 * bpp) as usize]);
+            let mut mem_padded = PpcSectionMem::new();
+            let padded_stride = 2 * bpp + 4;
+            mem_padded.add_region(0x1000, vec![0xAA; (2 * padded_stride) as usize]);
+
+            assert!(frame.present(
+                ClassicGlColorBuffer::Front,
+                &mut mem_contig,
+                PpcFrontBuffer {
+                    base_addr: 0x1000,
+                    row_bytes: 2 * bpp,
+                    width: 2,
+                    height: 2,
+                    depth,
+                },
+            ));
+            assert!(frame.present(
+                ClassicGlColorBuffer::Front,
+                &mut mem_padded,
+                PpcFrontBuffer {
+                    base_addr: 0x1000,
+                    row_bytes: padded_stride,
+                    width: 2,
+                    height: 2,
+                    depth,
+                },
+            ));
+            for y in 0..2u32 {
+                let row_len = (2 * bpp) as u32;
+                let a: Vec<u8> = (0..row_len)
+                    .map(|i| mem_contig.read_u8(0x1000 + y * (2 * bpp) + i).unwrap())
+                    .collect();
+                let b: Vec<u8> = (0..row_len)
+                    .map(|i| mem_padded.read_u8(0x1000 + y * padded_stride + i).unwrap())
+                    .collect();
+                assert_eq!(a, b, "depth={depth} row={y}");
+            }
+        }
     }
 }
