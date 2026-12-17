@@ -4,8 +4,8 @@ kind: game
 title: Alan's Euchre 1.0
 summary: >-
   Classic 1998 Macintosh Euchre card game by Alan Ewalt with three
-  computer-controlled opponents, trump bidding, going-alone play, hand history,
-  and color playing cards.
+  computer-controlled opponents, trump bidding, going-alone play, hand history, and color playing
+  cards.
 developer: Alan Ewalt
 publisher: Ewalt Enterprises, Inc.
 year: 1998
@@ -22,13 +22,12 @@ compatibility:
     systemless_version: 93de978da
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged alans-euchre-68k.hqx archive
-      on classic 68K (--prefer-classic-68k) at 800x600. Dismisses the color-depth
-      prompt and About Euchre dialog, selects Spades as trump, discards the Ace of
-      Diamonds to pick up the Jack of Spades, and plays the 10 of Diamonds to
-      resolve trick 1 (partner wins trick 1 and leads the Ace of Hearts into trick
-      2) across 805 frontend ticks (1,400 guest ticks) with zero budget-exhausted
-      frames.
+      Native headless ci-test replay of the unchanged alans-euchre-68k.hqx archive on
+      classic 68K (--prefer-classic-68k) at 800x600. Dismisses the color-depth prompt
+      and About Euchre dialog, selects Spades as trump, discards the Ace of Diamonds to
+      pick up the Jack of Spades, and plays the 10 of Diamonds to resolve trick 1
+      (partner wins trick 1 and leads the Ace of Hearts into trick 2) across 805 frontend
+      ticks (1,400 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8171
 runtime:
@@ -41,9 +40,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/alans-euchre-68k.hqx
-    expected_sha256: 681ad4b9063b5cc9371336b558f975213c61183aca5b7958f13ffa0109239253
+    type: sha256
+    sha256: 681ad4b9063b5cc9371336b558f975213c61183aca5b7958f13ffa0109239253
+    size_bytes: 288118
   provenance:
     redistribution: permitted
     original: true
@@ -63,8 +62,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/alans-euchre/gameplay.png
+    type: sha256
+    sha256: 69720a01450362898819b4caaad502bdbd01efcd8c51b874814e3a243265b3c7
+    size_bytes: 497681
   provenance:
     redistribution: permitted
     original: true
@@ -77,11 +77,11 @@ artifacts:
       Info-Mac shareware distribution.
     notes: >-
       800-by-600 content-only Classic 68K gameplay capture showing Alan's Euchre
-      during trick 1 with Spades set as trump, three cards played to the center
-      trick, and the player's five-card hand ready to play.
+      during trick 1 with Spades set as trump, three cards played to the center trick, and
+      the player's five-card hand ready to play.
 ---
 
-![Alan's Euchre 1.0 gameplay](incoming/alans-euchre/gameplay.png)
+![Alan's Euchre 1.0 gameplay](https://assets.systemless.org/catalogue/media/sha256/69/69720a01450362898819b4caaad502bdbd01efcd8c51b874814e3a243265b3c7.png)
 
 **Alan's Euchre 1.0** is a 1998 Classic Macintosh Euchre card game by Alan Ewalt
 featuring three computer opponents, trump bidding, going-alone play, hand
