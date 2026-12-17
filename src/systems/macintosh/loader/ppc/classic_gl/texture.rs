@@ -944,13 +944,11 @@ impl Texture {
         }
         let count = width as usize * height as usize;
         let texels = match rgba {
-            Some(pixels) => {
-                if base == BaseFormat::Rgba {
-                    pixels.to_vec()
-                } else {
-                    pixels.iter().map(|&p| base.store_u8(p)).collect()
-                }
-            }
+            Some(pixels) => match base {
+                BaseFormat::Rgba => pixels.to_vec(),
+                BaseFormat::Rgb => pixels.iter().map(|&[r, g, b, _]| [r, g, b, 255]).collect(),
+                _ => pixels.iter().map(|&p| base.store_u8(p)).collect(),
+            },
             None => vec![[0, 0, 0, 0]; count],
         };
         self.levels[level] = Some(Arc::new(TexImage {
@@ -983,14 +981,40 @@ impl Texture {
         let x = x as usize;
         let y = y as usize;
         let h = height as usize;
-        for row in 0..h {
-            let src = &rgba[row * src_stride..(row + 1) * src_stride];
-            let dst = &mut image.texels[(y + row) * dst_stride + x..(y + row) * dst_stride + x + src_stride];
-            if base == BaseFormat::Rgba {
-                dst.copy_from_slice(src);
-            } else {
-                for (d, &s) in dst.iter_mut().zip(src) {
-                    *d = base.store_u8(s);
+        let full_width = x == 0 && src_stride == dst_stride;
+        if full_width {
+            let src = &rgba[..h * src_stride];
+            let dst = &mut image.texels[y * dst_stride..(y + h) * dst_stride];
+            match base {
+                BaseFormat::Rgba => dst.copy_from_slice(src),
+                BaseFormat::Rgb => {
+                    for (d, &[r, g, b, _]) in dst.iter_mut().zip(src) {
+                        *d = [r, g, b, 255];
+                    }
+                }
+                _ => {
+                    for (d, &s) in dst.iter_mut().zip(src) {
+                        *d = base.store_u8(s);
+                    }
+                }
+            }
+        } else {
+            for row in 0..h {
+                let src = &rgba[row * src_stride..(row + 1) * src_stride];
+                let dst = &mut image.texels
+                    [(y + row) * dst_stride + x..(y + row) * dst_stride + x + src_stride];
+                match base {
+                    BaseFormat::Rgba => dst.copy_from_slice(src),
+                    BaseFormat::Rgb => {
+                        for (d, &[r, g, b, _]) in dst.iter_mut().zip(src) {
+                            *d = [r, g, b, 255];
+                        }
+                    }
+                    _ => {
+                        for (d, &s) in dst.iter_mut().zip(src) {
+                            *d = base.store_u8(s);
+                        }
+                    }
                 }
             }
         }

@@ -62,17 +62,36 @@ struct PipelineKey {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct TextureSlotKey {
+    texture_id: u64,
+    base_level: u32,
+    max_level: u32,
+    mipmapped: bool,
+}
+
+impl TextureSlotKey {
+    fn from_key(key: ClassicGlGpuTextureKey) -> Self {
+        Self {
+            texture_id: key.texture_id,
+            base_level: key.base_level,
+            max_level: key.max_level,
+            mipmapped: key.mipmapped,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct TexBindGroupKey {
-    tex0: Option<ClassicGlGpuTextureKey>,
+    view0: Option<u64>,
     samp0: Option<ClassicGlGpuSamplerState>,
-    tex1: Option<ClassicGlGpuTextureKey>,
+    view1: Option<u64>,
     samp1: Option<ClassicGlGpuSamplerState>,
 }
 
 // Bind groups hold texture views, so callers must also drop them on eviction.
-fn trim_texture_cache<T>(
-    cache: &mut HashMap<ClassicGlGpuTextureKey, T>,
-    keys: impl ExactSizeIterator<Item = ClassicGlGpuTextureKey>,
+fn trim_texture_cache<K: Eq + std::hash::Hash, T>(
+    cache: &mut HashMap<K, T>,
+    keys: impl ExactSizeIterator<Item = K>,
 ) -> bool {
     if cache.len().saturating_add(keys.len()) <= MAX_CACHED_TEXTURES {
         return false;
@@ -84,8 +103,22 @@ fn trim_texture_cache<T>(
 }
 
 struct CachedTexture {
-    _texture: wgpu::Texture,
+    texture: wgpu::Texture,
     view: wgpu::TextureView,
+    width: u32,
+    height: u32,
+    mip_count: u32,
+    view_id: u64,
+}
+
+struct CachedSlotTexture {
+    image_revision: u64,
+    cached: CachedTexture,
+}
+
+enum ResolvedTexRef {
+    Slot(TextureSlotKey),
+    MultiRev(ClassicGlGpuTextureKey),
 }
 
 struct ColorTargetSlot {
@@ -114,7 +147,9 @@ struct MutableState {
     uniform_buffer: Option<(wgpu::Buffer, u64, wgpu::BindGroup)>,
     readback_buffer: Option<(wgpu::Buffer, u64)>,
     pipelines: HashMap<PipelineKey, wgpu::RenderPipeline>,
-    textures: HashMap<ClassicGlGpuTextureKey, CachedTexture>,
+    slot_textures: HashMap<TextureSlotKey, CachedSlotTexture>,
+    multi_rev_textures: HashMap<ClassicGlGpuTextureKey, CachedTexture>,
+    next_view_id: u64,
     samplers: HashMap<ClassicGlGpuSamplerState, wgpu::Sampler>,
     tex_bind_groups: HashMap<TexBindGroupKey, wgpu::BindGroup>,
     vertex_staging: Vec<u8>,
@@ -130,11 +165,26 @@ impl MutableState {
             uniform_buffer: None,
             readback_buffer: None,
             pipelines: HashMap::new(),
-            textures: HashMap::new(),
+            slot_textures: HashMap::new(),
+            multi_rev_textures: HashMap::new(),
+            next_view_id: 1,
             samplers: HashMap::new(),
             tex_bind_groups: HashMap::new(),
             vertex_staging: Vec::new(),
             uniform_staging: Vec::new(),
+        }
+    }
+
+    fn alloc_view_id(&mut self) -> u64 {
+        let id = self.next_view_id;
+        self.next_view_id = self.next_view_id.wrapping_add(1).max(1);
+        id
+    }
+
+    fn texture_view(&self, tex_ref: &ResolvedTexRef) -> Option<&wgpu::TextureView> {
+        match tex_ref {
+            ResolvedTexRef::Slot(slot_key) => self.slot_textures.get(slot_key).map(|e| &e.cached.view),
+            ResolvedTexRef::MultiRev(key) => self.multi_rev_textures.get(key).map(|t| &t.view),
         }
     }
 }
@@ -385,41 +435,9 @@ impl ClassicGlCompute {
             }
         }
 
-        #[cfg(not(target_arch = "wasm32"))]
-        let encode_start = std::time::Instant::now();
-
-        let mut st = self
-            .state
-            .try_borrow_mut()
-            .map_err(|_| "Classic GL GPU backend is busy".to_owned())?;
-        let scopes = Scopes::push(&self.device);
-
-        // 1. Ensure render targets match framebuffer dimensions.
-        let need_targets = st
-            .targets
-            .as_ref()
-            .is_none_or(|t| t.width != width || t.height != height);
-        if need_targets {
-            st.targets = Some(self.create_render_targets(width, height));
-            st.resident_depth = None;
-        }
-
-        // 2. Upload any new textures referenced by this batch.
-        let mut texture_uploads = 0u32;
-        let mut texture_upload_bytes = 0u64;
-        if trim_texture_cache(&mut st.textures, batch.textures.iter().map(|snap| snap.key)) {
-            st.tex_bind_groups.clear();
-        }
-        for snap in &batch.textures {
-            if let std::collections::hash_map::Entry::Vacant(entry) = st.textures.entry(snap.key) {
-                let (cached, bytes) = self.upload_texture(snap);
-                entry.insert(cached);
-                texture_uploads += 1;
-                texture_upload_bytes += bytes;
-            }
-        }
-
-        // 3. Fold leading full-screen unmasked clears into RenderPass LoadOps.
+        // Pre-fold leading full-screen unmasked clears and reject oversized
+        // batches BEFORE borrowing mutable GPU state or staging any texture
+        // uploads, so an oversized batch leaves caches and targets untouched.
         let mut cmd_start = 0usize;
         let mut init_clear_color: Option<wgpu::Color> = None;
         let mut init_clear_depth: Option<f32> = None;
@@ -459,6 +477,134 @@ impl ClassicGlCompute {
             cmd_start += 1;
         }
 
+        let remaining_cmds = &batch.commands[cmd_start..];
+        let extra_clear_quads = remaining_cmds
+            .iter()
+            .filter(|cmd| matches!(cmd, ClassicGlGpuCommand::Clear(_)))
+            .count();
+        let total_vertices = batch.vertices.len() + extra_clear_quads * 6;
+        let vertex_bytes = (total_vertices as u64 * VERTEX_STRIDE).max(VERTEX_STRIDE);
+        let uniform_slots = remaining_cmds.len().max(1);
+        let uniform_bytes = (uniform_slots * self.uniform_stride) as u64;
+
+        if vertex_bytes > limits.max_buffer_size || uniform_bytes > limits.max_buffer_size {
+            return Err("Classic GL batch exceeds adapter max_buffer_size".to_owned());
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let encode_start = std::time::Instant::now();
+
+        let mut st = self
+            .state
+            .try_borrow_mut()
+            .map_err(|_| "Classic GL GPU backend is busy".to_owned())?;
+        let scopes = Scopes::push(&self.device);
+
+        // 1. Ensure render targets match framebuffer dimensions.
+        let need_targets = st
+            .targets
+            .as_ref()
+            .is_none_or(|t| t.width != width || t.height != height);
+        if need_targets {
+            st.targets = Some(self.create_render_targets(width, height));
+            st.resident_depth = None;
+        }
+
+        // 2. Upload any new or updated textures referenced by this batch.
+        //    When a texture slot appears once in the batch with matching
+        //    dimensions/mip count, update its existing wgpu::Texture in place
+        //    so dynamic textures (e.g. cinematics, lightmaps) avoid per-frame
+        //    Metal texture/bind-group allocation and deallocation churn.
+        let mut texture_uploads = 0u32;
+        let mut texture_upload_bytes = 0u64;
+        if trim_texture_cache(
+            &mut st.slot_textures,
+            batch.textures.iter().map(|snap| TextureSlotKey::from_key(snap.key)),
+        ) {
+            st.tex_bind_groups.clear();
+        }
+        if trim_texture_cache(
+            &mut st.multi_rev_textures,
+            batch.textures.iter().map(|snap| snap.key),
+        ) {
+            st.tex_bind_groups.clear();
+        }
+        let mut resolved_textures: Vec<(u64, ResolvedTexRef)> =
+            Vec::with_capacity(batch.textures.len());
+        for (idx, snap) in batch.textures.iter().enumerate() {
+            let slot_key = TextureSlotKey::from_key(snap.key);
+            let slot_shared_in_batch = batch
+                .textures
+                .iter()
+                .enumerate()
+                .any(|(j, other)| j != idx && TextureSlotKey::from_key(other.key) == slot_key);
+            if !slot_shared_in_batch {
+                let base = &snap.levels[0];
+                let mip_count = snap.levels.len().max(1) as u32;
+                let mut replaced_view = None;
+                let view_id = if let Some(entry) = st.slot_textures.get_mut(&slot_key) {
+                    if entry.image_revision == snap.key.image_revision {
+                        entry.cached.view_id
+                    } else if entry.cached.width == base.width
+                        && entry.cached.height == base.height
+                        && entry.cached.mip_count == mip_count
+                    {
+                        let bytes = self.write_texture_mips(&entry.cached.texture, snap);
+                        entry.image_revision = snap.key.image_revision;
+                        texture_uploads += 1;
+                        texture_upload_bytes += bytes;
+                        entry.cached.view_id
+                    } else {
+                        replaced_view = Some(entry.cached.view_id);
+                        let view_id = st.alloc_view_id();
+                        let (cached, bytes) = self.upload_texture(snap, view_id);
+                        st.slot_textures.insert(
+                            slot_key,
+                            CachedSlotTexture {
+                                image_revision: snap.key.image_revision,
+                                cached,
+                            },
+                        );
+                        texture_uploads += 1;
+                        texture_upload_bytes += bytes;
+                        view_id
+                    }
+                } else {
+                    let view_id = st.alloc_view_id();
+                    let (cached, bytes) = self.upload_texture(snap, view_id);
+                    st.slot_textures.insert(
+                        slot_key,
+                        CachedSlotTexture {
+                            image_revision: snap.key.image_revision,
+                            cached,
+                        },
+                    );
+                    texture_uploads += 1;
+                    texture_upload_bytes += bytes;
+                    view_id
+                };
+                if let Some(old_view_id) = replaced_view {
+                    st.tex_bind_groups
+                        .retain(|k, _| k.view0 != Some(old_view_id) && k.view1 != Some(old_view_id));
+                }
+                resolved_textures.push((view_id, ResolvedTexRef::Slot(slot_key)));
+            } else {
+                let view_id = if let Some(cached) = st.multi_rev_textures.get(&snap.key) {
+                    cached.view_id
+                } else {
+                    let view_id = st.alloc_view_id();
+                    let (cached, bytes) = self.upload_texture(snap, view_id);
+                    st.multi_rev_textures.insert(snap.key, cached);
+                    texture_uploads += 1;
+                    texture_upload_bytes += bytes;
+                    view_id
+                };
+                resolved_textures.push((view_id, ResolvedTexRef::MultiRev(snap.key)));
+            }
+        }
+
+        // 3. Determine whether GPU render targets already hold live color/depth
+        //    or need seeding from CPU memory.
         let (color_slot_idx, color_already_resident) = {
             let targets = st.targets.as_mut().unwrap();
             if !need_targets && batch.fb_id != 0 && batch.color_plane_id != 0 {
@@ -494,25 +640,7 @@ impl ClassicGlCompute {
         let seed_depth =
             batch.needs_depth_upload && !depth_overwritten_by_load && !depth_already_resident;
 
-        // 4. Compute vertex and uniform buffer sizes and reject oversized
-        //    batches before mutating any resident GPU render targets.
-        let remaining_cmds = &batch.commands[cmd_start..];
-        let extra_clear_quads = remaining_cmds
-            .iter()
-            .filter(|cmd| matches!(cmd, ClassicGlGpuCommand::Clear(_)))
-            .count();
-        let total_vertices = batch.vertices.len() + extra_clear_quads * 6;
-        let vertex_bytes = (total_vertices as u64 * VERTEX_STRIDE).max(VERTEX_STRIDE);
-        let uniform_slots = remaining_cmds.len().max(1);
-        let uniform_bytes = (uniform_slots * self.uniform_stride) as u64;
-
-        if vertex_bytes > limits.max_buffer_size || uniform_bytes > limits.max_buffer_size {
-            drop(st);
-            let _ = scopes.pop_unrecorded().await;
-            return Err("Classic GL batch exceeds adapter max_buffer_size".to_owned());
-        }
-
-        // 5. Upload CPU framebuffer color/depth if needed before the pass.
+        // 4. Upload CPU framebuffer color/depth if needed before the pass.
         if seed_color {
             let slot = &mut st.targets.as_mut().unwrap().color_slots[color_slot_idx];
             slot.resident = None;
@@ -558,6 +686,7 @@ impl ClassicGlCompute {
         struct EncodedDraw {
             pipeline_key: PipelineKey,
             tex_bg_key: Option<TexBindGroupKey>,
+            tex_indices: [Option<usize>; 2],
             uniform_offset: u32,
             viewport: [f32; 6],
             scissor: [u32; 4],
@@ -621,6 +750,7 @@ impl ClassicGlCompute {
                     encoded_draws.push(EncodedDraw {
                         pipeline_key,
                         tex_bg_key: None,
+                        tex_indices: [None, None],
                         uniform_offset: u_offset as u32,
                         viewport: [0.0, 0.0, width as f32, height as f32, 0.0, 1.0],
                         scissor,
@@ -640,13 +770,18 @@ impl ClassicGlCompute {
                         &mut st.uniform_staging[u_offset..u_offset + DRAW_UNIFORM_BYTES],
                     );
                     let pipeline_key = pipeline_key_for_draw(state);
-                    let tex_bg_key = tex_bind_group_key(batch, state);
+                    let tex_bg_key = tex_bind_group_key(&resolved_textures, state);
+                    let tex_indices = [
+                        state.units[0].map(|u| u.texture_index),
+                        state.units[1].map(|u| u.texture_index),
+                    ];
                     let blend_constant = blend_constant_for_draw(state);
                     let scissor = state.scissor.unwrap_or([0, 0, width, height]);
                     let [vx, vy, vw, vh] = state.viewport;
                     encoded_draws.push(EncodedDraw {
                         pipeline_key,
                         tex_bg_key: Some(tex_bg_key),
+                        tex_indices,
                         uniform_offset: u_offset as u32,
                         viewport: [
                             vx as f32,
@@ -693,18 +828,16 @@ impl ClassicGlCompute {
                         .or_insert_with(|| self.create_sampler(s));
                 }
                 if !st.tex_bind_groups.contains_key(&bg_key) {
-                    let v0 = bg_key
-                        .tex0
-                        .and_then(|k| st.textures.get(&k))
-                        .map_or(&self.dummy_view, |t| &t.view);
+                    let v0 = draw.tex_indices[0]
+                        .and_then(|idx| st.texture_view(&resolved_textures[idx].1))
+                        .unwrap_or(&self.dummy_view);
                     let s0 = bg_key
                         .samp0
                         .and_then(|k| st.samplers.get(&k))
                         .unwrap_or(&self.dummy_sampler);
-                    let v1 = bg_key
-                        .tex1
-                        .and_then(|k| st.textures.get(&k))
-                        .map_or(&self.dummy_view, |t| &t.view);
+                    let v1 = draw.tex_indices[1]
+                        .and_then(|idx| st.texture_view(&resolved_textures[idx].1))
+                        .unwrap_or(&self.dummy_view);
                     let s1 = bg_key
                         .samp1
                         .and_then(|k| st.samplers.get(&k))
@@ -737,9 +870,9 @@ impl ClassicGlCompute {
         }
         // Ensure a dummy texture bind group exists for clear quads.
         let empty_bg_key = TexBindGroupKey {
-            tex0: None,
+            view0: None,
             samp0: None,
-            tex1: None,
+            view1: None,
             samp1: None,
         };
         if !st.tex_bind_groups.contains_key(&empty_bg_key) {
@@ -1101,6 +1234,26 @@ impl ClassicGlCompute {
         })
     }
 
+    pub fn has_resident_depth(
+        &self,
+        fb_id: u64,
+        depth_revision: u64,
+        width: u32,
+        height: u32,
+    ) -> bool {
+        if fb_id == 0 || self.health.check().is_err() {
+            return false;
+        }
+        let Ok(st) = self.state.try_borrow() else {
+            return false;
+        };
+        st.resident_depth == Some((fb_id, depth_revision))
+            && st
+                .targets
+                .as_ref()
+                .is_some_and(|t| t.width == width && t.height == height)
+    }
+
     pub async fn readback_depth(
         &self,
         fb_id: u64,
@@ -1281,33 +1434,14 @@ impl ClassicGlCompute {
         }
     }
 
-    fn upload_texture(
-        &self,
-        snap: &ClassicGlGpuTextureSnapshot,
-    ) -> (CachedTexture, u64) {
-        let base = &snap.levels[0];
-        let mip_count = snap.levels.len().max(1) as u32;
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Classic GL texture"),
-            size: wgpu::Extent3d {
-                width: base.width,
-                height: base.height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: mip_count,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+    fn write_texture_mips(&self, texture: &wgpu::Texture, snap: &ClassicGlGpuTextureSnapshot) -> u64 {
         let mut total_bytes = 0u64;
         for (level_idx, img) in snap.levels.iter().enumerate() {
             let bytes = img.texels.as_flattened();
             total_bytes += bytes.len() as u64;
             self.queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
-                    texture: &texture,
+                    texture,
                     mip_level: level_idx as u32,
                     origin: wgpu::Origin3d::ZERO,
                     aspect: wgpu::TextureAspect::All,
@@ -1325,11 +1459,40 @@ impl ClassicGlCompute {
                 },
             );
         }
+        total_bytes
+    }
+
+    fn upload_texture(
+        &self,
+        snap: &ClassicGlGpuTextureSnapshot,
+        view_id: u64,
+    ) -> (CachedTexture, u64) {
+        let base = &snap.levels[0];
+        let mip_count = snap.levels.len().max(1) as u32;
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Classic GL texture"),
+            size: wgpu::Extent3d {
+                width: base.width,
+                height: base.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: mip_count,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let total_bytes = self.write_texture_mips(&texture, snap);
         let view = texture.create_view(&Default::default());
         (
             CachedTexture {
-                _texture: texture,
+                texture,
                 view,
+                width: base.width,
+                height: base.height,
+                mip_count,
+                view_id,
             },
             total_bytes,
         )
@@ -1541,16 +1704,19 @@ fn pipeline_key_for_draw(state: &ClassicGlGpuDrawState) -> PipelineKey {
     }
 }
 
-fn tex_bind_group_key(batch: &ClassicGlGpuBatch, state: &ClassicGlGpuDrawState) -> TexBindGroupKey {
+fn tex_bind_group_key(
+    resolved_textures: &[(u64, ResolvedTexRef)],
+    state: &ClassicGlGpuDrawState,
+) -> TexBindGroupKey {
     let pair = |u: Option<ClassicGlGpuUnitState>| {
-        u.map(|u| (batch.textures[u.texture_index].key, u.sampler))
+        u.map(|u| (resolved_textures[u.texture_index].0, u.sampler))
     };
     let p0 = pair(state.units[0]);
     let p1 = pair(state.units[1]);
     TexBindGroupKey {
-        tex0: p0.map(|p| p.0),
+        view0: p0.map(|p| p.0),
         samp0: p0.map(|p| p.1),
-        tex1: p1.map(|p| p.0),
+        view1: p1.map(|p| p.0),
         samp1: p1.map(|p| p.1),
     }
 }

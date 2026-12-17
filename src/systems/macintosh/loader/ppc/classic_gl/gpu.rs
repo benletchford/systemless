@@ -174,6 +174,11 @@ impl ClassicGlGpuBatch {
         self.depth_initialized && !self.needs_depth_upload
     }
 
+    pub(crate) fn clear_textures(&mut self) {
+        self.textures.clear();
+        self.texture_map.clear();
+    }
+
     pub fn clear(&mut self) {
         self.target_buffer = None;
         self.width = 0;
@@ -312,6 +317,16 @@ pub trait ClassicGlGpuRenderer {
         false
     }
 
+    fn has_resident_depth(
+        &self,
+        _fb_id: u64,
+        _depth_revision: u64,
+        _width: u32,
+        _height: u32,
+    ) -> bool {
+        false
+    }
+
     fn execute_batch(
         &mut self,
         batch: &ClassicGlGpuBatch,
@@ -362,6 +377,20 @@ impl ClassicGlGpuSlot {
             renderer
                 .try_borrow()
                 .is_ok_and(|renderer| renderer.supports_deferred_depth_readback())
+        })
+    }
+
+    pub(crate) fn has_resident_depth(
+        &self,
+        fb_id: u64,
+        depth_revision: u64,
+        width: u32,
+        height: u32,
+    ) -> bool {
+        self.0.as_ref().is_some_and(|renderer| {
+            renderer
+                .try_borrow()
+                .is_ok_and(|renderer| renderer.has_resident_depth(fb_id, depth_revision, width, height))
         })
     }
 
@@ -757,6 +786,9 @@ fn replay_planes(batch: &ClassicGlGpuBatch, framebuffer: &mut ClassicGlFramebuff
                 first_vertex,
                 vertex_count,
             } => {
+                if !color && (!state.depth_test || !state.depth_mask) {
+                    continue;
+                }
                 let raster = &mut cpu_state.raster;
                 raster.viewport = state.viewport;
                 raster.depth_range = state.depth_range;
@@ -794,9 +826,10 @@ fn replay_planes(batch: &ClassicGlGpuBatch, framebuffer: &mut ClassicGlFramebuff
                 raster.enables.clip_planes = [false; 6];
 
                 cpu_state.textures.clear();
+                let need_textures = color || state.alpha_test;
                 for (unit_idx, unit_state) in state.units.iter().enumerate() {
                     let unit = &mut cpu_state.raster.units[unit_idx];
-                    if let Some(u) = unit_state {
+                    if let Some(u) = unit_state.filter(|_| need_textures) {
                         let snap = &batch.textures[u.texture_index];
                         let name = (unit_idx + 1) as u32;
                         let mut tex = Texture {

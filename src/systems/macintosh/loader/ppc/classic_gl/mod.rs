@@ -261,9 +261,10 @@ impl GlContext {
     }
 
     fn sync_depth_to_cpu(&self, framebuffer: &mut ClassicGlFramebuffer) {
-        let Some(batch) = framebuffer.deferred_depth.take() else {
+        if framebuffer.deferred_depth.is_empty() {
             return;
-        };
+        }
+        let batches = std::mem::take(&mut framebuffer.deferred_depth);
         let fb_id = framebuffer.id();
         let rev = framebuffer.depth_revision();
         let w = framebuffer.width();
@@ -272,9 +273,11 @@ impl GlContext {
             self.gpu.readback_depth(fb_id, rev, w, h, framebuffer.depth_mut()),
             Ok(true)
         ) {
-            // The batch starts with a full depth clear. Rebuild only depth,
-            // leaving the already presented color planes untouched.
-            gpu::replay_depth_on_cpu(&batch, framebuffer);
+            // Replay deferred GPU depth batches in order on CPU, leaving
+            // already presented color planes untouched.
+            for batch in &batches {
+                gpu::replay_depth_on_cpu(batch, framebuffer);
+            }
         }
     }
 
@@ -312,9 +315,20 @@ impl GlContext {
         let mut batch = std::mem::take(&mut self.gpu_batch);
         let result = if let Some(buffer) = batch.target_buffer {
             if batch.width == framebuffer.width() && batch.height == framebuffer.height() {
-                // Keep at most one recoverable batch. Never seed a new GPU
-                // target from stale CPU depth after eviction or device loss.
-                if framebuffer.depth_cpu_stale() && !batch.starts_with_full_depth_clear() {
+                let gpu_has_depth = self.gpu.is_available()
+                    && self.gpu.has_resident_depth(
+                        framebuffer.id(),
+                        framebuffer.depth_revision(),
+                        framebuffer.width(),
+                        framebuffer.height(),
+                    );
+                // Never seed a new GPU target from stale CPU depth after
+                // eviction or device loss; if the GPU already holds the live
+                // depth plane, keep it resident across consecutive batches.
+                if framebuffer.depth_cpu_stale()
+                    && !batch.starts_with_full_depth_clear()
+                    && !gpu_has_depth
+                {
                     self.sync_depth_to_cpu(framebuffer);
                 }
                 if self.gpu.is_available() {
@@ -333,8 +347,12 @@ impl GlContext {
                     } else {
                         batch.depth_revision
                     };
+                    let can_defer_depth = framebuffer.can_defer_depth_batch(
+                        batch.vertices.len(),
+                        batch.starts_with_full_depth_clear(),
+                    );
                     batch.skip_depth_readback = defer_depth_readback
-                        && batch.starts_with_full_depth_clear()
+                        && can_defer_depth
                         && self.gpu.supports_deferred_depth_readback();
                     let gpu_res = if let Some(target) = framebuffer.gpu_target_mut(buffer) {
                         self.gpu.execute_batch(&batch, target.color, target.depth)
@@ -348,11 +366,27 @@ impl GlContext {
                             }
                             if batch.writes_depth {
                                 framebuffer.bump_depth_revision();
-                                let previous = framebuffer.deferred_depth.take();
                                 if batch.skip_depth_readback && !stats.readback_depth {
-                                    let mut saved = previous.unwrap_or_default();
-                                    std::mem::swap(&mut *saved, &mut batch);
-                                    framebuffer.deferred_depth = Some(saved);
+                                    if batch.starts_with_full_depth_clear() {
+                                        framebuffer.deferred_depth.clear();
+                                    }
+                                    // Drop texture snapshots unless a depth-writing draw uses
+                                    // alpha testing, so deferred batches do not retain `Arc`
+                                    // references to dynamic textures updated next frame.
+                                    let needs_textures_for_depth = batch.commands.iter().any(|cmd| {
+                                        matches!(
+                                            cmd,
+                                            gpu::ClassicGlGpuCommand::Draw { state, .. }
+                                                if state.depth_test && state.depth_mask && state.alpha_test
+                                        )
+                                    });
+                                    let mut saved = std::mem::take(&mut batch);
+                                    if !needs_textures_for_depth {
+                                        saved.clear_textures();
+                                    }
+                                    framebuffer.deferred_depth.push(saved);
+                                } else {
+                                    framebuffer.deferred_depth.clear();
                                 }
                             }
                             if !defer_depth_readback && framebuffer.depth_cpu_stale() {
@@ -361,11 +395,21 @@ impl GlContext {
                             Some(stats)
                         }
                         Err(_) => {
+                            if framebuffer.depth_cpu_stale() {
+                                for prev in std::mem::take(&mut framebuffer.deferred_depth) {
+                                    gpu::replay_depth_on_cpu(&prev, framebuffer);
+                                }
+                            }
                             gpu::replay_batch_on_cpu(&batch, framebuffer);
                             None
                         }
                     }
                 } else {
+                    if framebuffer.depth_cpu_stale() {
+                        for prev in std::mem::take(&mut framebuffer.deferred_depth) {
+                            gpu::replay_depth_on_cpu(&prev, framebuffer);
+                        }
+                    }
                     gpu::replay_batch_on_cpu(&batch, framebuffer);
                     None
                 }
@@ -2803,7 +2847,13 @@ fn decode_named(
             done()
         }
         GlNamed::Finish => {
-            ctx.flush_gpu(framebuffer);
+            // On a double-buffered back buffer, no guest operation can observe
+            // rendered pixels until `aglSwapBuffers`, `glReadPixels`,
+            // `glCopyTex*`, a CPU raster fallback, or a context switch (all of
+            // which already flush). Flush eagerly only for front-buffer draws.
+            if ctx.gpu_batch.target_buffer == Some(ClassicGlColorBuffer::Front) {
+                ctx.flush_gpu(framebuffer);
+            }
             done()
         }
         GlNamed::Flush => done(),
