@@ -113,12 +113,12 @@ pub fn load_game(runner: &mut FixtureRunner, file_data: &[u8]) -> Result<LoadedA
         load_web_pack(runner, file_data)
     } else if is_stuffit_archive(file_data) {
         load_stuffit(runner, file_data)
+    } else if is_zip_archive(file_data) {
+        load_zip(runner, file_data)
     } else if crate::binhex::looks_like_binhex(file_data) {
         load_binhex(runner, file_data)
     } else if crate::disk_image::looks_like_dc42_or_hfs(file_data) {
         load_disk_image(runner, file_data)
-    } else if is_zip_archive(file_data) {
-        load_zip(runner, file_data)
     } else {
         load_macbinary(runner, file_data)
     }
@@ -381,15 +381,13 @@ pub fn load_game_from_path(
     // Finder metadata resource fork on the host; that is not the launchable app.
     if is_web_pack(&file_data)
         || is_stuffit_archive(&file_data)
+        || is_zip_archive(&file_data)
         || crate::binhex::looks_like_binhex(&file_data)
     {
         return load_game(runner, &file_data);
     }
     if crate::disk_image::looks_like_dc42_or_hfs(&file_data) {
         return load_shared_disk_image(runner, std::rc::Rc::new(file_data));
-    }
-    if is_zip_archive(&file_data) {
-        return load_game(runner, &file_data);
     }
 
     // Try loading resource fork from macOS extended attribute path first
@@ -7931,6 +7929,54 @@ mod tests {
         corrupt[start + 2] = if corrupt[start + 2] == b'!' { b'"' } else { b'!' };
         assert!(pack_game_sources_for_web(&[&corrupt], &[]).is_err());
         assert!(pack_game_sources_for_web(&[&original[..original.len() - 4]], &[]).is_err());
+    }
+
+    #[test]
+    fn load_game_routes_zip_containing_binhex_marker_to_zip_loader() {
+        let rsrc = make_single_resource_fork_bytes(*b"CODE", 0, &[0; 128]);
+        let app = make_macbinary_application("ZipApp", b"app-data", &rsrc);
+        let cursor = Cursor::new(Vec::new());
+        let mut writer = zip::ZipWriter::new(cursor);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        writer.start_file("README.txt", options).unwrap();
+        writer
+            .write_all(b"Note: (This file must be converted with BinHex 4.0)\r:not-a-binhex:")
+            .unwrap();
+        writer.start_file("ZipApp.bin", options).unwrap();
+        writer.write_all(&app).unwrap();
+        let zip = writer.finish().unwrap().into_inner();
+        assert!(is_zip_archive(&zip));
+        assert!(
+            zip.windows(b"with BinHex".len())
+                .any(|w| w == b"with BinHex"),
+            "stored ZIP must contain the literal BinHex marker bytes"
+        );
+        let mut runner = new_runner();
+        load_game(&mut runner, &zip).expect("ZIP with embedded BinHex text must load as ZIP");
+        assert!(runner.dispatcher().vfs.contains_key("README.txt"));
+    }
+
+    #[test]
+    fn load_game_routes_binhex_with_hfs_magic_at_offset_1024_to_binhex_loader() {
+        let rsrc = make_single_resource_fork_bytes(*b"CODE", 0, &[0; 128]);
+        let mut hqx = vec![b' '; 1024];
+        hqx.extend_from_slice(b"BD\r\n");
+        hqx.extend_from_slice(&crate::binhex::make_test_binhex(
+            "BinHexApp",
+            *b"APPL",
+            *b"TEST",
+            0,
+            b"data",
+            &rsrc,
+        ));
+        assert!(
+            crate::disk_image::looks_like_dc42_or_hfs(&hqx),
+            "fixture must trigger raw HFS signature at offset 1024"
+        );
+        let mut runner = new_runner();
+        load_game(&mut runner, &hqx)
+            .expect("valid BinHex containing BD at offset 1024 must still load as BinHex");
     }
 
     #[test]
