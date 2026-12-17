@@ -22,12 +22,11 @@ compatibility:
     systemless_version: e16ccdad7
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged Classic Gin Rummy 3.0
-      BinHex archive on Classic 68K (--prefer-classic-68k). Boots through the
-      shareware registration countdown and Startup Tips dialog, deals a full
-      10-card Gin Rummy hand with face-up discard, and advances into active
-      turn play with opponent response across 1,460 frontend ticks (2,050 guest
-      ticks) with zero budget-exhausted frames.
+      Native headless ci-test replay of the unchanged Classic Gin Rummy 3.0 BinHex
+      archive on Classic 68K (--prefer-classic-68k). Boots through the shareware
+      registration countdown and Startup Tips dialog, deals a full 10-card Gin Rummy hand with
+      face-up discard, and advances into active turn play with opponent response across
+      1,460 frontend ticks (2,050 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8089
 artifacts:
@@ -35,10 +34,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/classic-gin-rummy-30.hqx
-    expected_sha256: 8c57a2c15db3ac9a9a3511b113f9bc7131c37054e6c45b5cff67058d4f6bc87c
-    expected_size: 5366840
+    type: sha256
+    sha256: 8c57a2c15db3ac9a9a3511b113f9bc7131c37054e6c45b5cff67058d4f6bc87c
+    size_bytes: 5366840
   provenance:
     redistribution: permitted
     original: true
@@ -48,18 +46,19 @@ artifacts:
     license: Shareware
     rights_holder: Freeverse Software
     permission: >-
-      Freely redistributable 30-day evaluation shareware submitted directly to
-      the Info-Mac Archive by Freeverse Software (ian@freeverse.com).
+      Freely redistributable 30-day evaluation shareware submitted directly to the
+      Info-Mac Archive by Freeverse Software (ian@freeverse.com).
     notes: >-
       Original BinHex-encoded StuffIt archive (5,366,840 bytes, SHA-256
-      8c57a2c15db3ac9a9a3511b113f9bc7131c37054e6c45b5cff67058d4f6bc87c)
-      containing Classic Gin Rummy 3.0.
+      8c57a2c15db3ac9a9a3511b113f9bc7131c37054e6c45b5cff67058d4f6bc87c) containing Classic Gin Rummy
+      3.0.
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/classic-gin-rummy-30/gameplay.png
+    type: sha256
+    sha256: 3a954e818ca32f44cfad05206d47d29e0e4be95a65eb8f71c4074cfe25bf5b92
+    size_bytes: 460426
   provenance:
     redistribution: permitted
     original: true
@@ -68,8 +67,8 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/8089
     rights_holder: Freeverse Software
     permission: >-
-      Fresh Systemless capture from the freely redistributable Classic Gin
-      Rummy 3.0 shareware distribution.
+      Fresh Systemless capture from the freely redistributable Classic Gin Rummy 3.0
+      shareware distribution.
 ---
 
 **Classic Gin Rummy 3.0** is a classic Macintosh Gin Rummy card game written by
@@ -80,4 +79,4 @@ against the computer opponent. Choose from three AI difficulty levels, switch
 between Standard, No-Knock, Oklahoma, and Hoyle rules, and customize themes,
 characters, and card decks.
 
-![Classic Gin Rummy 3.0 gameplay screenshot](incoming/classic-gin-rummy-30/gameplay.png)
+![Classic Gin Rummy 3.0 gameplay screenshot](https://assets.systemless.org/catalogue/media/sha256/3a/3a954e818ca32f44cfad05206d47d29e0e4be95a65eb8f71c4074cfe25bf5b92.png)
