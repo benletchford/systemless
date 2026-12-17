@@ -8588,6 +8588,15 @@
     }
 
     #[test]
+    fn modal_word_selection_stops_at_macroman_guillemets() {
+        let (mut disp, _, mut bus) = setup();
+        let handle = make_te_with_text(&mut disp, &mut bus, b"ab\xC7cd\xC8ef");
+        for (pos, expected) in [(0, (0, 2)), (2, (2, 3)), (3, (3, 5)), (5, (5, 6)), (7, (6, 8))] {
+            assert_eq!(disp.modal_word_bounds(&bus, handle, pos), expected);
+        }
+    }
+
+    #[test]
     fn modal_word_selection_treats_only_internal_right_quotes_as_apostrophes() {
         let (mut disp, _, mut bus) = setup();
         for quote in 0xD2..=0xD4 {
