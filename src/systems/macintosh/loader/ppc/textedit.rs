@@ -1678,11 +1678,12 @@ pub(super) fn ppc_te_hit_test(
 pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
     let mut word_start = offset.min(text.len().saturating_sub(1));
     let mut word_end = word_start;
-    if text.get(word_start) == Some(&b' ') {
-        while word_start > 0 && text[word_start - 1] == b' ' {
+    let is_space = |b: u8| matches!(b, b' ' | 0xCA); // MacRoman nonbreaking space
+    if text.get(word_start).copied().is_some_and(is_space) {
+        while word_start > 0 && is_space(text[word_start - 1]) {
             word_start -= 1;
         }
-        while text.get(word_end) == Some(&b' ') {
+        while text.get(word_end).copied().is_some_and(is_space) {
             word_end += 1;
         }
         return (word_start, word_end);
@@ -1697,14 +1698,16 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
                 | 0xC1 | 0xC5 | 0xC7..=0xC9 | 0xD0..=0xD5
         )
     };
-    let letter = |b: u8| b.is_ascii_alphabetic() || (!b.is_ascii() && !macroman_separator(b));
+    let letter = |b: u8| {
+        b.is_ascii_alphabetic() || (!b.is_ascii() && !is_space(b) && !macroman_separator(b))
+    };
     let is_separator = |i: usize| match text[i] {
         // A right single quote doubles as an apostrophe inside words and numbers.
         0xD5 if i > 0 && i + 1 < text.len() => {
             let (prev, next) = (text[i - 1], text[i + 1]);
             !((letter(prev) && letter(next)) || (prev.is_ascii_digit() && next.is_ascii_digit()))
         }
-        b if macroman_separator(b) => true,
+        b if is_space(b) || macroman_separator(b) => true,
         b'/' | b';' | b':' | b'=' | b'(' | b')' | b'[' | b']' => true,
         b'-' => !(i > 0 && letter(text[i - 1]) && text.get(i + 1).copied().is_some_and(letter)),
         b',' => {

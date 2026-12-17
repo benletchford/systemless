@@ -2262,3 +2262,14 @@ fn ppc_te_word_bounds_respect_macroman_quotes_and_apostrophes() {
     }
     assert_eq!(ppc_te_word_bounds(b"a\xD51", 1), (1, 2));
 }
+
+#[test]
+fn ppc_te_word_bounds_group_macroman_nonbreaking_spaces_with_spaces() {
+    let text = b"ab\xCA \xCAcd";
+    assert_eq!(ppc_te_word_bounds(text, 0), (0, 2));
+    for offset in 2..5 {
+        assert_eq!(ppc_te_word_bounds(text, offset), (2, 5));
+    }
+    assert_eq!(ppc_te_word_bounds(text, 6), (5, 7));
+    assert_eq!(ppc_te_word_bounds(b"a-\xCA", 0), (0, 1));
+}
