@@ -2241,3 +2241,21 @@ fn ppc_te_word_bounds_split_macroman_punctuation() {
         assert_eq!(ppc_te_word_bounds(&[separator, b'-', b'a'], 2), (2, 3));
     }
 }
+
+#[test]
+fn ppc_te_word_bounds_respect_macroman_quotes_and_apostrophes() {
+    for quote in 0xD2..=0xD5 {
+        let text = [quote, b'a', b'b', quote];
+        assert_eq!(ppc_te_word_bounds(&text, 0), (0, 1));
+        assert_eq!(ppc_te_word_bounds(&text, 1), (1, 3));
+        assert_eq!(ppc_te_word_bounds(&text, 3), (3, 4));
+        assert_eq!(ppc_te_word_bounds(&[b'a', b'-', quote], 0), (0, 1));
+    }
+    for quote in 0xD2..=0xD4 {
+        assert_eq!(ppc_te_word_bounds(&[b'a', quote, b'b'], 0), (0, 1));
+    }
+    for text in [b"can\xD5t", b"12\xD534"] {
+        assert_eq!(ppc_te_word_bounds(text, 2), (0, 5));
+    }
+    assert_eq!(ppc_te_word_bounds(b"a\xD51", 1), (1, 2));
+}
