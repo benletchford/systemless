@@ -22,13 +22,13 @@ compatibility:
     systemless_version: 68a4492cc
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged Space Mercs 0.9.5 BinHex archive
-      on classic 68K (--prefer-classic-68k). Opens File -> New Game from the 256-color
-      title screen, confirms the 4-player setup dialog (Return), dismisses the Entering
-      Mining Zone prompt (OK), and plays in the starfield arena—holding W (thrust), D
-      (rotate right), and Ctrl (Ion Cannon) to move Player 1 and fire 7 Ion Cannon shots
-      (ammo 2000 to 1993, heat 1 to 2) while AI ships battle across 470 frontend ticks
-      (1,042 guest ticks) with zero budget-exhausted frames.
+      Native headless ci-test replay of the unchanged Space Mercs 0.9.5 BinHex
+      archive on classic 68K (--prefer-classic-68k). Opens File -> New Game from the
+      256-color title screen, confirms the 4-player setup dialog (Return), dismisses the
+      Entering Mining Zone prompt (OK), and plays in the starfield arena—holding W (thrust),
+      D (rotate right), and Ctrl (Ion Cannon) to move Player 1 and fire 7 Ion Cannon
+      shots (ammo 2000 to 1993, heat 1 to 2) while AI ships battle across 470 frontend
+      ticks (1,042 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8151
 artifacts:
@@ -36,10 +36,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/space-mercs-95.hqx
-    expected_sha256: 3dfbce14971f2ff9180d448d5bb161ebd731ec8ea58458e2a19ef63423cc2037
-    expected_size: 943681
+    type: sha256
+    sha256: 3dfbce14971f2ff9180d448d5bb161ebd731ec8ea58458e2a19ef63423cc2037
+    size_bytes: 943681
   provenance:
     redistribution: permitted
     original: true
@@ -53,14 +52,15 @@ artifacts:
       (Scott A. Miller) to the Info-Mac Archive.
     notes: >-
       Original BinHex-encoded Compact Pro archive space-mercs-95.hqx (943,681 bytes,
-      SHA-256 3dfbce14971f2ff9180d448d5bb161ebd731ec8ea58458e2a19ef63423cc2037) containing
-      Space Mercs 0.9.5 and its default game sets.
+      SHA-256 3dfbce14971f2ff9180d448d5bb161ebd731ec8ea58458e2a19ef63423cc2037)
+      containing Space Mercs 0.9.5 and its default game sets.
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/space-mercs/gameplay.png
+    type: sha256
+    sha256: 597697d6328444ea27f59cc918d0e2bf85f9fe2012d3986ba62f2a915df4862d
+    size_bytes: 7656
   provenance:
     redistribution: permitted
     original: true
@@ -73,7 +73,7 @@ artifacts:
       Info-Mac distribution.
 ---
 
-![Space Mercs 0.9.5 gameplay](incoming/space-mercs/gameplay.png)
+![Space Mercs 0.9.5 gameplay](https://assets.systemless.org/catalogue/media/sha256/59/597697d6328444ea27f59cc918d0e2bf85f9fe2012d3986ba62f2a915df4862d.png)
 
 **Space Mercs 0.9.5** is a classic 68K Macintosh space-war and mining arcade
 game by Scott A. Miller that pairs multi-ship combat with ore harvesting and
