@@ -3,10 +3,10 @@ id: pinochle-20
 kind: game
 title: Pinochle 2.0
 summary: >-
-  Classic Macintosh 68K color double-deck partnership Pinochle card game by Eric
-  Conger (YOERIC Software) featuring bidding, melding, trick play, a live
-  card-counting grid, and configurable skill levels.
-developer: Eric Conger
+  Classic Macintosh 68K double-deck partnership pinochle card game by YOERIC
+  Software, featuring color card art, automatic meld calculation, card-tracking
+  grid, skill levels, and bidding against computer opponents.
+developer: YOERIC Software
 publisher: YOERIC Software
 year: 1993
 architectures:
@@ -17,89 +17,67 @@ launch_enabled: true
 compatibility:
   status: playable
   verified:
-  - date: "2026-12-14"
+  - date: "2026-12-18"
     tester: Catalogue maintainer
-    systemless_version: 8ad696172
+    systemless_version: aa85be664
     architecture: 68k
     environment: >-
       Native headless ci-test replay of the unchanged Pinochle 2.0 BinHex archive
-      (pinochle.hqx) on Classic 68K. Dismisses the YOERIC Software shareware dialog via OK
-      to deal a 20-card double-deck hand with meld indicators, passes bidding so Them
-      2 wins at 54 with Diamonds trump and 38 meld points, dismisses the meld notice,
-      and follows the Ace of Clubs lead by playing Ace of Clubs to complete a full
-      4-player trick (updating the card-counting grid and advancing Them take from 0 to 3)
-      across 1,250 frontend ticks (1,850 guest ticks) with zero budget-exhausted frames.
+      on 68K (--prefer-classic-68k). Boots cleanly to the shareware dialog, clicks
+      OK to deal a 20-card hand with meld calculation (Us meld 14), completes a
+      full bidding round (Them 1 bids 51, Partner bids 52, Them 2 passes, YOU
+      pass), and advances to trump selection (Hearts) across 588 frontend ticks
+      (1,188 guest ticks) with zero budget-exhausted frames.
     status: playable
-    evidence: https://github.com/benletchford/systemless/issues/7598
-runtime:
-  screen_size:
-  - 800
-  - 600
+    evidence: https://github.com/benletchford/systemless/issues/8133
 artifacts:
 - id: archive
   role: archive
   format: hqx
   source:
-    type: sha256
-    sha256: 08f30358840aef9bfc3d7d9d9a00abd5683b7a490ac0b6649c0805d78fac08cf
-    size_bytes: 196684
+    type: url
+    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/pinochle.hqx
+    expected_sha256: 08f30358840aef9bfc3d7d9d9a00abd5683b7a490ac0b6649c0805d78fac08cf
+    expected_size: 196684
   provenance:
     redistribution: permitted
     original: true
     sources:
     - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/pinochle.hqx
-    - https://github.com/benletchford/systemless/issues/7598
+    - https://github.com/benletchford/systemless/issues/8133
     license: Shareware
-    rights_holder: Eric Conger (YOERIC Software)
+    rights_holder: YOERIC Software
     permission: >-
-      Author-submitted shareware explicitly uploaded by Eric Conger
-      (conger@rock.concert.net) to the Info-Mac archive on 25 March 1993 for public redistribution.
+      Classic Macintosh shareware distributed via the Info-Mac Archive; the in-app
+      startup dialog states "Pinochle 2.0 is shareware. Please send $25 to: YOERIC
+      Software, 256 Windy Ridge Road, Chapel Hill, NC 27514."
     notes: >-
-      Original BinHex-encoded archive containing Pinochle 2.0 for Classic 68K
-      Macintosh (196,684 bytes, SHA-256
-      08f30358840aef9bfc3d7d9d9a00abd5683b7a490ac0b6649c0805d78fac08cf).
+      Original BinHex-encoded Compact Pro archive pinochle.hqx (196,684 bytes,
+      SHA-256 08f30358840aef9bfc3d7d9d9a00abd5683b7a490ac0b6649c0805d78fac08cf)
+      containing Pinochle 2.0.
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: sha256
-    sha256: 469656e86cbeef157c6e2e3f828c815763a0684ce7cfe49b883a770ef5366c3e
-    size_bytes: 10526
+    type: incoming
+    path: catalogue/incoming/pinochle-20/gameplay.png
   provenance:
     redistribution: permitted
     original: true
     content_only: true
     sources:
-    - https://github.com/benletchford/systemless/issues/7598
-    rights_holder: Eric Conger (YOERIC Software)
+    - https://github.com/benletchford/systemless/issues/8133
+    rights_holder: YOERIC Software
     permission: >-
-      Fresh Systemless capture from the freely redistributable Pinochle 2.0 Macintosh
-      shareware application.
-    notes: >-
-      515-by-343 content-only Classic 68K gameplay capture showing Pinochle 2.0
-      during active trick play after completing the first trick (Bid 54, Trump Diamonds,
-      Them meld 38, take 3, card-counting grid updated), excluding the Classic Mac menu
-      bar and host UI.
-references:
-- https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/pinochle.hqx
-- https://github.com/benletchford/systemless/issues/7598
+      Fresh Systemless capture from the freely redistributable Pinochle 2.0
+      shareware distribution.
 ---
 
-Play **Pinochle 2.0** (1993), **Eric Conger's** classic Macintosh 68K color
-double-deck partnership Pinochle card game from **YOERIC Software**. Bid with
-your partner against two computer opponents, declare trump, score melds, and
-play out tricks with an integrated card-counting table and configurable skill
-levels.
+![Pinochle 2.0 gameplay](incoming/pinochle-20/gameplay.png)
 
-![Pinochle 2.0 gameplay](https://assets.systemless.org/catalogue/media/sha256/46/469656e86cbeef157c6e2e3f828c815763a0684ce7cfe49b883a770ef5366c3e.png)
+**Pinochle 2.0** is a classic Macintosh double-deck partnership pinochle card
+game by YOERIC Software (1993).
 
-## Getting Started
-
-- Click **OK** on the startup shareware dialog to deal a 20-card double-deck
-  Pinochle hand.
-- Use the up/down arrows to raise your bid or leave it on **PASS**, then click
-  **OK** to submit your bid.
-- After bidding and melding finish, click any legal card in your hand to follow
-  suit or play trump during trick play.
-- Use the **Skill Level** and **Game Options** menus to customize opponent
-  strength and house rules.
+Click **OK** on the startup dialog to deal a 20-card hand, bid or pass using the
+controls below your hand, and play tricks with your computer partner while
+tracking played cards on the built-in suit grid.
