@@ -8588,6 +8588,24 @@
     }
 
     #[test]
+    fn modal_word_selection_treats_only_internal_right_quotes_as_apostrophes() {
+        let (mut disp, _, mut bus) = setup();
+        for quote in 0xD2..=0xD4 {
+            let handle = make_te_with_text(&mut disp, &mut bus, &[b'a', b'b', quote, b'c', b'd']);
+            for (pos, expected) in [(0, (0, 2)), (2, (2, 3)), (4, (3, 5))] {
+                assert_eq!(disp.modal_word_bounds(&bus, handle, pos), expected, "{quote:#x}");
+            }
+        }
+        for text in [b"ab\xD5cd", b"12\xD534"] {
+            let handle = make_te_with_text(&mut disp, &mut bus, text);
+            assert_eq!(disp.modal_word_bounds(&bus, handle, 2), (0, 5));
+        }
+        let handle = make_te_with_text(&mut disp, &mut bus, b"\xD5ab\xD5");
+        assert_eq!(disp.modal_word_bounds(&bus, handle, 0), (0, 1));
+        assert_eq!(disp.modal_word_bounds(&bus, handle, 1), (1, 3));
+    }
+
+    #[test]
     fn modal_word_selection_separates_repeated_joiners() {
         let (mut disp, _, mut bus) = setup();
         for text in [b"ab--cd", b"ab..cd", b"ab''cd"] {
