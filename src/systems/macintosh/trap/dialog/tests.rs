@@ -8525,6 +8525,26 @@
     }
 
     #[test]
+    fn modal_word_selection_includes_a_leading_decimal_point() {
+        let (mut disp, _, mut bus) = setup();
+        for text in [b".123".as_slice(), b"ab .123", b"ab.123", b"..123", b"-.123"] {
+            let handle = make_te_with_text(&mut disp, &mut bus, text);
+            let dot = text.len() - 4;
+            for pos in dot..text.len() {
+                assert_eq!(
+                    disp.modal_word_bounds(&bus, handle, pos),
+                    (dot as u16, text.len() as u16),
+                    "{text:?} at {pos}"
+                );
+            }
+        }
+        for text in [b",123", b"-123", b".abc", b"..12"] {
+            let handle = make_te_with_text(&mut disp, &mut bus, text);
+            assert_eq!(disp.modal_word_bounds(&bus, handle, 0), (0, 1));
+        }
+    }
+
+    #[test]
     fn modal_word_selection_distinguishes_commas_from_numeric_separators() {
         let (mut disp, _, mut bus) = setup();
         let handle = make_te_with_text(&mut disp, &mut bus, b"ab,cd 12,34 ,,");
