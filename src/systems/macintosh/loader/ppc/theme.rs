@@ -257,6 +257,19 @@ fn ppc_draw_retained_dialog_frame_with_content(
     if width <= 0 || height <= 0 {
         return true;
     }
+    let excluded = (!fill_content).then_some(content);
+    let Some(prepared) = ppc_prepare_theme_bitmap_blit(
+        memory,
+        gworlds,
+        PPC_MAIN_GWORLD,
+        frame.0,
+        frame.1,
+        width as u32,
+        height as u32,
+        excluded,
+    ) else {
+        return true;
+    };
     // WDEF frame pixels belong outside the content region. Keep the inner
     // stroke outside that region when repainting chrome alone.
     let frame_content = if fill_content {
@@ -295,16 +308,7 @@ fn ppc_draw_retained_dialog_frame_with_content(
             fill_content,
         },
     );
-    ppc_blit_theme_bitmap_excluding_rect(
-        memory,
-        gworlds,
-        PPC_MAIN_GWORLD,
-        frame.0,
-        frame.1,
-        &bitmap,
-        None,
-        (!fill_content).then_some(content),
-    );
+    ppc_blit_prepared_theme_bitmap(memory, &prepared, &bitmap, None);
     true
 }
 

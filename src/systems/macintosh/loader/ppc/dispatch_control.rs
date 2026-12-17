@@ -3908,20 +3908,31 @@ fn ppc_cached_indexed_pixel(
     val
 }
 
+pub(super) struct PpcPreparedThemeBlit {
+    surface: PpcQuickDrawSurface,
+    vis_storage: Option<Vec<u8>>,
+    clip_storage: Option<Vec<u8>>,
+    top: i16,
+    left: i16,
+    v_start: i32,
+    v_end: i32,
+    h_start: i32,
+    h_end: i32,
+    excluded: Option<(i16, i16, i16, i16)>,
+}
+
 #[allow(clippy::too_many_arguments)]
-pub(super) fn ppc_blit_theme_bitmap_excluding_rect(
+pub(super) fn ppc_prepare_theme_bitmap_blit(
     memory: &mut PpcSectionMem,
     gworlds: &[PpcGWorldRecord],
     port: u32,
     top: i16,
     left: i16,
-    bitmap: &ThemeBitmap,
-    transparent: Option<Rgb8>,
+    bitmap_width: u32,
+    bitmap_height: u32,
     excluded: Option<(i16, i16, i16, i16)>,
-) -> bool {
-    let Some(surface) = ppc_live_quickdraw_surface(memory, gworlds, port) else {
-        return false;
-    };
+) -> Option<PpcPreparedThemeBlit> {
+    let surface = ppc_live_quickdraw_surface(memory, gworlds, port)?;
     let clip_storage = memory
         .read_u32_be(port.wrapping_add(PPC_CGRAF_PORT_CLIP_RGN_OFFSET))
         .and_then(|clip_rgn| ppc_region_storage(memory, clip_rgn));
@@ -3934,32 +3945,29 @@ pub(super) fn ppc_blit_theme_bitmap_excluding_rect(
         8 => frame.row_bytes,
         16 => frame.row_bytes / 2,
         32 => frame.row_bytes / 4,
-        _ => return false,
+        _ => return None,
     };
     let max_px_x = frame.width.min(row_pixel_cap);
-    if bitmap.width() == 0 || bitmap.height() == 0 || max_px_x == 0 || frame.height == 0 {
-        return false;
+    if bitmap_width == 0 || bitmap_height == 0 || max_px_x == 0 || frame.height == 0 {
+        return None;
     }
 
     let mut v_start = i64::from(top)
         .max(i64::from(surface.top))
         .max(i64::from(i16::MIN));
-    let mut v_end = (i64::from(top) + i64::from(bitmap.height()))
+    let mut v_end = (i64::from(top) + i64::from(bitmap_height))
         .min(i64::from(surface.top) + i64::from(frame.height))
         .min(i64::from(i16::MAX) + 1);
     let mut h_start = i64::from(left)
         .max(i64::from(surface.left))
         .max(i64::from(i16::MIN));
-    let mut h_end = (i64::from(left) + i64::from(bitmap.width()))
+    let mut h_end = (i64::from(left) + i64::from(bitmap_width))
         .min(i64::from(surface.left) + i64::from(max_px_x))
         .min(i64::from(i16::MAX) + 1);
 
     for storage in [vis_storage.as_deref(), clip_storage.as_deref()] {
         if let Some(bytes) = storage {
-            let Some((r_top, r_left, r_bottom, r_right)) = regions::ppc_region_storage_bbox(bytes)
-            else {
-                return false;
-            };
+            let (r_top, r_left, r_bottom, r_right) = regions::ppc_region_storage_bbox(bytes)?;
             v_start = v_start.max(i64::from(r_top));
             v_end = v_end.min(i64::from(r_bottom));
             h_start = h_start.max(i64::from(r_left));
@@ -3967,18 +3975,87 @@ pub(super) fn ppc_blit_theme_bitmap_excluding_rect(
         }
     }
     if v_start >= v_end || h_start >= h_end {
-        return false;
+        return None;
+    }
+    if let Some((et, el, eb, er)) = excluded {
+        if i64::from(et) <= v_start
+            && v_end <= i64::from(eb)
+            && i64::from(el) <= h_start
+            && h_end <= i64::from(er)
+        {
+            return None;
+        }
     }
 
-    let band_top = v_start as i16;
-    let band_bottom = v_end.min(i64::from(i16::MAX)) as i16;
-    let mut vis_rows =
-        regions::PpcRegionRowCache::for_band(vis_storage.as_deref(), band_top, band_bottom);
-    let mut clip_rows =
-        regions::PpcRegionRowCache::for_band(clip_storage.as_deref(), band_top, band_bottom);
+    Some(PpcPreparedThemeBlit {
+        surface,
+        vis_storage,
+        clip_storage,
+        top,
+        left,
+        v_start: v_start as i32,
+        v_end: v_end as i32,
+        h_start: h_start as i32,
+        h_end: h_end as i32,
+        excluded,
+    })
+}
 
-    let h_start = h_start as i32;
-    let h_end = h_end as i32;
+#[allow(clippy::too_many_arguments)]
+pub(super) fn ppc_blit_theme_bitmap_excluding_rect(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    port: u32,
+    top: i16,
+    left: i16,
+    bitmap: &ThemeBitmap,
+    transparent: Option<Rgb8>,
+    excluded: Option<(i16, i16, i16, i16)>,
+) -> bool {
+    let Some(prepared) = ppc_prepare_theme_bitmap_blit(
+        memory,
+        gworlds,
+        port,
+        top,
+        left,
+        bitmap.width(),
+        bitmap.height(),
+        excluded,
+    ) else {
+        return false;
+    };
+    ppc_blit_prepared_theme_bitmap(memory, &prepared, bitmap, transparent)
+}
+
+pub(super) fn ppc_blit_prepared_theme_bitmap(
+    memory: &mut PpcSectionMem,
+    prepared: &PpcPreparedThemeBlit,
+    bitmap: &ThemeBitmap,
+    transparent: Option<Rgb8>,
+) -> bool {
+    let surface = prepared.surface;
+    let frame = surface.front_buffer;
+    let top = prepared.top;
+    let left = prepared.left;
+    let v_start = prepared.v_start;
+    let v_end = prepared.v_end;
+    let h_start = prepared.h_start;
+    let h_end = prepared.h_end;
+    let excluded = prepared.excluded;
+
+    let band_top = v_start as i16;
+    let band_bottom = v_end.min(i32::from(i16::MAX)) as i16;
+    let mut vis_rows = regions::PpcRegionRowCache::for_band(
+        prepared.vis_storage.as_deref(),
+        band_top,
+        band_bottom,
+    );
+    let mut clip_rows = regions::PpcRegionRowCache::for_band(
+        prepared.clip_storage.as_deref(),
+        band_top,
+        band_bottom,
+    );
+
     let rgba = bitmap.rgba();
     let bitmap_width = bitmap.width() as usize;
     let mut indexed_clut: Option<([[u16; 3]; 256], usize)> = None;
@@ -3987,7 +4064,7 @@ pub(super) fn ppc_blit_theme_bitmap_excluding_rect(
     let mut row_buf: Vec<u8> = Vec::new();
     let mut wrote = false;
 
-    for port_v in (v_start as i32)..(v_end as i32) {
+    for port_v in v_start..v_end {
         let mut seg_buf = [(0i32, 0i32); 2];
         let seg_count = if let Some((et, el, eb, er)) = excluded {
             if i32::from(et) <= port_v && port_v < i32::from(eb) && el < er {
@@ -6015,8 +6092,39 @@ mod theme_clip_row_tests {
         use crate::memory::write_log;
 
         // Fullscreen plainDBox whose 1-px frame lies outside the 64x32 surface:
-        // excluding content=(0, 0, 32, 64) leaves zero writable pixels.
+        // excluding content=(0, 0, 32, 64) leaves zero writable pixels, so the
+        // pre-check must decline before allocating/drawing a ThemeBitmap.
         let (mut mem, gworlds, _, _, _) = make_test_surface(16, 64, 32, 0, 0, None, None, None);
+        assert!(
+            ppc_prepare_theme_bitmap_blit(
+                &mut mem,
+                &gworlds,
+                PPC_MAIN_GWORLD,
+                -1,
+                -1,
+                66,
+                34,
+                Some((0, 0, 32, 64)),
+            )
+            .is_none(),
+            "excluded rect covering the entire clipped surface must short-circuit before allocation"
+        );
+        // When any edge of the chrome is visible (e.g. top border at y=0),
+        // preparation succeeds and only that visible border is written.
+        assert!(
+            ppc_prepare_theme_bitmap_blit(
+                &mut mem,
+                &gworlds,
+                PPC_MAIN_GWORLD,
+                0,
+                -1,
+                66,
+                33,
+                Some((1, 0, 32, 64)),
+            )
+            .is_some(),
+            "partially visible chrome must still prepare a blit"
+        );
         write_log::start();
         assert!(theme::ppc_draw_retained_dialog_frame_chrome(
             &mut mem,
@@ -6031,6 +6139,24 @@ mod theme_clip_row_tests {
             "excluded fullscreen interior must issue zero writes, got {}",
             offscreen_writes.len()
         );
+
+        // Partially visible chrome (top border at y=0, content starting at y=1):
+        // must write exactly one 128-byte span for row 0 and leave rows 1..32 untouched.
+        write_log::start();
+        assert!(theme::ppc_draw_retained_dialog_frame_chrome(
+            &mut mem,
+            &gworlds,
+            (1, 0, 32, 64),
+            (0, -1, 33, 65),
+            2,
+        ));
+        let top_edge_writes = write_log::take();
+        assert_eq!(
+            top_edge_writes.len(),
+            1,
+            "expected exactly one row span for the visible top border, got {top_edge_writes:?}"
+        );
+        assert_eq!(top_edge_writes[0].1, 128);
 
         // On-screen plainDBox with fill_content=true (20x10): each row must be
         // written as a single 40-byte span (10 writes total, not 200 scalar writes).
