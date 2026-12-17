@@ -4282,7 +4282,7 @@ fn guest_unmount_keeps_busy_media_and_releases_closed_media_to_the_host() {
     let bytes = image.build();
     let pb = PPC_DATA_BASE + 0x1000;
 
-    for powerpc in [false, true] {
+    for (powerpc, busy) in [(false, true), (true, true), (false, false), (true, false)] {
         let mut runner = FixtureRunner::new(64 * 1024 * 1024, FixtureRunnerConfig::default());
         if powerpc {
             let pef = crate::loader::ppc::tests::synthetic_pef_with_import(b"PBUnmountVol");
@@ -4303,7 +4303,10 @@ fn guest_unmount_keeps_busy_media_and_releases_closed_media_to_the_host() {
         assert!(pending(&runner));
         assert!(runner.take_unmounted_volumes().is_empty());
         assert_eq!(runner.vfs_file_snapshot(&path).unwrap().data_fork, b"movie bytes");
-        runner.dispatcher.open_files.remove(&42);
+        if !busy {
+            runner.dispatcher.open_files.remove(&42);
+        }
+        let expected = if busy { -47_i16 } else { 0 };
 
         let id = runner.dispatcher.vfs_volume_by_name(&mounted.name).unwrap().root_dir_id;
         let wd = runner.dispatcher.open_working_directory(mounted.ref_num, id, 0).unwrap();
@@ -4311,14 +4314,21 @@ fn guest_unmount_keeps_busy_media_and_releases_closed_media_to_the_host() {
         runner.bus.write_word(pb + 16, 0xffff);
         if powerpc {
             assert!(!runner.run_steps(4096, None).1);
-            assert_eq!(runner.native.application().unwrap().cpu.gpr[3], 0);
+            assert_eq!(runner.native.application().unwrap().cpu.gpr[3], i32::from(expected) as u32);
         } else {
             runner.m68k.cpu.write_reg(Register::A0, pb);
             runner.dispatcher.dispatch_resource(false, 0x0e, &mut runner.m68k.cpu, &mut runner.bus)
                 .unwrap().unwrap();
-            assert_eq!(runner.m68k.cpu.read_reg(Register::D0), 0);
+            assert_eq!(runner.m68k.cpu.read_reg(Register::D0), i32::from(expected) as u32);
         }
-        assert_eq!(runner.bus.read_word(pb + 16), 0);
+        assert_eq!(runner.bus.read_word(pb + 16) as i16, expected);
+        if busy {
+            assert!(pending(&runner));
+            assert!(runner.take_unmounted_volumes().is_empty());
+            assert_eq!(runner.vfs_file_snapshot(&path).unwrap().data_fork, b"movie bytes");
+            runner.dispatcher.open_files.remove(&42);
+            assert_eq!(runner.unmount_removable_volume(mounted.ref_num), Ok(()));
+        }
         assert!(runner.vfs_file_snapshot(&path).is_none());
         assert!(!pending(&runner));
         assert!(runner.vfs_directory_snapshot(&mounted.name).is_none());
