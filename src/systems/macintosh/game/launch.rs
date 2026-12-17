@@ -557,6 +557,19 @@ pub fn mount_locked_volume_from_path(
         packed_originals: Vec::new(),
     };
     collect_host_directory(path, path, &mut payload, HostContainers::Preserve)?;
+    // Host filenames can contain classic path separators. Check the guest
+    // keys before publishing anything so one entry cannot hide another.
+    let mut targets = std::collections::HashSet::new();
+    for relative in payload
+        .dirs
+        .iter()
+        .chain(payload.files.iter().map(|f| &f.name))
+    {
+        let path = crate::trap::TrapDispatcher::normalize_vfs_path(&format!("{name}/{relative}"));
+        if !path.contains('/') || !targets.insert(path.to_ascii_lowercase()) {
+            return Err(format!("ambiguous guest path on mounted folder: {path:?}"));
+        }
+    }
     let bytes: u64 = payload
         .files
         .iter()
@@ -9297,6 +9310,29 @@ mod tests {
             runner.dispatcher().vfs.get("Disc/Install/Game"),
             Some(b"data fork".as_slice())
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn live_insertion_rejects_colliding_guest_paths_before_mounting() {
+        let media = tempfile::tempdir().unwrap();
+        let folder = media.path().join("Disc");
+        std::fs::create_dir_all(folder.join("Movies")).unwrap();
+        std::fs::write(folder.join("Movies/Intro"), b"nested").unwrap();
+        std::fs::write(folder.join("Movies:Intro"), b"flat").unwrap();
+
+        let mut runner = new_runner();
+        let before = runner.event_manager_snapshot().queue_len;
+        assert!(insert_locked_volume_from_path(&mut runner, &folder).is_err());
+        assert!(runner.dispatcher().vfs_volume_by_name("Disc").is_none());
+        assert!(runner.vfs_directory_snapshot("Disc").is_none());
+        assert!(runner.vfs_file_snapshot("Disc/Movies/Intro").is_none());
+        assert_eq!(runner.event_manager_snapshot().queue_len, before);
+
+        std::fs::remove_file(folder.join("Movies:Intro")).unwrap();
+        let volume = insert_locked_volume_from_path(&mut runner, &folder).unwrap();
+        assert_eq!(volume.file_count, 1);
+        assert_eq!(runner.event_manager_snapshot().queue_len, before + 1);
     }
 
     #[test]
