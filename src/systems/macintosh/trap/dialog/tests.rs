@@ -8575,9 +8575,9 @@
     }
 
     #[test]
-    fn modal_word_selection_distinguishes_macroman_dashes_from_hyphens() {
+    fn modal_word_selection_distinguishes_macroman_separators_from_hyphens() {
         let (mut disp, _, mut bus) = setup();
-        for text in [b"ab\xD0cd", b"ab\xD1cd"] {
+        for text in [b"ab\xD0cd", b"ab\xD1cd", b"ab\xA5cd", b"ab\xC9cd"] {
             let handle = make_te_with_text(&mut disp, &mut bus, text);
             for (pos, expected) in [(0, (0, 2)), (2, (2, 3)), (4, (3, 5))] {
                 assert_eq!(disp.modal_word_bounds(&bus, handle, pos), expected);

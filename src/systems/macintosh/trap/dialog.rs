@@ -5308,12 +5308,12 @@ impl super::TrapDispatcher {
         // Roman TextEdit joins letters across a single apostrophe, hyphen
         // or period. Between digits, a comma replaces the hyphen in that set.
         let (start, end) = Self::te_word_bounds_in_text(&text, pos);
-        // MacRoman en and em dashes separate words even between letters.
-        let is_dash = |b: u8| matches!(b, 0xD0 | 0xD1);
-        let letter = |b: u8| b.is_ascii_alphabetic() || (!b.is_ascii() && !is_dash(b));
+        // MacRoman bullet, ellipsis, en dash and em dash separate words.
+        let is_separator = |b: u8| matches!(b, 0xA5 | 0xC9 | 0xD0 | 0xD1);
+        let letter = |b: u8| b.is_ascii_alphabetic() || (!b.is_ascii() && !is_separator(b));
         let mut left = start as usize;
         for i in left..end as usize {
-            if !text[i].is_ascii_punctuation() && !is_dash(text[i]) {
+            if !text[i].is_ascii_punctuation() && !is_separator(text[i]) {
                 continue;
             }
             if i > left && i + 1 < end as usize {
