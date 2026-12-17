@@ -4,8 +4,8 @@ kind: game
 title: Marienbad 4.2
 summary: >-
   Classic 1995 Macintosh matchstick Nim strategy game by David A. Belsley where
-  players drag consecutive matches from four rows (7-5-3-1) to force the
-  computer opponent to take the last match.
+  players drag consecutive matches from four rows (7-5-3-1) to force the computer
+  opponent to take the last match.
 developer: David A. Belsley
 publisher: Info-Mac Archive
 year: 1995
@@ -24,9 +24,9 @@ compatibility:
     environment: >-
       Native headless ci-test replay of the unchanged Marienbad 4.2 BinHex archive on
       Classic 68K (--prefer-classic-68k). Boots through the splash screen to the
-      7-5-3-1 matchstick board, accepts a sideways drag on row 1 removing three
-      matches, and receives an immediate computer AI response removing row 3 across
-      525 frontend ticks (1,115 guest ticks) with zero budget-exhausted frames.
+      7-5-3-1 matchstick board, accepts a sideways drag on row 1 removing three matches, and
+      receives an immediate computer AI response removing row 3 across 525 frontend
+      ticks (1,115 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8086
 artifacts:
@@ -34,10 +34,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/marienbad-42.hqx
-    expected_sha256: 8044c55ef2a8a1b2752cb9d54c2a01f4202a9b4633778579216ea31b545abf25
-    expected_size: 18413
+    type: sha256
+    sha256: 8044c55ef2a8a1b2752cb9d54c2a01f4202a9b4633778579216ea31b545abf25
+    size_bytes: 18413
   provenance:
     redistribution: permitted
     original: true
@@ -58,8 +57,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/marienbad-42/gameplay.png
+    type: sha256
+    sha256: 4ea63983c68331de20e391398965bcdc2accb453654ae5d768fbf6004bfacd91
+    size_bytes: 572
   provenance:
     redistribution: permitted
     original: true
@@ -80,4 +80,4 @@ Take any number of consecutive matches from a single row by clicking a match and
 dragging it slightly sideways in the direction of the matches you wish to
 remove. The goal is to force the computer opponent to take the final match.
 
-![Marienbad 4.2 gameplay screenshot](incoming/marienbad-42/gameplay.png)
+![Marienbad 4.2 gameplay screenshot](https://assets.systemless.org/catalogue/media/sha256/4e/4ea63983c68331de20e391398965bcdc2accb453654ae5d768fbf6004bfacd91.png)
