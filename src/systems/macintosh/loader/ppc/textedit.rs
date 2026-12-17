@@ -1689,8 +1689,11 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
     }
     // Roman TextEdit joins hyphenated letters, but splits numeric ranges
     // and repeated hyphens. Keep accented MacRoman letters eligible.
-    let letter = |b: u8| b.is_ascii_alphabetic() || (!b.is_ascii() && !matches!(b, 0xD0 | 0xD1));
+    // Bullet, ellipsis, en dash and em dash also break hyphen joins.
+    let macroman_separator = |b: u8| matches!(b, 0xA5 | 0xC9 | 0xD0 | 0xD1);
+    let letter = |b: u8| b.is_ascii_alphabetic() || (!b.is_ascii() && !macroman_separator(b));
     let is_separator = |i: usize| match text[i] {
+        b if macroman_separator(b) => true,
         b'/' | b';' | b':' | b'=' | b'(' | b')' | b'[' | b']' => true,
         b'-' => !(i > 0 && letter(text[i - 1]) && text.get(i + 1).copied().is_some_and(letter)),
         b',' => {
