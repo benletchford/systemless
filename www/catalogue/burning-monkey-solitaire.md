@@ -1,13 +1,13 @@
 ---
 id: burning-monkey-solitaire
 kind: game
-title: Burning Monkey Solitaire
+title: Burning Monkey Solitaire 1.0
 summary: >-
-  Classic Macintosh comedy solitaire collection by FreeVerse Software set in a
-  packed monkey theater with custom monkey face cards and lively audience antics.
-developer: FreeVerse Software
-publisher: FreeVerse Software
-year: 1996
+  Classic 1997 Macintosh comedy Klondike solitaire by Freeverse Software set in
+  a simian cinema with kibitzing monkey audience and custom illustrated decks.
+developer: Freeverse Software
+publisher: Freeverse Software
+year: 1997
 architectures:
 - 68k
 default_architecture: 68k
@@ -16,81 +16,81 @@ launch_enabled: true
 compatibility:
   status: playable
   verified:
-  - date: "2026-12-16"
+  - date: "2026-12-18"
     tester: Catalogue maintainer
-    systemless_version: 190f18d77
+    systemless_version: 71ed6fe39
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged Burning Monkey Solitaire.sit
-      archive (Burning Monkey Solitaire/Monkey Solitaire (large) ƒ/Burnin Monkey
-      Solitaire) on classic 68K at 800x600. Dismisses the shareware registration dialog via
-      Don't Register, deals 3 cards from the stock pile onto the waste pile, and drags the
-      6 of Hearts onto the 7 of Clubs, flipping the face-down card beneath it (9 of
-      Diamonds) across 380 frontend ticks (980 guest ticks) with zero budget-exhausted
-      frames.
+      Native headless ci-test replay of the unchanged burning-monkey-solitair-sm.hqx
+      archive on classic 68K (--prefer-classic-68k) at 800x600. Clicks past the
+      Burning Monkey Solitaire splash screen, dismisses the shareware registration
+      dialog ("Don't Register"), deals 3 cards from the stock pile onto the waste
+      pile (Ace, 2, and 6 of Spades), drags the Ace of Diamonds onto the first
+      foundation pile, and drags the Jack of Diamonds onto the Queen of Clubs,
+      stacking it and revealing the 4 of Clubs beneath across 545 frontend ticks
+      (1,145 guest ticks) with zero budget-exhausted frames.
     status: playable
-    evidence: https://github.com/benletchford/systemless/issues/7949
+    evidence: https://github.com/benletchford/systemless/issues/8163
 runtime:
-  executable_path: Burning Monkey Solitaire/Monkey Solitaire (large) ƒ/Burnin Monkey Solitaire
   screen_size:
   - 800
   - 600
 artifacts:
 - id: archive
   role: archive
-  format: sit
+  format: hqx
   source:
-    type: sha256
-    sha256: 2e3b676738ee5ebde7b3714d087e5a181e0b1613219308cf262993aa1513f103
-    size_bytes: 4496816
+    type: url
+    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/burning-monkey-solitair-sm.hqx
+    expected_sha256: 0dd56a4163a6a32134caeb7cd80c2882b9ceae2816c79bdc5c53b75c98c8386e
+    expected_size: 2120199
   provenance:
     redistribution: permitted
     original: true
     sources:
-    - https://www.vintageapplemac.com/software/games/b/
-    - https://www.vintageapplemac.com/files/games/Burning%20Monkey%20Solitaire.sit
-    - https://github.com/benletchford/systemless/issues/7949
+    - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/burning-monkey-solitair-sm.hqx
+    - https://github.com/benletchford/systemless/issues/8163
     license: Shareware
-    rights_holder: FreeVerse Software
+    rights_holder: Freeverse Software
     permission: >-
-      Unchanged original Macintosh StuffIt shareware archive of Burning Monkey
-      Solitaire distributed by FreeVerse Software for free shareware trial and redistribution.
+      Unchanged original Macintosh BinHex shareware archive of Burning Monkey
+      Solitaire v.1.0 (small) uploaded directly by Ian Lynch Smith of Freeverse
+      Software to the Info-Mac Archive for free trial and redistribution.
     notes: >-
-      Original StuffIt archive containing Burning Monkey Solitaire in large and small
-      screen editions (4,496,816 bytes, SHA-256
-      2e3b676738ee5ebde7b3714d087e5a181e0b1613219308cf262993aa1513f103).
+      Original BinHex-encoded StuffIt archive burning-monkey-solitair-sm.hqx
+      (2,120,199 bytes, SHA-256
+      0dd56a4163a6a32134caeb7cd80c2882b9ceae2816c79bdc5c53b75c98c8386e)
+      containing Burning Monkey Solitaire v.1.0.
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: sha256
-    sha256: f4715adac4c88e6e3e8fb7bc9d3ed96b6c5d577867d8a165674f7fd227ab574b
-    size_bytes: 114346
+    type: incoming
+    path: catalogue/incoming/burning-monkey-solitaire/gameplay.png
   provenance:
     redistribution: permitted
     original: true
     content_only: true
     sources:
-    - https://github.com/benletchford/systemless/issues/7949
-    rights_holder: FreeVerse Software
+    - https://github.com/benletchford/systemless/issues/8163
+    rights_holder: Freeverse Software
     permission: >-
       Fresh Systemless capture from the freely redistributable Burning Monkey
-      Solitaire Macintosh shareware distribution.
+      Solitaire v.1.0 Info-Mac shareware distribution.
     notes: >-
-      800-by-564 content-only Classic 68K gameplay capture showing Klondike solitaire
-      in the monkey theater after dealing from the stock pile and moving the 6 of
-      Hearts onto the 7 of Clubs, excluding the Classic Mac menu bar and window title bar.
-references:
-- https://www.vintageapplemac.com/software/games/b/
-- https://www.vintageapplemac.com/files/games/Burning%20Monkey%20Solitaire.sit
-- https://github.com/benletchford/systemless/issues/7949
+      800-by-564 content-only Classic 68K gameplay capture showing Burning Monkey
+      Solitaire in the simian cinema after dealing 3 cards from the stock pile,
+      moving the Ace of Diamonds to the foundation, and stacking the Jack of
+      Diamonds onto the Queen of Clubs, excluding the Classic Mac menu bar and
+      window title bar.
 ---
 
-Burning Monkey Solitaire is a 1996 Classic Macintosh shareware solitaire game by
-FreeVerse Software set inside a lively monkey theater complete with balcony
-hecklers, custom monkey face cards, and multiple solitaire variants.
+![Burning Monkey Solitaire 1.0 gameplay](incoming/burning-monkey-solitaire/gameplay.png)
 
-![Burning Monkey Solitaire Klondike gameplay](https://assets.systemless.org/catalogue/media/sha256/f4/f4715adac4c88e6e3e8fb7bc9d3ed96b6c5d577867d8a165674f7fd227ab574b.png)
+**Burning Monkey Solitaire 1.0** is a 1997 Classic Macintosh comedy Klondike
+solitaire game by Freeverse Software, set in a simian cinema complete with a
+kibitzing monkey audience and custom illustrated playing cards.
 
-Dismiss the shareware registration dialog with **Don't Register**, then click
-the stock pile to deal cards and drag cards across the tableau to play.
+Deal cards from the stock pile, build up the four suit foundations, and stack
+alternating-color tableau runs while the primates in the theater boxes cheer
+and heckle from the sidelines.
