@@ -8611,6 +8611,19 @@
     }
 
     #[test]
+    fn modal_word_selection_distinguishes_standalone_accents_from_accented_letters() {
+        let (mut disp, _, mut bus) = setup();
+        // Mac OS 8.1 separates standalone ´ and ¨ but keeps é and ü in the word.
+        for byte in [0xAB, 0xAC, 0x8E, 0x9F] {
+            let handle = make_te_with_text(&mut disp, &mut bus, &[b'a', b'b', byte, b'c', b'd']);
+            for (pos, bounds) in [(0, (0, 2)), (2, (2, 3)), (4, (3, 5))] {
+                let expected = if matches!(byte, 0xAB | 0xAC) { bounds } else { (0, 5) };
+                assert_eq!(disp.modal_word_bounds(&bus, handle, pos), expected, "{byte:#x}");
+            }
+        }
+    }
+
+    #[test]
     fn modal_word_selection_stops_at_macroman_guillemets() {
         let (mut disp, _, mut bus) = setup();
         let handle = make_te_with_text(&mut disp, &mut bus, b"ab\xC7cd\xC8ef");
