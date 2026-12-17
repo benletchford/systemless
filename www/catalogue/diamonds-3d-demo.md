@@ -2,92 +2,82 @@
 id: diamonds-3d-demo
 kind: game
 title: Diamonds 3D Demo
-summary: Move a paddle through a 3D brick field in Varcon's arcade demo.
-developer: Varcon Systems
+summary: >-
+  Classic Macintosh 3D brick-breaker game by Varcon Systems and MacSoft with
+  dual-architecture PowerPC and 68K support, first-person tunnel perspective, and
+  mouse-controlled paddle play.
+developer: Varcon Systems, Incorporated
 publisher: MacSoft
 year: 1995
 architectures:
-- 68k
 - ppc
-default_architecture: 68k
+- 68k
+default_architecture: ppc
 category: Arcade
 launch_enabled: true
 compatibility:
   status: playable
   verified:
-  - date: "2026-10-01"
+  - date: "2026-12-17"
     tester: Catalogue maintainer
-    systemless_version: 0.70.1 + deterministic play runner
-    architecture: 68k
+    systemless_version: 42139397f
+    architecture: ppc
     environment: >-
-      Replayed the unchanged download demo, clicked NEW, and reached the first brick
-      field. A mouse move shifted the paddle from the upper right to the left side. A
-      matched no-input replay at the same guest tick kept the paddle in its original
-      position.
+      Native headless ci-test replay of the unchanged Diamonds 3D Download Demo
+      1.0d2 BinHex archive on PowerPC (--prefer-powerpc) and Classic 68K
+      (--prefer-classic-68k). Accepts the 256-color monitor prompt, opens the
+      metallic 3D cabinet interface, clicks NEW to open the blast doors into
+      Level 01 (Easy Money), tracks mouse paddle movement, and animates the 3D
+      ball across 580 frontend ticks (580 guest ticks on PPC, 1180 guest ticks
+      on 68K) with zero budget-exhausted frames.
     status: playable
-    evidence: https://github.com/benletchford/systemless/issues/3698
-  - date: "2026-10-01"
-    tester: Catalogue maintainer
-    systemless_version: 0.71.0 + release-mode browser build
-    architecture: 68k
-    environment: >-
-      Chrome fetched the unchanged demo archive once, clicked NEW, and reached the
-      active brick field. Mouse movement shifted the paddle across the field. A
-      five-second active-play sample measured 60.1 host frames/s, 60.1 guest ticks/s, a 22.8 ms
-      maximum frame, and a 129 ms minimum audio queue.
-    status: playable
-    evidence: https://github.com/benletchford/systemless/issues/3698
-runtime:
-  runtime_pacing:
-    cpu_mhz: 10
+    evidence: https://github.com/benletchford/systemless/issues/8056
 artifacts:
 - id: archive
   role: archive
-  format: sit
+  format: hqx
   source:
-    type: sha256
-    sha256: 504a95439fc60ee3f2dea59e7314935573767bd425995d53c83cc623527efbff
-    size_bytes: 1492789
+    type: url
+    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/diamonds-three-d-demo.hqx
+    expected_sha256: 13ffbbf59cd4dbedd5f1d02e29f6753b2bf5fb130f96682a227d02eb951974f0
+    expected_size: 2432527
   provenance:
     redistribution: permitted
     original: true
     sources:
-    - https://classicmacdemos.com/diamonds-3d
-    rights_holder: Varcon Systems / MacSoft
+    - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/diamonds-three-d-demo.hqx
+    - https://github.com/benletchford/systemless/issues/8056
+    license: Freeware demo
+    rights_holder: Varcon Systems, Incorporated
     permission: >-
-      The unchanged archive contains Diamonds 3D Download Demo 1.0d2 and its bundled
-      README, which distinguishes this demo from the full CD-ROM release. No
-      redistribution restriction was found in the README.
+      Freely redistributable playable download demo (Diamonds 3D Download Demo
+      1.0d2) distributed via the Info-Mac Archive by Varcon Systems / MacSoft
+      (1995).
     notes: >-
-      Original 1,492,789-byte StuffIt archive, SHA-256
-      504a95439fc60ee3f2dea59e7314935573767bd425995d53c83cc623527efbff.
-      The promoted public object matched this hash and byte count.
+      Original BinHex-encoded StuffIt archive containing the fat-binary
+      Diamonds 3D DEMO application (2,432,527 bytes, SHA-256
+      13ffbbf59cd4dbedd5f1d02e29f6753b2bf5fb130f96682a227d02eb951974f0).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: sha256
-    sha256: 6c3d89e3857591af9ac4bc15e1e06ddfff2b65298208a6c129d30f9c86c9620c
-    size_bytes: 163946
+    type: incoming
+    path: catalogue/incoming/diamonds-3d-demo/gameplay.png
   provenance:
     redistribution: permitted
     original: true
     content_only: true
     sources:
-    - https://github.com/benletchford/systemless/issues/3698
-    permission: >-
-      Fresh gameplay capture made from the original demo for this catalogue entry.
-      The underlying game artwork remains its owners' property.
-    notes: >-
-      620-by-460 Chrome capture of the active brick field after mouse input.
-      The promoted public screenshot matched its recorded hash and byte count.
-references:
-- https://classicmacdemos.com/diamonds-3d
+    - https://github.com/benletchford/systemless/issues/8056
+    rights_holder: Varcon Systems, Incorporated
+    permission: Fresh Systemless capture from the freely redistributable Diamonds 3D Demo distribution.
 ---
 
-## Clear the bricks
+**Diamonds 3D Demo** is a 1995 classic Macintosh 3D brick-breaker game by
+Varcon Systems and published by MacSoft, distributed as a fat binary supporting
+both PowerPC and 68K.
 
-![Diamonds 3D first level](https://assets.systemless.org/catalogue/media/sha256/6c/6c3d89e3857591af9ac4bc15e1e06ddfff2b65298208a6c129d30f9c86c9620c.png)
+Click **NEW** to open the blast doors into the 3D tunnel, move the translucent
+paddle with the mouse, and bounce the ball to clear all the diamond bricks.
 
-Click NEW to start. Move the mouse to position the paddle under the ball,
-then click to release the ball. Clear the diamond bricks to finish the level.
+![Diamonds 3D Demo gameplay screenshot](incoming/diamonds-3d-demo/gameplay.png)
