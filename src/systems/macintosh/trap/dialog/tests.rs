@@ -8575,6 +8575,19 @@
     }
 
     #[test]
+    fn modal_word_selection_distinguishes_macroman_dashes_from_hyphens() {
+        let (mut disp, _, mut bus) = setup();
+        for text in [b"ab\xD0cd", b"ab\xD1cd"] {
+            let handle = make_te_with_text(&mut disp, &mut bus, text);
+            for (pos, expected) in [(0, (0, 2)), (2, (2, 3)), (4, (3, 5))] {
+                assert_eq!(disp.modal_word_bounds(&bus, handle, pos), expected);
+            }
+        }
+        let handle = make_te_with_text(&mut disp, &mut bus, b"caf\x8E-bar");
+        assert_eq!(disp.modal_word_bounds(&bus, handle, 0), (0, 8));
+    }
+
+    #[test]
     fn modal_word_selection_separates_repeated_joiners() {
         let (mut disp, _, mut bus) = setup();
         for text in [b"ab--cd", b"ab..cd", b"ab''cd"] {
