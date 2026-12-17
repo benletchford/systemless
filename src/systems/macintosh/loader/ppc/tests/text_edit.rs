@@ -2194,8 +2194,14 @@ fn te_cal_text_takes_the_text_length_from_a_replaced_text_handle() {
 
 #[test]
 fn ppc_te_word_bounds_handles_separators_and_numeric_commas() {
+    assert_eq!(ppc_te_word_bounds(b"caf\x8E-bar", 3), (0, 8));
     for (text, ranges) in [
         ("a,c", &[(0, 1), (1, 2), (2, 3)][..]),
+        ("a--c", &[(0, 1), (1, 2), (2, 3), (3, 4)][..]),
+        ("1-23", &[(0, 1), (1, 2), (2, 4)][..]),
+        ("a-c", &[(0, 3)][..]),
+        ("-a-", &[(0, 1), (1, 2), (2, 3)][..]),
+        ("a-1", &[(0, 1), (1, 2), (2, 3)][..]),
         ("a//c", &[(0, 1), (1, 2), (2, 3), (3, 4)][..]),
         ("a==c", &[(0, 1), (1, 2), (2, 3), (3, 4)][..]),
         ("ab;cd:ef", &[(0, 2), (2, 3), (3, 5), (5, 6), (6, 8)][..]),
