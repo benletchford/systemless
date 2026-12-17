@@ -4,8 +4,7 @@ kind: game
 title: Poker 3.0
 summary: >-
   Classic Macintosh 5-card draw video poker game by Robbie R. Veith with
-  dual-architecture PowerPC and 68K support, card holding, betting, and sound
-  effects.
+  dual-architecture PowerPC and 68K support, card holding, betting, and sound effects.
 developer: Robbie R. Veith
 publisher: Info-Mac Archive
 year: 1995
@@ -24,11 +23,11 @@ compatibility:
     architecture: ppc
     environment: >-
       Native headless ci-test replay of the unchanged Poker 3.0 BinHex archive on
-      PowerPC (--prefer-powerpc) and Classic 68K (--prefer-classic-68k). Launches
-      into the 5-card draw poker window, clicks DRAW to deduct the $50 bet and deal
-      a fresh hand, clicks two cards to mark them HELD, and clicks DRAW to replace
-      the three unheld cards across 350 frontend ticks (350 guest ticks on PPC, 950
-      guest ticks on 68K) with zero budget-exhausted frames.
+      PowerPC (--prefer-powerpc) and Classic 68K (--prefer-classic-68k). Launches into the
+      5-card draw poker window, clicks DRAW to deduct the $50 bet and deal a fresh
+      hand, clicks two cards to mark them HELD, and clicks DRAW to replace the three
+      unheld cards across 350 frontend ticks (350 guest ticks on PPC, 950 guest ticks on
+      68K) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8052
 artifacts:
@@ -36,10 +35,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/poker-30.hqx
-    expected_sha256: 16fe248c10395996aa69aeba3d3940926a3b376c6ccd26854f362b011781c1c1
-    expected_size: 48469
+    type: sha256
+    sha256: 16fe248c10395996aa69aeba3d3940926a3b376c6ccd26854f362b011781c1c1
+    size_bytes: 48469
   provenance:
     redistribution: permitted
     original: true
@@ -59,8 +57,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/poker-30/gameplay.png
+    type: sha256
+    sha256: e4a4e0a4a7f56fdfcf04f07542d0eeff55501c07a9c3478bb01242d57b50fb5f
+    size_bytes: 1402
   provenance:
     redistribution: permitted
     original: true
@@ -77,4 +76,4 @@ Robbie R. Veith, distributed as a fat binary supporting both PowerPC and 68K.
 Place your bet, deal a five-card hand, click any cards you want to keep, and
 draw replacements to build winning poker hands.
 
-![Poker 3.0 gameplay screenshot](incoming/poker-30/gameplay.png)
+![Poker 3.0 gameplay screenshot](https://assets.systemless.org/catalogue/media/sha256/e4/e4a4e0a4a7f56fdfcf04f07542d0eeff55501c07a9c3478bb01242d57b50fb5f.png)
