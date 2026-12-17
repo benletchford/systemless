@@ -1166,6 +1166,15 @@ pub use crate::callback_manager::{ProcessTimerTask as TimerTask, ProcessVblTask 
 pub(crate) const LOADSEG_GETRESOURCE_SENTINEL: u16 = 0x51F0;
 pub(crate) const RESOURCE_CHECKLOAD_SENTINEL: u16 = 0x51F2;
 
+/// What releasing a resource file's state left behind.
+struct ReleasedResourceFile {
+    name: Option<String>,
+    /// The 68K Resource Manager's current file afterwards.
+    surviving_current: u16,
+    freed_ptrs: usize,
+    freed_handles: usize,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct ResourceCheckLoadState {
     pub return_pc: u32,
@@ -1713,6 +1722,9 @@ pub struct TrapDispatcher {
     /// HLE `_LoadSeg` after that native `_GetResource` hook returns.
     pub(crate) loadseg_getresource_trampoline_addr: Option<u32>,
     pub(crate) resource_checkload_stack: Vec<ResourceCheckLoadState>,
+    /// Paths of the native process's resource files mirrored for 68K code,
+    /// by reference number.
+    mirrored_native_resource_files: HashMap<u16, String>,
     pub(crate) resource_checkload_trampoline: Option<u32>,
 
     /// One-shot flag for auto-pop traps whose HLE handler deliberately
@@ -4337,6 +4349,7 @@ impl TrapDispatcher {
             loadseg_getresource_state: None,
             loadseg_getresource_trampoline_addr: None,
             resource_checkload_stack: Vec::new(),
+            mirrored_native_resource_files: HashMap::default(),
             resource_checkload_trampoline: None,
             preserve_auto_pop_pc_once: false,
             pending_window_disposals: Vec::new(),
@@ -7654,18 +7667,14 @@ impl TrapDispatcher {
             .map(|name| name.as_str())
     }
 
-    pub(crate) fn close_resource_file_refnum(
+    /// Forget the resources of the file open under `refnum`: its map entry,
+    /// backing data and the handles and data its resources were loaded into.
+    /// The file's access path and guest map are left to the caller.
+    fn release_resource_file(
         &mut self,
         bus: &mut MacMemoryBus,
         refnum: u16,
-    ) -> bool {
-        if refnum == 0 {
-            return false;
-        }
-
-        let _ = self.flush_resource_file_refnum(bus, refnum);
-
-        let closing_current = self.current_resource_refnum() == refnum;
+    ) -> Option<ReleasedResourceFile> {
         let closed = self.with_resource_manager_mut(|resource_manager| {
             let resources = resource_manager.resources.as_mut()?;
             if !resources.files.contains_key(&refnum) {
@@ -7715,20 +7724,8 @@ impl TrapDispatcher {
                 resources.current_file,
             ))
         });
-        let Some((file_ptrs, externally_referenced_ptrs, closed_name, surviving_classic_current)) =
-            closed
-        else {
-            return false;
-        };
-        if closing_current {
-            self.process_file_system
-                .resource_manager
-                .current_resource_file
-                .with_mut(|current_file| {
-                    *current_file = surviving_classic_current as i16;
-                });
-        }
-        Self::unlink_resource_file_map(bus, refnum);
+        let (file_ptrs, externally_referenced_ptrs, closed_name, surviving_current) = closed?;
+        self.mirrored_native_resource_files.remove(&refnum);
         self.clear_resource_file_backing_data(refnum);
         self.clear_resource_file_handle_index(refnum);
         self.with_resource_manager_mut(|resource_manager| {
@@ -7777,6 +7774,38 @@ impl TrapDispatcher {
             }
         });
 
+        Some(ReleasedResourceFile {
+            name: closed_name,
+            surviving_current,
+            freed_ptrs,
+            freed_handles: file_handles.len(),
+        })
+    }
+
+    pub(crate) fn close_resource_file_refnum(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        refnum: u16,
+    ) -> bool {
+        if refnum == 0 {
+            return false;
+        }
+
+        let _ = self.flush_resource_file_refnum(bus, refnum);
+
+        let closing_current = self.current_resource_refnum() == refnum;
+        let Some(released) = self.release_resource_file(bus, refnum) else {
+            return false;
+        };
+        if closing_current {
+            self.process_file_system
+                .resource_manager
+                .current_resource_file
+                .with_mut(|current_file| {
+                    *current_file = released.surviving_current as i16;
+                });
+        }
+        Self::unlink_resource_file_map(bus, refnum);
         self.open_files.remove(&refnum);
         self.file_positions.remove(&refnum);
         self.write_refnums.remove(&refnum);
@@ -7786,10 +7815,7 @@ impl TrapDispatcher {
         if trace_resfile_enabled() {
             eprintln!(
                 "[RSRC] close resource refnum={} name={:?} freed_ptrs={} freed_handles={}",
-                refnum,
-                closed_name,
-                freed_ptrs,
-                file_handles.len()
+                refnum, released.name, released.freed_ptrs, released.freed_handles
             );
         }
 
@@ -9079,7 +9105,14 @@ impl TrapDispatcher {
                 .as_ref()
                 .is_some_and(|resources| resources.files.contains_key(&refnum))
             {
-                continue;
+                match self.mirrored_native_resource_files.get(&refnum) {
+                    // The native process closed the file mirrored under this
+                    // reference number and opened another that reuses it.
+                    Some(mirrored) if mirrored != path => {
+                        let _ = self.release_resource_file(bus, refnum);
+                    }
+                    _ => continue,
+                }
             }
             let Some(fork) = self.vfs_rsrc.get(path).and_then(|bytes| ResourceFork::parse(bytes))
             else {
@@ -9087,6 +9120,8 @@ impl TrapDispatcher {
             };
             self.merge_resources_from_fork(&fork, bus, refnum);
             self.set_resource_file_name(refnum, path.clone());
+            self.mirrored_native_resource_files
+                .insert(refnum, path.clone());
             if refnum == current {
                 continue;
             }
