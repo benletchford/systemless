@@ -5308,9 +5308,9 @@ impl super::TrapDispatcher {
         // Roman TextEdit joins letters across a single apostrophe, hyphen
         // or period. Between digits, a comma replaces the hyphen in that set.
         let (start, end) = Self::te_word_bounds_in_text(&text, pos);
-        // MacRoman bullets, guillemets, ellipses, dashes and curly quotes separate words.
+        // MacRoman inverted marks, bullets, guillemets, ellipses, dashes and curly quotes separate words.
         // A right single quote also acts as an apostrophe between letters or digits.
-        let is_separator = |b: u8| matches!(b, 0xA5 | 0xC7..=0xC9 | 0xD0..=0xD5);
+        let is_separator = |b: u8| matches!(b, 0xA5 | 0xC0 | 0xC1 | 0xC7..=0xC9 | 0xD0..=0xD5);
         let letter = |b: u8| b.is_ascii_alphabetic() || (!b.is_ascii() && !is_separator(b));
         let mut left = start as usize;
         for i in left..end as usize {

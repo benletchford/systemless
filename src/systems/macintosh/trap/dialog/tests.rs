@@ -8588,6 +8588,17 @@
     }
 
     #[test]
+    fn modal_word_selection_stops_at_inverted_question_and_exclamation_marks() {
+        let (mut disp, _, mut bus) = setup();
+        for mark in [0xC0, 0xC1] {
+            let handle = make_te_with_text(&mut disp, &mut bus, &[b'a', b'b', mark, b'c', b'd']);
+            assert_eq!(disp.modal_word_bounds(&bus, handle, 0), (0, 2));
+            assert_eq!(disp.modal_word_bounds(&bus, handle, 2), (2, 3));
+            assert_eq!(disp.modal_word_bounds(&bus, handle, 4), (3, 5));
+        }
+    }
+
+    #[test]
     fn modal_word_selection_stops_at_macroman_guillemets() {
         let (mut disp, _, mut bus) = setup();
         let handle = make_te_with_text(&mut disp, &mut bus, b"ab\xC7cd\xC8ef");
