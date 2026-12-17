@@ -10693,16 +10693,77 @@
         assert_eq!(cpu.read_reg(Register::PC), BITS_PROC);
         assert_eq!(bus.read_byte(0x300480), 0x00, "the blit must not have run");
 
-        // CopyBits' own 22-byte frame is popped and StdBits' 18-byte frame plus
-        // a 4-byte return address is pushed in its place.
+        // CopyBits' own 22-byte frame is popped and StdBits' 18-byte frame is
+        // pushed in its place, between the caller's return address and the
+        // return glue the proc goes back through.
         let sp = cpu.read_reg(Register::A7);
-        assert_eq!(sp, TEST_SP + 22 - 22);
-        assert_eq!(bus.read_long(sp), RETURN_PC);
+        assert_eq!(sp, TEST_SP + 22 - 26);
+        assert_eq!(bus.read_long(sp), d.bits_proc_return_glue);
         assert_eq!(bus.read_long(sp + 4), 0, "maskRgn");
         assert_eq!(bus.read_word(sp + 8), 0, "mode");
         assert_eq!(bus.read_long(sp + 10), dst_rect_ptr);
         assert_eq!(bus.read_long(sp + 14), src_rect_ptr);
         assert_eq!(bus.read_long(sp + 18), src_bits_ptr);
+        assert_eq!(bus.read_long(sp + 22), RETURN_PC);
+    }
+
+    /// Runs the bitsProc return glue the way the CPU would after the proc
+    /// pops its 18 bytes of arguments: count the call finished, then return
+    /// to the CopyBits caller.
+    fn return_from_bits_proc(
+        d: &TrapDispatcher,
+        cpu: &mut impl CpuOps,
+        bus: &mut MacMemoryBus,
+    ) {
+        let glue = d.bits_proc_return_glue;
+        assert_eq!(bus.read_word(glue), 0x5379, "SUBQ.W #1,(abs).L");
+        assert_eq!(bus.read_word(glue + 6), 0x4E75, "RTS");
+        let counter = bus.read_long(glue + 2);
+        let sp = cpu.read_reg(Register::A7) + 4 + 18;
+        bus.write_word(counter, bus.read_word(counter).wrapping_sub(1));
+        cpu.write_reg(Register::PC, bus.read_long(sp));
+        cpu.write_reg(Register::A7, sp + 4);
+    }
+
+    #[test]
+    fn copybits_reaches_the_bitsproc_again_after_it_returns() {
+        // The re-entry guard covers only calls made while the proc runs. Once
+        // it has returned, a later CopyBits from deeper in the stack (for
+        // example HyperCard's card update inside a script handler) must go
+        // through the replacement proc again.
+        let (mut d, mut cpu, mut bus) = setup_with_port();
+        d
+            .current_port
+            .with_mut(|current_port| *current_port = 0x181000);
+        const BITS_PROC: u32 = 0x0006_F123;
+        const RETURN_PC: u32 = 0x0004_5678;
+        let _ = setup_copybits_through_port_bottleneck(&mut bus, BITS_PROC);
+        cpu.write_reg(Register::PC, RETURN_PC);
+        d.dispatch_quickdraw(true, 0x0EC, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cpu.read_reg(Register::PC), BITS_PROC);
+
+        return_from_bits_proc(&d, &mut cpu, &mut bus);
+        assert_eq!(cpu.read_reg(Register::PC), RETURN_PC);
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 22);
+
+        let deeper_sp = TEST_SP - 0x200;
+        let (src_bits_ptr, src_rect_ptr, dst_rect_ptr) =
+            setup_copybits_through_port_bottleneck(&mut bus, BITS_PROC);
+        bus.write_long(deeper_sp, 0); // maskRgn
+        bus.write_word(deeper_sp + 4, 0); // mode = srcCopy
+        bus.write_long(deeper_sp + 6, dst_rect_ptr);
+        bus.write_long(deeper_sp + 10, src_rect_ptr);
+        bus.write_long(deeper_sp + 14, 0x181000 + 2);
+        bus.write_long(deeper_sp + 18, src_bits_ptr);
+        cpu.write_reg(Register::A7, deeper_sp);
+        cpu.write_reg(Register::PC, 0x0004_9ABC);
+        d.dispatch_quickdraw(true, 0x0EC, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cpu.read_reg(Register::PC), BITS_PROC);
+        assert_eq!(bus.read_byte(0x300480), 0x00, "the blit must not have run");
     }
 
     #[test]
