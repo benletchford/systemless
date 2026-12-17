@@ -5293,6 +5293,9 @@ impl super::TrapDispatcher {
 
     fn modal_word_bounds(&self, bus: &MacMemoryBus, handle: u32, pos: usize) -> (u16, u16) {
         let text = Self::te_text_bytes(bus, handle);
+        // A click past the text hits the end caret. For a double-click,
+        // Roman TextEdit selects the word containing the last character.
+        let pos = pos.min(text.len().saturating_sub(1));
         // Classic TextEdit selects a contiguous run of spaces as one word.
         if text.get(pos) == Some(&b' ') {
             let mut start = pos;

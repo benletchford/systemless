@@ -8687,6 +8687,21 @@
     }
 
     #[test]
+    fn modal_word_selection_past_the_text_uses_the_last_character() {
+        let (mut disp, _, mut bus) = setup();
+        for (text, expected) in [
+            (&b"ab!"[..], (2, 3)),
+            (b"ab.", (2, 3)),
+            (b"ab  ", (2, 4)),
+            (b"ab cd", (3, 5)),
+            (b"", (0, 0)),
+        ] {
+            let handle = make_te_with_text(&mut disp, &mut bus, text);
+            assert_eq!(disp.modal_word_bounds(&bus, handle, text.len()), expected, "{text:?}");
+        }
+    }
+
+    #[test]
     fn modal_word_selection_groups_spaces_without_crossing_line_breaks() {
         let (mut disp, _, mut bus) = setup();
         let handle = make_te_with_text(&mut disp, &mut bus, b"ab   \r cd");
