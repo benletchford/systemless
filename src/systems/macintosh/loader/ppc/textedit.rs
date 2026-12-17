@@ -1702,20 +1702,22 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
         b.is_ascii_alphabetic() || (!b.is_ascii() && !is_space(b) && !macroman_separator(b))
     };
     let is_separator = |i: usize| match text[i] {
-        // A right single quote doubles as an apostrophe inside words and numbers.
-        0xD5 if i > 0 && i + 1 < text.len() => {
+        // Periods and both forms of apostrophe join like neighbors only.
+        b'.' | b'\'' | 0xD5 => {
+            if i == 0 || i + 1 == text.len() {
+                return true;
+            }
             let (prev, next) = (text[i - 1], text[i + 1]);
             !((letter(prev) && letter(next)) || (prev.is_ascii_digit() && next.is_ascii_digit()))
         }
         b if is_space(b) || macroman_separator(b) => true,
-        b'/' | b';' | b':' | b'=' | b'(' | b')' | b'[' | b']' => true,
         b'-' => !(i > 0 && letter(text[i - 1]) && text.get(i + 1).copied().is_some_and(letter)),
         b',' => {
             !(i > 0
                 && text[i - 1].is_ascii_digit()
                 && text.get(i + 1).is_some_and(u8::is_ascii_digit))
         }
-        _ => false,
+        b => b.is_ascii_punctuation(),
     };
     if word_start < text.len() && is_separator(word_start) {
         return (word_start, word_start + 1);
