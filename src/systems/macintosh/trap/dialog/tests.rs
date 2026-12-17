@@ -8590,9 +8590,13 @@
     #[test]
     fn modal_word_selection_stops_at_macroman_symbols_and_inverted_marks() {
         let (mut disp, _, mut bus) = setup();
+        // Roman TextEdit separates µ (0xB5) but keeps ø (0xBF) inside a word.
+        let word = make_te_with_text(&mut disp, &mut bus, b"ab\xBFcd");
+        assert_eq!(disp.modal_word_bounds(&bus, word, 2), (0, 5));
+
         for mark in [
-            0xA2, 0xA3, 0xA8, 0xA9, 0xAA, 0xAD, 0xB0, 0xB1, 0xB2, 0xB3, 0xB4, 0xB9, 0xC0,
-            0xC1, 0xC5,
+            0xA0, 0xA2, 0xA3, 0xA4, 0xA6, 0xA8, 0xA9, 0xAA, 0xAD, 0xB0, 0xB1, 0xB2, 0xB3, 0xB4,
+            0xB5, 0xB6, 0xB7, 0xB9, 0xBA, 0xC0, 0xC1, 0xC3, 0xC5, 0xC6,
         ] {
             let handle = make_te_with_text(&mut disp, &mut bus, &[b'a', b'b', mark, b'c', b'd']);
             assert_eq!(disp.modal_word_bounds(&bus, handle, 0), (0, 2));
