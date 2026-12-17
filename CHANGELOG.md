@@ -1,5 +1,79 @@
 # Changelog
 
+## [0.143.0](https://github.com/benletchford/systemless/compare/v0.142.0...v0.143.0) (2026-12-16)
+
+
+### Features
+
+* **catalogue:** add 500 Supreme 1.0 ([#8009](https://github.com/benletchford/systemless/issues/8009)) ([4b3bf58](https://github.com/benletchford/systemless/commit/4b3bf5879742ff031619dc4e1fdb0161de83b010))
+* **catalogue:** add AntiQuadra 2.0.2 ([#8024](https://github.com/benletchford/systemless/issues/8024)) ([e42154e](https://github.com/benletchford/systemless/commit/e42154ebaeae6e5147a60980981781240a277f77))
+* **catalogue:** add BattleTanks 2.12 ([#7929](https://github.com/benletchford/systemless/issues/7929)) ([9ef6705](https://github.com/benletchford/systemless/commit/9ef67056c5f419de9db5b2950a6686928231efec))
+* **catalogue:** add BOOM 1.1 ([#7948](https://github.com/benletchford/systemless/issues/7948)) ([190f18d](https://github.com/benletchford/systemless/commit/190f18d77b4456d0a884d6c556d4a1dfce22786c))
+* **catalogue:** add Bunny Killer II 2.1.1 ([#7987](https://github.com/benletchford/systemless/issues/7987)) ([2b9e87c](https://github.com/benletchford/systemless/commit/2b9e87c4dd1dc834afb91653b77bad8b27a6c5a3))
+* **catalogue:** add Burning Monkey Solitaire ([#7950](https://github.com/benletchford/systemless/issues/7950)) ([918d5b1](https://github.com/benletchford/systemless/commit/918d5b1316217f063db0ac81bb98c499c699d81e))
+* **catalogue:** add CatchEm ([#7977](https://github.com/benletchford/systemless/issues/7977)) ([9e3dc36](https://github.com/benletchford/systemless/commit/9e3dc36bdc7f9c5ea102c668fdd010b10f419a05))
+* **catalogue:** add Clash of the Dark ([#7990](https://github.com/benletchford/systemless/issues/7990)) ([6cb4416](https://github.com/benletchford/systemless/commit/6cb4416a2216dbf8b2bada097c35f7dd9269a878))
+* **catalogue:** add CrossPuzzler 1.10 Demo ([#7937](https://github.com/benletchford/systemless/issues/7937)) ([5cb6826](https://github.com/benletchford/systemless/commit/5cb682662debab8597e613c40768bc1b01426e0e))
+* **catalogue:** add Cryptix 1.1.1 ([#7917](https://github.com/benletchford/systemless/issues/7917)) ([a810561](https://github.com/benletchford/systemless/commit/a810561e943a5def3e2e2eb8f23cf5adc8be6855))
+* **catalogue:** add Cryptogrammer 1.1.2 ([#7935](https://github.com/benletchford/systemless/issues/7935)) ([b702b94](https://github.com/benletchford/systemless/commit/b702b94f37d9c402bd47b83a6b088435f2cd9db0))
+* **catalogue:** add Despair 1.4 ([#7942](https://github.com/benletchford/systemless/issues/7942)) ([11303f4](https://github.com/benletchford/systemless/commit/11303f402639093672cb2bf066bb64a84faf3f20))
+* **catalogue:** add Eliza 6.0 ([#7911](https://github.com/benletchford/systemless/issues/7911)) ([bd9da79](https://github.com/benletchford/systemless/commit/bd9da795909039f256aae46217d941be53e0c03d))
+* **catalogue:** add Enigma 1.3 ([#7994](https://github.com/benletchford/systemless/issues/7994)) ([6c96cb7](https://github.com/benletchford/systemless/commit/6c96cb705a0a6298efc9a3b7fb70427d7be64f9f))
+* **catalogue:** add GopherGolf 3.1.0 ([#7960](https://github.com/benletchford/systemless/issues/7960)) ([5624aa2](https://github.com/benletchford/systemless/commit/5624aa22475e5a10ec57cf92864629f5ecfca260))
+* **catalogue:** add Gridz 1.0 Demo ([#7939](https://github.com/benletchford/systemless/issues/7939)) ([e2353c3](https://github.com/benletchford/systemless/commit/e2353c371bb0ca447b009e98137eb79ac1760fe7))
+* **catalogue:** add Guessword 1.5 ([#7908](https://github.com/benletchford/systemless/issues/7908)) ([e6b3d4e](https://github.com/benletchford/systemless/commit/e6b3d4e88e809ae534effd3845f4e697c8a43a65))
+* **catalogue:** add Hexx! 1.2 ([#8003](https://github.com/benletchford/systemless/issues/8003)) ([ef3236c](https://github.com/benletchford/systemless/commit/ef3236c32692b840fceb0d6679cf5865dedd2c89))
+* **catalogue:** add HoldemMaster 1.1 Demo ([#8040](https://github.com/benletchford/systemless/issues/8040)) ([66d203e](https://github.com/benletchford/systemless/commit/66d203e1853b707d4b32b0cfcf7897e3283d9bc7))
+* **catalogue:** add Line Up! 2.0.2 ([#8007](https://github.com/benletchford/systemless/issues/8007)) ([3172caf](https://github.com/benletchford/systemless/commit/3172caf13c4cb95fb70668c3b1a1741b027a49a2))
+* **catalogue:** add Macman Classic Pro 1.0 ([#7958](https://github.com/benletchford/systemless/issues/7958)) ([14c2444](https://github.com/benletchford/systemless/commit/14c2444369f74ab78b4394e07e5b2098775b1fe5))
+* **catalogue:** add MacQubic 3.2 ([#8034](https://github.com/benletchford/systemless/issues/8034)) ([e5495e4](https://github.com/benletchford/systemless/commit/e5495e4f930e0ee37c0da59911ad9b803b0e5973))
+* **catalogue:** add Manic Minefields 1.3.1 ([#8011](https://github.com/benletchford/systemless/issues/8011)) ([9b90f7b](https://github.com/benletchford/systemless/commit/9b90f7bd8fcbbfb8ee20462a24e1dec9bf1ab596))
+* **catalogue:** add Mantra II 1.02 ([#7952](https://github.com/benletchford/systemless/issues/7952)) ([9e1a837](https://github.com/benletchford/systemless/commit/9e1a837db747c4262679c197a1a0656d0b3809dc))
+* **catalogue:** add Montana 2.1 ([#8036](https://github.com/benletchford/systemless/issues/8036)) ([6c7836d](https://github.com/benletchford/systemless/commit/6c7836d4ffd446f308b0f94b2729f502fe7c8eba))
+* **catalogue:** add Paragon Baccarat 1.1 ([#7927](https://github.com/benletchford/systemless/issues/7927)) ([2746c87](https://github.com/benletchford/systemless/commit/2746c87bacf2f9be7187605b6523dada2c6c7649))
+* **catalogue:** add Pegged 2.13 ([#7964](https://github.com/benletchford/systemless/issues/7964)) ([2d7bb65](https://github.com/benletchford/systemless/commit/2d7bb65b75f549fc5abcc6771ad835ce4dadeba0))
+* **catalogue:** add Progression Solitaire 1.7 ([#7992](https://github.com/benletchford/systemless/issues/7992)) ([04e390e](https://github.com/benletchford/systemless/commit/04e390e3fd1c882f68cae623596a98fa0cee7331))
+* **catalogue:** add SkyDive 1.0 ([#7971](https://github.com/benletchford/systemless/issues/7971)) ([e014f48](https://github.com/benletchford/systemless/commit/e014f48702cd65cd374e61e4c32114c8b9260400))
+* **catalogue:** add Soldiers of the Sun 3.0 ([#7975](https://github.com/benletchford/systemless/issues/7975)) ([3aa4d7b](https://github.com/benletchford/systemless/commit/3aa4d7b88590a2d0b2f4d91c2a1931d9cb2d0f9d))
+* **catalogue:** add Solitaire House 1.0 ([#8028](https://github.com/benletchford/systemless/issues/8028)) ([f502acd](https://github.com/benletchford/systemless/commit/f502acdb5d10a164ec7b24ffa152d466778b1f61))
+* **catalogue:** add SpoydWorks Solitaire 2.0.2 ([#8038](https://github.com/benletchford/systemless/issues/8038)) ([e3edb7c](https://github.com/benletchford/systemless/commit/e3edb7c56921b95eb53cdee203d8ed1851703dc5))
+* **catalogue:** add Video Poker 5000 1.1 ([#8017](https://github.com/benletchford/systemless/issues/8017)) ([154f613](https://github.com/benletchford/systemless/commit/154f61352188a7e7fa3e5c1472ed10b7b76db411))
+* **catalogue:** add Virtual Pong 1.0 ([#7967](https://github.com/benletchford/systemless/issues/7967)) ([2243de8](https://github.com/benletchford/systemless/commit/2243de82a6420248f0ce589b55013a0b05bed738))
+* **catalogue:** add Wheel of Fortune ([#8019](https://github.com/benletchford/systemless/issues/8019)) ([7746d14](https://github.com/benletchford/systemless/commit/7746d14a273e529b3598d94df0f16213f05411f9))
+
+
+### Bug Fixes
+
+* **68k:** extend modal text selections by word on double-click drag ([5b66a5d](https://github.com/benletchford/systemless/commit/5b66a5d976b4a83ce3a2e219851f2ea5b02c6ff1))
+* **68k:** preserve text across symbol boundaries in modal word selection ([b039963](https://github.com/benletchford/systemless/commit/b039963037029b169cab5e536d06c9a0cbcdb942))
+* **68k:** preserve the next word when a modal word drag ends on a space ([83cff0c](https://github.com/benletchford/systemless/commit/83cff0c4f8b6fef73cba0b5d0473365204ac4084))
+* **68k:** respect punctuation neighbors in modal word selection ([86a2eb6](https://github.com/benletchford/systemless/commit/86a2eb65d29fc25ffaab5b6f8c19e5404195a68e))
+* **68k:** select spaces and word edges on modal double-clicks ([#7956](https://github.com/benletchford/systemless/issues/7956)) ([de07655](https://github.com/benletchford/systemless/commit/de076554698e926a1d4fbe09bc0cc1c245d62765))
+* **68k:** select words on double-click in modal text fields ([7a35b40](https://github.com/benletchford/systemless/commit/7a35b4070b8314d2390a172cd9514d430c1e38ff))
+* **68k:** stop modal word selection at nonnumeric commas ([ee026ff](https://github.com/benletchford/systemless/commit/ee026ff26e43ea4a9db3ee4fe8afa8ba52f258d2))
+* **68k:** stop modal word selection at slashes ([2b507fb](https://github.com/benletchford/systemless/commit/2b507fb87fa7aad9e855e9ba1b25a0593e5f61a3))
+* **68k:** stop modal word selections at punctuation separators ([967103b](https://github.com/benletchford/systemless/commit/967103b85cdf5e82b883efe247435d9967fbd409))
+* **68k:** track Shift-drag selections in modal text fields ([9d9dceb](https://github.com/benletchford/systemless/commit/9d9dcebd4fd5c7ce7f868f2e910e255cd428baf7))
+* **launcher:** name programs when a launch fails ([#8020](https://github.com/benletchford/systemless/issues/8020)) ([3e2d9be](https://github.com/benletchford/systemless/commit/3e2d9beced57be3e14363475aa2c8f73faf23098))
+* **mac:** center legacy open dialogs at the zero origin ([cd74877](https://github.com/benletchford/systemless/commit/cd74877dbebb98126b310623d90b4bad59d0e85b))
+* **ppc:** extend modal text selections by word on double-click drag ([b4e30ac](https://github.com/benletchford/systemless/commit/b4e30acbdf719823c27459f10d9025a1b2ac7679))
+* **ppc:** extend modal text selections with Shift-Left and Shift-Right ([ba54761](https://github.com/benletchford/systemless/commit/ba54761116f93235547049f5651e4ad03c3b1217))
+* **ppc:** reset TextEdit double-click timing after text replacement ([668a545](https://github.com/benletchford/systemless/commit/668a5454432956ca98492c55f782503312daf826))
+* **ppc:** select commas separately in TextEdit unless they join digits ([942074d](https://github.com/benletchford/systemless/commit/942074d6918e1675fe8b79df40f16744d2b3a983))
+* **ppc:** select contiguous spaces on TextEdit double-clicks ([d6089c9](https://github.com/benletchford/systemless/commit/d6089c9c2a50db5ec58cc03e7b700d5cced13dfa))
+* **ppc:** select each slash separately in TextEdit ([29abde8](https://github.com/benletchford/systemless/commit/29abde8b41926ee59fc356cc4b0385c6d4a2fac4))
+* **ppc:** select words on double-click in modal text fields ([9cc0dc1](https://github.com/benletchford/systemless/commit/9cc0dc124bb65cdc40d817a147c0037f8188d767))
+* **ppc:** stop TextEdit word selections at punctuation separators ([4304f39](https://github.com/benletchford/systemless/commit/4304f39b65a1253b6e7a6aad65deb20a1954bb15))
+* **ppc:** track drag selections in modal text fields ([cbca784](https://github.com/benletchford/systemless/commit/cbca784805b9b385f51208f016252fbfd78991a7))
+* **ppc:** track Shift-drag selections in modal text fields ([381a07f](https://github.com/benletchford/systemless/commit/381a07f40a3571653181e4ed26e933fa506080ec))
+
+
+### Performance Improvements
+
+* **classic-gl:** keep double-buffered color targets resident and defer swap depth readback ([#7921](https://github.com/benletchford/systemless/issues/7921)) ([b728f95](https://github.com/benletchford/systemless/commit/b728f95a9179b0e8a6f3b3c71f063427ca835c92))
+* **presentation:** speed up short plain screen writes ([794ab43](https://github.com/benletchford/systemless/commit/794ab43ac156c896cde4296768544698126470ee))
+* **vise:** accelerate word-aligned DEFLATE decoding ([16146ca](https://github.com/benletchford/systemless/commit/16146caf0d7cb7aef07f03bdadcd3cce200a10e7))
+
 ## [0.142.0](https://github.com/benletchford/systemless/compare/v0.141.0...v0.142.0) (2026-12-16)
 
 
