@@ -2229,3 +2229,15 @@ fn ppc_te_word_bounds_handles_separators_and_numeric_commas() {
         }
     }
 }
+
+#[test]
+fn ppc_te_word_bounds_split_macroman_punctuation() {
+    for separator in [0xA5, 0xC9, 0xD0, 0xD1] {
+        let text = [b'a', b'b', separator, b'c', b'd'];
+        for (offset, expected) in [(0, (0, 2)), (2, (2, 3)), (4, (3, 5))] {
+            assert_eq!(ppc_te_word_bounds(&text, offset), expected);
+        }
+        assert_eq!(ppc_te_word_bounds(&[b'a', b'-', separator], 0), (0, 1));
+        assert_eq!(ppc_te_word_bounds(&[separator, b'-', b'a'], 2), (2, 3));
+    }
+}
