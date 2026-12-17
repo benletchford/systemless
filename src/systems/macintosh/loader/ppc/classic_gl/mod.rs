@@ -347,8 +347,10 @@ impl GlContext {
                     } else {
                         batch.depth_revision
                     };
-                    let can_defer_depth = batch.starts_with_full_depth_clear()
-                        || framebuffer.can_defer_additional_depth_batch(batch.vertices.len());
+                    let can_defer_depth = framebuffer.can_defer_depth_batch(
+                        batch.vertices.len(),
+                        batch.starts_with_full_depth_clear(),
+                    );
                     batch.skip_depth_readback = defer_depth_readback
                         && can_defer_depth
                         && self.gpu.supports_deferred_depth_readback();

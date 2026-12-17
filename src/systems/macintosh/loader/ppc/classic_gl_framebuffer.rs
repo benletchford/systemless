@@ -99,7 +99,10 @@ impl ClassicGlFramebuffer {
         !self.deferred_depth.is_empty()
     }
 
-    pub(crate) fn can_defer_additional_depth_batch(&self, additional_vertices: usize) -> bool {
+    pub(crate) fn can_defer_depth_batch(&self, vertices: usize, replaces_queue: bool) -> bool {
+        if replaces_queue {
+            return vertices <= MAX_DEFERRED_DEPTH_VERTICES;
+        }
         if self.deferred_depth.len() >= MAX_DEFERRED_DEPTH_BATCHES {
             return false;
         }
@@ -108,7 +111,7 @@ impl ClassicGlFramebuffer {
             .iter()
             .map(|batch| batch.vertices.len())
             .sum();
-        queued_vertices.saturating_add(additional_vertices) <= MAX_DEFERRED_DEPTH_VERTICES
+        queued_vertices.saturating_add(vertices) <= MAX_DEFERRED_DEPTH_VERTICES
     }
 
     pub(crate) fn depth_mut(&mut self) -> &mut [f32] {
@@ -659,5 +662,19 @@ mod tests {
                 assert_eq!(a, b, "depth={depth} row={y}");
             }
         }
+    }
+
+    #[test]
+    fn depth_replay_budget_applies_to_replacement_batches() {
+        let mut fb = ClassicGlFramebuffer::new(1, 1, true).unwrap();
+        let limit = MAX_DEFERRED_DEPTH_VERTICES;
+        assert!(!fb.can_defer_depth_batch(limit + 1, true));
+        assert!(fb.can_defer_depth_batch(limit, true));
+        for _ in 0..MAX_DEFERRED_DEPTH_BATCHES {
+            fb.deferred_depth.push(ClassicGlGpuBatch::default());
+        }
+        assert!(!fb.can_defer_depth_batch(1, false));
+        assert!(fb.can_defer_depth_batch(limit, true));
+        assert!(!fb.can_defer_depth_batch(limit + 1, true));
     }
 }
