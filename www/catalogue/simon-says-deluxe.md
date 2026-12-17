@@ -23,10 +23,10 @@ compatibility:
     architecture: 68k
     environment: >-
       Native headless ci-test replay of the unchanged Simon Says Deluxe BinHex
-      archive on Classic 68K (--prefer-classic-68k). Boots cleanly to the game
-      board, starts a new game via the P button, illuminates the colored memory
-      pads, and responds to pad clicks during 1st Level gameplay across 445
-      frontend ticks (1,045 guest ticks) with zero budget-exhausted frames.
+      archive on Classic 68K (--prefer-classic-68k). Boots cleanly to the game board, starts
+      a new game via the P button, illuminates the colored memory pads, and responds to
+      pad clicks during 1st Level gameplay across 445 frontend ticks (1,045 guest
+      ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8108
 artifacts:
@@ -34,31 +34,32 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/simon-says-deluxe-game.hqx
-    expected_sha256: 5b6654a5037e961b6d10775bf6bef77796c5b2a37f71ea07e74b850ad35dbc97
-    expected_size: 748117
+    type: sha256
+    sha256: 5b6654a5037e961b6d10775bf6bef77796c5b2a37f71ea07e74b850ad35dbc97
+    size_bytes: 748117
   provenance:
     redistribution: permitted
     original: true
     sources:
-    - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/simon-says-deluxe-game.hqx
+    - >-
+      https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/simon-says-deluxe-game.hqx
     - https://github.com/benletchford/systemless/issues/8108
     license: Freeware
     rights_holder: Seeing Specially Graphics
     permission: >-
-      Freely redistributable freeware submitted directly to the Info-Mac Archive
-      by Seeing Specially Graphics (michaelz@awbbs.com).
+      Freely redistributable freeware submitted directly to the Info-Mac Archive by
+      Seeing Specially Graphics (michaelz@awbbs.com).
     notes: >-
       Original BinHex-encoded StuffIt archive (748,117 bytes, SHA-256
-      5b6654a5037e961b6d10775bf6bef77796c5b2a37f71ea07e74b850ad35dbc97) containing
-      SimonSaysDeluxe game.
+      5b6654a5037e961b6d10775bf6bef77796c5b2a37f71ea07e74b850ad35dbc97) containing SimonSaysDeluxe
+      game.
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/simon-says-deluxe/gameplay.png
+    type: sha256
+    sha256: 9f0de34732af1f68a4a448dc6dead32148a49e81f5cade50b67c87bd2160ff18
+    size_bytes: 3387
   provenance:
     redistribution: permitted
     original: true
@@ -71,7 +72,7 @@ artifacts:
       distribution.
 ---
 
-![Simon Says Deluxe gameplay](incoming/simon-says-deluxe/gameplay.png)
+![Simon Says Deluxe gameplay](https://assets.systemless.org/catalogue/media/sha256/9f/9f0de34732af1f68a4a448dc6dead32148a49e81f5cade50b67c87bd2160ff18.png)
 
 **Simon Says Deluxe** is a classic Macintosh memory-sequence arcade game by
 Seeing Specially Graphics (1999).
