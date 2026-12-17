@@ -4,8 +4,7 @@ kind: game
 title: MacTurnover 1.2.2
 summary: >-
   Classic 68K Macintosh implementation of Othello (Reversi) by John Lindal with
-  adjustable computer skill levels, two-player mode, and computer-vs-computer
-  play.
+  adjustable computer skill levels, two-player mode, and computer-vs-computer play.
 developer: John Lindal
 publisher: Info-Mac Archive
 year: 1992
@@ -23,11 +22,10 @@ compatibility:
     architecture: 68k
     environment: >-
       Native headless ci-test replay of the unchanged MacTurnover 1.2.2 BinHex
-      archive on Classic 68K (--prefer-classic-68k). Dismisses the shareware
-      startup dialog, starts a new game via Control -> New Game, chooses to go
-      first, and plays two consecutive Othello turns against the computer AI
-      with piece placement, flipping, and AI response across 545 frontend ticks
-      with zero budget-exhausted frames.
+      archive on Classic 68K (--prefer-classic-68k). Dismisses the shareware startup dialog,
+      starts a new game via Control -> New Game, chooses to go first, and plays two
+      consecutive Othello turns against the computer AI with piece placement, flipping,
+      and AI response across 545 frontend ticks with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8064
 artifacts:
@@ -35,10 +33,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/mac-turnover-122.hqx
-    expected_sha256: f1d49b53ed34d3211f75b5465e9f527529954392ea257cd2d4d9c5d94560d0fa
-    expected_size: 71193
+    type: sha256
+    sha256: f1d49b53ed34d3211f75b5465e9f527529954392ea257cd2d4d9c5d94560d0fa
+    size_bytes: 71193
   provenance:
     redistribution: permitted
     original: true
@@ -51,15 +48,16 @@ artifacts:
       Freely redistributable shareware submitted by author John Lindal to the
       Info-Mac Archive (October 5, 1992).
     notes: >-
-      Original BinHex-encoded self-extracting archive containing the 68K
-      MacTurnover 1.2.2 application (71,193 bytes, SHA-256
+      Original BinHex-encoded self-extracting archive containing the 68K MacTurnover
+      1.2.2 application (71,193 bytes, SHA-256
       f1d49b53ed34d3211f75b5465e9f527529954392ea257cd2d4d9c5d94560d0fa).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/macturnover-122/screenshot.png
+    type: sha256
+    sha256: b71b5c64cbdc70325e76ae59462e19de36575113ce88a615baf74b83d5233554
+    size_bytes: 12237
   provenance:
     redistribution: permitted
     original: true
