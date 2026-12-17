@@ -8590,7 +8590,10 @@
     #[test]
     fn modal_word_selection_stops_at_macroman_symbols_and_inverted_marks() {
         let (mut disp, _, mut bus) = setup();
-        for mark in [0xA2, 0xA3, 0xA8, 0xA9, 0xAA, 0xB4, 0xC0, 0xC1] {
+        for mark in [
+            0xA2, 0xA3, 0xA8, 0xA9, 0xAA, 0xAD, 0xB0, 0xB1, 0xB2, 0xB3, 0xB4, 0xB9, 0xC0,
+            0xC1, 0xC5,
+        ] {
             let handle = make_te_with_text(&mut disp, &mut bus, &[b'a', b'b', mark, b'c', b'd']);
             assert_eq!(disp.modal_word_bounds(&bus, handle, 0), (0, 2));
             assert_eq!(disp.modal_word_bounds(&bus, handle, 2), (2, 3));
