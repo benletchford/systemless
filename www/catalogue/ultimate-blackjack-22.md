@@ -24,11 +24,10 @@ compatibility:
     environment: >-
       Native headless ci-test replay of the unchanged Ultimate Blackjack 2.2 BinHex
       archive on Classic 68K (--prefer-classic-68k). Launches into the six-player
-      blackjack table, confirms Position 3 (Lucky, $500 bankroll), places a $5 bet,
-      deals hands to all six seats and the dealer with strategy hints, clicks Hit on
-      3 of Clubs and 10 of Clubs to draw 9 of Clubs, and resolves the full round
-      against the dealer across 915 frontend ticks (1,510 guest ticks) with zero
-      budget-exhausted frames.
+      blackjack table, confirms Position 3 (Lucky, $500 bankroll), places a $5 bet, deals
+      hands to all six seats and the dealer with strategy hints, clicks Hit on 3 of Clubs
+      and 10 of Clubs to draw 9 of Clubs, and resolves the full round against the
+      dealer across 915 frontend ticks (1,510 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8045
 artifacts:
@@ -36,10 +35,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/ultimate-blackjack-22.hqx
-    expected_sha256: 0320675552d6c2199d36d73c6aee1adc52275fef74efaba2d32c9af647d0ccde
-    expected_size: 571081
+    type: sha256
+    sha256: 0320675552d6c2199d36d73c6aee1adc52275fef74efaba2d32c9af647d0ccde
+    size_bytes: 571081
   provenance:
     redistribution: permitted
     original: true
@@ -49,17 +47,18 @@ artifacts:
     license: Shareware
     rights_holder: Matt Duggan (KT Enterprises)
     permission: >-
-      Freely redistributable Info-Mac shareware distribution posted by author
-      Matt Duggan (KT Enterprises).
+      Freely redistributable Info-Mac shareware distribution posted by author Matt
+      Duggan (KT Enterprises).
     notes: >-
-      Original BinHex-encoded archive containing Ultimate Blackjack 2.2 (571,081 bytes,
-      SHA-256 0320675552d6c2199d36d73c6aee1adc52275fef74efaba2d32c9af647d0ccde).
+      Original BinHex-encoded archive containing Ultimate Blackjack 2.2 (571,081
+      bytes, SHA-256 0320675552d6c2199d36d73c6aee1adc52275fef74efaba2d32c9af647d0ccde).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/ultimate-blackjack-22/gameplay.png
+    type: sha256
+    sha256: 5054d1a3fbf589ca32bdbb9598eb6bb79d8162de03d8fef9eb8934164b021014
+    size_bytes: 8595
   provenance:
     redistribution: permitted
     original: true
@@ -80,4 +79,4 @@ hints, drill specific hand types such as pairs or soft hands, practice card
 counting, and run statistical simulations or genetic-algorithm AI experiments to
 evaluate blackjack strategies.
 
-![Ultimate Blackjack 2.2 gameplay screenshot](incoming/ultimate-blackjack-22/gameplay.png)
+![Ultimate Blackjack 2.2 gameplay screenshot](https://assets.systemless.org/catalogue/media/sha256/50/5054d1a3fbf589ca32bdbb9598eb6bb79d8162de03d8fef9eb8934164b021014.png)
