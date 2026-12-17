@@ -559,15 +559,25 @@ pub fn mount_locked_volume_from_path(
     collect_host_directory(path, path, &mut payload, HostContainers::Preserve)?;
     // Host filenames can contain classic path separators. Check the guest
     // keys before publishing anything so one entry cannot hide another.
-    let mut targets = std::collections::HashSet::new();
-    for relative in payload
+    let mut targets = std::collections::HashMap::new();
+    for (relative, is_file) in payload
         .dirs
         .iter()
-        .chain(payload.files.iter().map(|f| &f.name))
+        .map(|dir| (dir, false))
+        .chain(payload.files.iter().map(|file| (&file.name, true)))
     {
         let path = crate::trap::TrapDispatcher::normalize_vfs_path(&format!("{name}/{relative}"));
-        if !path.contains('/') || !targets.insert(path.to_ascii_lowercase()) {
+        if !path.contains('/') || targets.insert(path.to_ascii_lowercase(), is_file).is_some() {
             return Err(format!("ambiguous guest path on mounted folder: {path:?}"));
+        }
+    }
+    // A colon can introduce implicit directories. Check after collecting all
+    // entries so the result does not depend on host directory iteration order.
+    for path in targets.keys() {
+        for (end, _) in path.match_indices('/') {
+            if targets.get(&path[..end]) == Some(&true) {
+                return Err(format!("file used as a directory on mounted folder: {path:?}"));
+            }
         }
     }
     let bytes: u64 = payload
@@ -9555,6 +9565,29 @@ mod tests {
             runner.dispatcher().vfs.get("Disc/Install/Game"),
             Some(b"data fork".as_slice())
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn live_insertion_rejects_a_file_used_as_a_parent_before_mounting() {
+        let media = tempfile::tempdir().unwrap();
+        let folder = media.path().join("Disc");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("Movies"), b"file").unwrap();
+        std::fs::write(folder.join("movies:Clips:Intro"), b"flat").unwrap();
+
+        let mut runner = new_runner();
+        let before = runner.event_manager_snapshot().queue_len;
+        assert!(insert_locked_volume_from_path(&mut runner, &folder).is_err());
+        assert!(runner.dispatcher().vfs_volume_by_name("Disc").is_none());
+        assert!(runner.vfs_directory_snapshot("Disc").is_none());
+        assert!(runner.vfs_file_snapshot("Disc/Movies").is_none());
+        assert_eq!(runner.event_manager_snapshot().queue_len, before);
+
+        std::fs::remove_file(folder.join("movies:Clips:Intro")).unwrap();
+        let volume = insert_locked_volume_from_path(&mut runner, &folder).unwrap();
+        assert_eq!(volume.file_count, 1);
+        assert_eq!(runner.event_manager_snapshot().queue_len, before + 1);
     }
 
     #[cfg(unix)]
