@@ -4,8 +4,8 @@ kind: game
 title: Poly-Peg 1.09
 summary: >-
   Classic 1997 Macintosh 68K peg solitaire board game featuring 21 hexagonal,
-  triangular, cross, and rectangular boards with 3D-shaded marbles and live peg
-  and move counters.
+  triangular, cross, and rectangular boards with 3D-shaded marbles and live peg and
+  move counters.
 developer: STH@ecl.psu.edu
 publisher: Info-Mac Archive
 year: 1997
@@ -35,10 +35,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/poly-peg-109.hqx
-    expected_sha256: 98c94d4cebdef1197d504c81449daa9c3f46ec61063fbe2f9b7a6dce4ec8170a
-    expected_size: 244218
+    type: sha256
+    sha256: 98c94d4cebdef1197d504c81449daa9c3f46ec61063fbe2f9b7a6dce4ec8170a
+    size_bytes: 244218
   provenance:
     redistribution: permitted
     original: true
@@ -58,8 +57,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/poly-peg-109/gameplay.png
+    type: sha256
+    sha256: 647d0aa44ac46ee46ea3fddf46a2e81fe720c912e495e7304493c53279bb78c3
+    size_bytes: 85689
   provenance:
     redistribution: permitted
     original: true
@@ -80,4 +80,4 @@ Select any board from the opening grid, click a peg to select it, and click an
 empty hole two spaces away to jump and remove the intervening peg. The goal is
 to clear the board down to a single remaining peg.
 
-![Poly-Peg 1.09 gameplay screenshot](incoming/poly-peg-109/gameplay.png)
+![Poly-Peg 1.09 gameplay screenshot](https://assets.systemless.org/catalogue/media/sha256/64/647d0aa44ac46ee46ea3fddf46a2e81fe720c912e495e7304493c53279bb78c3.png)
