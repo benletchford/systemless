@@ -5308,8 +5308,9 @@ impl super::TrapDispatcher {
         // Roman TextEdit joins letters across a single apostrophe, hyphen
         // or period. Between digits, a comma replaces the hyphen in that set.
         let (start, end) = Self::te_word_bounds_in_text(&text, pos);
-        // MacRoman bullet, ellipsis, en dash and em dash separate words.
-        let is_separator = |b: u8| matches!(b, 0xA5 | 0xC9 | 0xD0 | 0xD1);
+        // MacRoman bullets, ellipses, dashes and curly quotes separate words.
+        // A right single quote also acts as an apostrophe between letters or digits.
+        let is_separator = |b: u8| matches!(b, 0xA5 | 0xC9 | 0xD0..=0xD5);
         let letter = |b: u8| b.is_ascii_alphabetic() || (!b.is_ascii() && !is_separator(b));
         let mut left = start as usize;
         for i in left..end as usize {
@@ -5318,8 +5319,8 @@ impl super::TrapDispatcher {
             }
             if i > left && i + 1 < end as usize {
                 let (prev, next) = (text[i - 1], text[i + 1]);
-                if (matches!(text[i], b'\'' | b'-' | b'.') && letter(prev) && letter(next))
-                    || (matches!(text[i], b'\'' | b',' | b'.')
+                if (matches!(text[i], b'\'' | 0xD5 | b'-' | b'.') && letter(prev) && letter(next))
+                    || (matches!(text[i], b'\'' | 0xD5 | b',' | b'.')
                         && prev.is_ascii_digit()
                         && next.is_ascii_digit())
                 {
