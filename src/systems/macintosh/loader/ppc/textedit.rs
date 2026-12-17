@@ -1687,9 +1687,12 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
         }
         return (word_start, word_end);
     }
-    // Roman TextEdit keeps only commas inside numbers among these separators.
+    // Roman TextEdit joins hyphenated letters, but splits numeric ranges
+    // and repeated hyphens. Keep accented MacRoman letters eligible.
+    let letter = |b: u8| b.is_ascii_alphabetic() || (!b.is_ascii() && !matches!(b, 0xD0 | 0xD1));
     let is_separator = |i: usize| match text[i] {
         b'/' | b';' | b':' | b'=' | b'(' | b')' | b'[' | b']' => true,
+        b'-' => !(i > 0 && letter(text[i - 1]) && text.get(i + 1).copied().is_some_and(letter)),
         b',' => {
             !(i > 0
                 && text[i - 1].is_ascii_digit()
