@@ -2789,13 +2789,27 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
         );
     }
 
-    // Double-click and hold the first word. Moving into the second
-    // selects it in full, and reversing restores the original word.
+    // Set up a two-word field for drag and double-click tracking.
     for &byte in b"Pilot Pilot" {
         modal(&mut loaded, PpcQueuedEvent {
             what: 3, message: u32::from(byte), ..pointer(3, 86)
         });
     }
+    // Returning to the drag origin is a fresh click, even within DoubleTime.
+    for (when, button, what, h, expected) in [
+        (40, true, 1, 81, (0, 0)),
+        (43, true, 0, 200, (0, 11)),
+        (46, false, 2, 200, (0, 11)),
+        (49, false, 1, 81, (0, 0)),
+    ] {
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_button: button, mouse_v: 62, mouse_h: h, ..PpcInputSnapshot::default()
+        });
+        modal(&mut loaded, PpcQueuedEvent { when, ..pointer(what, h) });
+        assert_eq!(selection(&mut loaded), expected);
+    }
+
+    // A genuine double-click still extends and reverses by whole words.
     modal(&mut loaded, PpcQueuedEvent { when: 100, ..pointer(1, 86) });
     for (button, what, h, expected) in [
         (true, 1, 86, (0, 5)),
