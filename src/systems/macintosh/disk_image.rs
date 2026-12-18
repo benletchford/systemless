@@ -67,6 +67,10 @@ pub struct DiskImageFile {
     pub file_type: [u8; 4],
     pub creator: [u8; 4],
     pub finder_flags: u16,
+    /// Catalog creation and modification dates, seconds since 1904; 0 when
+    /// the source did not record one.
+    pub created_date: u32,
+    pub modified_date: u32,
 }
 
 pub fn looks_like_dc42_or_hfs(bytes: &[u8]) -> bool {
@@ -190,6 +194,8 @@ fn extract_uncompressed(
             file_type: file.file_type,
             creator: file.creator,
             finder_flags: file.finder_flags,
+            created_date: file.created_date,
+            modified_date: file.modified_date,
         });
     }
 
@@ -531,6 +537,8 @@ fn collect_hfsplus_directory<R: Read + Seek>(
                     file_type: metadata.file_type,
                     creator: metadata.creator,
                     finder_flags: metadata.finder_flags,
+                    created_date: metadata.created_date,
+                    modified_date: metadata.modified_date,
                 });
             }
         }
@@ -544,6 +552,8 @@ struct HfsPlusFinderMetadata {
     file_type: [u8; 4],
     creator: [u8; 4],
     finder_flags: u16,
+    created_date: u32,
+    modified_date: u32,
 }
 
 impl Default for HfsPlusFinderMetadata {
@@ -552,6 +562,8 @@ impl Default for HfsPlusFinderMetadata {
             file_type: *b"????",
             creator: *b"????",
             finder_flags: 0,
+            created_date: 0,
+            modified_date: 0,
         }
     }
 }
@@ -603,6 +615,10 @@ fn hfsplus_file_finder_metadata_from_record(record_data: &[u8]) -> Option<HfsPlu
         file_type,
         creator,
         finder_flags: u16::from_be_bytes([finder[8], finder[9]]),
+        // HFSPlusCatalogFile createDate and contentModDate (Technical Note
+        // TN1150).
+        created_date: u32::from_be_bytes(record[12..16].try_into().ok()?),
+        modified_date: u32::from_be_bytes(record[16..20].try_into().ok()?),
     })
 }
 
