@@ -3074,11 +3074,12 @@ fn expand_installer_maker_payload(
 }
 
 /// Where an installer's per-language folder lands in the shared application tree.
+/// The folder mirrors the application folder: its files sit beside the
+/// application and its `RSRC` folder merges into the application's.
 // Only the US locale is handled, inferred from the catalog layout rather than the installer's actions.
 fn vise_locale_overlay_path(path: &str) -> Option<String> {
     let rest = path.strip_prefix("US/")?;
-    let rest = rest.strip_prefix("RSRC/").unwrap_or(rest);
-    Some(format!("Universal/App/RSRC/{rest}"))
+    Some(format!("Universal/App/{rest}"))
 }
 
 fn apply_vise_locale_overlay(entries: &mut Vec<crate::game::vise::ViseEntry<'_>>) {
@@ -3091,11 +3092,6 @@ fn apply_vise_locale_overlay(entries: &mut Vec<crate::game::vise::ViseEntry<'_>>
             .filter_map(|entry| vise_locale_overlay_path(&entry.path))
             .collect::<std::collections::HashSet<_>>();
         entries.retain(|entry| !overlaid.contains(&entry.path));
-        // US/X and US/RSRC/X land on the same path; two writers would mix their forks.
-        let mut seen = std::collections::HashSet::new();
-        entries.retain(|entry| {
-            vise_locale_overlay_path(&entry.path).is_none_or(|path| seen.insert(path))
-        });
         for entry in entries.iter_mut() {
             if let Some(path) = vise_locale_overlay_path(&entry.path) {
                 entry.path = path;
@@ -5319,7 +5315,7 @@ mod tests {
     }
 
     #[test]
-    fn vise_locale_overlay_keeps_one_entry_per_target_path() {
+    fn vise_locale_overlay_replaces_the_shared_entries_it_covers() {
         let entry = |path: &str, data_unpacked_len| crate::game::vise::ViseEntry {
             path: path.to_string(),
             file_type: *b"TEXT",
@@ -5337,9 +5333,10 @@ mod tests {
         };
         let mut entries = vec![
             entry("Universal/App/RSRC/a", 1),
-            entry("US/a", 2),
-            entry("US/RSRC/a", 3),
-            entry("Universal/App/RSRC/b", 4),
+            entry("Universal/App/a", 2),
+            entry("US/a", 3),
+            entry("US/RSRC/a", 4),
+            entry("Universal/App/RSRC/b", 5),
         ];
         apply_vise_locale_overlay(&mut entries);
         let kept = entries
@@ -5348,15 +5345,19 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             kept,
-            [("Universal/App/RSRC/a", 2), ("Universal/App/RSRC/b", 4)]
+            [
+                ("Universal/App/a", 3),
+                ("Universal/App/RSRC/a", 4),
+                ("Universal/App/RSRC/b", 5)
+            ]
         );
     }
 
     #[test]
-    fn vise_locale_overlay_maps_language_folder_into_shared_resources() {
+    fn vise_locale_overlay_maps_language_folder_onto_the_application_folder() {
         assert_eq!(
             vise_locale_overlay_path("US/PM7.0 RSRC").as_deref(),
-            Some("Universal/App/RSRC/PM7.0 RSRC")
+            Some("Universal/App/PM7.0 RSRC")
         );
         assert_eq!(
             vise_locale_overlay_path("US/RSRC/Plugins/ColorPkr.add").as_deref(),
