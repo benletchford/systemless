@@ -557,29 +557,6 @@ pub fn mount_locked_volume_from_path(
         packed_originals: Vec::new(),
     };
     collect_host_directory(path, path, &mut payload, HostContainers::Preserve)?;
-    // Host filenames can contain classic path separators. Check the guest
-    // keys before publishing anything so one entry cannot hide another.
-    let mut targets = std::collections::HashMap::new();
-    for (relative, is_file) in payload
-        .dirs
-        .iter()
-        .map(|dir| (dir, false))
-        .chain(payload.files.iter().map(|file| (&file.name, true)))
-    {
-        let path = crate::trap::TrapDispatcher::normalize_vfs_path(&format!("{name}/{relative}"));
-        if !path.contains('/') || targets.insert(path.to_ascii_lowercase(), is_file).is_some() {
-            return Err(format!("ambiguous guest path on mounted folder: {path:?}"));
-        }
-    }
-    // A colon can introduce implicit directories. Check after collecting all
-    // entries so the result does not depend on host directory iteration order.
-    for path in targets.keys() {
-        for (end, _) in path.match_indices('/') {
-            if targets.get(&path[..end]) == Some(&true) {
-                return Err(format!("file used as a directory on mounted folder: {path:?}"));
-            }
-        }
-    }
     let bytes: u64 = payload
         .files
         .iter()
@@ -698,6 +675,31 @@ fn mount_locked_volume_contents_with_shared_data(
     if TrapDispatcher::resource_fork_backing_path(&name.to_ascii_lowercase()).is_some() {
         return Err(format!("reserved volume name {volume_name:?}"));
     }
+    // Both disk images and host folders can contain distinct names that
+    // resolve to the same guest path. Validate before publishing any entry.
+    let mut targets = std::collections::HashMap::new();
+    for (raw, is_file) in dirs
+        .iter()
+        .map(|dir| (dir, false))
+        .chain(files.iter().map(|file| (&file.path, true)))
+    {
+        let path = TrapDispatcher::normalize_vfs_path(raw);
+        if (!path.contains('/') && (is_file || path != name))
+            || targets.insert(path.to_ascii_lowercase(), is_file).is_some()
+        {
+            return Err(format!("ambiguous guest path on mounted volume: {path:?}"));
+        }
+    }
+    // A colon can introduce implicit directories. Check after collecting all
+    // entries so the result does not depend on host directory iteration order.
+    for path in targets.keys() {
+        for (end, _) in path.match_indices('/') {
+            if targets.get(&path[..end]) == Some(&true) {
+                return Err(format!("file used as a directory on mounted folder: {path:?}"));
+            }
+        }
+    }
+
     // Volumes are top-level VFS directories, so any existing volume, folder or
     // file of the same name would merge with this one.
     let dispatcher = runner.dispatcher();
@@ -6118,6 +6120,30 @@ mod tests {
                 entry.name
             );
         }
+    }
+
+    #[test]
+    fn live_insertion_rejects_case_collisions_in_disk_images() {
+        let mut builder = hfsplus::testutil::HfsPlusImageBuilder::new();
+        builder.add_file("Intro", b"first", 0o100644);
+        builder.add_file("INTRO", b"second", 0o100644);
+        let bytes = builder.build();
+        let mut runner = new_runner();
+        let before = runner.event_manager_snapshot().queue_len;
+        for owned in [false, true] {
+            let result = if owned {
+                insert_owned_volume_image(&mut runner, bytes.clone())
+            } else {
+                insert_locked_volume_image(&mut runner, &bytes)
+            };
+            assert!(result.unwrap_err().contains("ambiguous guest path"));
+            assert_eq!(runner.event_manager_snapshot().queue_len, before);
+        }
+        let mut valid = hfsplus::testutil::HfsPlusImageBuilder::new();
+        valid.add_file("Intro", b"first", 0o100644);
+        let volume = insert_owned_volume_image(&mut runner, valid.build()).unwrap();
+        assert_eq!(volume.file_count, 1);
+        assert_eq!(runner.event_manager_snapshot().queue_len, before + 1);
     }
 
     #[test]
