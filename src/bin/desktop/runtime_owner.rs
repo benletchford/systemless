@@ -24,6 +24,8 @@ pub(super) struct RuntimeConfig {
     pub screen_depth: Option<u16>,
     pub ui_theme: systemless::systems::macintosh::ui_theme::UiThemeId,
     pub debug_socket: Option<PathBuf>,
+    /// `--guest-date`: guest clock at launch, in seconds since 1904.
+    pub guest_start_time: Option<u32>,
 }
 
 pub(super) struct RuntimeOwner {
@@ -82,6 +84,7 @@ impl RuntimeOwner {
                 driver.mounts = config.mounts;
                 driver.settled_frame_presentation = config.settled_frame_presentation;
                 driver.fit_game_window = config.fit_game_window;
+                driver.guest_start_time = config.guest_start_time;
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
                     || -> Result<(), String> {
                         #[cfg(target_os = "macos")]
@@ -312,6 +315,7 @@ mod tests {
             screen_depth: Some(8),
             ui_theme: systemless::systems::macintosh::ui_theme::UiThemeId::ClassicSystem7,
             debug_socket: None,
+            guest_start_time: None,
         }
     }
 
