@@ -7083,6 +7083,11 @@ fn ppc_modal_dialog(
                     handled_edit_event = result == PPC_NO_ERR;
                 }
                 if handled_edit_event {
+                    // Navigation and Select All can change the selection without
+                    // going through TESetText. A subsequent click starts fresh.
+                    if let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle) {
+                        let _ = memory.write_u32_be(te_ptr + PPC_TE_CLICK_TIME_OFFSET, 0);
+                    }
                     let _ = ppc_draw_dialog(
                         window_list,
                         param_text,

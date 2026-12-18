@@ -2809,6 +2809,15 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
         assert_eq!(selection(&mut loaded), expected);
     }
 
+    // Down moves to the end of the single line. A quick return to
+    // the original position must place the caret, not select a word.
+    modal(&mut loaded, PpcQueuedEvent {
+        when: 52, message: (0x7d << 8) | 0x1f, ..pointer(3, 81)
+    });
+    assert_eq!(selection(&mut loaded), (11, 11));
+    modal(&mut loaded, PpcQueuedEvent { when: 55, ..pointer(1, 81) });
+    assert_eq!(selection(&mut loaded), (0, 0));
+
     // A genuine double-click still extends and reverses by whole words.
     modal(&mut loaded, PpcQueuedEvent { when: 100, ..pointer(1, 86) });
     for (button, what, h, expected) in [
