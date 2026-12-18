@@ -363,6 +363,73 @@ fn native_list_manager_draws_cell_backgrounds_in_port_coordinates() {
 }
 
 #[test]
+fn native_list_manager_draws_nothing_through_an_empty_vis_rgn() {
+    let pef = synthetic_pef_with_import(b"LNew");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let scratch = PPC_DATA_BASE + 0x2200;
+    let view_ptr = scratch;
+    let bounds_ptr = scratch + 8;
+    loaded.memory.add_region(scratch, vec![0; 24]);
+    ppc_write_rect(&mut loaded.memory, view_ptr, 10, 20, 50, 120).unwrap();
+    ppc_write_rect(&mut loaded.memory, bounds_ptr, 0, 0, 3, 1).unwrap();
+    loaded.cpu.gpr[3] = view_ptr;
+    loaded.cpu.gpr[4] = bounds_ptr;
+    loaded.cpu.gpr[5] = (20u32 << 16) | 100;
+    loaded.cpu.gpr[6] = 0;
+    loaded.cpu.gpr[7] = PPC_MAIN_GWORLD;
+    loaded.cpu.gpr[8] = 0;
+    loaded.cpu.gpr[9] = 0;
+    loaded.cpu.gpr[10] = 0;
+    loaded
+        .memory
+        .write_u32_be(
+            ppc_parameter_area_slot_addr(loaded.cpu.gpr[1], PPC_NATIVE_PARAMETER_GPR_COUNT)
+                .unwrap(),
+            0,
+        )
+        .unwrap();
+    let probe = loaded.run_with_hle_imports(128);
+    assert_eq!(probe.unsupported_import_index, None);
+    let list = loaded.cpu.gpr[3];
+    loaded
+        .list_manager
+        .with_record_mut(list, |record| {
+            record.selected.insert((0, 0));
+        })
+        .unwrap();
+
+    let front = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, PPC_MAIN_GWORLD)
+        .unwrap()
+        .front_buffer;
+    let white =
+        ppc_physical_screen_color_pixel(front, PPC_RGB_WHITE, &loaded.screen_clut).unwrap();
+    assert!(ppc_fill_front_rect(
+        &mut loaded.memory,
+        front,
+        (0, 0, front.height as i16, front.width as i16),
+        PPC_RGB_WHITE,
+    ));
+    // A hidden window's visRgn is empty.
+    let vis_rgn = loaded
+        .memory
+        .read_u32_be(PPC_MAIN_GWORLD + PPC_CGRAF_PORT_VIS_RGN_OFFSET)
+        .unwrap();
+    let region = loaded.memory.read_u32_be(vis_rgn).unwrap();
+    loaded.memory.write_u16_be(region, 10).unwrap();
+    ppc_write_rect(&mut loaded.memory, region + 2, 0, 0, 0, 0).unwrap();
+
+    let record = loaded.list_manager.get_record(list).unwrap();
+    ppc_list_draw(&mut loaded.memory, &loaded.gworlds, &record);
+
+    // Row 0, the selected cell, covers local (10,20)-(30,120).
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (60, 20)),
+        Some(white),
+        "a list must not draw its selected cell through an empty visRgn"
+    );
+}
+
+#[test]
 fn native_list_manager_clips_partly_visible_row_text_to_view() {
     let pef = synthetic_pef_with_import(b"LNew");
     let mut loaded = load_pef_application(&pef).unwrap();

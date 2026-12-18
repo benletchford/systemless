@@ -1540,10 +1540,9 @@ pub(super) fn ppc_list_draw(
     let port = memory
         .read_u32_be(list_ptr + PPC_LIST_PORT_OFFSET)
         .unwrap_or(PPC_MAIN_GWORLD);
-    let Some(surface) = ppc_live_quickdraw_surface(memory, gworlds, port) else {
+    if ppc_live_quickdraw_surface(memory, gworlds, port).is_none() {
         return;
-    };
-    let front = surface.front_buffer;
+    }
     let font = ppc_current_text_font(memory, port);
     let size = memory
         .read_u16_be(port.wrapping_add(PPC_CGRAF_PORT_TX_SIZE_OFFSET))
@@ -1567,7 +1566,6 @@ pub(super) fn ppc_list_draw(
                 top.saturating_add(cell_v).min(view_bottom),
                 left.saturating_add(cell_h).min(view_right),
             );
-            let rect = surface.local_rect_i16(cell_rect);
             let selected = active && record.selected.contains(&(row, column));
             let background = if selected {
                 PPC_RGB_BLACK
@@ -1579,7 +1577,11 @@ pub(super) fn ppc_list_draw(
             } else {
                 PPC_RGB_BLACK
             };
-            let _ = ppc_fill_front_rect(memory, front, rect, background);
+            // The cell is drawn through the list's port, so the port's
+            // visRgn and clipRgn bound it. A hidden window's visRgn is
+            // empty, so nothing reaches the screen (Inside Macintosh
+            // Volume I, I-283).
+            let _ = ppc_paint_rect_bounds(memory, gworlds, port, cell_rect, background, None);
             // The standard LDEF draws each cell clipped to the cell
             // rectangle within rView, so a partly visible last row is cut
             // off at the list frame (Inside Macintosh: More Macintosh
