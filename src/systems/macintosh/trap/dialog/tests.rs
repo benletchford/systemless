@@ -8512,6 +8512,23 @@
     }
 
     #[test]
+    fn modal_rapid_clicks_measure_double_time_from_the_previous_click() {
+        let (mut disp, _, mut bus) = setup();
+        bus.write_long(crate::memory::globals::addr::DOUBLE_TIME, 20);
+        // The third click is outside the first click's window, but exactly
+        // DoubleTime after the second. A longer pause starts a new sequence.
+        for (when, expected) in [(100, false), (112, true), (132, true), (153, false), (160, true)] {
+            let click = super::ModalEditClick {
+                dialog: 0x300100,
+                item: 2,
+                point: (50, 28),
+                when,
+            };
+            assert_eq!(disp.modal_edit_click_is_double(&bus, click), expected, "tick {when}");
+        }
+    }
+
+    #[test]
     fn modal_double_click_hits_the_character_under_the_pointer() {
         // Right half of b, then the space before c in "ab cde".
         for (h, expected) in [(233, (0, 2)), (238, (2, 3)), (239, (2, 3))] {
