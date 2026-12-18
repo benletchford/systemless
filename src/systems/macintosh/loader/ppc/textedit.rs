@@ -1736,11 +1736,12 @@ pub(super) fn ppc_te_click(
     memory: &mut PpcSectionMem,
     handles: &[PpcHandleRecord],
     te_handle: u32,
-    v: i16,
-    h: i16,
+    (v, h): (i16, i16),
     extend: bool,
     tick_count: u32,
+    direction: Option<&mut Option<(u32, u16, u16)>>,
 ) -> Option<(u16, u16)> {
+    let previous = direction.as_deref().copied().flatten();
     let te_ptr = ppc_te_record_ptr(memory, te_handle)?;
     let text = ppc_te_text_bytes(memory, handles, te_handle)?;
     let (offset, glyph) = ppc_te_hit_test(memory, handles, te_handle, v, h)?;
@@ -1771,14 +1772,24 @@ pub(super) fn ppc_te_click(
                 .read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET)
                 .unwrap_or(0),
         );
-        if offset < old_start {
-            (offset, old_end, (old_end, old_end))
-        } else {
-            (old_start, offset, (old_start, old_start))
-        }
+        // A repeated Shift-click moves the same edge as Shift-arrows.
+        // Ignore stale direction if the guest changed the field or selection.
+        let fixed = match previous {
+            Some((handle, a, f)) if handle == te_handle
+                && (usize::from(a.min(f)), usize::from(a.max(f))) == (old_start, old_end) =>
+            {
+                usize::from(a)
+            }
+            _ if offset < old_start => old_end,
+            _ => old_start,
+        };
+        (fixed.min(offset), fixed.max(offset), (fixed, fixed))
     } else {
         (offset, offset, (offset, offset))
     };
+    if let Some(direction) = direction {
+        *direction = (extend && !is_double).then_some((te_handle, anchor.0 as u16, offset as u16));
+    }
     let _ = memory.write_u16_be(
         te_ptr + PPC_TE_SEL_START_OFFSET,
         selection_start.min(i16::MAX as usize) as u16,

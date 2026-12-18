@@ -1970,10 +1970,13 @@ fn ppc_dispatch_dialog_compatibility(
                             memory,
                             handles,
                             te_handle,
-                            event.where_v.saturating_sub(bounds.0),
-                            event.where_h.saturating_sub(bounds.1),
+                            (
+                                event.where_v.saturating_sub(bounds.0),
+                                event.where_h.saturating_sub(bounds.1),
+                            ),
                             event.modifiers & 0x0200 != 0,
                             event.when,
+                            None,
                         );
                     } else if is_resource_control {
                         if let Some(item) =
@@ -6763,8 +6766,8 @@ fn ppc_modal_dialog(
             let item_index = index?;
             let item = items.get(item_index)?;
             if item.is_edit_text() {
-                startup.modal_shift_selection = None;
                 if current_field != item_index {
+                    startup.modal_shift_selection = None;
                     let mut allocator = PpcProcessAllocatorView {
                         memory_manager: process_memory_manager,
                     };
@@ -6817,10 +6820,13 @@ fn ppc_modal_dialog(
                             memory,
                             handles,
                             te_handle,
-                            event.where_v.saturating_sub(bounds.0),
-                            event.where_h.saturating_sub(bounds.1),
+                            (
+                                event.where_v.saturating_sub(bounds.0),
+                                event.where_h.saturating_sub(bounds.1),
+                            ),
                             event.modifiers & 0x0200 != 0,
                             event.when,
+                            Some(&mut startup.modal_shift_selection),
                         )
                     },
                 );
