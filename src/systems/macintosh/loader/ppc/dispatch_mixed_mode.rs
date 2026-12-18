@@ -806,17 +806,6 @@ pub(super) fn ppc_prepare_resource_call(
     selector: Option<u32>,
 ) -> PpcImportAction {
     let result = (|| {
-        if calls.is_resource_preparation_pending(request.record) {
-            return Err(PPC_FRAG_INIT_LOOP);
-        }
-        let mut descriptor_header = [0; 12];
-        let mut original_record = [0; 20];
-        memory
-            .read_bytes_into(request.descriptor, &mut descriptor_header)
-            .ok_or(PPC_FRAG_CORRUPT_ERR)?;
-        memory
-            .read_bytes_into(request.record, &mut original_record)
-            .ok_or(PPC_FRAG_CORRUPT_ERR)?;
         let caller_proc_info = cpu.gpr[4];
         let mut arguments = ppc_call_universal_proc_arguments(cpu, memory, caller_proc_info)
             .map_err(|_| PPC_PARAM_ERR)?
@@ -829,150 +818,235 @@ pub(super) fn ppc_prepare_resource_call(
         }
         let arguments = crate::execution_kernel::GuestArgumentValues::from_slice(&arguments)
             .ok_or(PPC_PARAM_ERR)?;
-        let parameter_start = cpu.gpr[1].checked_add(24).ok_or(PPC_PARAM_ERR)?;
-        if !memory.preflight_writable_range(
-            parameter_start,
-            arguments.as_slice().len().max(8) as u32 * 4,
-        ) || !memory.preflight_writable_range(request.record + 6, 2)
-            || !memory.preflight_writable_range(request.record + 8, 4)
-        {
-            return Err(PPC_PARAM_ERR);
-        }
-        let available = if let Some(handle) = manager.handle_for_ptr(request.descriptor) {
-            let saved_error = manager
-                .native_heap_state()
-                .map(|heap| heap.last_mem_error)
-                .unwrap_or(0);
-            let size = manager.process_handle_size_from_master_pointer(handle, request.descriptor);
-            manager.set_native_mem_error(saved_error);
-            Some(
-                size.ok_or(PPC_FRAG_CORRUPT_ERR)?
-                    .checked_sub(
-                        request
-                            .fragment_address
-                            .checked_sub(request.descriptor)
-                            .ok_or(PPC_FRAG_CORRUPT_ERR)?,
-                    )
-                    .ok_or(PPC_FRAG_CORRUPT_ERR)?,
-            )
-        } else {
-            None
-        };
-        let fragment = crate::cfm::fragment::read_resource_fragment(
+        ppc_prepare_resource_fragment(
+            cpu,
             memory,
-            request.fragment_address,
-            available,
-        )
-        .ok_or(PPC_FRAG_CORRUPT_ERR)?;
-        let id = *next_id;
-        if id == 0 || id > PPC_CFM_MAIN_STUB_COUNT {
-            return Err(PPC_FRAG_LIB_CONN_ERR);
-        }
-        let prepared = ppc_prepare_mem_fragment(
-            &fragment,
             manager,
-            memory,
+            calls,
             heap_cursor,
             heap_limit,
-            import_run_state,
             connections,
-        )?;
-        if prepared.main_addr == 0 {
-            return Err(PPC_FRAG_CORRUPT_ERR);
-        }
-        *next_id = id + 1;
-        let name = format!("resource routine ${:08X}", request.record);
-        connections.push(PpcCfmConnection {
-            references: 1,
-            container: Some(crate::cfm::CfmContainerLocation::Memory {
-                address: request.fragment_address,
-                length: fragment.len() as u32,
-            }),
-            sections: prepared.sections.clone(),
-            id,
-            library_name: name.clone(),
-            main_addr: prepared.main_addr,
-            init_addr: prepared.init_addr,
-            term_addr: prepared.term_addr,
-            exports: prepared.exports,
-        });
-        let operation = CfmResourceCall {
-            task: calls.current_task(),
-            id: CfmLoadId(id),
-            preparation: request,
-            descriptor_header,
-            original_record,
-            main_address: prepared.main_addr,
+            next_id,
+            import_run_state,
+            request,
             arguments,
             caller_proc_info,
-        };
-        let activate = (|| {
-            if prepared.init_addr == 0 {
-                let operation = operation
-                    .complete(0, connections, memory)
-                    .map_err(|error| error.os_error())?;
-                return ppc_invoke_prepared_resource(cpu, memory, calls, operation, cpu.lr);
-            }
-            let block = ppc_create_mem_fragment_init_block(
-                Some(manager),
-                memory,
-                heap_cursor,
-                heap_limit,
-                id,
-                request.fragment_address,
-                fragment.len() as u32,
-                &name,
-            )?;
-            let invocation = crate::cfm::initialization_invocation(
-                memory,
-                operation.task,
-                prepared.init_addr,
-                block,
-            );
-            let activated = invocation.is_ok_and(|invocation| {
-                let effect = GuestCallEffect::call_guest(
-                    GuestCallRequest::for_task(
-                        invocation.task,
-                        GuestCallTarget {
-                            isa: invocation.procedure.isa,
-                            entry: invocation.procedure.entry,
-                            rtoc: invocation.procedure.rtoc,
-                        },
-                    )
-                    .with_powerpc_arguments(invocation.arguments),
-                    GuestCallContinuation::to_powerpc(
-                        PPC_GUEST_CALL_RETURN_PC,
-                        cpu.lr,
-                        cpu.gpr[2],
-                        PpcNativeReturnGpr3::Preserve,
-                    ),
-                );
-                calls.activate_powerpc_effect_with_operation(
-                    cpu,
-                    memory,
-                    effect,
-                    Some(block),
-                    Some(crate::guest_call::ManagerContinuation::Cfm(
-                        CfmOperation::Resource(operation),
-                    )),
-                )
-            });
-            if !activated {
-                manager.release_native_scratch(block);
-                return Err(PPC_FRAG_CORRUPT_ERR);
-            }
-            cpu.gpr[12] = prepared.init_addr;
-            Ok(())
-        })();
-        if activate.is_err() {
-            connections.retain(|connection| connection.id != id);
-        }
-        activate
+        )
     })();
     match result {
         Ok(()) => PpcImportAction::Continue,
         Err(error) => PpcImportAction::Return(ppc_i16_result(error)),
     }
+}
+
+/// Prepare the fragment a 68K caller's RoutineDescriptor selects, then call
+/// its main entry with the arguments already converted from the 68K frame.
+/// The parked caller resumes when main returns, as after any native call.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn ppc_prepare_resource_for_m68k(
+    cpu: &mut PpcCpu,
+    memory: &mut PpcSectionMem,
+    manager: &mut ProcessNativeMemoryManager,
+    calls: &SharedGuestCallStack,
+    heap_cursor: &mut u32,
+    heap_limit: u32,
+    connections: &mut Vec<PpcCfmConnection>,
+    next_id: &mut u32,
+    import_run_state: &mut PpcImportRunState,
+    request: CfmResourcePreparation,
+    arguments: crate::guest_call::PowerPcArguments,
+) -> PpcImportAction {
+    let result = crate::execution_kernel::GuestArgumentValues::from_slice(arguments.as_slice())
+        .ok_or(PPC_PARAM_ERR)
+        .and_then(|arguments| {
+            ppc_prepare_resource_fragment(
+                cpu,
+                memory,
+                manager,
+                calls,
+                heap_cursor,
+                heap_limit,
+                connections,
+                next_id,
+                import_run_state,
+                request,
+                arguments,
+                // A 68K caller's M68kResultTarget converts r3 itself, so main's
+                // result is returned unmodified, as for any 68K-to-PowerPC call.
+                // A Pascal procInfo without a result selects that policy.
+                PPC_PROCINFO_PASCAL_STACK_BASED,
+            )
+        });
+    match result {
+        Ok(()) => PpcImportAction::Continue,
+        // The error becomes the native result handed back to the 68K caller;
+        // the caller is never left parked.
+        Err(error) => PpcImportAction::Return(ppc_i16_result(error)),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ppc_prepare_resource_fragment(
+    cpu: &mut PpcCpu,
+    memory: &mut PpcSectionMem,
+    manager: &mut ProcessNativeMemoryManager,
+    calls: &SharedGuestCallStack,
+    heap_cursor: &mut u32,
+    heap_limit: u32,
+    connections: &mut Vec<PpcCfmConnection>,
+    next_id: &mut u32,
+    import_run_state: &mut PpcImportRunState,
+    request: CfmResourcePreparation,
+    arguments: crate::execution_kernel::GuestArgumentValues,
+    caller_proc_info: u32,
+) -> Result<(), i16> {
+    if calls.is_resource_preparation_pending(request.record) {
+        return Err(PPC_FRAG_INIT_LOOP);
+    }
+    let mut descriptor_header = [0; 12];
+    let mut original_record = [0; 20];
+    memory
+        .read_bytes_into(request.descriptor, &mut descriptor_header)
+        .ok_or(PPC_FRAG_CORRUPT_ERR)?;
+    memory
+        .read_bytes_into(request.record, &mut original_record)
+        .ok_or(PPC_FRAG_CORRUPT_ERR)?;
+    let parameter_start = cpu.gpr[1].checked_add(24).ok_or(PPC_PARAM_ERR)?;
+    if !memory.preflight_writable_range(
+        parameter_start,
+        arguments.as_slice().len().max(8) as u32 * 4,
+    ) || !memory.preflight_writable_range(request.record + 6, 2)
+        || !memory.preflight_writable_range(request.record + 8, 4)
+    {
+        return Err(PPC_PARAM_ERR);
+    }
+    let available = if let Some(handle) = manager.handle_for_ptr(request.descriptor) {
+        let saved_error = manager
+            .native_heap_state()
+            .map(|heap| heap.last_mem_error)
+            .unwrap_or(0);
+        let size = manager.process_handle_size_from_master_pointer(handle, request.descriptor);
+        manager.set_native_mem_error(saved_error);
+        Some(
+            size.ok_or(PPC_FRAG_CORRUPT_ERR)?
+                .checked_sub(
+                    request
+                        .fragment_address
+                        .checked_sub(request.descriptor)
+                        .ok_or(PPC_FRAG_CORRUPT_ERR)?,
+                )
+                .ok_or(PPC_FRAG_CORRUPT_ERR)?,
+        )
+    } else {
+        None
+    };
+    let fragment =
+        crate::cfm::fragment::read_resource_fragment(memory, request.fragment_address, available)
+            .ok_or(PPC_FRAG_CORRUPT_ERR)?;
+    let id = *next_id;
+    if id == 0 || id > PPC_CFM_MAIN_STUB_COUNT {
+        return Err(PPC_FRAG_LIB_CONN_ERR);
+    }
+    let prepared = ppc_prepare_mem_fragment(
+        &fragment,
+        manager,
+        memory,
+        heap_cursor,
+        heap_limit,
+        import_run_state,
+        connections,
+    )?;
+    if prepared.main_addr == 0 {
+        return Err(PPC_FRAG_CORRUPT_ERR);
+    }
+    *next_id = id + 1;
+    let name = format!("resource routine ${:08X}", request.record);
+    connections.push(PpcCfmConnection {
+        references: 1,
+        container: Some(crate::cfm::CfmContainerLocation::Memory {
+            address: request.fragment_address,
+            length: fragment.len() as u32,
+        }),
+        sections: prepared.sections.clone(),
+        id,
+        library_name: name.clone(),
+        main_addr: prepared.main_addr,
+        init_addr: prepared.init_addr,
+        term_addr: prepared.term_addr,
+        exports: prepared.exports,
+    });
+    let operation = CfmResourceCall {
+        task: calls.current_task(),
+        id: CfmLoadId(id),
+        preparation: request,
+        descriptor_header,
+        original_record,
+        main_address: prepared.main_addr,
+        arguments,
+        caller_proc_info,
+    };
+    let activate = (|| {
+        if prepared.init_addr == 0 {
+            let operation = operation
+                .complete(0, connections, memory)
+                .map_err(|error| error.os_error())?;
+            return ppc_invoke_prepared_resource(cpu, memory, calls, operation, cpu.lr);
+        }
+        let block = ppc_create_mem_fragment_init_block(
+            Some(manager),
+            memory,
+            heap_cursor,
+            heap_limit,
+            id,
+            request.fragment_address,
+            fragment.len() as u32,
+            &name,
+        )?;
+        let invocation = crate::cfm::initialization_invocation(
+            memory,
+            operation.task,
+            prepared.init_addr,
+            block,
+        );
+        let activated = invocation.is_ok_and(|invocation| {
+            let effect = GuestCallEffect::call_guest(
+                GuestCallRequest::for_task(
+                    invocation.task,
+                    GuestCallTarget {
+                        isa: invocation.procedure.isa,
+                        entry: invocation.procedure.entry,
+                        rtoc: invocation.procedure.rtoc,
+                    },
+                )
+                .with_powerpc_arguments(invocation.arguments),
+                GuestCallContinuation::to_powerpc(
+                    PPC_GUEST_CALL_RETURN_PC,
+                    cpu.lr,
+                    cpu.gpr[2],
+                    PpcNativeReturnGpr3::Preserve,
+                ),
+            );
+            calls.activate_powerpc_effect_with_operation(
+                cpu,
+                memory,
+                effect,
+                Some(block),
+                Some(crate::guest_call::ManagerContinuation::Cfm(
+                    CfmOperation::Resource(operation),
+                )),
+            )
+        });
+        if !activated {
+            manager.release_native_scratch(block);
+            return Err(PPC_FRAG_CORRUPT_ERR);
+        }
+        cpu.gpr[12] = prepared.init_addr;
+        Ok(())
+    })();
+    if activate.is_err() {
+        connections.retain(|connection| connection.id != id);
+    }
+    activate
 }
 
 pub(super) fn ppc_call_universal_proc(

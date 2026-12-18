@@ -4,14 +4,15 @@
 //! consume the same `ProcInfoType` contract. The layouts below follow Inside
 //! Macintosh: PowerPC System Software (1994), pp. 2-14--2-20 and 2-27--2-32.
 
+use crate::cfm::CfmResourcePreparation;
 use crate::cpu::{CpuOps, Register};
 use crate::error::{Error, Result};
 use crate::guest_call::{
     GuestCallTarget, M68kResultTarget, PowerPcArguments, SharedGuestCallStack,
 };
 use crate::guest_procedure::{
-    inspect_guest_procedure, resolve_guest_procedure, GuestIsa, GuestProcedure,
-    GuestProcedureResolution, ROUTINE_FLAG_DONT_PASS_SELECTOR, ROUTINE_FLAG_USE_NATIVE_ISA,
+    inspect_guest_procedure, GuestIsa, GuestProcedure, GuestProcedureResolution,
+    ROUTINE_FLAG_DONT_PASS_SELECTOR, ROUTINE_FLAG_USE_NATIVE_ISA,
 };
 use crate::memory::{MacMemoryBus, MemoryBus};
 
@@ -255,13 +256,38 @@ fn read_register(cpu: &impl CpuOps, encoded: u32) -> Option<u32> {
     Some(cpu.read_reg(register))
 }
 
+/// The record a 68K entry into a RoutineDescriptor selects.
+enum M68kEntryTarget {
+    /// Code that is callable now, in either ISA.
+    Callable(GuestProcedure),
+    /// A native fragment that must be prepared before it is callable. Its
+    /// container address is never an entry point, and the 68K record is not
+    /// substituted for it.
+    Prepare(CfmResourcePreparation),
+}
+
+impl M68kEntryTarget {
+    fn proc_info(&self) -> u32 {
+        match self {
+            Self::Callable(target) => target.proc_info,
+            Self::Prepare(request) => request.proc_info,
+        }
+    }
+}
+
+/// The native routine a 68K caller is parked on.
+enum M68kNativeCallee {
+    Entry(GuestCallTarget),
+    Prepare(CfmResourcePreparation),
+}
+
 fn choose_m68k_entry_target(
     bus: &mut MacMemoryBus,
     descriptor: u32,
     selector: Option<u32>,
-) -> Option<GuestProcedure> {
+) -> Option<M68kEntryTarget> {
     let current =
-        resolve_guest_procedure(bus, descriptor, 0, selector, GuestIsa::M68k, GuestIsa::M68k)?;
+        inspect_guest_procedure(bus, descriptor, 0, selector, GuestIsa::M68k, GuestIsa::M68k)?;
     let native = inspect_guest_procedure(
         bus,
         descriptor,
@@ -275,16 +301,22 @@ fn choose_m68k_entry_target(
             if native.isa == GuestIsa::PowerPc
                 && (native.routine_flags & ROUTINE_FLAG_USE_NATIVE_ISA) != 0 =>
         {
-            return Some(native);
+            return Some(M68kEntryTarget::Callable(native));
         }
         Some(GuestProcedureResolution::Prepare(request))
             if (request.routine_flags & ROUTINE_FLAG_USE_NATIVE_ISA) != 0 =>
         {
-            return None;
+            return Some(M68kEntryTarget::Prepare(request));
         }
         _ => {}
     }
-    Some(current)
+    // Without a preferred native record the 68K record runs. A descriptor
+    // whose only usable record is an unprepared fragment has no 68K
+    // alternative, so that fragment is prepared.
+    Some(match current {
+        GuestProcedureResolution::Callable(current) => M68kEntryTarget::Callable(current),
+        GuestProcedureResolution::Prepare(request) => M68kEntryTarget::Prepare(request),
+    })
 }
 
 fn descriptor_selector(
@@ -513,16 +545,37 @@ pub(crate) fn enter_m68k_routine_descriptor(
     let sp = cpu.read_reg(Register::A7);
     let return_pc = bus.read_long(sp);
     let initial = choose_m68k_entry_target(bus, descriptor, None).ok_or(Error::Halted)?;
-    let selector = descriptor_selector(cpu, bus, sp, initial.proc_info).ok_or(Error::Halted)?;
-    let target = choose_m68k_entry_target(bus, descriptor, selector).ok_or(Error::Halted)?;
+    let selector = descriptor_selector(cpu, bus, sp, initial.proc_info()).ok_or(Error::Halted)?;
+    let entry = choose_m68k_entry_target(bus, descriptor, selector).ok_or(Error::Halted)?;
 
-    if target.isa == GuestIsa::M68k {
-        cpu.write_reg(Register::PC, target.entry);
-        return Ok(());
-    }
+    // Mixed Mode prepares a fragment that needs preparing the first time its
+    // descriptor is entered from either ISA. Convert the 68K arguments now and
+    // let the native adapter prepare the fragment before it calls main.
+    let (target_proc_info, target_flags, callee) = match entry {
+        M68kEntryTarget::Callable(target) => {
+            if target.isa == GuestIsa::M68k {
+                cpu.write_reg(Register::PC, target.entry);
+                return Ok(());
+            }
+            (
+                target.proc_info,
+                target.routine_flags,
+                M68kNativeCallee::Entry(GuestCallTarget {
+                    isa: target.isa,
+                    entry: target.entry,
+                    rtoc: target.rtoc,
+                }),
+            )
+        }
+        M68kEntryTarget::Prepare(request) => (
+            request.proc_info,
+            request.routine_flags,
+            M68kNativeCallee::Prepare(request),
+        ),
+    };
 
-    let convention = convention(target.proc_info);
-    let result_size = result_size(target.proc_info);
+    let convention = convention(target_proc_info);
+    let result_size = result_size(target_proc_info);
     let mut arguments = Vec::new();
     let mut result = None;
     let final_sp;
@@ -530,7 +583,7 @@ pub(crate) fn enter_m68k_routine_descriptor(
     match convention {
         proc_info::SPECIAL_CASE => {
             (arguments, result) =
-                special_case_transition(cpu, bus, sp, target.proc_info).ok_or(Error::Halted)?;
+                special_case_transition(cpu, bus, sp, target_proc_info).ok_or(Error::Halted)?;
             final_sp = sp.checked_add(4).ok_or(Error::Halted)?;
         }
         proc_info::REGISTER_BASED => {
@@ -540,7 +593,7 @@ pub(crate) fn enter_m68k_routine_descriptor(
                         .map_err(|_| Error::Halted)?
                         .checked_mul(proc_info::REGISTER_PARAMETER_WIDTH)
                         .ok_or(Error::Halted)?;
-                let field = (target.proc_info >> shift) & 0x1f;
+                let field = (target_proc_info >> shift) & 0x1f;
                 let size_code = field & proc_info::REGISTER_PARAMETER_SIZE_MASK;
                 if size_code == proc_info::SIZE_NONE {
                     break;
@@ -550,7 +603,7 @@ pub(crate) fn enter_m68k_routine_descriptor(
                     & proc_info::REGISTER_PARAMETER_WHICH_MASK;
                 arguments.push(size.mask(read_register(cpu, encoded).ok_or(Error::Halted)?));
             }
-            result = register_result_target(target.proc_info, result_size);
+            result = register_result_target(target_proc_info, result_size);
             if result_size.is_some() && result.is_none() {
                 return Err(Error::Halted);
             }
@@ -578,12 +631,12 @@ pub(crate) fn enter_m68k_routine_descriptor(
                     | proc_info::STACK_DISPATCHED_PASCAL_STACK_BASED
             );
             let think_c = convention == proc_info::THINK_C_STACK_BASED;
-            let sizes = stack_parameter_sizes(target.proc_info, dispatched).ok_or(Error::Halted)?;
+            let sizes = stack_parameter_sizes(target_proc_info, dispatched).ok_or(Error::Halted)?;
             let (stack_arguments, argument_bytes) =
                 read_stack_arguments(bus, sp, &sizes, pascal, think_c).ok_or(Error::Halted)?;
 
             let selector_bytes = if convention == proc_info::STACK_DISPATCHED_PASCAL_STACK_BASED {
-                selector_size(target.proc_info)
+                selector_size(target_proc_info)
                     .ok_or(Error::Halted)?
                     .map_or(0, ValueSize::stack_bytes)
             } else {
@@ -594,7 +647,7 @@ pub(crate) fn enter_m68k_routine_descriptor(
                 let selector = selector.ok_or(Error::Halted)?;
                 arguments.push(selector);
                 arguments.extend(stack_arguments);
-                if (target.routine_flags & ROUTINE_FLAG_DONT_PASS_SELECTOR) != 0 {
+                if (target_flags & ROUTINE_FLAG_DONT_PASS_SELECTOR) != 0 {
                     arguments.remove(0);
                 }
             } else {
@@ -631,17 +684,14 @@ pub(crate) fn enter_m68k_routine_descriptor(
     }
 
     let arguments = PowerPcArguments::from_slice(&arguments).ok_or(Error::Halted)?;
-    let started = calls.begin_m68k_to_powerpc(
-        GuestCallTarget {
-            isa: target.isa,
-            entry: target.entry,
-            rtoc: target.rtoc,
-        },
-        arguments,
-        return_pc,
-        final_sp,
-        result,
-    );
+    let started = match callee {
+        M68kNativeCallee::Entry(target) => {
+            calls.begin_m68k_to_powerpc(target, arguments, return_pc, final_sp, result)
+        }
+        M68kNativeCallee::Prepare(request) => {
+            calls.begin_m68k_to_powerpc_preparing(request, arguments, return_pc, final_sp, result)
+        }
+    };
     if !started {
         return Err(Error::Halted);
     }
@@ -656,7 +706,7 @@ mod tests {
         ROUTINE_DESCRIPTOR_VERSION, ROUTINE_FLAG_DONT_PASS_SELECTOR, ROUTINE_FLAG_USE_NATIVE_ISA,
         ROUTINE_RECORD_FLAGS_OFFSET, ROUTINE_RECORD_ISA_OFFSET, ROUTINE_RECORD_M68K_ISA,
         ROUTINE_RECORD_POWERPC_ISA, ROUTINE_RECORD_PROC_DESCRIPTOR_OFFSET,
-        ROUTINE_RECORD_SELECTOR_OFFSET,
+        ROUTINE_RECORD_SELECTOR_OFFSET, ROUTINE_RECORD_SIZE,
     };
     use crate::trap::test_helpers::{setup, MockCpu, TEST_SP};
     use ppc::PpcCpu;
@@ -1101,40 +1151,124 @@ mod tests {
     }
 
     #[test]
-    fn unprepared_native_preference_never_falls_back_or_parks_a_container_address() {
+    fn unprepared_native_preference_prepares_the_fragment_without_falling_back_or_parking_a_container_address(
+    ) {
         let (_, mut cpu, mut bus) = setup();
         let calls = SharedGuestCallStack::default();
+        let proc_info = stack_proc_info(
+            proc_info::PASCAL_STACK_BASED,
+            proc_info::SIZE_FOUR,
+            &[proc_info::SIZE_FOUR],
+        );
         write_header(&mut bus, 1);
         write_record(
             &mut bus,
             0,
             ROUTINE_RECORD_M68K_ISA,
             0,
-            proc_info::PASCAL_STACK_BASED,
+            proc_info,
             M68K_ENTRY,
             0,
         );
+        let native_flags = ROUTINE_FLAG_USE_NATIVE_ISA
+            | crate::guest_procedure::ROUTINE_FLAG_PROC_DESCRIPTOR_RELATIVE
+            | crate::guest_procedure::ROUTINE_FLAG_FRAGMENT_NEEDS_PREPARING;
         write_record(
             &mut bus,
             1,
             ROUTINE_RECORD_POWERPC_ISA,
-            ROUTINE_FLAG_USE_NATIVE_ISA
-                | crate::guest_procedure::ROUTINE_FLAG_PROC_DESCRIPTOR_RELATIVE
-                | crate::guest_procedure::ROUTINE_FLAG_FRAGMENT_NEEDS_PREPARING,
-            proc_info::PASCAL_STACK_BASED,
+            native_flags,
+            proc_info,
             TVECTOR - DESCRIPTOR,
             0,
         );
         bus.write_long(TVECTOR, u32::from_be_bytes(*b"Joy!"));
+        bus.write_long(TEST_SP + 4, 0x1234_5678);
         cpu.write_reg(Register::PC, DESCRIPTOR + 2);
         cpu.write_reg(Register::A7, TEST_SP);
         bus.write_long(TEST_SP, RETURN_PC);
-        let pc = cpu.read_reg(Register::PC);
-        let sp = cpu.read_reg(Register::A7);
-        assert!(enter_m68k_routine_descriptor(&mut cpu, &mut bus, &calls).is_err());
-        assert_eq!(cpu.read_reg(Register::PC), pc);
-        assert_eq!(cpu.read_reg(Register::A7), sp);
-        assert!(calls.pending_powerpc_from_m68k().is_none());
+
+        enter_m68k_routine_descriptor(&mut cpu, &mut bus, &calls).unwrap();
+
+        // The 68K record is not substituted and the container is not entered.
+        assert_ne!(cpu.read_reg(Register::PC), M68K_ENTRY);
+        let pending = calls.pending_powerpc_from_m68k().unwrap();
+        assert_ne!(pending.target.entry, TVECTOR);
+        assert_eq!(pending.arguments.as_slice(), &[0x1234_5678]);
+        let (request, arguments) = calls.pending_resource_preparation().unwrap();
+        assert_eq!(request.descriptor, DESCRIPTOR);
+        assert_eq!(
+            request.record,
+            DESCRIPTOR + ROUTINE_DESCRIPTOR_HEADER_SIZE + ROUTINE_RECORD_SIZE
+        );
+        assert_eq!(request.fragment_address, TVECTOR);
+        assert_eq!(request.proc_info, proc_info);
+        assert_eq!(request.routine_flags, native_flags);
+        assert_eq!(arguments.as_slice(), &[0x1234_5678]);
+
+        // The caller resumes as after any native call: the arguments are
+        // popped and a Pascal long result is stored in the reserved space.
+        let mut ppc = PpcCpu::new();
+        calls
+            .activate_powerpc_from_m68k(&mut ppc, PPC_RETURN_PC)
+            .unwrap();
+        assert_eq!(calls.take_resource_preparation().unwrap().0, request);
+        assert!(calls.pending_resource_preparation().is_none());
+        ppc.pc = PPC_RETURN_PC;
+        ppc.gpr[3] = 0x55;
+        assert!(calls.complete_powerpc_for_m68k(&mut ppc));
+        let resume = calls.take_m68k_resume().unwrap();
+        assert_eq!(resume.return_pc, RETURN_PC);
+        assert_eq!(resume.final_sp, TEST_SP + 8);
+        assert_eq!(
+            resume.result,
+            Some(M68kResultTarget::Memory {
+                address: TEST_SP + 8,
+                size: 4,
+            })
+        );
+        assert_eq!(resume.powerpc.gpr3, 0x55);
+    }
+
+    #[test]
+    fn powerpc_only_unprepared_descriptor_requests_preparation() {
+        for flags in [
+            crate::guest_procedure::ROUTINE_FLAG_PROC_DESCRIPTOR_RELATIVE
+                | crate::guest_procedure::ROUTINE_FLAG_FRAGMENT_NEEDS_PREPARING,
+            ROUTINE_FLAG_USE_NATIVE_ISA
+                | crate::guest_procedure::ROUTINE_FLAG_PROC_DESCRIPTOR_RELATIVE
+                | crate::guest_procedure::ROUTINE_FLAG_FRAGMENT_NEEDS_PREPARING,
+        ] {
+            let (_, mut cpu, mut bus) = setup();
+            let calls = SharedGuestCallStack::default();
+            let proc_info = stack_proc_info(
+                proc_info::PASCAL_STACK_BASED,
+                proc_info::SIZE_NONE,
+                &[proc_info::SIZE_FOUR],
+            );
+            write_header(&mut bus, 0);
+            write_record(
+                &mut bus,
+                0,
+                ROUTINE_RECORD_POWERPC_ISA,
+                flags,
+                proc_info,
+                TVECTOR - DESCRIPTOR,
+                0,
+            );
+            bus.write_long(TVECTOR, u32::from_be_bytes(*b"Joy!"));
+            bus.write_long(TEST_SP + 4, 0x1234_5678);
+            cpu.write_reg(Register::PC, DESCRIPTOR + 2);
+            cpu.write_reg(Register::A7, TEST_SP);
+            bus.write_long(TEST_SP, RETURN_PC);
+
+            enter_m68k_routine_descriptor(&mut cpu, &mut bus, &calls).unwrap();
+
+            let (request, arguments) = calls.pending_resource_preparation().unwrap();
+            assert_eq!(request.fragment_address, TVECTOR);
+            assert_eq!(request.routine_flags, flags);
+            assert_eq!(arguments.as_slice(), &[0x1234_5678]);
+        }
     }
 
     #[test]

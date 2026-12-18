@@ -15,6 +15,15 @@ impl PpcLoadedApp {
             .execution
             .calls()
             .pending_powerpc_from_m68k()?;
+        // A fragment that needs preparing has no entry point yet. The caller
+        // is parked on the Mixed Mode preparation entry, which prepares the
+        // fragment and then calls its main routine with these arguments.
+        let preparing = self
+            .toolbox_startup
+            .execution
+            .calls()
+            .pending_resource_preparation()
+            .is_some();
         let parameter_slots = pending
             .arguments
             .as_slice()
@@ -58,7 +67,11 @@ impl PpcLoadedApp {
                 PPC_GUEST_CALL_RETURN_PC,
             )?;
         self.cpu.gpr[1] = callback_sp;
-        self.cpu.pc = pending.target.entry;
+        self.cpu.pc = if preparing {
+            PPC_GUEST_CALL_PREPARE_PC
+        } else {
+            pending.target.entry
+        };
         self.cpu.lr = PPC_GUEST_CALL_RETURN_PC;
         self.cpu.gpr[2] = pending.target.rtoc;
         install_powerpc_call_arguments(
