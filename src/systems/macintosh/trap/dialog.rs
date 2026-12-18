@@ -5363,17 +5363,16 @@ impl super::TrapDispatcher {
         click: ModalEditClick,
     ) -> bool {
         let limit = bus.read_long(crate::memory::globals::addr::DOUBLE_TIME);
-        if self.modal_edit_click.take().is_some_and(|last| {
+        // Roman TextEdit keeps selecting words on subsequent rapid clicks.
+        let is_double = self.modal_edit_click.as_ref().is_some_and(|last| {
             last.dialog == click.dialog
                 && last.item == click.item
                 && last.point.0.abs_diff(click.point.0) <= 3
                 && last.point.1.abs_diff(click.point.1) <= 3
                 && click.when.wrapping_sub(last.when) <= limit
-        }) {
-            return true;
-        }
+        });
         self.modal_edit_click = Some(click);
-        false
+        is_double
     }
 
     /// Return the fixed end of a mouse selection before its offsets are sorted.
