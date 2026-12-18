@@ -5186,14 +5186,11 @@ impl super::TrapDispatcher {
                 // Use the same guest TextEdit scrap as TECut, TECopy and TEPaste.
                 match (command, key.to_ascii_lowercase()) {
                     (true, b'c' | b'x') => {
-                        if buffer.selected_text().is_empty() {
-                            return false;
-                        }
+                        // A collapsed selection clears the TE scrap on Mac OS 8.1.
                         Self::te_set_scrap_bytes(bus, buffer.selected_text());
-                        if key.eq_ignore_ascii_case(&b'c') {
+                        if key.eq_ignore_ascii_case(&b'c') || !buffer.delete_selection() {
                             return false;
                         }
-                        buffer.delete_selection();
                     }
                     (true, b'v') => {
                         let len = bus.read_word(addr::TE_SCRP_LENGTH) as usize;
