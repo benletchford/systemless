@@ -17541,6 +17541,28 @@
         assert_eq!((item.sel_start, item.sel_end), (4, 4));
 
         enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
+        // With just a caret, both shortcuts clear the previous TE scrap
+        // without changing the field or returning an edit-item hit.
+        for message in [0x0863, 0x0778] {
+            TrapDispatcher::te_set_scrap_bytes(&mut bus, b"old");
+            disp.event_queue.push_back(crate::trap::dispatch::QueuedEvent {
+                what: 3,
+                message,
+                when: 0,
+                where_v: 0,
+                where_h: 0,
+                modifiers: 0x0100,
+            });
+            disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)
+                .unwrap()
+                .unwrap();
+            assert_eq!(bus.read_word(addr::TE_SCRP_LENGTH), 0);
+            assert_eq!(bus.read_word(item_hit_addr), 0);
+            let tracking = disp.dialog_tracking.as_ref().unwrap();
+            assert_eq!(tracking.edit_text, "Café!");
+            assert_eq!((tracking.items[0].sel_start, tracking.items[0].sel_end), (4, 4));
+        }
+
         assert!(disp.modal_edit_is_single_line());
         for text in ["a\rb", "wide ".repeat(32).as_str()] {
             disp.dialog_tracking.as_mut().unwrap().edit_text = text.to_owned();
