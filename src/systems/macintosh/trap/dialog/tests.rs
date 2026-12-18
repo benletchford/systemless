@@ -8625,6 +8625,39 @@
     }
 
     #[test]
+    fn modal_word_selection_keeps_numeric_prefixes_and_suffixes_with_digits() {
+        let (mut disp, _, mut bus) = setup();
+        for (text, words) in [
+            (b"$12%".as_slice(), &[4][..]),
+            (b"a$12", &[1, 4]),
+            (b"12%ab", &[3, 5]),
+            (b"12%34", &[3, 5]),
+            (b"12$34", &[2, 5]),
+            (b"ab$$cd", &[2, 3, 4, 6]),
+            (b"ab%%cd", &[2, 3, 4, 6]),
+            (b"12%%", &[3, 4]),
+            (b"ab12%", &[5]),
+            (b"$12ab", &[5]),
+            (b"$.12", &[1, 4]),
+            (b"$ab%", &[1, 3, 4]),
+            (b"12$", &[2, 3]),
+        ] {
+            let handle = make_te_with_text(&mut disp, &mut bus, text);
+            let mut start = 0;
+            for &end in words {
+                for pos in start..end {
+                    assert_eq!(
+                        disp.modal_word_bounds(&bus, handle, pos),
+                        (start as u16, end as u16),
+                        "{text:?} at {pos}"
+                    );
+                }
+                start = end;
+            }
+        }
+    }
+
+    #[test]
     fn modal_word_selection_includes_a_leading_decimal_point() {
         let (mut disp, _, mut bus) = setup();
         for text in [b".123".as_slice(), b"ab .123", b"ab.123", b"..123", b"-.123"] {
@@ -8669,7 +8702,7 @@
     #[test]
     fn modal_word_selection_stops_at_separators_even_between_digits() {
         let (mut disp, _, mut bus) = setup();
-        for &sep in br##"!"#$%&()*+/:;<=>?@[\]^_`{|}~"## {
+        for &sep in br##"!"#&()*+/:;<=>?@[\]^_`{|}~"## {
             let mut text = *b"ab//cd 12/34";
             for index in [2, 3, 9] {
                 text[index] = sep;

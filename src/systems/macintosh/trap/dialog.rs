@@ -5336,10 +5336,18 @@ impl super::TrapDispatcher {
                     continue;
                 }
             }
-            // Roman TextEdit starts a new word at a leading decimal
-            // point, even immediately after letters ("ab.12" -> "ab", ".12").
-            // A period between two digits was already joined above.
-            if text[i] == b'.' && text.get(i + 1).is_some_and(u8::is_ascii_digit) {
+            // Roman TextEdit ends a word after a percent sign following
+            // a digit, even when more digits follow ("12%34").
+            if text[i] == b'%' && i > left && text[i - 1].is_ascii_digit() {
+                if pos <= i {
+                    return (left as u16, (i + 1) as u16);
+                }
+                left = i + 1;
+                continue;
+            }
+            // A dollar sign or leading decimal point starts a word before
+            // a digit ("a$12", "ab.12"). Internal periods joined above.
+            if matches!(text[i], b'$' | b'.') && text.get(i + 1).is_some_and(u8::is_ascii_digit) {
                 if pos < i {
                     return (left as u16, i as u16);
                 }
