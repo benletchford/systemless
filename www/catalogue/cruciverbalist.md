@@ -4,8 +4,8 @@ kind: game
 title: Cruciverbalist
 summary: >-
   Classic Macintosh 68K crossword solver and constructor with an 80,000-word
-  dictionary, custom grid layout generator, word-suggestion tools, and bundled
-  sample puzzles.
+  dictionary, custom grid layout generator, word-suggestion tools, and bundled sample
+  puzzles.
 developer: Frederick Groth
 publisher: Info-Mac Archive
 year: 1997
@@ -22,12 +22,11 @@ compatibility:
     systemless_version: 6a9b91be3
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged cruciverbalist.hqx
-      archive on Classic 68K (--prefer-classic-68k) at 800x600. Dismisses the
-      startup dialog, opens File -> Open..., navigates into For demonstration,
-      loads 14 * 14 Test Puzzle, selects 1 Across, and types APPLE into the
-      grid with green word-highlight feedback across 442 frontend ticks (1,012
-      guest ticks) with zero budget-exhausted frames.
+      Native headless ci-test replay of the unchanged cruciverbalist.hqx archive on
+      Classic 68K (--prefer-classic-68k) at 800x600. Dismisses the startup dialog, opens
+      File -> Open..., navigates into For demonstration, loads 14 * 14 Test Puzzle,
+      selects 1 Across, and types APPLE into the grid with green word-highlight feedback
+      across 442 frontend ticks (1,012 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8255
 runtime:
@@ -39,10 +38,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/cruciverbalist.hqx
-    expected_sha256: a601ba2c32dcea40cb0c55af66a358e1b3f0d0ae157ab35224e44b3299dbd25e
-    expected_size: 919082
+    type: sha256
+    sha256: a601ba2c32dcea40cb0c55af66a358e1b3f0d0ae157ab35224e44b3299dbd25e
+    size_bytes: 919082
   provenance:
     redistribution: permitted
     original: true
@@ -55,16 +53,16 @@ artifacts:
       Author-submitted classic Macintosh freeware/shareware crossword program
       distributed via the Info-Mac Archive.
     notes: >-
-      Original BinHex-encoded archive cruciverbalist.hqx (919,082 bytes,
-      SHA-256 a601ba2c32dcea40cb0c55af66a358e1b3f0d0ae157ab35224e44b3299dbd25e)
-      containing Cruciverbalist 68K, word lists, documentation, templates, and
-      demonstration puzzles.
+      Original BinHex-encoded archive cruciverbalist.hqx (919,082 bytes, SHA-256
+      a601ba2c32dcea40cb0c55af66a358e1b3f0d0ae157ab35224e44b3299dbd25e) containing
+      Cruciverbalist 68K, word lists, documentation, templates, and demonstration puzzles.
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/cruciverbalist/gameplay.png
+    type: sha256
+    sha256: d9c5de243cb91df3be6d18e999bab281fb6d1c079e72b80f240c961b9b8282e9
+    size_bytes: 15276
   provenance:
     redistribution: permitted
     original: true
@@ -77,8 +75,8 @@ artifacts:
       Fresh Systemless capture from the freely redistributable Cruciverbalist
       Info-Mac archive distribution.
     notes: >-
-      Classic 68K 800x600 gameplay capture of 14 * 14 Test Puzzle with APPLE
-      entered in 1 Across (1A 5 Ltrs) and highlighted in green.
+      Classic 68K 800x600 gameplay capture of 14 * 14 Test Puzzle with APPLE entered
+      in 1 Across (1A 5 Ltrs) and highlighted in green.
 ---
 
 **Cruciverbalist** is a classic Macintosh crossword solving and construction
