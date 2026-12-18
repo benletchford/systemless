@@ -5336,18 +5336,20 @@ impl super::TrapDispatcher {
                     continue;
                 }
             }
-            // Roman TextEdit ends a word after a percent sign following
-            // a digit, even when more digits follow ("12%34").
-            if text[i] == b'%' && i > left && text[i - 1].is_ascii_digit() {
+            // Percent and MacRoman cent (¢) signs end the preceding number,
+            // even when more digits follow ("12%34").
+            if matches!(text[i], b'%' | 0xA2) && i > left && text[i - 1].is_ascii_digit() {
                 if pos <= i {
                     return (left as u16, (i + 1) as u16);
                 }
                 left = i + 1;
                 continue;
             }
-            // A dollar sign or leading decimal point starts a word before
-            // a digit ("a$12", "ab.12"). Internal periods joined above.
-            if matches!(text[i], b'$' | b'.') && text.get(i + 1).is_some_and(u8::is_ascii_digit) {
+            // $, MacRoman £ and ¥, and a leading decimal point start a word
+            // before a digit. Internal periods joined above.
+            if matches!(text[i], b'$' | 0xA3 | 0xB4 | b'.')
+                && text.get(i + 1).is_some_and(u8::is_ascii_digit)
+            {
                 if pos < i {
                     return (left as u16, i as u16);
                 }
