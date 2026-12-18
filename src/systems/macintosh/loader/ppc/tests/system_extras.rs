@@ -432,6 +432,14 @@ fn fractional_width_setters_share_the_low_memory_global() {
 }
 
 #[test]
+fn mmu32bit_getter_reports_32_bit_addressing() {
+    let mut loaded = loaded_with(b"LMGetMMU32Bit");
+    loaded.cpu.gpr[3] = 0;
+    run_test_import(&mut loaded, dispatcher_target_for_import("InterfaceLib", "LMGetMMU32Bit"));
+    assert_eq!(loaded.cpu.gpr[3], 1);
+}
+
+#[test]
 fn system_font_setters_share_the_low_memory_globals() {
     // Quake's Options dialog swaps in Geneva 10 with LMSetSysFontFam and
     // LMSetSysFontSize, then restores the values it read back first.

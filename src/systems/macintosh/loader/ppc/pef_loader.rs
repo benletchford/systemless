@@ -685,6 +685,8 @@ fn load_pef_application_with_optional_disk_fragment(
     let _ = memory.write_u16_be(address + 2, green);
     let _ = memory.write_u16_be(address + 4, blue);
     let _ = memory.write_u16_be(crate::memory::globals::addr::RES_LOAD, 0x0100);
+    // PowerPC Macs always run in 32-bit addressing mode.
+    let _ = memory.write_u8(crate::memory::globals::addr::MMU32_BIT, 1);
     let _ = memory.write_u32_be(
         crate::memory::globals::addr::DEFLT_STACK,
         crate::memory::globals::DEFAULT_DEFLT_STACK_SIZE,
