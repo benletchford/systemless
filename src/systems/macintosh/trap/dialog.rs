@@ -11575,7 +11575,8 @@ impl super::TrapDispatcher {
         }
         let pos = drag.release.unwrap_or_else(|| self.input_state.mouse_position());
         if pos != drag.last {
-            self.modal_edit_click = None;
+            // Roman TextEdit compares the next press with the original mouseDown,
+            // even if dragging moved the selection before mouseUp.
             let handle = bus.read_long(drag.dialog + crate::dialog_manager::DIALOG_TEXT_HANDLE_OFFSET);
             let te = Self::te_record_ptr(bus, handle);
             if te == 0 {
