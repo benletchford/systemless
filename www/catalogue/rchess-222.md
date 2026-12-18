@@ -4,8 +4,7 @@ kind: game
 title: RChess 2.2.2
 summary: >-
   Classic 1997 Macintosh 68K freeware chess program by R. D. Purves featuring
-  beatable difficulty levels, a live move list, timer, and tongue-in-cheek
-  humour.
+  beatable difficulty levels, a live move list, timer, and tongue-in-cheek humour.
 developer: R. D. Purves
 publisher: Info-Mac Archive
 year: 1997
@@ -23,11 +22,10 @@ compatibility:
     architecture: 68k
     environment: >-
       Native headless ci-test replay of the unchanged r-chess-222.hqx archive on
-      Classic 68K (--prefer-classic-68k) at 800x600. Dismisses the startup
-      credits splash screen, opens the board, Game, and Timer windows, drags the
-      white e-pawn from e2 to e4, and verifies the computer reply Nf6 in the
-      board and Game move list across 390 frontend ticks (990 guest ticks) with
-      zero budget-exhausted frames.
+      Classic 68K (--prefer-classic-68k) at 800x600. Dismisses the startup credits splash
+      screen, opens the board, Game, and Timer windows, drags the white e-pawn from e2
+      to e4, and verifies the computer reply Nf6 in the board and Game move list across
+      390 frontend ticks (990 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8245
 runtime:
@@ -39,10 +37,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/r-chess-222.hqx
-    expected_sha256: 7c0cb7427994edbcb34bccbb7c568e18400520b1cb338fa4c60b5c9e4bce8868
-    expected_size: 148091
+    type: sha256
+    sha256: 7c0cb7427994edbcb34bccbb7c568e18400520b1cb338fa4c60b5c9e4bce8868
+    size_bytes: 148091
   provenance:
     redistribution: permitted
     original: true
@@ -52,19 +49,20 @@ artifacts:
     license: Freeware
     rights_holder: R. D. Purves
     permission: >-
-      Author-released freeware ("Is given away free, gratis, without charge, and
-      for nothing. Nor are you required to pay for it.") distributed via the
-      Info-Mac Archive.
+      Author-released freeware ("Is given away free, gratis, without charge, and for
+      nothing. Nor are you required to pay for it.") distributed via the Info-Mac
+      Archive.
     notes: >-
       Original BinHex-encoded archive r-chess-222.hqx (148,091 bytes, SHA-256
-      7c0cb7427994edbcb34bccbb7c568e18400520b1cb338fa4c60b5c9e4bce8868)
-      containing RChess 2.2.2 for Classic 68K Macintosh.
+      7c0cb7427994edbcb34bccbb7c568e18400520b1cb338fa4c60b5c9e4bce8868) containing RChess
+      2.2.2 for Classic 68K Macintosh.
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/rchess-222/gameplay.png
+    type: sha256
+    sha256: 821934bb6ce3558ccd3df47197defbf8c540bb9c8552fbc07ffe24c774151eed
+    size_bytes: 7667
   provenance:
     redistribution: permitted
     original: true
@@ -74,8 +72,8 @@ artifacts:
     license: Freeware
     rights_holder: R. D. Purves
     permission: >-
-      Fresh Systemless capture from the freely redistributable RChess 2.2.2
-      Info-Mac archive distribution.
+      Fresh Systemless capture from the freely redistributable RChess 2.2.2 Info-Mac
+      archive distribution.
     notes: >-
       Classic 68K gameplay capture showing the RChess board, Game move list, and
       Timer windows after 1. e4 Nf6.
