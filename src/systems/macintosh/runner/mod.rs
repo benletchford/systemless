@@ -1911,6 +1911,8 @@ pub struct FixtureRunner {
     /// Launchable applications seen while loading the current media, in load order.
     executable_candidates: Vec<String>,
     installer_handoff_baseline: Option<BTreeSet<String>>,
+    /// Files the launch media held when its application was chosen.
+    launch_media_files: Option<BTreeSet<String>>,
     trace_buffer: std::collections::VecDeque<(u32, u16, u32, u32, u32, u32)>, // (PC, Op, A0, SP, A6, A5)
     /// Set to true when the application calls ExitToShell
     halted: bool,
@@ -2248,6 +2250,7 @@ impl FixtureRunner {
             preferred_executable_path: None,
             executable_candidates: Vec::new(),
             installer_handoff_baseline: None,
+            launch_media_files: None,
             trace_buffer: std::collections::VecDeque::with_capacity(2000),
             halted: false,
             halted_trap: None,
@@ -2367,6 +2370,17 @@ impl FixtureRunner {
         if !self.executable_candidates.contains(&path) {
             self.executable_candidates.push(path);
         }
+    }
+
+    /// Record the launch media's files, so files restored later can be told
+    /// apart from it.
+    pub(crate) fn record_launch_media_files(&mut self) {
+        self.launch_media_files = Some(
+            self.vfs_file_summaries()
+                .into_iter()
+                .map(|file| file.path)
+                .collect(),
+        );
     }
 
     pub(crate) fn arm_installer_handoff(&mut self) {
@@ -4171,7 +4185,11 @@ impl FixtureRunner {
         use crate::memory::globals::addr;
 
         let normalized = TrapDispatcher::normalize_vfs_path(app_path);
-        let prefer_powerpc = self.native.application().is_some() || self.prefers_powerpc_executables();
+        // The launch preference applies as when the first application was
+        // chosen, whatever architecture the outgoing one ran.
+        let prefer_powerpc = self.native.application().is_some()
+            || self.prefers_powerpc_executables()
+            || crate::game::launch::prefer_powerpc();
 
         let ram_size = self.bus.ram_size() as usize;
         let config = FixtureRunnerConfig {
@@ -4228,6 +4246,12 @@ impl FixtureRunner {
         replacement.dispatcher.observed_settings.set(self.dispatcher.observed_settings.get());
         replacement.dispatcher.output_dir = output_dir;
         replacement.dispatcher.set_launched_app_path(&normalized);
+        // Host GPU backends belong to the frontend, not to the outgoing
+        // process; the new application loads with the same ones attached.
+        replacement
+            .bus
+            .set_quickdraw_gpu_renderer(self.bus.quickdraw_gpu_renderer.clone());
+        replacement.classic_gl_gpu_renderer = self.classic_gl_gpu_renderer.clone();
 
         let app = crate::game::launch::load_application_from_vfs(
             &mut replacement, &normalized, prefer_powerpc,
@@ -4269,6 +4293,7 @@ impl FixtureRunner {
         replacement.sync_mouse_lowmem();
         replacement.clear_startup_framebuffer();
 
+        replacement.q3_gpu_renderer = self.q3_gpu_renderer.take();
         replacement.audio = self.audio.take();
         replacement.audio_buffer = std::mem::take(&mut self.audio_buffer);
 
@@ -4319,6 +4344,34 @@ impl FixtureRunner {
             }
         }
         None
+    }
+
+    /// Launch an application that restored saved files added to the launch
+    /// media: one an installer chosen from the media wrote in an earlier
+    /// session, or one `SYSTEMLESS_LOAD_EXECUTABLE` names. Call after
+    /// importing the saved files and initializing the chosen application.
+    /// Returns whether it switched; if not, an installer still hands off to
+    /// what it installs when it quits.
+    pub fn launch_restored_application(&mut self) -> bool {
+        let Some(media_files) = self.launch_media_files.clone() else {
+            return false;
+        };
+        let launched_installer = self.installer_handoff_baseline.is_some();
+        let Some(path) = crate::game::launch::select_restored_application(
+            self,
+            &media_files,
+            launched_installer,
+        ) else {
+            return false;
+        };
+
+        match self.switch_to_launched_application(&path) {
+            Ok(()) => true,
+            Err(err) => {
+                eprintln!("[LAUNCH] Failed to launch restored application {path:?}: {err}");
+                false
+            }
+        }
     }
 
     fn service_installer_handoff(&mut self) -> bool {

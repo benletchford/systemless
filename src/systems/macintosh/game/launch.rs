@@ -3904,6 +3904,7 @@ fn load_selected_executable(
             ));
         }
     }
+    runner.record_launch_media_files();
     if executable.is_installer {
         runner.arm_installer_handoff();
     }
@@ -4386,6 +4387,72 @@ pub(crate) fn select_installed_application(
         .map(|candidate| candidate.name)
 }
 
+/// Choose an application that restored saved files added to the launch
+/// media, whose files `baseline` lists.
+///
+/// After an installer chosen from the media, the best added application is
+/// chosen, such as one the installer wrote in an earlier session. Otherwise
+/// only one that `SYSTEMLESS_LOAD_EXECUTABLE` names is. With the override
+/// set, an added application must match it more closely than the launched
+/// one does, so naming the installer keeps it.
+pub(crate) fn select_restored_application(
+    runner: &mut FixtureRunner,
+    baseline: &std::collections::BTreeSet<String>,
+    launched_installer: bool,
+) -> Option<String> {
+    select_restored_application_with_override(
+        runner,
+        baseline,
+        launched_installer,
+        executable_name_override().as_deref(),
+    )
+}
+
+fn select_restored_application_with_override(
+    runner: &mut FixtureRunner,
+    baseline: &std::collections::BTreeSet<String>,
+    launched_installer: bool,
+    executable_override: Option<&str>,
+) -> Option<String> {
+    if !launched_installer && executable_override.is_none() {
+        return None;
+    }
+    let launched_rank = runner.dispatcher().launched_app_path().map_or(0, |path| {
+        executable_override_match_rank(path, executable_override)
+    });
+    let prefer_powerpc = runner.prefers_powerpc_executables() || prefer_powerpc();
+    let mut selected = None;
+    for file in runner.vfs_file_summaries() {
+        if baseline.contains(&file.path) {
+            continue;
+        }
+        let Some(snapshot) = runner.vfs_file_snapshot(&file.path) else {
+            continue;
+        };
+        maybe_select_executable_with_override_and_preference(
+            &mut selected,
+            &snapshot.path,
+            &snapshot.data_fork,
+            &snapshot.resource_fork,
+            snapshot.file_type == u32::from_be_bytes(*b"APPL"),
+            snapshot.data_fork.len(),
+            snapshot.creator.to_be_bytes(),
+            1,
+            executable_override,
+            prefer_powerpc,
+        );
+    }
+
+    selected
+        .filter(|candidate| !candidate.is_installer)
+        .filter(|candidate| {
+            executable_override.is_none()
+                || executable_override_match_rank(&candidate.name, executable_override)
+                    > launched_rank
+        })
+        .map(|candidate| candidate.name)
+}
+
 fn executable_override_match_rank(name: &str, executable_override: Option<&str>) -> u8 {
     match executable_override {
         Some(needle) if name == needle => 2,
@@ -4400,7 +4467,7 @@ fn executable_name_override() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn prefer_powerpc() -> bool {
+pub(crate) fn prefer_powerpc() -> bool {
     matches!(
         std::env::var("SYSTEMLESS_PREFER_POWERPC").ok().as_deref(),
         Some("1" | "true" | "True" | "TRUE" | "yes" | "Yes" | "YES")
@@ -6877,6 +6944,123 @@ mod tests {
         assert_eq!(
             select_installed_application(&mut runner, &baseline).as_deref(),
             Some("Harry 1.0.0 ƒ/Harry 1.0.0")
+        );
+    }
+
+    /// An archive holding only an installer, launched with it, and the
+    /// archive's file list.
+    fn installer_archive_runner() -> (FixtureRunner, std::collections::BTreeSet<String>) {
+        let mut runner = new_runner();
+        insert_forks_into_vfs(
+            &mut runner,
+            "Disk/Installer",
+            Vec::new(),
+            make_single_resource_fork_bytes(*b"CODE", 0, &[0; 128]),
+            *b"APPL",
+            *b"bjbc",
+            0,
+        );
+        runner
+            .dispatcher_mut()
+            .set_launched_app_path("Disk/Installer");
+        let baseline = runner
+            .vfs_file_summaries()
+            .into_iter()
+            .map(|file| file.path)
+            .collect();
+        insert_forks_into_vfs(
+            &mut runner,
+            "MacintoshHD/Game ƒ/Game",
+            vec![0; 4096],
+            make_single_resource_fork_bytes(*b"CODE", 0, &[0; 256]),
+            *b"APPL",
+            *b"GAME",
+            0,
+        );
+        (runner, baseline)
+    }
+
+    #[test]
+    fn restored_application_replaces_archive_installer() {
+        let (mut runner, baseline) = installer_archive_runner();
+
+        assert_eq!(
+            select_restored_application_with_override(&mut runner, &baseline, true, None)
+                .as_deref(),
+            Some("MacintoshHD/Game ƒ/Game")
+        );
+    }
+
+    #[test]
+    fn restored_application_follows_executable_override() {
+        let (mut runner, baseline) = installer_archive_runner();
+
+        assert_eq!(
+            select_restored_application_with_override(
+                &mut runner,
+                &baseline,
+                true,
+                Some("MacintoshHD/Game ƒ/Game"),
+            )
+            .as_deref(),
+            Some("MacintoshHD/Game ƒ/Game")
+        );
+        assert_eq!(
+            select_restored_application_with_override(
+                &mut runner,
+                &baseline,
+                true,
+                Some("Disk/Installer"),
+            ),
+            None,
+            "naming the installer keeps it"
+        );
+    }
+
+    #[test]
+    fn restored_application_replaces_other_archive_application_only_when_named() {
+        let (mut runner, baseline) = installer_archive_runner();
+
+        assert_eq!(
+            select_restored_application_with_override(&mut runner, &baseline, false, None),
+            None
+        );
+        assert_eq!(
+            select_restored_application_with_override(
+                &mut runner,
+                &baseline,
+                false,
+                Some("Game ƒ/Game"),
+            )
+            .as_deref(),
+            Some("MacintoshHD/Game ƒ/Game")
+        );
+    }
+
+    #[test]
+    fn restored_files_without_application_keep_archive_installer() {
+        let mut runner = new_runner();
+        runner
+            .dispatcher_mut()
+            .set_launched_app_path("Disk/Installer");
+        let baseline = runner
+            .vfs_file_summaries()
+            .into_iter()
+            .map(|file| file.path)
+            .collect();
+        insert_forks_into_vfs(
+            &mut runner,
+            "MacintoshHD/Game Prefs",
+            vec![1, 2, 3],
+            Vec::new(),
+            *b"pref",
+            *b"GAME",
+            0,
+        );
+
+        assert_eq!(
+            select_restored_application_with_override(&mut runner, &baseline, true, None),
+            None
         );
     }
 

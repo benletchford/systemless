@@ -4410,6 +4410,7 @@ fn run_headless(
         );
     }
     session.initialize(&app);
+    session.runner_mut().launch_restored_application();
 
     let mut debug_server = bind_headless_debug_server(debug_socket, session.runner_mut());
 

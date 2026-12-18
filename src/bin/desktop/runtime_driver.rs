@@ -225,6 +225,7 @@ impl GuiDriver {
         let a5_base = app.a5_base;
         let entry_point = app.entry_point(a5_base);
         game::init_game_owned(&mut runner, app);
+        runner.launch_restored_application();
         runner.prepare_text_presentation();
         runner.set_arrows_as_numpad(self.arrows_as_numpad);
         runner.set_settled_frame_presentation(self.settled_frame_presentation);
