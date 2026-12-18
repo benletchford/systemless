@@ -526,6 +526,35 @@ impl GuestAddressSpaceState {
             .fill(InstructionTokenCacheSlot::default());
     }
 
+    /// Fixed-width counterpart of [`Self::note_write`] for scalar `u8`/`u16`/
+    /// `u32`/`u64` stores, routing active presentation updates through
+    /// `PresentationSlot::write_fixed_bytes`.
+    #[inline]
+    fn note_write_fixed<const N: usize>(&mut self, addr: u32, bytes: [u8; N]) {
+        #[cfg(test)]
+        NOTE_WRITE_LOG.with_borrow_mut(|log| {
+            if let Some(log) = log {
+                log.push((addr, bytes.to_vec()));
+            }
+        });
+        match self.quiet_presentation_pages.classify(addr, N) {
+            PresentationPageStatus::Quiet => {}
+            PresentationPageStatus::Active => {
+                self.presentation.write_fixed_bytes(addr, bytes);
+            }
+            PresentationPageStatus::Unknown => {
+                self.presentation.write_fixed_bytes(addr, bytes);
+                self.quiet_presentation_pages
+                    .learn(&self.presentation, addr, N);
+            }
+        }
+        let start = u64::from(addr);
+        let end = start.saturating_add(N as u64);
+        if self.may_overlap_executed_code(start, end) {
+            self.retire_code_tokens(start, end);
+        }
+    }
+
     /// Report a completed write to the observers of guest memory: the
     /// presentation mirror, and the generation behind writable-code tokens.
     #[inline]
@@ -2958,7 +2987,7 @@ impl PpcMemory for GuestAddressSpace {
         let start = u64::from(addr);
         if !state.overlaps_shared(start, start + 1) {
             PpcMemory::write_u8(&mut state.regions, addr, value)?;
-            state.note_write(addr, &[value]);
+            state.note_write_fixed(addr, [value]);
             return Some(());
         }
         write_routed_u8_state(state, addr, value, None)
@@ -2976,7 +3005,7 @@ impl PpcMemory for GuestAddressSpace {
         // backing before the ledger cache is consulted.
         if !state.may_overlap_shared(start, end) {
             PpcMemory::write_u16_be(&mut state.regions, addr, value)?;
-            state.note_write(addr, &bytes);
+            state.note_write_fixed(addr, bytes);
             return Some(());
         }
         let (lookup, needs_store) = state.data_lookup.resolve(state, addr, start, end);
@@ -2987,7 +3016,7 @@ impl PpcMemory for GuestAddressSpace {
             return match lookup {
                 SharedLookup::Gap { .. } => {
                     PpcMemory::write_u16_be(&mut state.regions, addr, value)?;
-                    state.note_write(addr, &bytes);
+                    state.note_write_fixed(addr, bytes);
                     Some(())
                 }
                 SharedLookup::Owned(run) => {
@@ -2998,7 +3027,7 @@ impl PpcMemory for GuestAddressSpace {
                     let offset = (start - u64::from(mapping.base)) as usize;
                     // SAFETY: the cached span proves both bytes have this owner.
                     unsafe { mapping.region.write_from(offset, &bytes) }?;
-                    state.note_write(addr, &bytes);
+                    state.note_write_fixed(addr, bytes);
                     Some(())
                 }
             };
@@ -3024,7 +3053,7 @@ impl PpcMemory for GuestAddressSpace {
         // backing before the ledger cache is consulted.
         if !state.may_overlap_shared(start, end) {
             PpcMemory::write_u32_be(&mut state.regions, addr, value)?;
-            state.note_write(addr, &bytes);
+            state.note_write_fixed(addr, bytes);
             return Some(());
         }
         let (lookup, needs_store) = state.data_lookup.resolve(state, addr, start, end);
@@ -3035,7 +3064,7 @@ impl PpcMemory for GuestAddressSpace {
             return match lookup {
                 SharedLookup::Gap { .. } => {
                     PpcMemory::write_u32_be(&mut state.regions, addr, value)?;
-                    state.note_write(addr, &bytes);
+                    state.note_write_fixed(addr, bytes);
                     Some(())
                 }
                 SharedLookup::Owned(run) => {
@@ -3047,7 +3076,7 @@ impl PpcMemory for GuestAddressSpace {
                     // SAFETY: see `read_shared_bytes`; the span proves the
                     // word lies wholly inside this writable mapping.
                     unsafe { mapping.region.write_from(offset, &bytes) }?;
-                    state.note_write(addr, &bytes);
+                    state.note_write_fixed(addr, bytes);
                     Some(())
                 }
             };
@@ -3058,7 +3087,7 @@ impl PpcMemory for GuestAddressSpace {
         // and an unmapped one cannot accept the write either.
         if !state.overlaps_shared(start, end) {
             PpcMemory::write_u32_be(&mut state.regions, addr, value)?;
-            state.note_write(addr, &bytes);
+            state.note_write_fixed(addr, bytes);
             return Some(());
         }
         match route_range_state(state, addr, 4, None) {
@@ -3080,7 +3109,7 @@ impl PpcMemory for GuestAddressSpace {
         let bytes = value.to_be_bytes();
         if !state.may_overlap_shared(start, end) {
             state.regions.write_u64_be(addr, value)?;
-            state.note_write(addr, &bytes);
+            state.note_write_fixed(addr, bytes);
             return Some(());
         }
         let (lookup, needs_store) = state.data_lookup.resolve(state, addr, start, end);
@@ -3091,7 +3120,7 @@ impl PpcMemory for GuestAddressSpace {
             return match lookup {
                 SharedLookup::Gap { .. } => {
                     state.regions.write_u64_be(addr, value)?;
-                    state.note_write(addr, &bytes);
+                    state.note_write_fixed(addr, bytes);
                     Some(())
                 }
                 SharedLookup::Owned(run) => {
@@ -3103,20 +3132,20 @@ impl PpcMemory for GuestAddressSpace {
                     // SAFETY: see `read_shared_bytes`; the span proves all 8
                     // bytes lie wholly inside this writable mapping.
                     unsafe { mapping.region.write_from(offset, &bytes) }?;
-                    state.note_write(addr, &bytes);
+                    state.note_write_fixed(addr, bytes);
                     Some(())
                 }
             };
         }
         if !state.overlaps_shared(start, end) {
             state.regions.write_u64_be(addr, value)?;
-            state.note_write(addr, &bytes);
+            state.note_write_fixed(addr, bytes);
             return Some(());
         }
         match route_range_state(state, addr, 8, None) {
             GuestMemoryRoute::Sparse => {
                 state.regions.write_u64_be(addr, value)?;
-                state.note_write(addr, &bytes);
+                state.note_write_fixed(addr, bytes);
                 Some(())
             }
             GuestMemoryRoute::Shared

@@ -404,71 +404,125 @@ impl PresentationSlot {
             }
         }
     }
+    /// Fast path for fixed-width scalar stores (`u8`/`u16`/`u32`/`u64`) from
+    /// `GuestAddressSpace`: handles the common plain-screen single-row case in
+    /// one `RefCell` borrow with register-width compare/store (avoiding
+    /// `memcmp`/`memmove` calls and redundant range checks), and falls back to
+    /// [`Self::write_bytes_inner`] for offscreen, text-row, cross-row, or
+    /// special drawing modes.
+    #[inline]
+    pub(crate) fn write_fixed_bytes<const N: usize>(&self, address: u32, bytes: [u8; N]) {
+        let Some(mut p) = self.as_mut() else {
+            return;
+        };
+        if N > 0
+            && p.superseded_write.is_none()
+            && p.glyph.is_none()
+            && !p.erasing_text
+            && !p.cpu_drawing
+            && p.dimming_text.is_none()
+            && p.cpu_recolor.is_none()
+        {
+            if let Some(offset) = address.checked_sub(p.base) {
+                let end = u64::from(address) + N as u64;
+                let screen_bytes = u64::from(p.row_bytes) * u64::from(p.height);
+                if end <= u64::from(u32::MAX) + 1 && u64::from(offset) + N as u64 <= screen_bytes {
+                    let (x, y) = divide_row(offset, p.row_bytes, p.row_reciprocal);
+                    if x < p.width
+                        && N <= (p.width - x) as usize
+                        && p.text_row_counts[y as usize] == 0
+                    {
+                        let start = (y * p.width + x) as usize;
+                        let held: &mut [u8; N] = (&mut p.guest_values[start..start + N])
+                            .try_into()
+                            .unwrap();
+                        if *held == bytes {
+                            return;
+                        }
+                        let last_x = x + (N as u32 - 1);
+                        if x / SCREEN_TILE == last_x / SCREEN_TILE {
+                            *held = bytes;
+                            p.touch_screen(x, y);
+                            p.changed(true);
+                            return;
+                        }
+                        p.paste_plain_screen_run(x, y, &bytes);
+                        return;
+                    }
+                }
+            }
+        }
+        Self::write_bytes_inner(&mut p, address, &bytes);
+    }
+
     pub fn write_bytes(&self, address: u32, bytes: &[u8]) {
         if let Some(mut p) = self.as_mut() {
-            let end = u64::from(address) + bytes.len() as u64;
-            let screen_end = u64::from(p.base) + u64::from(p.row_bytes) * u64::from(p.height);
-            let wholly_offscreen = end <= u64::from(p.base) || u64::from(address) >= screen_end;
-            if p.glyph.is_none() && !p.erasing_text && wholly_offscreen {
-                // Ordinary offscreen writes only invalidate existing detail.
-                // A native rectangle fill must not visit every background byte.
-                // Most such writes are ordinary heap traffic, far from any
-                // retained cell.
-                if !p.may_have_offscreen_detail(address, end) {
-                    return;
-                }
-                let mut consumed_kept = false;
-                if p.guest_stores {
-                    // Guest code recoloring offscreen text in place (a
-                    // pressed button drawn through the screen's base address)
-                    // rewrites each cell through one colour map. The cells'
-                    // values are the old bytes, so they are its evidence, as
-                    // the screen's guest values are for 68K code. Cells that
-                    // run damage removed before the guest reached them count
-                    // too (`keep_run_removals`).
-                    let mut cells = p.offscreen.range(address, end);
-                    let kept = p.offscreen.take_kept(address, end);
-                    consumed_kept = !kept.is_empty();
-                    if consumed_kept {
-                        cells.extend(kept);
-                        cells.sort_unstable_by_key(|&(cell_address, _)| cell_address);
-                    }
-                    for (cell_address, cell) in cells {
-                        let value = bytes[(cell_address - address) as usize];
-                        p.observe_recolor_store(cell_address, cell.value, value, Some(cell));
-                    }
-                    let recoloring = p.cpu_recolor.as_ref().is_some_and(|recolor| recolor.valid);
-                    p.keep_run_removals(recoloring);
-                }
-                let removed = if p.guest_stores {
-                    p.offscreen.remove_changed(address, bytes)
-                } else {
-                    p.offscreen.remove_range(address, end)
-                };
-                if removed {
-                    p.changed(false);
-                }
-                if removed || consumed_kept {
-                    p.forget_emptied_offscreen_pages(address, end);
-                }
-            } else if p.glyph.is_some()
-                && p.superseded_write.is_none()
-                && wholly_offscreen
-                && end <= u64::from(u32::MAX) + 1
-            {
-                if !bytes.is_empty() {
-                    if p.may_have_offscreen_detail(address, end) {
-                        p.offscreen.set_glyph_values(address, bytes);
-                    }
-                    p.changed(false);
-                }
+            Self::write_bytes_inner(&mut p, address, bytes);
+        }
+    }
+
+    fn write_bytes_inner(p: &mut Presentation, address: u32, bytes: &[u8]) {
+        let end = u64::from(address) + bytes.len() as u64;
+        let screen_end = u64::from(p.base) + u64::from(p.row_bytes) * u64::from(p.height);
+        let wholly_offscreen = end <= u64::from(p.base) || u64::from(address) >= screen_end;
+        if p.glyph.is_none() && !p.erasing_text && wholly_offscreen {
+            // Ordinary offscreen writes only invalidate existing detail.
+            // A native rectangle fill must not visit every background byte.
+            // Most such writes are ordinary heap traffic, far from any
+            // retained cell.
+            if !p.may_have_offscreen_detail(address, end) {
                 return;
-            } else if p.write_plain_screen_bytes(address, bytes) {
-                return;
-            } else if p.observes_range(address, bytes.len()) {
-                for (i, &value) in bytes.iter().enumerate() {
-                    p.write(address + i as u32, value);
+            }
+            let mut consumed_kept = false;
+            if p.guest_stores {
+                // Guest code recoloring offscreen text in place (a
+                // pressed button drawn through the screen's base address)
+                // rewrites each cell through one colour map. The cells'
+                // values are the old bytes, so they are its evidence, as
+                // the screen's guest values are for 68K code. Cells that
+                // run damage removed before the guest reached them count
+                // too (`keep_run_removals`).
+                let mut cells = p.offscreen.range(address, end);
+                let kept = p.offscreen.take_kept(address, end);
+                consumed_kept = !kept.is_empty();
+                if consumed_kept {
+                    cells.extend(kept);
+                    cells.sort_unstable_by_key(|&(cell_address, _)| cell_address);
                 }
+                for (cell_address, cell) in cells {
+                    let value = bytes[(cell_address - address) as usize];
+                    p.observe_recolor_store(cell_address, cell.value, value, Some(cell));
+                }
+                let recoloring = p.cpu_recolor.as_ref().is_some_and(|recolor| recolor.valid);
+                p.keep_run_removals(recoloring);
+            }
+            let removed = if p.guest_stores {
+                p.offscreen.remove_changed(address, bytes)
+            } else {
+                p.offscreen.remove_range(address, end)
+            };
+            if removed {
+                p.changed(false);
+            }
+            if removed || consumed_kept {
+                p.forget_emptied_offscreen_pages(address, end);
+            }
+        } else if p.glyph.is_some()
+            && p.superseded_write.is_none()
+            && wholly_offscreen
+            && end <= u64::from(u32::MAX) + 1
+        {
+            if !bytes.is_empty() {
+                if p.may_have_offscreen_detail(address, end) {
+                    p.offscreen.set_glyph_values(address, bytes);
+                }
+                p.changed(false);
+            }
+        } else if p.write_plain_screen_bytes(address, bytes) {
+            return;
+        } else if p.observes_range(address, bytes.len()) {
+            for (i, &value) in bytes.iter().enumerate() {
+                p.write(address + i as u32, value);
             }
         }
     }
@@ -3317,14 +3371,40 @@ impl Presentation {
         let start = (y * self.width + x0) as usize;
         let end = start + values.len();
         let row_has_text = self.text_row_counts[y as usize] != 0;
-        if !row_has_text && values.len() < PLAIN_RUN_MIN {
+        if !row_has_text && values.len() <= PLAIN_RUN_MIN {
             let held = &mut self.guest_values[start..end];
-            if held == values {
+            let unchanged = match values.len() {
+                1 => held[0] == values[0],
+                2 => {
+                    u16::from_ne_bytes([held[0], held[1]])
+                        == u16::from_ne_bytes([values[0], values[1]])
+                }
+                4 => {
+                    u32::from_ne_bytes([held[0], held[1], held[2], held[3]])
+                        == u32::from_ne_bytes([values[0], values[1], values[2], values[3]])
+                }
+                8 => {
+                    let a: [u8; 8] = held.try_into().unwrap();
+                    let b: [u8; 8] = values.try_into().unwrap();
+                    u64::from_ne_bytes(a) == u64::from_ne_bytes(b)
+                }
+                _ => held == values,
+            };
+            if unchanged {
                 return;
             }
             let last_x = x0 + values.len() as u32 - 1;
             if x0 / SCREEN_TILE == last_x / SCREEN_TILE {
-                held.copy_from_slice(values);
+                match values.len() {
+                    1 => held[0] = values[0],
+                    2 => held.copy_from_slice(&[values[0], values[1]]),
+                    4 => held.copy_from_slice(&[values[0], values[1], values[2], values[3]]),
+                    8 => {
+                        let b: [u8; 8] = values.try_into().unwrap();
+                        held.copy_from_slice(&b);
+                    }
+                    _ => held.copy_from_slice(values),
+                }
                 self.touch_screen(x0, y);
                 self.changed(true);
                 return;
@@ -9510,5 +9590,137 @@ mod tests {
             assert!(!p.screen_rect_unchanged_since(mark3, (0, 16, 16, 1)));
             assert!(p.screen_rect_unchanged_since(mark3, (0, 32, 16, 1)));
         }
+    }
+
+    #[test]
+    fn guest_address_space_scalar_writes_match_write_bytes_across_screen_tiles_text_and_offscreen() {
+        use crate::memory::GuestAddressSpace;
+        use ppc::PpcMemory;
+
+        let palette = std::array::from_fn(|i| [i as u8; 3]);
+        let mut bus = MacMemoryBus::new(1024 * 1024);
+        let base = 0x1000u32;
+        // row_bytes=72 > width=64 so row-padding fallback is also exercised.
+        bus.enable_outline_presentation((base, 72, 64, 8, 8), palette, 2);
+
+        let shared = bus.shared_ram_region(base, 0x4000).expect("shared screen");
+        let mut mem = GuestAddressSpace::new();
+        // SAFETY: serialized within this test.
+        unsafe {
+            mem.add_shared_region(base, shared);
+        }
+        mem.add_region(0x0010_0000, vec![0u8; 0x1000]);
+        mem.shared_view().set_presentation(bus.presentation.clone());
+
+        // 1. Unchanged u32 and u64 stores must not bump revision or screen_epoch.
+        let (rev0, epoch0) = {
+            let p = bus.presentation.as_ref().unwrap();
+            (p.revision, p.screen_epoch)
+        };
+        assert!(mem.write_u32_be(base + 4, 0).is_some());
+        assert!(mem.write_u64_be(base + 8, 0).is_some());
+        {
+            let p = bus.presentation.as_ref().unwrap();
+            assert_eq!(p.revision, rev0);
+            assert_eq!(p.screen_epoch, epoch0);
+        }
+
+        // 2. Same-tile u32 and u64 stores update guest_values and dirty only tile 0.
+        let mark1 = bus.presentation.as_ref().unwrap().screen_mark();
+        assert!(mem.write_u32_be(base + 4, 0x0102_0304).is_some());
+        assert!(mem.write_u64_be(base + 8, 0x0506_0708_090A_0B0C).is_some());
+        {
+            let p = bus.presentation.as_ref().unwrap();
+            assert_eq!(
+                &p.guest_values[4..16],
+                &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+            );
+            assert!(!p.screen_rect_unchanged_since(mark1, (0, 0, 16, 1)));
+            assert!(p.screen_rect_unchanged_since(mark1, (0, 16, 16, 1)));
+        }
+
+        // 3. Tile-straddling u32 store where only left bytes change must not dirty tile 1.
+        let mark2 = bus.presentation.as_ref().unwrap().screen_mark();
+        assert!(mem.write_u32_be(base + 14, 0x1112_0000).is_some());
+        {
+            let p = bus.presentation.as_ref().unwrap();
+            assert_eq!(&p.guest_values[14..18], &[0x11, 0x12, 0, 0]);
+            assert!(!p.screen_rect_unchanged_since(mark2, (0, 0, 16, 1)));
+            assert!(p.screen_rect_unchanged_since(mark2, (0, 16, 16, 1)));
+        }
+
+        // 4. u32 store straddling visible width into row padding (x=62..66) falls back cleanly.
+        assert!(mem.write_u32_be(base + 62, 0xAABB_CCDD).is_some());
+        {
+            let p = bus.presentation.as_ref().unwrap();
+            assert_eq!(&p.guest_values[62..64], &[0xAA, 0xBB]);
+            // Row 1 start (offset 72) must remain untouched.
+            assert_eq!(&p.guest_values[64..68], &[0, 0, 0, 0]);
+        }
+
+        // 5. u32 store over a text cell on row 1 clears the text cell cleanly.
+        paint_detail(&mut bus, base + 72 + 4);
+        assert!(bus.presentation.as_ref().unwrap().text_cells[68]);
+        assert_eq!(bus.presentation.as_ref().unwrap().text_row_counts[1], 1);
+        assert!(mem.write_u32_be(base + 72 + 4, 0x2122_2324).is_some());
+        {
+            let p = bus.presentation.as_ref().unwrap();
+            assert_eq!(&p.guest_values[68..72], &[0x21, 0x22, 0x23, 0x24]);
+            assert!(!p.text_cells[68]);
+            assert_eq!(p.text_row_counts[1], 0);
+        }
+
+        // 6. Offscreen u8/u16/u32/u64 stores into sparse RAM leave screen state untouched.
+        let (rev_before, epoch_before) = {
+            let p = bus.presentation.as_ref().unwrap();
+            (p.revision, p.screen_epoch)
+        };
+        assert!(mem.write_u8(0x0010_0000, 0x55).is_some());
+        assert!(mem.write_u16_be(0x0010_0002, 0x6677).is_some());
+        assert!(mem.write_u32_be(0x0010_0004, 0x8899_AABB).is_some());
+        assert!(mem.write_u64_be(0x0010_0008, 0x0102_0304_0506_0708).is_some());
+        {
+            let p = bus.presentation.as_ref().unwrap();
+            assert_eq!(p.revision, rev_before);
+            assert_eq!(p.screen_epoch, epoch_before);
+        }
+
+        // 7. Side-by-side parity between GuestAddressSpace scalar writes
+        // (u8/u16/u32/u64, including an 8-byte write whose leading byte is
+        // unchanged) and PresentationSlot::write_bytes on guest_values,
+        // revision, and screen_epoch.
+        let mut bus_fast = MacMemoryBus::new(1024 * 1024);
+        let mut bus_ref = MacMemoryBus::new(1024 * 1024);
+        bus_fast.enable_outline_presentation((base, 64, 64, 8, 8), palette, 2);
+        bus_ref.enable_outline_presentation((base, 64, 64, 8, 8), palette, 2);
+        let shared_fast = bus_fast.shared_ram_region(base, 0x1000).unwrap();
+        let mut mem_fast = GuestAddressSpace::new();
+        // SAFETY: serialized within this test.
+        unsafe {
+            mem_fast.add_shared_region(base, shared_fast);
+        }
+        mem_fast
+            .shared_view()
+            .set_presentation(bus_fast.presentation.clone());
+
+        assert!(mem_fast.write_u8(base + 1, 0x33).is_some());
+        bus_ref.presentation.write_bytes(base + 1, &[0x33]);
+        assert!(mem_fast.write_u16_be(base + 2, 0x4455).is_some());
+        bus_ref.presentation.write_bytes(base + 2, &[0x44, 0x55]);
+        assert!(mem_fast.write_u32_be(base + 4, 0x6677_8899).is_some());
+        bus_ref
+            .presentation
+            .write_bytes(base + 4, &[0x66, 0x77, 0x88, 0x99]);
+        // 8-byte same-tile store with leading byte unchanged (0x00) and multiple trailing bytes changed.
+        assert!(mem_fast.write_u64_be(base + 64 + 8, 0x0011_2233_4455_6677).is_some());
+        bus_ref
+            .presentation
+            .write_bytes(base + 64 + 8, &[0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77]);
+
+        let pf = bus_fast.presentation.as_ref().unwrap();
+        let pr = bus_ref.presentation.as_ref().unwrap();
+        assert_eq!(pf.guest_values, pr.guest_values);
+        assert_eq!(pf.revision, pr.revision);
+        assert_eq!(pf.screen_epoch, pr.screen_epoch);
     }
 }
