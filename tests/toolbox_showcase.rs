@@ -2543,22 +2543,14 @@ fn test_toolbox_showcase() {
     runner.set_mouse_position(550, 760);
     let page_dialog_sample = screen_rgb(&mut runner, 212, 223);
     let page_save_dialog_sample = screen_rgb(&mut runner, 227, 221);
-    // Sample persistent page/dialog contrast outside font-dependent ink.
-    let legacy_get_sample_point = if powerpc { (160, 10) } else { (50, 10) };
-    // The legacy PPC dialog starts at (0, 0). Its right border stays black
+    // The legacy PPC Save dialog starts at (0, 0). Its right border stays black
     // throughout tracking, including when the filename selection blinks.
     let legacy_save_sample_point = if powerpc { (100, 360) } else { (227, 221) };
-    let page_legacy_get_sample = screen_rgb(
-        &mut runner,
-        legacy_get_sample_point.0,
-        legacy_get_sample_point.1,
-    );
     let page_legacy_save_sample = screen_rgb(
         &mut runner,
         legacy_save_sample_point.0,
         legacy_save_sample_point.1,
     );
-    let legacy_get_sample = legacy_get_sample_point;
     assert_reference_frame(&mut runner, "20-standard-file-page.png");
 
     // Modern StandardGetFile: the fixture folder is the selected first row.
@@ -2580,17 +2572,17 @@ fn test_toolbox_showcase() {
         screen_rgb(r, 212, 223) == page_dialog_sample
     });
 
-    // Legacy SFGetFile: cancel from a filtered dialog and verify the page
-    // returns to its normal framebuffer before the next operation.
+    // At (0, 0), SFGetFile centers the Open dialog on both CPUs. Check the
+    // same border pixel as StandardGetFile on entry and after cancellation.
     click_point(&mut runner, win_top + 216, win_left + 226);
     runner.set_mouse_position(550, 760);
     step_until_gui(&mut runner, "legacy SFGetFile dialog", |r| {
-        screen_rgb(r, legacy_get_sample.0, legacy_get_sample.1) != page_legacy_get_sample
+        screen_rgb(r, 212, 223) != page_dialog_sample
     });
     runner.push_key_down(0x35, 0);
     runner.push_key_up(0x35, 0);
     step_until_gui(&mut runner, "legacy SFGetFile cancellation", |r| {
-        screen_rgb(r, legacy_get_sample.0, legacy_get_sample.1) == page_legacy_get_sample
+        screen_rgb(r, 212, 223) == page_dialog_sample
     });
 
     // Modern StandardPutFile: the default name is selected, so typing one
