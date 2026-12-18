@@ -208,8 +208,189 @@ pub(super) struct PpcDialogDispatchContext<'a> {
 }
 
 pub(super) fn dispatch_dialog_import(
-    context: PpcDialogDispatchContext<'_>,
+    mut context: PpcDialogDispatchContext<'_>,
 ) -> Option<PpcImportAction> {
+    match context.binding.dispatcher_target {
+        PpcImportDispatcherTarget::GetNewDialog => {
+            let params = evaluate_get_new_dialog_parameters(
+                context.cpu.gpr[3] as u16 as i16,
+                context.cpu.gpr[4],
+                context.cpu.gpr[5],
+            );
+            if ppc_hle_trace_enabled() {
+                eprintln!(
+                    "[PPC-TRACE] GetNewDialog id={} storage=${:08X} behind=${:08X} lr=${:08X}",
+                    params.dialog_id(),
+                    params.storage(),
+                    params.behind(),
+                    context.cpu.lr
+                );
+            }
+            let previous_front =
+                ppc_front_visible_process_window(context.memory, context.window_list);
+            let dialog = ppc_get_new_dialog(
+                context.cpu,
+                context.process_memory_manager,
+                context.memory,
+                context.heap_cursor,
+                context.heap_limit,
+                context.last_mem_error,
+                context.handles,
+                context.controls,
+                context.gworlds,
+                context.window_list,
+                context.vfs_resources,
+                context.current_resource_refnum,
+                context.last_resource_error,
+                context.param_text,
+                params,
+            );
+            if dialog != 0 {
+                ppc_present_created_dialog(&mut context, previous_front, dialog);
+            }
+            return Some(PpcImportAction::Return(dialog));
+        }
+        PpcImportDispatcherTarget::NewDialog | PpcImportDispatcherTarget::NewFeaturesDialog => {
+            // Universal Interfaces 3.4.1 Dialogs.h declares NewFeaturesDialog's
+            // first nine arguments identically to NewDialog and appends an
+            // Appearance flags word. PPC native ABI therefore already leaves
+            // the DITL handle in parameter-area slot 8, exactly where
+            // ppc_new_dialog reads it; Systemless renders the standard
+            // non-themed dialog.
+            let previous_front =
+                ppc_front_visible_process_window(context.memory, context.window_list);
+            let dialog = ppc_new_dialog(
+                context.cpu,
+                context.process_memory_manager,
+                context.memory,
+                context.heap_cursor,
+                context.heap_limit,
+                context.last_mem_error,
+                context.handles,
+                context.gworlds,
+                context.window_list,
+            );
+            let dialog = if dialog != 0
+                && !ppc_initialize_dialog_items(
+                    context.process_memory_manager,
+                    context.memory,
+                    context.heap_cursor,
+                    context.heap_limit,
+                    context.last_mem_error,
+                    context.handles,
+                    context.controls,
+                    context.param_text,
+                    dialog,
+                    0,
+                    context.vfs_resources,
+                    context.current_resource_refnum,
+                    context.last_resource_error,
+                ) {
+                0
+            } else {
+                dialog
+            };
+            if dialog != 0 {
+                ppc_present_created_dialog(&mut context, previous_front, dialog);
+            }
+            return Some(PpcImportAction::Return(dialog));
+        }
+        PpcImportDispatcherTarget::CloseDialog | PpcImportDispatcherTarget::DisposeDialog => {
+            let window = context.cpu.gpr[3];
+            let is_dispose =
+                context.binding.dispatcher_target == PpcImportDispatcherTarget::DisposeDialog;
+            let Some(params) = evaluate_dialog_teardown_parameters(window, is_dispose) else {
+                return Some(PpcImportAction::ReturnPreserve);
+            };
+            context.toolbox_startup.dispose_dialog_count =
+                context.toolbox_startup.dispose_dialog_count.saturating_add(1);
+            context.toolbox_startup.last_disposed_dialog = params.dialog_ptr();
+            ppc_teardown_dialog(&mut context, params.dialog_ptr(), params.dispose_record());
+            return Some(PpcImportAction::ReturnPreserve);
+        }
+        PpcImportDispatcherTarget::AlertReturnDefault(kind) => {
+            // Returning from the alert's filter restores the caller's
+            // registers, so the alert finds its own arguments again.
+            let filter_result = ppc_finish_modal_filter(
+                context.cpu,
+                context.memory,
+                context.dialog_callback_stack,
+            );
+            let alert_id = context.cpu.gpr[3] as u16 as i16;
+            let filter_proc = context.cpu.gpr[4];
+            let params = evaluate_alert_parameters(alert_id, filter_proc, kind);
+            if ppc_hle_trace_enabled() {
+                eprintln!(
+                    "[PPC-TRACE] {} id={} filter=${:08X} params={:?}",
+                    params.kind().name(),
+                    params.alert_id(),
+                    params.filter_proc(),
+                    context
+                        .param_text
+                        .iter()
+                        .map(|bytes| decode_mac_roman(&bytes))
+                        .collect::<Vec<_>>()
+                );
+            }
+            return Some(ppc_run_modal_alert(
+                &mut context,
+                PpcModalAlertMode::Classic {
+                    alert_id: params.alert_id(),
+                    icon_id: params.kind().icon_id(),
+                    filter_proc: params.filter_proc(),
+                },
+                filter_result,
+            ));
+        }
+        PpcImportDispatcherTarget::StandardAlert => {
+            // StandardAlert displays a modal alert and returns the chosen button
+            // through outItemHit, with an OSErr in r3.
+            // OSErr StandardAlert(AlertType, ConstStr255Param, ConstStr255Param,
+            //                     const AlertStdAlertParamRec *, SInt16 *);
+            // Apple Dialog Manager Reference, pp. 65, 75–76, 82–83.
+            let filter_result = ppc_finish_modal_filter(
+                context.cpu,
+                context.memory,
+                context.dialog_callback_stack,
+            );
+            let output = context.cpu.gpr[7];
+            let can_write = ppc_memory_can_write_bytes(context.memory, output, 2);
+            let params = match evaluate_standard_alert_parameters(
+                context.cpu.gpr[3] as u16 as i16,
+                context.cpu.gpr[4],
+                context.cpu.gpr[5],
+                context.cpu.gpr[6],
+                output,
+                true,
+                can_write,
+            ) {
+                Ok(params) => params,
+                Err(err) => return Some(PpcImportAction::Return(ppc_i16_result(err))),
+            };
+            if ppc_hle_trace_enabled() {
+                eprintln!(
+                    "[PPC-TRACE] StandardAlert id={} params={:?}",
+                    params.alert_id(),
+                    context
+                        .param_text
+                        .iter()
+                        .map(|bytes| decode_mac_roman(&bytes))
+                        .collect::<Vec<_>>()
+                );
+            }
+            return Some(ppc_run_modal_alert(
+                &mut context,
+                PpcModalAlertMode::Standard {
+                    alert_id: params.alert_id(),
+                    alert_param_ptr: params.alert_param_ptr(),
+                    item_hit_out_ptr: params.item_hit_out_ptr(),
+                },
+                filter_result,
+            ));
+        }
+        _ => {}
+    }
+
     let PpcDialogDispatchContext {
         binding,
         cpu,
@@ -242,6 +423,11 @@ pub(super) fn dispatch_dialog_import(
         quickdraw_back_color,
         quickdraw_fore_indices,
     } = context;
+    let _ = (
+        color_manager_clut,
+        quickdraw_back_color,
+        quickdraw_fore_indices,
+    );
 
     match binding.dispatcher_target {
         PpcImportDispatcherTarget::InitDialogs => {
@@ -261,220 +447,6 @@ pub(super) fn dispatch_dialog_import(
         PpcImportDispatcherTarget::ErrorSound => {
             let eval: ErrorSoundParameters = evaluate_error_sound_parameters(cpu.gpr[3]);
             let _ = memory.write_u32_be(crate::memory::globals::addr::DA_BEEPER, eval.sound_proc());
-            Some(PpcImportAction::ReturnPreserve)
-        }
-        PpcImportDispatcherTarget::GetNewDialog => {
-            let params = evaluate_get_new_dialog_parameters(
-                cpu.gpr[3] as u16 as i16,
-                cpu.gpr[4],
-                cpu.gpr[5],
-            );
-            if ppc_hle_trace_enabled() {
-                eprintln!(
-                    "[PPC-TRACE] GetNewDialog id={} storage=${:08X} behind=${:08X} lr=${:08X}",
-                    params.dialog_id(),
-                    params.storage(),
-                    params.behind(),
-                    cpu.lr
-                );
-            }
-            let previous_front = ppc_front_visible_process_window(memory, window_list);
-            let dialog = ppc_get_new_dialog(
-                cpu,
-                process_memory_manager,
-                memory,
-                heap_cursor,
-                heap_limit,
-                last_mem_error,
-                handles,
-                controls,
-                gworlds,
-                window_list,
-                vfs_resources,
-                current_resource_refnum,
-                last_resource_error,
-                param_text,
-                params,
-            );
-            if dialog != 0 {
-                super::dispatch_window::ppc_present_new_visible_dialog_window(
-                    memory,
-                    gworlds,
-                    window_list,
-                    handles,
-                    previous_front,
-                    dialog,
-                    toolbox_startup.host_menu_bar_hidden,
-                );
-                *current_gworld = dialog;
-                *current_gdevice = ppc_gworld_device(gworlds, dialog).unwrap_or(*current_gdevice);
-                if ppc_window_is_visible(memory, dialog) {
-                    ppc_enqueue_window_update_event(event_queue, dialog, tick_count, input);
-                }
-            }
-            Some(PpcImportAction::Return(dialog))
-        }
-        PpcImportDispatcherTarget::NewDialog => {
-            let previous_front = ppc_front_visible_process_window(memory, window_list);
-            let dialog = ppc_new_dialog(
-                cpu,
-                process_memory_manager,
-                memory,
-                heap_cursor,
-                heap_limit,
-                last_mem_error,
-                handles,
-                gworlds,
-                window_list,
-            );
-            let dialog = if dialog != 0
-                && !ppc_initialize_dialog_items(
-                    process_memory_manager,
-                    memory,
-                    heap_cursor,
-                    heap_limit,
-                    last_mem_error,
-                    handles,
-                    controls,
-                    param_text,
-                    dialog,
-                    0,
-                    vfs_resources,
-                    current_resource_refnum,
-                    last_resource_error,
-                ) {
-                0
-            } else {
-                dialog
-            };
-            if dialog != 0 {
-                super::dispatch_window::ppc_present_new_visible_dialog_window(
-                    memory,
-                    gworlds,
-                    window_list,
-                    handles,
-                    previous_front,
-                    dialog,
-                    toolbox_startup.host_menu_bar_hidden,
-                );
-                *current_gworld = dialog;
-                *current_gdevice = ppc_gworld_device(gworlds, dialog).unwrap_or(*current_gdevice);
-                if ppc_window_is_visible(memory, dialog) {
-                    ppc_enqueue_window_update_event(event_queue, dialog, tick_count, input);
-                }
-            }
-            Some(PpcImportAction::Return(dialog))
-        }
-        PpcImportDispatcherTarget::NewFeaturesDialog => {
-            // Universal Interfaces 3.4.1 Dialogs.h declares the first nine
-            // arguments identically to NewDialog and appends an Appearance
-            // flags word. PPC native ABI therefore already leaves the DITL
-            // handle in parameter-area slot 8, exactly where ppc_new_dialog
-            // reads it; Systemless renders the standard non-themed dialog.
-            let previous_front = ppc_front_visible_process_window(memory, window_list);
-            let dialog = ppc_new_dialog(
-                cpu,
-                process_memory_manager,
-                memory,
-                heap_cursor,
-                heap_limit,
-                last_mem_error,
-                handles,
-                gworlds,
-                window_list,
-            );
-            let dialog = if dialog != 0
-                && !ppc_initialize_dialog_items(
-                    process_memory_manager,
-                    memory,
-                    heap_cursor,
-                    heap_limit,
-                    last_mem_error,
-                    handles,
-                    controls,
-                    param_text,
-                    dialog,
-                    0,
-                    vfs_resources,
-                    current_resource_refnum,
-                    last_resource_error,
-                ) {
-                0
-            } else {
-                dialog
-            };
-            if dialog != 0 {
-                super::dispatch_window::ppc_present_new_visible_dialog_window(
-                    memory,
-                    gworlds,
-                    window_list,
-                    handles,
-                    previous_front,
-                    dialog,
-                    toolbox_startup.host_menu_bar_hidden,
-                );
-                *current_gworld = dialog;
-                *current_gdevice = ppc_gworld_device(gworlds, dialog).unwrap_or(*current_gdevice);
-                if ppc_window_is_visible(memory, dialog) {
-                    ppc_enqueue_window_update_event(event_queue, dialog, tick_count, input);
-                }
-            }
-            Some(PpcImportAction::Return(dialog))
-        }
-        PpcImportDispatcherTarget::CloseDialog | PpcImportDispatcherTarget::DisposeDialog => {
-            let window = cpu.gpr[3];
-            let is_dispose =
-                binding.dispatcher_target == PpcImportDispatcherTarget::DisposeDialog;
-            let Some(params) = evaluate_dialog_teardown_parameters(window, is_dispose) else {
-                return Some(PpcImportAction::ReturnPreserve);
-            };
-            toolbox_startup.dispose_dialog_count =
-                toolbox_startup.dispose_dialog_count.saturating_add(1);
-            toolbox_startup.last_disposed_dialog = params.dialog_ptr();
-            let items_handle = memory
-                .read_u32_be(params.dialog_ptr().wrapping_add(DIALOG_ITEMS_OFFSET))
-                .unwrap_or(0);
-            let items = ppc_dialog_items_for_dialog(memory, handles, params.dialog_ptr()).unwrap_or_default();
-            ppc_close_window(
-                params.dialog_ptr(),
-                memory,
-                process_memory_manager,
-                window_list,
-                heap_cursor,
-                heap_limit,
-                last_mem_error,
-                handles,
-                gworlds,
-                current_gworld,
-                current_gdevice,
-                screen_clut,
-                color_manager_clut,
-                toolbox_startup,
-                event_queue,
-                tick_count,
-                input,
-                quickdraw_fore_color,
-                quickdraw_back_color,
-                quickdraw_fore_indices,
-            );
-            ppc_release_dialog_storage(
-                process_memory_manager,
-                memory,
-                heap_cursor,
-                heap_limit,
-                last_mem_error,
-                handles,
-                controls,
-                gworlds,
-                window_list,
-                event_queue,
-                current_gworld,
-                current_gdevice,
-                params.dialog_ptr(),
-                items_handle,
-                &items,
-                params.dispose_record(),
-            );
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::GetDialogItem => {
@@ -727,37 +699,13 @@ pub(super) fn dispatch_dialog_import(
             let in_horiz = cpu.gpr[5] as u16 as i16;
             let in_vert = cpu.gpr[6] as u16 as i16;
             let os_err = match evaluate_move_dialog_item_parameters(dialog, item_no, in_horiz, in_vert) {
-                Ok(params) => {
-                    let live_items = ppc_dialog_live_items(memory, handles, params.dialog_ptr());
-                    if let Some((_handle, ptr, _bytes, items)) = live_items {
-                        if let Some(item) = crate::dialog_manager::get_item_at_1_indexed(&items, params.item_number()) {
-                            let new_rect = evaluate_move_dialog_item_rect(item.rect, params.in_horiz(), params.in_vert());
-                            let item_addr = ptr + item.item_offset as u32;
-                            let rect_addr = item_addr + crate::dialog_manager::DITL_ITEM_RECT_OFFSET;
-                            let _ = memory.write_u16_be(rect_addr, new_rect.0 as u16);
-                            let _ = memory.write_u16_be(rect_addr + 2, new_rect.1 as u16);
-                            let _ = memory.write_u16_be(rect_addr + 4, new_rect.2 as u16);
-                            let _ = memory.write_u16_be(rect_addr + 6, new_rect.3 as u16);
-                            if item.handle != 0 {
-                                if let Some(control) = ppc_control_ptr(memory, item.handle) {
-                                    let _ = ppc_write_rect(
-                                        memory,
-                                        control + PPC_CONTROL_RECT_OFFSET,
-                                        new_rect.0,
-                                        new_rect.1,
-                                        new_rect.2,
-                                        new_rect.3,
-                                    );
-                                }
-                            }
-                            PPC_NO_ERR
-                        } else {
-                            PPC_PARAM_ERR
-                        }
-                    } else {
-                        PPC_PARAM_ERR
-                    }
-                }
+                Ok(params) => ppc_update_dialog_item_rect(
+                    memory,
+                    handles,
+                    params.dialog_ptr(),
+                    params.item_number(),
+                    |rect| evaluate_move_dialog_item_rect(rect, params.in_horiz(), params.in_vert()),
+                ),
                 Err(err) => err,
             };
             Some(PpcImportAction::Return(ppc_i16_result(os_err)))
@@ -768,37 +716,13 @@ pub(super) fn dispatch_dialog_import(
             let in_width = cpu.gpr[5] as u16 as i16;
             let in_height = cpu.gpr[6] as u16 as i16;
             let os_err = match evaluate_size_dialog_item_parameters(dialog, item_no, in_width, in_height) {
-                Ok(params) => {
-                    let live_items = ppc_dialog_live_items(memory, handles, params.dialog_ptr());
-                    if let Some((_handle, ptr, _bytes, items)) = live_items {
-                        if let Some(item) = crate::dialog_manager::get_item_at_1_indexed(&items, params.item_number()) {
-                            let new_rect = evaluate_size_dialog_item_rect(item.rect, params.in_width(), params.in_height());
-                            let item_addr = ptr + item.item_offset as u32;
-                            let rect_addr = item_addr + crate::dialog_manager::DITL_ITEM_RECT_OFFSET;
-                            let _ = memory.write_u16_be(rect_addr, new_rect.0 as u16);
-                            let _ = memory.write_u16_be(rect_addr + 2, new_rect.1 as u16);
-                            let _ = memory.write_u16_be(rect_addr + 4, new_rect.2 as u16);
-                            let _ = memory.write_u16_be(rect_addr + 6, new_rect.3 as u16);
-                            if item.handle != 0 {
-                                if let Some(control) = ppc_control_ptr(memory, item.handle) {
-                                    let _ = ppc_write_rect(
-                                        memory,
-                                        control + PPC_CONTROL_RECT_OFFSET,
-                                        new_rect.0,
-                                        new_rect.1,
-                                        new_rect.2,
-                                        new_rect.3,
-                                    );
-                                }
-                            }
-                            PPC_NO_ERR
-                        } else {
-                            PPC_PARAM_ERR
-                        }
-                    } else {
-                        PPC_PARAM_ERR
-                    }
-                }
+                Ok(params) => ppc_update_dialog_item_rect(
+                    memory,
+                    handles,
+                    params.dialog_ptr(),
+                    params.item_number(),
+                    |rect| evaluate_size_dialog_item_rect(rect, params.in_width(), params.in_height()),
+                ),
                 Err(err) => err,
             };
             Some(PpcImportAction::Return(ppc_i16_result(os_err)))
@@ -817,53 +741,25 @@ pub(super) fn dispatch_dialog_import(
                         false,
                     );
                     if let Some(ditl_index) = ditl_index {
-                        let mut appended_bytes = vfs_resources[ditl_index].data.to_vec();
+                        let appended_bytes = vfs_resources[ditl_index].data.to_vec();
                         if let Some(appended_items) = ppc_parse_dialog_items(&appended_bytes) {
                             let live_items = ppc_dialog_live_items(memory, handles, params.dialog_ptr());
                             if let Some((handle, _ptr, current_bytes, current_items)) = live_items {
-                                let method = params.method();
-                                let dialog_width = gworlds
-                                    .iter()
-                                    .find(|gworld| gworld.port == params.dialog_ptr())
-                                    .map_or(0, |gworld| ppc_u32_to_i16_saturating(gworld.width));
-                                let dialog_height = gworlds
-                                    .iter()
-                                    .find(|gworld| gworld.port == params.dialog_ptr())
-                                    .map_or(0, |gworld| ppc_u32_to_i16_saturating(gworld.height));
-                                let (dv, dh) = crate::dialog_manager::append_ditl_offset_delta(
-                                    method,
-                                    dialog_height,
-                                    dialog_width,
-                                    |item_no| {
-                                        current_items
-                                            .get(item_no.saturating_sub(1))
-                                            .map(|item| (item.rect.0, item.rect.1))
-                                    },
-                                );
-                                ppc_offset_ditl_items(&mut appended_bytes, &appended_items, dv, dh);
-                                let total_count = current_items.len().saturating_add(appended_items.len());
-                                let mut combined = current_bytes;
-                                combined.extend_from_slice(appended_bytes.get(2..).unwrap_or_default());
-                                let count_minus_one = total_count.saturating_sub(1).min(i16::MAX as usize) as i16;
-                                combined[0..2].copy_from_slice(&count_minus_one.to_be_bytes());
-                                let size = u32::try_from(combined.len()).unwrap_or(u32::MAX);
-                                let mut allocator = PpcProcessAllocatorView {
-                                    memory_manager: process_memory_manager,
-                                };
-                                let result = allocator.resize_handle(
+                                let (dv, dh, _result) = ppc_append_ditl_bytes_to_dialog(
+                                    process_memory_manager,
                                     memory,
                                     heap_cursor,
                                     last_mem_error,
                                     handles,
+                                    gworlds,
+                                    params.dialog_ptr(),
+                                    params.method(),
                                     handle,
-                                    size,
+                                    current_bytes,
+                                    &current_items,
+                                    appended_bytes,
+                                    &appended_items,
                                 );
-                                *last_mem_error = result;
-                                if result == PPC_NO_ERR {
-                                    if let Some(ptr) = memory.read_u32_be(handle) {
-                                        let _ = memory.write_bytes(ptr, &combined);
-                                    }
-                                }
 
                                 if let Some(gworld) = gworlds.iter_mut().find(|gw| gw.port == params.dialog_ptr()) {
                                     let old_bounds = (0, 0, gworld.height as i16, gworld.width as i16);
@@ -1166,371 +1062,6 @@ pub(super) fn dispatch_dialog_import(
             param_text.with_mut(|slots| ppc_param_text(memory, &params, slots));
             Some(PpcImportAction::ReturnPreserve)
         }
-        PpcImportDispatcherTarget::AlertReturnDefault(kind) => {
-            // Returning from the alert's filter restores the caller's
-            // registers, so the alert finds its own arguments again.
-            let filter_result = ppc_finish_modal_filter(cpu, memory, dialog_callback_stack);
-            let alert_id = cpu.gpr[3] as u16 as i16;
-            let filter_proc = cpu.gpr[4];
-            let params = evaluate_alert_parameters(alert_id, filter_proc, kind);
-            if ppc_hle_trace_enabled() {
-                eprintln!(
-                    "[PPC-TRACE] {} id={} filter=${:08X} params={:?}",
-                    params.kind().name(),
-                    params.alert_id(),
-                    params.filter_proc(),
-                    param_text
-                        .iter()
-                        .map(|bytes| decode_mac_roman(&bytes))
-                        .collect::<Vec<_>>()
-                );
-            }
-            let mut dialog = gworlds.iter().rev().find_map(|record| {
-                let matches_call = memory
-                    .read_u32_be(window_list.dialog_private_address(record.port, DIALOG_STANDARD_ALERT_OUTPUT_OFFSET))
-                    .unwrap_or(0)
-                    == 0
-                    && memory.read_u16_be(window_list.dialog_private_address(record.port, DIALOG_RESOURCE_ID_OFFSET))
-                        == Some(params.alert_id() as u16);
-                (memory.read_u16_be(record.port + PPC_CWINDOW_WINDOW_KIND_OFFSET) == Some(2)
-                    && ppc_window_is_visible(memory, record.port)
-                    && matches_call)
-                    .then_some(record.port)
-            });
-            if dialog.is_none() {
-                let created = ppc_new_alert_dialog(
-                    cpu,
-                    process_memory_manager,
-                    memory,
-                    heap_cursor,
-                    heap_limit,
-                    last_mem_error,
-                    handles,
-                    controls,
-                    gworlds,
-                    window_list,
-                    vfs_resources,
-                    current_resource_refnum,
-                    last_resource_error,
-                    params.alert_id(),
-                    false,
-                    param_text,
-                );
-                if created == 0 {
-                    return Some(PpcImportAction::Return(ppc_i16_result(-1)));
-                }
-                // StopAlert/NoteAlert/CautionAlert plot their standard icon
-                // (ID 0/1/2) at ICRect; plain Alert plots none. ROM
-                // DialogMgr.a DoAlert; Inside Macintosh Volume I, I-418.
-                if let Some(icon_id) = params.kind().icon_id() {
-                    let _ = memory.write_u16_be(
-                        window_list.dialog_private_address(
-                            created,
-                            crate::dialog_manager::DIALOG_ALERT_ICON_OFFSET,
-                        ),
-                        (icon_id as u16).wrapping_add(1),
-                    );
-                }
-                *current_gworld = created;
-                *current_gdevice = ppc_gworld_device(gworlds, created).unwrap_or(*current_gdevice);
-                let _ = ppc_draw_dialog(
-                    window_list,
-                    param_text,
-                    memory,
-                    handles,
-                    controls,
-                    gworlds,
-                    screen_clut,
-                    vfs_resources,
-                    current_resource_refnum,
-                    created,
-                );
-                dialog = Some(created);
-            }
-            let dialog = dialog.unwrap();
-            *current_gworld = dialog;
-            *current_gdevice = ppc_gworld_device(gworlds, dialog).unwrap_or(*current_gdevice);
-            let caller_registers = PpcCallerRegisters::capture(cpu);
-            cpu.gpr[3] = params.filter_proc();
-            cpu.gpr[4] = window_list.dialog_private_address(dialog, DIALOG_ALERT_HIT_OFFSET);
-            let pass = ppc_modal_dialog(
-                window_list,
-                param_text,
-                cpu,
-                process_memory_manager,
-                memory,
-                heap_cursor,
-                heap_limit,
-                last_mem_error,
-                handles,
-                controls,
-                gworlds,
-                current_gworld,
-                current_gdevice,
-                screen_clut,
-                *quickdraw_fore_color,
-                input,
-                tick_count,
-                event_queue,
-                dialog_callback_stack,
-                vfs_resources,
-                current_resource_refnum,
-                filter_result,
-                toolbox_startup,
-            );
-            caller_registers.restore(cpu);
-            let action = match pass {
-                PpcModalDialogPass::Done(action) => action,
-                // Stage the filter's arguments only now: the restore above
-                // would discard them.
-                PpcModalDialogPass::CallFilter(launch) => {
-                    return Some(ppc_call_modal_filter(
-                        cpu,
-                        memory,
-                        dialog_callback_stack,
-                        launch,
-                    ));
-                }
-            };
-            if matches!(action, PpcImportAction::ReturnPreserve) {
-                let hit = memory
-                    .read_u16_be(window_list.dialog_private_address(dialog, DIALOG_ALERT_HIT_OFFSET))
-                    .unwrap_or(1);
-                let items_handle = memory
-                    .read_u32_be(dialog + DIALOG_ITEMS_OFFSET)
-                    .unwrap_or(0);
-                let items =
-                    ppc_dialog_items_for_dialog(memory, handles, dialog).unwrap_or_default();
-                ppc_close_window(
-                    dialog,
-                    memory,
-                    process_memory_manager,
-                    window_list,
-                    heap_cursor,
-                    heap_limit,
-                    last_mem_error,
-                    handles,
-                    gworlds,
-                    current_gworld,
-                    current_gdevice,
-                    screen_clut,
-                    color_manager_clut,
-                    toolbox_startup,
-                    event_queue,
-                    tick_count,
-                    input,
-                    quickdraw_fore_color,
-                    quickdraw_back_color,
-                    quickdraw_fore_indices,
-                );
-                ppc_release_dialog_storage(
-                    process_memory_manager,
-                    memory,
-                    heap_cursor,
-                    heap_limit,
-                    last_mem_error,
-                    handles,
-                    controls,
-                    gworlds,
-                    window_list,
-                    event_queue,
-                    current_gworld,
-                    current_gdevice,
-                    dialog,
-                    items_handle,
-                    &items,
-                    true,
-                );
-                Some(PpcImportAction::Return(u32::from(hit)))
-            } else {
-                Some(action)
-            }
-        }
-        PpcImportDispatcherTarget::StandardAlert => {
-            // StandardAlert displays a modal alert and returns the chosen button
-            // through outItemHit, with an OSErr in r3.
-            // OSErr StandardAlert(AlertType, ConstStr255Param, ConstStr255Param,
-            //                     const AlertStdAlertParamRec *, SInt16 *);
-            // Apple Dialog Manager Reference, pp. 65, 75–76, 82–83.
-            let filter_result = ppc_finish_modal_filter(cpu, memory, dialog_callback_stack);
-            let output = cpu.gpr[7];
-            let can_write = ppc_memory_can_write_bytes(memory, output, 2);
-            let params = match evaluate_standard_alert_parameters(
-                cpu.gpr[3] as u16 as i16,
-                cpu.gpr[4],
-                cpu.gpr[5],
-                cpu.gpr[6],
-                output,
-                true,
-                can_write,
-            ) {
-                Ok(params) => params,
-                Err(err) => return Some(PpcImportAction::Return(ppc_i16_result(err))),
-            };
-            if ppc_hle_trace_enabled() {
-                eprintln!(
-                    "[PPC-TRACE] StandardAlert id={} params={:?}",
-                    params.alert_id(),
-                    param_text
-                        .iter()
-                        .map(|bytes| decode_mac_roman(&bytes))
-                        .collect::<Vec<_>>()
-                );
-            }
-            let mut dialog = gworlds.iter().rev().find_map(|record| {
-                let matches_call = memory.read_u32_be(window_list.dialog_private_address(record.port, DIALOG_STANDARD_ALERT_OUTPUT_OFFSET))
-                    == Some(params.item_hit_out_ptr())
-                    && memory.read_u32_be(window_list.dialog_private_address(record.port, DIALOG_STANDARD_ALERT_STACK_OFFSET))
-                        == Some(cpu.gpr[1]);
-                (memory.read_u16_be(record.port + PPC_CWINDOW_WINDOW_KIND_OFFSET) == Some(2)
-                    && ppc_window_is_visible(memory, record.port)
-                    && matches_call)
-                    .then_some(record.port)
-            });
-            if dialog.is_none() {
-                let created = ppc_new_alert_dialog(
-                    cpu,
-                    process_memory_manager,
-                    memory,
-                    heap_cursor,
-                    heap_limit,
-                    last_mem_error,
-                    handles,
-                    controls,
-                    gworlds,
-                    window_list,
-                    vfs_resources,
-                    current_resource_refnum,
-                    last_resource_error,
-                    params.alert_id(),
-                    true,
-                    param_text,
-                );
-                if created == 0 {
-                    return Some(PpcImportAction::Return(ppc_i16_result(*last_resource_error)));
-                }
-                *current_gworld = created;
-                *current_gdevice = ppc_gworld_device(gworlds, created).unwrap_or(*current_gdevice);
-                let _ = ppc_draw_dialog(
-                    window_list,
-                    param_text,
-                    memory,
-                    handles,
-                    controls,
-                    gworlds,
-                    screen_clut,
-                    vfs_resources,
-                    current_resource_refnum,
-                    created,
-                );
-                dialog = Some(created);
-            }
-            let dialog = dialog.unwrap();
-            *current_gworld = dialog;
-            *current_gdevice = ppc_gworld_device(gworlds, dialog).unwrap_or(*current_gdevice);
-            let caller_registers = PpcCallerRegisters::capture(cpu);
-            cpu.gpr[3] = if params.alert_param_ptr() == 0 {
-                0
-            } else {
-                memory
-                    .read_u32_be(params.alert_param_ptr() + 2)
-                    .unwrap_or(0)
-            };
-            cpu.gpr[4] = window_list.dialog_private_address(dialog, DIALOG_ALERT_HIT_OFFSET);
-            let pass = ppc_modal_dialog(
-                window_list,
-                param_text,
-                cpu,
-                process_memory_manager,
-                memory,
-                heap_cursor,
-                heap_limit,
-                last_mem_error,
-                handles,
-                controls,
-                gworlds,
-                current_gworld,
-                current_gdevice,
-                screen_clut,
-                *quickdraw_fore_color,
-                input,
-                tick_count,
-                event_queue,
-                dialog_callback_stack,
-                vfs_resources,
-                current_resource_refnum,
-                filter_result,
-                toolbox_startup,
-            );
-            caller_registers.restore(cpu);
-            let action = match pass {
-                PpcModalDialogPass::Done(action) => action,
-                // Stage the filter's arguments only now: the restore above
-                // would discard them.
-                PpcModalDialogPass::CallFilter(launch) => {
-                    return Some(ppc_call_modal_filter(
-                        cpu,
-                        memory,
-                        dialog_callback_stack,
-                        launch,
-                    ));
-                }
-            };
-            if matches!(action, PpcImportAction::ReturnPreserve) {
-                let hit = memory
-                    .read_u16_be(window_list.dialog_private_address(dialog, DIALOG_ALERT_HIT_OFFSET))
-                    .unwrap_or(1);
-                let items_handle = memory
-                    .read_u32_be(dialog + DIALOG_ITEMS_OFFSET)
-                    .unwrap_or(0);
-                let items =
-                    ppc_dialog_items_for_dialog(memory, handles, dialog).unwrap_or_default();
-                ppc_close_window(
-                    dialog,
-                    memory,
-                    process_memory_manager,
-                    window_list,
-                    heap_cursor,
-                    heap_limit,
-                    last_mem_error,
-                    handles,
-                    gworlds,
-                    current_gworld,
-                    current_gdevice,
-                    screen_clut,
-                    color_manager_clut,
-                    toolbox_startup,
-                    event_queue,
-                    tick_count,
-                    input,
-                    quickdraw_fore_color,
-                    quickdraw_back_color,
-                    quickdraw_fore_indices,
-                );
-                ppc_release_dialog_storage(
-                    process_memory_manager,
-                    memory,
-                    heap_cursor,
-                    heap_limit,
-                    last_mem_error,
-                    handles,
-                    controls,
-                    gworlds,
-                    window_list,
-                    event_queue,
-                    current_gworld,
-                    current_gdevice,
-                    dialog,
-                    items_handle,
-                    &items,
-                    true,
-                );
-                let _ = memory.write_u16_be(params.item_hit_out_ptr(), hit);
-                Some(PpcImportAction::Return(ppc_i16_result(PPC_NO_ERR)))
-            } else {
-                Some(action)
-            }
-        }
         PpcImportDispatcherTarget::DialogCompatibility(operation) => {
             Some(ppc_dispatch_dialog_compatibility(
                 operation,
@@ -1561,6 +1092,487 @@ pub(super) fn dispatch_dialog_import(
         }
         _ => None,
     }
+}
+
+fn ppc_present_created_dialog(
+    context: &mut PpcDialogDispatchContext<'_>,
+    previous_front: Option<u32>,
+    dialog: u32,
+) {
+    super::dispatch_window::ppc_present_new_visible_dialog_window(
+        context.memory,
+        context.gworlds,
+        context.window_list,
+        context.handles,
+        previous_front,
+        dialog,
+        context.toolbox_startup.host_menu_bar_hidden,
+    );
+    *context.current_gworld = dialog;
+    *context.current_gdevice =
+        ppc_gworld_device(context.gworlds, dialog).unwrap_or(*context.current_gdevice);
+    if ppc_window_is_visible(context.memory, dialog) {
+        ppc_enqueue_window_update_event(
+            context.event_queue,
+            dialog,
+            context.tick_count,
+            context.input,
+        );
+    }
+}
+
+fn ppc_teardown_dialog(
+    context: &mut PpcDialogDispatchContext<'_>,
+    dialog: u32,
+    dispose_record: bool,
+) {
+    let items_handle = context
+        .memory
+        .read_u32_be(dialog.wrapping_add(DIALOG_ITEMS_OFFSET))
+        .unwrap_or(0);
+    let items =
+        ppc_dialog_items_for_dialog(context.memory, context.handles, dialog).unwrap_or_default();
+    ppc_close_window(
+        dialog,
+        context.memory,
+        context.process_memory_manager,
+        context.window_list,
+        context.heap_cursor,
+        context.heap_limit,
+        context.last_mem_error,
+        context.handles,
+        context.gworlds,
+        context.current_gworld,
+        context.current_gdevice,
+        context.screen_clut,
+        context.color_manager_clut,
+        context.toolbox_startup,
+        context.event_queue,
+        context.tick_count,
+        context.input,
+        context.quickdraw_fore_color,
+        context.quickdraw_back_color,
+        context.quickdraw_fore_indices,
+    );
+    ppc_release_dialog_storage(
+        context.process_memory_manager,
+        context.memory,
+        context.heap_cursor,
+        context.heap_limit,
+        context.last_mem_error,
+        context.handles,
+        context.controls,
+        context.gworlds,
+        context.window_list,
+        context.event_queue,
+        context.current_gworld,
+        context.current_gdevice,
+        dialog,
+        items_handle,
+        &items,
+        dispose_record,
+    );
+}
+
+fn ppc_update_dialog_item_rect(
+    memory: &mut PpcSectionMem,
+    handles: &[PpcHandleRecord],
+    dialog_ptr: u32,
+    item_number: usize,
+    compute_rect: impl FnOnce((i16, i16, i16, i16)) -> (i16, i16, i16, i16),
+) -> i16 {
+    let Some((_handle, ptr, _bytes, items)) = ppc_dialog_live_items(memory, handles, dialog_ptr)
+    else {
+        return PPC_PARAM_ERR;
+    };
+    let Some(item) = crate::dialog_manager::get_item_at_1_indexed(&items, item_number) else {
+        return PPC_PARAM_ERR;
+    };
+    let new_rect = compute_rect(item.rect);
+    let item_addr = ptr + item.item_offset as u32;
+    let rect_addr = item_addr + crate::dialog_manager::DITL_ITEM_RECT_OFFSET;
+    let _ = memory.write_u16_be(rect_addr, new_rect.0 as u16);
+    let _ = memory.write_u16_be(rect_addr + 2, new_rect.1 as u16);
+    let _ = memory.write_u16_be(rect_addr + 4, new_rect.2 as u16);
+    let _ = memory.write_u16_be(rect_addr + 6, new_rect.3 as u16);
+    if item.handle != 0 {
+        if let Some(control) = ppc_control_ptr(memory, item.handle) {
+            let _ = ppc_write_rect(
+                memory,
+                control + PPC_CONTROL_RECT_OFFSET,
+                new_rect.0,
+                new_rect.1,
+                new_rect.2,
+                new_rect.3,
+            );
+        }
+    }
+    PPC_NO_ERR
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ppc_append_ditl_bytes_to_dialog(
+    process_memory_manager: &mut ProcessNativeMemoryManager,
+    memory: &mut PpcSectionMem,
+    heap_cursor: &mut u32,
+    last_mem_error: &mut i16,
+    handles: &mut Vec<PpcHandleRecord>,
+    gworlds: &[PpcGWorldRecord],
+    dialog_ptr: u32,
+    method: i16,
+    handle: u32,
+    current_bytes: Vec<u8>,
+    current_items: &[PpcDialogItemView],
+    mut appended_bytes: Vec<u8>,
+    appended_items: &[PpcDialogItemView],
+) -> (i16, i16, i16) {
+    let dialog_width = gworlds
+        .iter()
+        .find(|gworld| gworld.port == dialog_ptr)
+        .map_or(0, |gworld| ppc_u32_to_i16_saturating(gworld.width));
+    let dialog_height = gworlds
+        .iter()
+        .find(|gworld| gworld.port == dialog_ptr)
+        .map_or(0, |gworld| ppc_u32_to_i16_saturating(gworld.height));
+    let (dv, dh) = crate::dialog_manager::append_ditl_offset_delta(
+        method,
+        dialog_height,
+        dialog_width,
+        |item_no| {
+            current_items
+                .get(item_no.saturating_sub(1))
+                .map(|item| (item.rect.0, item.rect.1))
+        },
+    );
+    ppc_offset_ditl_items(&mut appended_bytes, appended_items, dv, dh);
+    let total_count = current_items.len().saturating_add(appended_items.len());
+    let mut combined = current_bytes;
+    combined.extend_from_slice(appended_bytes.get(2..).unwrap_or_default());
+    let count_minus_one = total_count.saturating_sub(1).min(i16::MAX as usize) as i16;
+    combined[0..2].copy_from_slice(&count_minus_one.to_be_bytes());
+    let size = u32::try_from(combined.len()).unwrap_or(u32::MAX);
+    let mut allocator = PpcProcessAllocatorView {
+        memory_manager: process_memory_manager,
+    };
+    let result = allocator.resize_handle(memory, heap_cursor, last_mem_error, handles, handle, size);
+    *last_mem_error = result;
+    if result == PPC_NO_ERR {
+        if let Some(ptr) = memory.read_u32_be(handle) {
+            let _ = memory.write_bytes(ptr, &combined);
+        }
+    }
+    (dv, dh, result)
+}
+
+enum PpcModalAlertMode {
+    Classic {
+        alert_id: i16,
+        icon_id: Option<i16>,
+        filter_proc: u32,
+    },
+    Standard {
+        alert_id: i16,
+        alert_param_ptr: u32,
+        item_hit_out_ptr: u32,
+    },
+}
+
+fn ppc_run_modal_alert(
+    context: &mut PpcDialogDispatchContext<'_>,
+    mode: PpcModalAlertMode,
+    filter_result: Option<PpcModalFilterResult>,
+) -> PpcImportAction {
+    let mut dialog = context.gworlds.iter().rev().find_map(|record| {
+        let matches_call = match mode {
+            PpcModalAlertMode::Classic { alert_id, .. } => {
+                context
+                    .memory
+                    .read_u32_be(context.window_list.dialog_private_address(
+                        record.port,
+                        DIALOG_STANDARD_ALERT_OUTPUT_OFFSET,
+                    ))
+                    .unwrap_or(0)
+                    == 0
+                    && context.memory.read_u16_be(
+                        context
+                            .window_list
+                            .dialog_private_address(record.port, DIALOG_RESOURCE_ID_OFFSET),
+                    ) == Some(alert_id as u16)
+            }
+            PpcModalAlertMode::Standard {
+                item_hit_out_ptr, ..
+            } => {
+                context.memory.read_u32_be(
+                    context.window_list.dialog_private_address(
+                        record.port,
+                        DIALOG_STANDARD_ALERT_OUTPUT_OFFSET,
+                    ),
+                ) == Some(item_hit_out_ptr)
+                    && context.memory.read_u32_be(
+                        context.window_list.dialog_private_address(
+                            record.port,
+                            DIALOG_STANDARD_ALERT_STACK_OFFSET,
+                        ),
+                    ) == Some(context.cpu.gpr[1])
+            }
+        };
+        (context
+            .memory
+            .read_u16_be(record.port + PPC_CWINDOW_WINDOW_KIND_OFFSET)
+            == Some(2)
+            && ppc_window_is_visible(context.memory, record.port)
+            && matches_call)
+            .then_some(record.port)
+    });
+    if dialog.is_none() {
+        let (alert_id, is_standard) = match mode {
+            PpcModalAlertMode::Classic { alert_id, .. } => (alert_id, false),
+            PpcModalAlertMode::Standard { alert_id, .. } => (alert_id, true),
+        };
+        let created = ppc_new_alert_dialog(
+            context.cpu,
+            context.process_memory_manager,
+            context.memory,
+            context.heap_cursor,
+            context.heap_limit,
+            context.last_mem_error,
+            context.handles,
+            context.controls,
+            context.gworlds,
+            context.window_list,
+            context.vfs_resources,
+            context.current_resource_refnum,
+            context.last_resource_error,
+            alert_id,
+            is_standard,
+            context.param_text,
+        );
+        if created == 0 {
+            let err_return = match mode {
+                PpcModalAlertMode::Classic { .. } => ppc_i16_result(-1),
+                PpcModalAlertMode::Standard { .. } => {
+                    ppc_i16_result(*context.last_resource_error)
+                }
+            };
+            return PpcImportAction::Return(err_return);
+        }
+        // StopAlert/NoteAlert/CautionAlert plot their standard icon
+        // (ID 0/1/2) at ICRect; plain Alert plots none. ROM
+        // DialogMgr.a DoAlert; Inside Macintosh Volume I, I-418.
+        if let PpcModalAlertMode::Classic {
+            icon_id: Some(icon_id),
+            ..
+        } = mode
+        {
+            let _ = context.memory.write_u16_be(
+                context.window_list.dialog_private_address(
+                    created,
+                    crate::dialog_manager::DIALOG_ALERT_ICON_OFFSET,
+                ),
+                (icon_id as u16).wrapping_add(1),
+            );
+        }
+        *context.current_gworld = created;
+        *context.current_gdevice =
+            ppc_gworld_device(context.gworlds, created).unwrap_or(*context.current_gdevice);
+        let _ = ppc_draw_dialog(
+            context.window_list,
+            context.param_text,
+            context.memory,
+            context.handles,
+            context.controls,
+            context.gworlds,
+            context.screen_clut,
+            context.vfs_resources,
+            context.current_resource_refnum,
+            created,
+        );
+        dialog = Some(created);
+    }
+    let dialog = dialog.unwrap();
+    *context.current_gworld = dialog;
+    *context.current_gdevice =
+        ppc_gworld_device(context.gworlds, dialog).unwrap_or(*context.current_gdevice);
+    let caller_registers = PpcCallerRegisters::capture(context.cpu);
+    context.cpu.gpr[3] = match mode {
+        PpcModalAlertMode::Classic { filter_proc, .. } => filter_proc,
+        PpcModalAlertMode::Standard {
+            alert_param_ptr, ..
+        } => {
+            if alert_param_ptr == 0 {
+                0
+            } else {
+                context
+                    .memory
+                    .read_u32_be(alert_param_ptr + 2)
+                    .unwrap_or(0)
+            }
+        }
+    };
+    context.cpu.gpr[4] = context
+        .window_list
+        .dialog_private_address(dialog, DIALOG_ALERT_HIT_OFFSET);
+    let pass = ppc_modal_dialog(
+        context.window_list,
+        context.param_text,
+        context.cpu,
+        context.process_memory_manager,
+        context.memory,
+        context.heap_cursor,
+        context.heap_limit,
+        context.last_mem_error,
+        context.handles,
+        context.controls,
+        context.gworlds,
+        context.current_gworld,
+        context.current_gdevice,
+        context.screen_clut,
+        *context.quickdraw_fore_color,
+        context.input,
+        context.tick_count,
+        context.event_queue,
+        context.dialog_callback_stack,
+        context.vfs_resources,
+        context.current_resource_refnum,
+        filter_result,
+        context.toolbox_startup,
+    );
+    caller_registers.restore(context.cpu);
+    let action = match pass {
+        PpcModalDialogPass::Done(action) => action,
+        // Stage the filter's arguments only now: the restore above
+        // would discard them.
+        PpcModalDialogPass::CallFilter(launch) => {
+            return ppc_call_modal_filter(
+                context.cpu,
+                context.memory,
+                context.dialog_callback_stack,
+                launch,
+            );
+        }
+    };
+    if matches!(action, PpcImportAction::ReturnPreserve) {
+        let hit = context
+            .memory
+            .read_u16_be(
+                context
+                    .window_list
+                    .dialog_private_address(dialog, DIALOG_ALERT_HIT_OFFSET),
+            )
+            .unwrap_or(1);
+        ppc_teardown_dialog(context, dialog, true);
+        match mode {
+            PpcModalAlertMode::Classic { .. } => PpcImportAction::Return(u32::from(hit)),
+            PpcModalAlertMode::Standard {
+                item_hit_out_ptr, ..
+            } => {
+                let _ = context.memory.write_u16_be(item_hit_out_ptr, hit);
+                PpcImportAction::Return(ppc_i16_result(PPC_NO_ERR))
+            }
+        }
+    } else {
+        action
+    }
+}
+
+struct PpcDialogTemplateInit<'a> {
+    bounds: (i16, i16, i16, i16),
+    title: &'a [u8],
+    items_handle: u32,
+    storage: u32,
+    visible: bool,
+    proc_id: u32,
+    behind: u32,
+    go_away: bool,
+    ref_con: u32,
+    check_items_slot_before_scratch: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ppc_create_dialog_from_template(
+    cpu: &PpcCpu,
+    process_memory_manager: &mut ProcessNativeMemoryManager,
+    memory: &mut PpcSectionMem,
+    heap_cursor: &mut u32,
+    heap_limit: u32,
+    last_mem_error: &mut i16,
+    handles: &mut Vec<PpcHandleRecord>,
+    gworlds: &mut Vec<PpcGWorldRecord>,
+    window_list: &SharedProcessWindowList,
+    init: PpcDialogTemplateInit<'_>,
+) -> Option<u32> {
+    let scratch_size = 8u32.saturating_add(1 + init.title.len().min(255) as u32);
+    let scratch = ppc_process_heap_alloc(
+        process_memory_manager,
+        memory,
+        heap_cursor,
+        scratch_size,
+        true,
+    );
+    let prechecked_items_slot = if init.check_items_slot_before_scratch {
+        let Some(slot) = ppc_parameter_area_slot_addr(cpu.gpr[1], PPC_NATIVE_PARAMETER_GPR_COUNT)
+        else {
+            *last_mem_error = PPC_PARAM_ERR;
+            return None;
+        };
+        Some(slot)
+    } else {
+        None
+    };
+    if scratch == 0
+        || ppc_write_rect(
+            memory,
+            scratch,
+            init.bounds.0,
+            init.bounds.1,
+            init.bounds.2,
+            init.bounds.3,
+        )
+        .is_none()
+        || !ppc_write_pstring_bytes(memory, scratch + 8, init.title)
+    {
+        *last_mem_error = PPC_MEM_FULL_ERR;
+        return None;
+    }
+    let items_slot = match prechecked_items_slot {
+        Some(slot) => slot,
+        None => {
+            let Some(slot) =
+                ppc_parameter_area_slot_addr(cpu.gpr[1], PPC_NATIVE_PARAMETER_GPR_COUNT)
+            else {
+                *last_mem_error = PPC_PARAM_ERR;
+                return None;
+            };
+            slot
+        }
+    };
+    let saved_items_slot = memory.read_u32_be(items_slot).unwrap_or(0);
+    if memory.write_u32_be(items_slot, init.items_handle).is_none() {
+        *last_mem_error = PPC_PARAM_ERR;
+        return None;
+    }
+    let mut new_cpu = cpu.clone();
+    new_cpu.gpr[3] = init.storage;
+    new_cpu.gpr[4] = scratch;
+    new_cpu.gpr[5] = scratch + 8;
+    new_cpu.gpr[6] = u32::from(init.visible);
+    new_cpu.gpr[7] = init.proc_id;
+    new_cpu.gpr[8] = init.behind;
+    new_cpu.gpr[9] = u32::from(init.go_away);
+    new_cpu.gpr[10] = init.ref_con;
+    let dialog = ppc_new_dialog(
+        &new_cpu,
+        process_memory_manager,
+        memory,
+        heap_cursor,
+        heap_limit,
+        last_mem_error,
+        handles,
+        gworlds,
+        window_list,
+    );
+    let _ = memory.write_u32_be(items_slot, saved_items_slot);
+    Some(dialog)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2235,49 +2247,29 @@ fn ppc_dispatch_dialog_compatibility(
             else {
                 return PpcImportAction::ReturnPreserve;
             };
-            let Some(mut appended_bytes) = ppc_handle_bytes(memory, handles, params.ditl_handle()) else {
+            let Some(appended_bytes) = ppc_handle_bytes(memory, handles, params.ditl_handle()) else {
                 return PpcImportAction::ReturnPreserve;
             };
             let Some(appended_items) = ppc_parse_dialog_items(&appended_bytes) else {
                 return PpcImportAction::ReturnPreserve;
             };
-            let method = params.method();
-            let dialog_width = gworlds
-                .iter()
-                .find(|gworld| gworld.port == params.dialog_ptr())
-                .map_or(0, |gworld| ppc_u32_to_i16_saturating(gworld.width));
-            let dialog_height = gworlds
-                .iter()
-                .find(|gworld| gworld.port == params.dialog_ptr())
-                .map_or(0, |gworld| ppc_u32_to_i16_saturating(gworld.height));
-            let (dv, dh) = crate::dialog_manager::append_ditl_offset_delta(
-                method,
-                dialog_height,
-                dialog_width,
-                |item_no| {
-                    current_items
-                        .get(item_no.saturating_sub(1))
-                        .map(|item| (item.rect.0, item.rect.1))
-                },
-            );
-            ppc_offset_ditl_items(&mut appended_bytes, &appended_items, dv, dh);
             let current_items_len = current_items.len();
-            let total_count = current_items.len().saturating_add(appended_items.len());
-            let mut combined = current_bytes;
-            combined.extend_from_slice(appended_bytes.get(2..).unwrap_or_default());
-            let count_minus_one = total_count.saturating_sub(1).min(i16::MAX as usize) as i16;
-            combined[0..2].copy_from_slice(&count_minus_one.to_be_bytes());
-            let size = u32::try_from(combined.len()).unwrap_or(u32::MAX);
-            let mut allocator = PpcProcessAllocatorView {
-                memory_manager: process_memory_manager,
-            };
-            let result =
-                allocator.resize_handle(memory, heap_cursor, last_mem_error, handles, handle, size);
-            *last_mem_error = result;
+            let (_dv, _dh, result) = ppc_append_ditl_bytes_to_dialog(
+                process_memory_manager,
+                memory,
+                heap_cursor,
+                last_mem_error,
+                handles,
+                gworlds,
+                params.dialog_ptr(),
+                params.method(),
+                handle,
+                current_bytes,
+                &current_items,
+                appended_bytes,
+                &appended_items,
+            );
             if result == PPC_NO_ERR {
-                if let Some(ptr) = memory.read_u32_be(handle) {
-                    let _ = memory.write_bytes(ptr, &combined);
-                }
                 // AppendDITL creates the appended items' controls and handles as NewDialog does.
                 ppc_initialize_dialog_items(
                     process_memory_manager,
@@ -3430,35 +3422,8 @@ fn ppc_new_alert_dialog(
         return 0;
     }
     let bounds = ppc_position_dialog_bounds(memory, bounds, position, gworlds, window_list);
-    let scratch = ppc_process_heap_alloc(process_memory_manager, memory, heap_cursor, 9, true);
-    let Some(items_slot) = ppc_parameter_area_slot_addr(cpu.gpr[1], PPC_NATIVE_PARAMETER_GPR_COUNT)
-    else {
-        *last_mem_error = PPC_PARAM_ERR;
-        return 0;
-    };
-    if scratch == 0
-        || ppc_write_rect(memory, scratch, bounds.0, bounds.1, bounds.2, bounds.3).is_none()
-        || memory.write_u8(scratch + 8, 0).is_none()
-    {
-        *last_mem_error = PPC_MEM_FULL_ERR;
-        return 0;
-    }
-    let saved_items_slot = memory.read_u32_be(items_slot).unwrap_or(0);
-    if memory.write_u32_be(items_slot, items_handle).is_none() {
-        *last_mem_error = PPC_PARAM_ERR;
-        return 0;
-    }
-    let mut dialog_cpu = cpu.clone();
-    dialog_cpu.gpr[3] = 0;
-    dialog_cpu.gpr[4] = scratch;
-    dialog_cpu.gpr[5] = scratch + 8;
-    dialog_cpu.gpr[6] = 1;
-    dialog_cpu.gpr[7] = proc_id;
-    dialog_cpu.gpr[8] = u32::MAX;
-    dialog_cpu.gpr[9] = 0;
-    dialog_cpu.gpr[10] = alert_id as u16 as u32;
-    let dialog = ppc_new_dialog(
-        &dialog_cpu,
+    let Some(dialog) = ppc_create_dialog_from_template(
+        cpu,
         process_memory_manager,
         memory,
         heap_cursor,
@@ -3467,8 +3432,21 @@ fn ppc_new_alert_dialog(
         handles,
         gworlds,
         window_list,
-    );
-    let _ = memory.write_u32_be(items_slot, saved_items_slot);
+        PpcDialogTemplateInit {
+            bounds,
+            title: &[],
+            items_handle,
+            storage: 0,
+            visible: true,
+            proc_id,
+            behind: u32::MAX,
+            go_away: false,
+            ref_con: alert_id as u16 as u32,
+            check_items_slot_before_scratch: true,
+        },
+    ) else {
+        return 0;
+    };
     let dialog = if dialog != 0
         && !ppc_initialize_dialog_items(
             process_memory_manager,
@@ -3588,42 +3566,8 @@ fn ppc_get_new_dialog(
         return 0;
     }
     let bounds = ppc_position_dialog_bounds(memory, template.bounds, template.position, gworlds, window_list);
-    let scratch_size = 8u32.saturating_add(1 + template.title.len().min(255) as u32);
-    let scratch = ppc_process_heap_alloc(
-        process_memory_manager,
-        memory,
-        heap_cursor,
-        scratch_size,
-        true,
-    );
-    if scratch == 0
-        || ppc_write_rect(memory, scratch, bounds.0, bounds.1, bounds.2, bounds.3).is_none()
-        || !ppc_write_pstring_bytes(memory, scratch + 8, &template.title)
-    {
-        *last_mem_error = PPC_MEM_FULL_ERR;
-        return 0;
-    }
-    let Some(items_slot) = ppc_parameter_area_slot_addr(cpu.gpr[1], PPC_NATIVE_PARAMETER_GPR_COUNT)
-    else {
-        *last_mem_error = PPC_PARAM_ERR;
-        return 0;
-    };
-    let saved_items_slot = memory.read_u32_be(items_slot).unwrap_or(0);
-    if memory.write_u32_be(items_slot, items_handle).is_none() {
-        *last_mem_error = PPC_PARAM_ERR;
-        return 0;
-    }
-    let mut new_cpu = cpu.clone();
-    new_cpu.gpr[3] = params.storage();
-    new_cpu.gpr[4] = scratch;
-    new_cpu.gpr[5] = scratch + 8;
-    new_cpu.gpr[6] = u32::from(template.visible);
-    new_cpu.gpr[7] = template.proc_id as u16 as u32;
-    new_cpu.gpr[8] = params.behind();
-    new_cpu.gpr[9] = u32::from(template.go_away);
-    new_cpu.gpr[10] = template.ref_con;
-    let dialog = ppc_new_dialog(
-        &new_cpu,
+    let Some(dialog) = ppc_create_dialog_from_template(
+        cpu,
         process_memory_manager,
         memory,
         heap_cursor,
@@ -3632,8 +3576,21 @@ fn ppc_get_new_dialog(
         handles,
         gworlds,
         window_list,
-    );
-    let _ = memory.write_u32_be(items_slot, saved_items_slot);
+        PpcDialogTemplateInit {
+            bounds,
+            title: &template.title,
+            items_handle,
+            storage: params.storage(),
+            visible: template.visible,
+            proc_id: template.proc_id as u16 as u32,
+            behind: params.behind(),
+            go_away: template.go_away,
+            ref_con: template.ref_con,
+            check_items_slot_before_scratch: false,
+        },
+    ) else {
+        return 0;
+    };
     // Item styles require a matching dialog color table. The style table
     // follows the DITL ID, whereas the color table follows the DLOG ID.
     let has_color_table = ppc_vfs_resource_index(
