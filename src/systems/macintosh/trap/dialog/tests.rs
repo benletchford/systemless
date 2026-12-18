@@ -8507,6 +8507,51 @@
     }
 
     #[test]
+    fn modal_key_events_preserve_the_first_press_until_double_time_expires() {
+        // Left arrow (keyDown) and repeated x (autoKey).
+        for (what, message) in [(3, 0x7B1C), (5, 0x0778)] {
+            let (mut disp, mut cpu, mut bus) = setup();
+            let dialog = bus.alloc(170);
+            disp.front_window = dialog;
+            let mut tracking = dialog_tracking_state_for_test(dialog);
+            tracking.bounds = (40, 40, 120, 240);
+            tracking.filter_proc = 0x1234;
+            let item_hit = bus.alloc(2);
+            tracking.item_hit_ptr = item_hit;
+            tracking.edit_item = 1;
+            tracking.edit_text = "ab".into();
+            tracking.edit_text_modified = true;
+            tracking.items.push(DialogItem {
+                item_type: 16,
+                rect: (20, 20, 40, 120),
+                text: tracking.edit_text.clone(),
+                resource_id: 0,
+                proc_ptr: 0,
+                sel_start: 1,
+                sel_end: 1,
+            });
+            tracking.last_filter_event = Some(crate::trap::dispatch::QueuedEvent {
+                what,
+                message,
+                when: 105,
+                where_v: 70,
+                where_h: 68,
+                modifiers: 0,
+            });
+            disp.dialog_tracking = Some(tracking);
+            bus.write_long(crate::memory::globals::addr::DOUBLE_TIME, 20);
+            let press = |when| super::ModalEditClick { dialog, item: 1, caret: 1, when };
+            assert!(!disp.modal_edit_click_is_double(&bus, press(100)));
+            cpu.write_reg(Register::A7, TEST_SP);
+            disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus).unwrap().unwrap();
+            // Only keyDown returns the enabled edit item to the caller.
+            assert_eq!(bus.read_word(item_hit), u16::from(what == 3));
+            assert!(disp.modal_edit_click_is_double(&bus, press(115)));
+            assert!(!disp.modal_edit_click_is_double(&bus, press(136)));
+        }
+    }
+
+    #[test]
     fn modal_double_click_selects_word_within_guest_double_time() {
         // Click between a and b in "ab cde", leaving the next word untouched.
         for (interval, expected) in [(7, (0, 2)), (20, (0, 2)), (21, (1, 1))] {

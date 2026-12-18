@@ -13918,7 +13918,9 @@ impl super::TrapDispatcher {
                             e.where_v = self.input_state.mouse_position().0;
                             e.where_h = self.input_state.mouse_position().1;
                         }
-                        if matches!(e.what, 3 | 5) || (e.what == 1 && e.modifiers & 0x0200 != 0) {
+                        // Roman TextEdit compares mouseDown offsets and times even
+                        // when a key edits the text or moves the caret in between.
+                        if e.what == 1 && e.modifiers & 0x0200 != 0 {
                             self.modal_edit_click = None;
                         }
                         match e.what {
