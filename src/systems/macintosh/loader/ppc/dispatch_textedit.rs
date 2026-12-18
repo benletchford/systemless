@@ -644,10 +644,10 @@ pub(super) fn dispatch_textedit_import(
                     memory,
                     handles,
                     te_handle,
-                    v,
-                    h,
+                    (v, h),
                     cpu.gpr[4] != 0,
                     tick_count,
+                    None,
                 );
                 crate::text_edit::TextEditClickTracking {
                     handle: te_handle,
