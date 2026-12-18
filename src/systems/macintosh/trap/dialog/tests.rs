@@ -8866,8 +8866,8 @@
 
     #[test]
     fn modal_shift_drag_keeps_the_opposite_endpoint_across_the_anchor() {
-        // Starting from 2..4, press on either side, hold at the end and release at zero.
-        for (press, anchor) in [(228, 4), (310, 2)] {
+        // Starting from 2..4, press on the left edge or either side, hold at the end and release at zero.
+        for (press, anchor) in [(228, 4), (233, 4), (310, 2)] {
             let result = modal_dialog_edit_text_mouse_results_for_theme(
                 UiThemeId::ClassicSystem7, press, 2, 0x0200, Some((310, 220, anchor)), None,
             );
@@ -8885,6 +8885,8 @@
         // check that neither a plain click nor switching fields extends it.
         for (x, active, modifiers, expected) in [
             (228, 2, 0x0200, (1, 4)),
+            // Shift-clicking the first selected insertion offset preserves the range.
+            (233, 2, 0x0200, (2, 4)),
             (310, 2, 0x0200, (2, 6)),
             (228, 2, 0, (1, 1)),
             (228, 1, 0x0200, (1, 1)),

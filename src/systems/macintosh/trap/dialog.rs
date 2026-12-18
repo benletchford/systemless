@@ -5429,7 +5429,8 @@ impl super::TrapDispatcher {
             // As in TEClick, Shift keeps the opposite end of the selection fixed.
             let anchor = if extend {
                 let start = bus.read_word(te_ptr + Self::TE_SEL_START_OFFSET) as i16;
-                if caret < start {
+                // A Shift-click at the left edge keeps the right edge fixed.
+                if caret <= start {
                     bus.read_word(te_ptr + Self::TE_SEL_END_OFFSET) as i16
                 } else {
                     start
