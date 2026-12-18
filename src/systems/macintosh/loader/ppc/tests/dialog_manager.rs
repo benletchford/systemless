@@ -2879,6 +2879,9 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
         assert_eq!(selection(&mut loaded), (start, 12));
     }
     // Shift-Right retracts the moving edge of the backward drag.
+    // Clicking outside the dialog leaves both selection endpoints in place.
+    modal(&mut loaded, PpcQueuedEvent { when: 6250, ..pointer(1, 5) });
+    assert_eq!(selection(&mut loaded), (0, 12));
     for (key, start) in [(0x1d, 1), (0x1d, 2), (0x1c, 1)] {
         modal(&mut loaded, PpcQueuedEvent {
             when: 6300, modifiers: 0x0200, message: key, ..pointer(3, 81)

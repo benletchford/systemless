@@ -6734,9 +6734,6 @@ fn ppc_modal_dialog(
     };
     let mut handled_edit_event = false;
     let mut popup_action = None;
-    if event.as_ref().is_some_and(|event| event.what == 1) {
-        startup.modal_shift_selection = None;
-    }
     let hit = match event.as_ref().map(|event| event.what) {
         Some(1) => event.as_ref().and_then(|event| {
             let hit = ppc_dialog_item_at_global_point(
@@ -6749,6 +6746,9 @@ fn ppc_modal_dialog(
             )?;
             let item = items.get(usize::from(hit).checked_sub(1)?)?;
             if item.is_edit_text() {
+                // Only a new text selection replaces the moving edge. A click
+                // on the dialog background leaves the selection untouched.
+                startup.modal_shift_selection = None;
                 let item_index = usize::from(hit).saturating_sub(1);
                 let current_field = memory
                     .read_u16_be(dialog + DIALOG_EDIT_FIELD_OFFSET)
