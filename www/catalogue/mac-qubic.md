@@ -51,10 +51,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/mac-qubic-32.hqx
-    expected_sha256: cdb49ac84a55058a5a3f857be4e053e0e005aa799eb75e0e390bd1256cb16b6c
-    expected_size: 65888
+    type: sha256
+    sha256: cdb49ac84a55058a5a3f857be4e053e0e005aa799eb75e0e390bd1256cb16b6c
+    size_bytes: 65888
   provenance:
     redistribution: permitted
     original: true
@@ -74,8 +73,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/mac-qubic/gameplay.png
+    type: sha256
+    sha256: ff96116add5d73e7c5afa4debbd41dd2dda3d86c548a25fc01e91379270bff6e
+    size_bytes: 1542
   provenance:
     redistribution: permitted
     original: true
@@ -94,7 +94,7 @@ artifacts:
 **MacQubic** (v3.2) is a 1995 Classic Macintosh three-dimensional (4×4×4)
 tic-tac-toe strategy board game by Eric David Belsley and David A. Belsley.
 
-![MacQubic gameplay](incoming/mac-qubic/gameplay.png)
+![MacQubic gameplay](https://assets.systemless.org/catalogue/media/sha256/ff/ff96116add5d73e7c5afa4debbd41dd2dda3d86c548a25fc01e91379270bff6e.png)
 
 Arrange four marks in a row across any horizontal, vertical, or diagonal line
 through the four stacked 4×4 planes against the built-in computer opponent.
