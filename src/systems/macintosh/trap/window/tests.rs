@@ -73,6 +73,56 @@ fn layer_dispatch_is_layer_returns_false_and_consumes_its_pointer() {
     assert_eq!(bus.read_word(sp + 4), 0);
 }
 
+#[test]
+fn layer_dispatch_reports_one_root_layer_holding_the_window_list() {
+    let (mut disp, mut cpu, mut bus) = setup();
+
+    // Selector 3: FUNCTION with no arguments returning the current layer.
+    let sp = TEST_SP - 4;
+    cpu.write_reg(Register::A7, sp);
+    cpu.write_reg(Register::D0, 3);
+    bus.write_long(sp, 0);
+    assert!(dispatch(&mut disp, 0x029, &mut cpu, &mut bus).unwrap().is_ok());
+    assert_eq!(cpu.read_reg(Register::A7), sp);
+    let layer = bus.read_long(sp);
+    assert_ne!(layer, 0);
+
+    // The layer is stable across calls.
+    cpu.write_reg(Register::D0, 3);
+    bus.write_long(sp, 0);
+    assert!(dispatch(&mut disp, 0x029, &mut cpu, &mut bus).unwrap().is_ok());
+    assert_eq!(bus.read_long(sp), layer);
+
+    // Selector 2 recognises the root layer.
+    let sp = TEST_SP - 6;
+    cpu.write_reg(Register::A7, sp);
+    cpu.write_reg(Register::D0, 2);
+    bus.write_long(sp, layer);
+    bus.write_word(sp + 4, 0);
+    assert!(dispatch(&mut disp, 0x029, &mut cpu, &mut bus).unwrap().is_ok());
+    assert_eq!(cpu.read_reg(Register::A7), sp + 4);
+    assert_eq!(bus.read_byte(sp + 4), 1);
+
+    // Selector 6: the layer's first window is the head of WindowList.
+    let front = bus.alloc(156);
+    bus.write_long(0x09D6, front);
+    let sp = TEST_SP - 8;
+    cpu.write_reg(Register::A7, sp);
+    cpu.write_reg(Register::D0, 6);
+    bus.write_long(sp, layer);
+    bus.write_long(sp + 4, 0xFFFF_FFFF);
+    assert!(dispatch(&mut disp, 0x029, &mut cpu, &mut bus).unwrap().is_ok());
+    assert_eq!(cpu.read_reg(Register::A7), sp + 4);
+    assert_eq!(bus.read_long(sp + 4), front);
+
+    bus.write_long(0x09D6, 0);
+    cpu.write_reg(Register::A7, sp);
+    cpu.write_reg(Register::D0, 6);
+    bus.write_long(sp, layer);
+    assert!(dispatch(&mut disp, 0x029, &mut cpu, &mut bus).unwrap().is_ok());
+    assert_eq!(bus.read_long(sp + 4), 0);
+}
+
 fn make_window(bus: &mut crate::memory::MacMemoryBus, visible: bool, dirty: bool) -> u32 {
     let window_ptr = bus.alloc(160);
     bus.write_byte(
