@@ -1719,10 +1719,19 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
         }
         b => b.is_ascii_punctuation(),
     };
-    if word_start < text.len() && is_separator(word_start) {
+    // A leading decimal point belongs to the digits on its right, even
+    // after letters ("ab.12"). Scan from the digit so the point still
+    // stops a selection coming from the left.
+    if text.get(word_start) == Some(&b'.') && text.get(word_start + 1).is_some_and(u8::is_ascii_digit) {
+        word_start += 1;
+        word_end = word_start;
+    } else if word_start < text.len() && is_separator(word_start) {
         return (word_start, word_start + 1);
     }
     while word_start > 0 && text[word_start - 1] > b' ' && !is_separator(word_start - 1) {
+        word_start -= 1;
+    }
+    if word_start > 0 && text[word_start - 1] == b'.' && text[word_start].is_ascii_digit() {
         word_start -= 1;
     }
     while word_end < text.len() && text[word_end] > b' ' && !is_separator(word_end) {
