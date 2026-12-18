@@ -1664,22 +1664,40 @@ fn find_exported_resource_sidecar(
     None
 }
 
+// Sidecars are looked up separately from the directory walk. Apply the
+// same no-symlinks policy to each component, including hidden directories.
+// As in collect_host_directory, the host tree must be stable during import.
+fn read_regular_sidecar(root: &std::path::Path, rel: &std::path::Path) -> Option<Vec<u8>> {
+    let mut path = root.to_owned();
+    let mut parts = rel.components().peekable();
+    while let Some(part) = parts.next() {
+        let std::path::Component::Normal(name) = part else {
+            return None;
+        };
+        path.push(name);
+        let kind = std::fs::symlink_metadata(&path).ok()?.file_type();
+        if parts.peek().is_none() {
+            if !kind.is_file() {
+                return None;
+            }
+            return std::fs::read(path).ok().filter(|bytes| !bytes.is_empty());
+        }
+        if !kind.is_dir() {
+            return None;
+        }
+    }
+    None
+}
+
 fn read_exported_resource_sidecar_for_rel(
     root: &std::path::Path,
     rel: &std::path::Path,
 ) -> Option<Vec<u8>> {
-    let sidecar = root.join(format!("__rsrc__{}", rel.to_string_lossy()));
-    if let Ok(bytes) = std::fs::read(sidecar) {
-        if !bytes.is_empty() {
-            return Some(bytes);
-        }
-    }
-    let parent = rel.parent()?;
-    let file_name = rel.file_name()?;
-    let sidecar = root.join(parent).join(".rsrc").join(file_name);
-    std::fs::read(sidecar)
-        .ok()
-        .filter(|bytes| !bytes.is_empty())
+    let prefixed = format!("__rsrc__{}", rel.to_string_lossy());
+    read_regular_sidecar(root, std::path::Path::new(&prefixed)).or_else(|| {
+        let sidecar = rel.parent()?.join(".rsrc").join(rel.file_name()?);
+        read_regular_sidecar(root, &sidecar)
+    })
 }
 
 /// Load a game from an extracted host directory.
@@ -9346,6 +9364,31 @@ mod tests {
             runner.dispatcher().vfs.get("Disc/Install/Game"),
             Some(b"data fork".as_slice())
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn live_insertion_skips_linked_resource_sidecars() {
+        use std::os::unix::fs::symlink;
+        let media = tempfile::tempdir().unwrap();
+        let folder = media.path().join("Disc");
+        let sibling = media.path().join("Other");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::create_dir(&sibling).unwrap();
+        for name in ["Intro", "Movie", "Credits"] {
+            std::fs::write(folder.join(name), b"data").unwrap();
+            std::fs::write(sibling.join(name), b"unrelated").unwrap();
+        }
+        symlink(sibling.join("Intro"), folder.join("__rsrc__Intro")).unwrap();
+        symlink(&sibling, folder.join(".rsrc")).unwrap();
+        std::fs::write(folder.join("__rsrc__Credits"), b"credits").unwrap();
+
+        let mut runner = new_runner();
+        insert_locked_volume_from_path(&mut runner, &folder).unwrap();
+        let forks = &runner.dispatcher().vfs_rsrc;
+        assert!(forks.get("Disc/Intro").is_none());
+        assert!(forks.get("Disc/Movie").is_none());
+        assert_eq!(forks.get("Disc/Credits").unwrap(), b"credits");
     }
 
     #[cfg(unix)]
