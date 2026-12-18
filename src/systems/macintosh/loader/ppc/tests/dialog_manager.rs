@@ -2308,7 +2308,7 @@ fn set_dialog_item_text_updates_the_layout_of_the_dialog_text_record() {
 }
 
 #[test]
-fn modal_dialog_tab_selects_the_next_field_and_arrows_move_its_caret() {
+fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
     let pef = synthetic_pef_with_import(b"GetNewDialog");
     let mut loaded = load_pef_application(&pef).unwrap();
     let mut dlog = vec![0; 22];
@@ -2380,9 +2380,15 @@ fn modal_dialog_tab_selects_the_next_field_and_arrows_move_its_caret() {
     for (message, modifiers, expected_field, start, end) in [
         (tab, 0, 1usize, 0, 5),
         (right, 0, 1, 5, 5),
+        // Paste the initially empty scrap over the last letter, then retype it.
+        (left, shift, 1, 4, 5),
+        (0x0956, 0x0100, 1, 4, 4),
+        (0x0173, 0, 1, 5, 5),
         (left, 0, 1, 4, 4),
         (left, shift, 1, 3, 4),
         (left, shift, 1, 2, 4),
+        // Copy "ia" from Alias without losing the moving edge.
+        (0x0863, 0x0100, 1, 2, 4),
         // An ignored Command-S leaves the left edge active for Shift-Right.
         (0x0173, 0x0100, 1, 2, 4),
         (right, shift, 1, 3, 4),
@@ -2395,6 +2401,12 @@ fn modal_dialog_tab_selects_the_next_field_and_arrows_move_its_caret() {
         (left, shift, 0, 0, 0),
         (right, shift, 0, 0, 1),
         (left, shift, 0, 0, 0),
+        (right, shift, 0, 0, 1),
+        // Replace P with "ia", then cut and paste just the "a".
+        (0x0976, 0x0100, 0, 2, 2),
+        (left, shift, 0, 1, 2),
+        (0x0758, 0x0100, 0, 1, 1),
+        (0x0976, 0x0100, 0, 2, 2),
     ] {
         loaded.cpu.pc = loaded.entry_pc;
         loaded.cpu.lr = PPC_HALT_PC;
@@ -2428,6 +2440,23 @@ fn modal_dialog_tab_selects_the_next_field_and_arrows_move_its_caret() {
             loaded.memory.read_u32_be(te_ptr + PPC_TE_HTEXT_OFFSET),
             Some(item_text_handles[expected_field])
         );
+        if matches!(message, 0x0863 | 0x0758 | 0x0976) {
+            let expected = match message {
+                0x0863 => {
+                    assert_eq!(ppc_te_scrap_bytes(&mut loaded.memory), b"ia");
+                    &b"Alias"[..]
+                }
+                0x0758 => {
+                    assert_eq!(ppc_te_scrap_bytes(&mut loaded.memory), b"a");
+                    b"iilot"
+                }
+                _ => b"iailot",
+            };
+            assert_eq!(
+                ppc_te_text_bytes(&mut loaded.memory, &test_handle_records!(loaded), te_handle),
+                Some(expected.to_vec())
+            );
+        }
         assert_eq!(loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET), Some(start));
         assert_eq!(loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET), Some(end));
     }

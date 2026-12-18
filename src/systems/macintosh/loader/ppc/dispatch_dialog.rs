@@ -7080,6 +7080,28 @@ fn ppc_modal_dialog(
                         let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET, caret.max(anchor));
                         handled_edit_event = true;
                     }
+                } else if command && matches!(character.to_ascii_lowercase(), b'c' | b'x' | b'v') {
+                    // Share the guest TextEdit scrap with DialogCopy, DialogCut and DialogPaste.
+                    let mut allocator = PpcProcessAllocatorView {
+                        memory_manager: process_memory_manager,
+                    };
+                    if character.eq_ignore_ascii_case(&b'v') {
+                        let bytes = ppc_te_scrap_bytes(memory);
+                        // Like DialogPaste, even an empty scrap replaces the selection.
+                        *last_mem_error = ppc_te_replace_selection(
+                            Some(&mut allocator), memory, heap_cursor, heap_limit,
+                            last_mem_error, handles, te_handle, &bytes,
+                        );
+                        handled_edit_event = *last_mem_error == PPC_NO_ERR;
+                    } else {
+                        let cut = character.eq_ignore_ascii_case(&b'x');
+                        *last_mem_error = ppc_te_copy_or_cut(
+                            Some(&mut allocator), memory, heap_cursor, heap_limit,
+                            last_mem_error, handles, te_handle, cut,
+                        );
+                        // Copy leaves the selection and its moving edge intact.
+                        handled_edit_event = cut && *last_mem_error == PPC_NO_ERR;
+                    }
                 } else if !command || character.is_ascii_control() {
                     // TEKey sees only the byte, so an unhandled printable Command
                     // shortcut would replace the selection with its character.
