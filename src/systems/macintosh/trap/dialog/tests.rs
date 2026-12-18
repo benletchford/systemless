@@ -5945,7 +5945,7 @@
         active: i16,
         modifiers: u16,
         drag: Option<(i16, i16, i16)>,
-        repeat_after: Option<u32>,
+        second_click: Option<(u32, i16)>,
     ) -> ModalDialogEditTextMouseSnapshot {
         let (mut disp, mut cpu, mut bus) = setup();
         disp.set_ui_theme_id(theme_id);
@@ -5989,7 +5989,7 @@
         bus.write_long(item1_text_handle, item1_text_ptr);
         bus.write_bytes(item1_text_ptr, b"First");
         bus.write_long(item2_text_handle, item2_text_ptr);
-        let second = if repeat_after.is_some() { "ab cde" } else { "Second" };
+        let second = if second_click.is_some() { "ab cde" } else { "Second" };
         bus.write_bytes(item2_text_ptr, second.as_bytes());
         disp.te_set_text_contents(&mut bus, text_h, b"First");
         let te_ptr = bus.read_long(text_h);
@@ -6053,7 +6053,7 @@
             active_user_item: None,
         });
         bus.write_long(crate::memory::globals::addr::DOUBLE_TIME, 20);
-        for when in [Some(100), repeat_after].into_iter().flatten() {
+        for (when, click_h) in [Some((100, click_h)), second_click].into_iter().flatten() {
             if disp.dialog_tracking.is_none() {
                 let mut tracking = dialog_tracking_state_for_test(dialog_ptr);
                 tracking.bounds = (100, 200, 200, 360);
@@ -6077,7 +6077,7 @@
                     where_h: click_h,
                     modifiers,
                 });
-            if drag.is_none() || repeat_after.is_some_and(|second_press| when != second_press) {
+            if drag.is_none() || second_click.is_some_and(|(second_press, _)| when != second_press) {
                 disp.push_mouse_up(150, click_h);
             }
 
@@ -8502,12 +8502,25 @@
         // Click between a and b in "ab cde", leaving the next word untouched.
         for (interval, expected) in [(7, (0, 2)), (20, (0, 2)), (21, (1, 1))] {
             let result = modal_dialog_edit_text_mouse_results_for_theme(
-                UiThemeId::ClassicSystem7, 228, 1, 0, None, Some(100 + interval),
+                UiThemeId::ClassicSystem7, 228, 1, 0, None, Some((100 + interval, 228)),
             );
             assert_eq!(result.item_selection, expected);
             assert_eq!(result.te_selection, (expected.0 as u16, expected.1 as u16));
             assert_eq!(result.item_hit, 2);
             assert!(result.queued_mouse_up_consumed);
+        }
+    }
+
+    #[test]
+    fn modal_double_click_matches_insertion_offsets_across_pointer_motion() {
+        // In "ab cde", distant clicks beyond the last glyph share the end
+        // caret. Nearby clicks on opposite sides of a midpoint do not.
+        for (first, second, expected) in [(290, 310, (3, 6)), (230, 233, (2, 2))] {
+            let result = modal_dialog_edit_text_mouse_results_for_theme(
+                UiThemeId::ClassicSystem7, first, 1, 0, None, Some((107, second)),
+            );
+            assert_eq!(result.item_selection, expected, "{first} -> {second}");
+            assert_eq!(result.te_selection, (expected.0 as u16, expected.1 as u16));
         }
     }
 
@@ -8521,7 +8534,7 @@
             let click = super::ModalEditClick {
                 dialog: 0x300100,
                 item: 2,
-                point: (50, 28),
+                caret: 2,
                 when,
             };
             assert_eq!(disp.modal_edit_click_is_double(&bus, click), expected, "tick {when}");
@@ -8533,7 +8546,7 @@
         // Right half of b, then the space before c in "ab cde".
         for (h, expected) in [(233, (0, 2)), (238, (2, 3)), (239, (2, 3))] {
             let result = modal_dialog_edit_text_mouse_results_for_theme(
-                UiThemeId::ClassicSystem7, h, 1, 0, None, Some(107),
+                UiThemeId::ClassicSystem7, h, 1, 0, None, Some((107, h)),
             );
             assert_eq!(result.item_selection, expected, "h={h}");
             assert_eq!(result.te_selection, (expected.0 as u16, expected.1 as u16));
@@ -8762,7 +8775,7 @@
             (250, 220, 241, (3, 6)),
         ] {
             let result = modal_dialog_edit_text_mouse_results_for_theme(
-                UiThemeId::ClassicSystem7, press, 1, 0, Some((held, release, 0)), Some(107),
+                UiThemeId::ClassicSystem7, press, 1, 0, Some((held, release, 0)), Some((107, press)),
             );
             assert_eq!(result.item_selection, expected, "{press} -> {release}");
             assert_eq!(result.te_selection, (expected.0 as u16, expected.1 as u16));

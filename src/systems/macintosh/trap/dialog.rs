@@ -205,7 +205,7 @@ fn input_trace_text_bytes(value: &str) -> String {
 enum EditSelection {
     Caret,
     Extend,
-    Word,
+    Click(u32),
 }
 
 impl super::TrapDispatcher {
@@ -5367,15 +5367,14 @@ impl super::TrapDispatcher {
         let is_double = self.modal_edit_click.as_ref().is_some_and(|last| {
             last.dialog == click.dialog
                 && last.item == click.item
-                && last.point.0.abs_diff(click.point.0) <= 3
-                && last.point.1.abs_diff(click.point.1) <= 3
+                && last.caret == click.caret
                 && click.when.wrapping_sub(last.when) <= limit
         });
         self.modal_edit_click = Some(click);
         is_double
     }
 
-    /// Return the fixed end of a mouse selection before its offsets are sorted.
+    /// Return the drag anchor and, for word selection, the original word end.
     fn activate_dialog_edit_item<C: CpuOps>(
         &mut self,
         bus: &mut MacMemoryBus,
@@ -5384,7 +5383,7 @@ impl super::TrapDispatcher {
         items: &mut [DialogItem],
         edit_item: i16,
         click: Option<((i16, i16), EditSelection)>,
-    ) -> Option<i16> {
+    ) -> Option<(i16, Option<i16>)> {
         if edit_item <= 0 {
             return None;
         }
@@ -5411,7 +5410,18 @@ impl super::TrapDispatcher {
         let mut drag_anchor = None;
         if let Some((point, selection)) = click {
             // Hit-test after binding the shared TERecord to the clicked field.
-            let caret = self.te_hit_test(bus, text_handle, point, selection == EditSelection::Word);
+            // TextEdit compares insertion offsets, so clicks on opposite sides
+            // of a caret can match even when several pixels apart.
+            let caret = self.te_point_to_char(bus, text_handle, point);
+            let word = match selection {
+                EditSelection::Click(when) => self.modal_edit_click_is_double(bus, ModalEditClick {
+                    dialog: dialog_ptr,
+                    item: edit_item,
+                    caret,
+                    when,
+                }),
+                _ => false,
+            };
             // As in TEClick, Shift keeps the opposite end of the selection fixed.
             let anchor = if selection == EditSelection::Extend {
                 let start = bus.read_word(te_ptr + Self::TE_SEL_START_OFFSET) as i16;
@@ -5423,15 +5433,16 @@ impl super::TrapDispatcher {
             } else {
                 caret
             };
-            if selection == EditSelection::Word {
-                let (start, end) = self.modal_word_bounds(bus, text_handle, caret as usize);
+            if word {
+                let glyph = self.te_hit_test(bus, text_handle, point, true);
+                let (start, end) = self.modal_word_bounds(bus, text_handle, glyph as usize);
                 item.sel_start = start as i16;
                 item.sel_end = end as i16;
-                drag_anchor = Some(item.sel_start);
+                drag_anchor = Some((item.sel_start, Some(item.sel_end)));
             } else {
                 item.sel_start = caret.min(anchor);
                 item.sel_end = caret.max(anchor);
-                drag_anchor = Some(anchor);
+                drag_anchor = Some((anchor, None));
             }
             bus.write_word(te_ptr + Self::TE_SEL_START_OFFSET, item.sel_start as u16);
             bus.write_word(te_ptr + Self::TE_SEL_END_OFFSET, item.sel_end as u16);
@@ -14085,12 +14096,8 @@ impl super::TrapDispatcher {
                                                 let point = global_to_dialog_local_point(bounds, e.where_v, e.where_h);
                                                 let selection = if extend {
                                                     EditSelection::Extend
-                                                } else if e.modifiers & 0x0200 == 0
-                                                    && self.modal_edit_click_is_double(bus, ModalEditClick {
-                                                        dialog: dialog_ptr, item: hit, point, when: e.when,
-                                                    })
-                                                {
-                                                    EditSelection::Word
+                                                } else if e.modifiers & 0x0200 == 0 {
+                                                    EditSelection::Click(e.when)
                                                 } else {
                                                     EditSelection::Caret
                                                 };
@@ -14107,13 +14114,12 @@ impl super::TrapDispatcher {
                                                 self.dialog_saved_pixels
                                                     .insert(saved_dialog_ptr, saved.saved_pixels);
                                                 self.consume_or_retain_dialog_mouse_up(&e);
-                                                if let Some(anchor) = drag_anchor.filter(|_| self.pending_modal_dialog_mouse_up) {
-                                                    let field = &saved.items[(hit - 1) as usize];
+                                                if let Some((anchor, word_end)) = drag_anchor.filter(|_| self.pending_modal_dialog_mouse_up) {
                                                     self.modal_edit_drag = Some(super::dispatch::ModalEditDrag {
                                                         dialog: dialog_ptr,
                                                         item: hit,
                                                         anchor,
-                                                        word_end: (selection == EditSelection::Word).then_some(field.sel_end),
+                                                        word_end,
                                                         last: (e.where_v, e.where_h),
                                                         release: None,
                                                     });

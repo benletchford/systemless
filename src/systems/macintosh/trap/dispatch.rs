@@ -680,7 +680,7 @@ pub(crate) struct PendingWaitNextEventReturn {
 pub(crate) struct ModalEditClick {
     pub dialog: u32,
     pub item: i16,
-    pub point: (i16, i16),
+    pub caret: i16,
     pub when: u32,
 }
 
