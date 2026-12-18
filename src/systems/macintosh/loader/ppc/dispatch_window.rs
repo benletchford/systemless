@@ -2083,15 +2083,40 @@ pub(super) fn ppc_new_cwindow(
     gworlds: &mut Vec<PpcGWorldRecord>,
     window_list: &SharedProcessWindowList,
 ) -> u32 {
+    ppc_new_cwindow_from_gprs(
+        &cpu.gpr,
+        allocator,
+        memory,
+        heap_cursor,
+        heap_limit,
+        last_mem_error,
+        handles,
+        gworlds,
+        window_list,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn ppc_new_cwindow_from_gprs(
+    gpr: &[u32; 32],
+    allocator: Option<&mut PpcProcessAllocatorView<'_>>,
+    memory: &mut PpcSectionMem,
+    heap_cursor: &mut u32,
+    heap_limit: u32,
+    last_mem_error: &mut i16,
+    handles: &mut Vec<PpcHandleRecord>,
+    gworlds: &mut Vec<PpcGWorldRecord>,
+    window_list: &SharedProcessWindowList,
+) -> u32 {
     let Some(params) = crate::window_manager::evaluate_new_window_parameters(
-        cpu.gpr[3],
-        cpu.gpr[4],
-        cpu.gpr[5],
-        cpu.gpr[6] != 0,
-        cpu.gpr[7] as u16 as i16,
-        cpu.gpr[8],
-        cpu.gpr[9] != 0,
-        cpu.gpr[10],
+        gpr[3],
+        gpr[4],
+        gpr[5],
+        gpr[6] != 0,
+        gpr[7] as u16 as i16,
+        gpr[8],
+        gpr[9] != 0,
+        gpr[10],
     ) else {
         *last_mem_error = PPC_PARAM_ERR;
         return 0;
@@ -2603,17 +2628,7 @@ pub(super) fn ppc_new_cwindow_with_storage(
                 color,
             );
             if let Some(saved) = preserved {
-                for (index, (x, y, pixel)) in saved.pixels.iter().copied().enumerate() {
-                    let _ =
-                        ppc_quickdraw_write_raw_pixel(memory, saved.front_buffer, (x, y), pixel);
-                    ppc_restore_saved_detail(
-                        memory,
-                        saved.front_buffer,
-                        (x, y),
-                        &saved.pixels,
-                        index,
-                    );
-                }
+                ppc_restore_occluded_window_pixels(memory, saved);
             }
         }
         ppc_draw_existing_window_frame(memory, gworlds, window_list, port, false);
@@ -2795,10 +2810,7 @@ pub(super) fn ppc_draw_grow_icon(
         let _ = ppc_paint_rect_bounds(memory, gworlds, PPC_MAIN_GWORLD, rect, PPC_RGB_BLACK, None);
     }
     if let Some(saved) = preserved_front_pixels {
-        for (index, (x, y, pixel)) in saved.pixels.iter().copied().enumerate() {
-            let _ = ppc_quickdraw_write_raw_pixel(memory, saved.front_buffer, (x, y), pixel);
-            ppc_restore_saved_detail(memory, saved.front_buffer, (x, y), &saved.pixels, index);
-        }
+        ppc_restore_occluded_window_pixels(memory, saved);
     }
 }
 
@@ -2819,13 +2831,21 @@ pub(super) fn ppc_draw_existing_window_frame(
     // WDEF owns document-window frame pixels. Kiosk presentation suppresses
     // those host-synthesized pixels without changing the guest's window
     // regions, ordering, or visibility. Dialog WDEFs remain visible.
+    let draw_title_bar = ppc_window_proc_has_title_bar(proc_id) && !host_menu_bar_hidden;
+    let draw_dialog_box = !draw_title_bar && proc_id == 1;
+    let plain_dialog_content = (!draw_title_bar && matches!(proc_id, 2 | 3))
+        .then(|| ppc_window_global_content_bounds(memory, gworlds, window))
+        .flatten();
+    if !draw_title_bar && !draw_dialog_box && plain_dialog_content.is_none() {
+        return;
+    }
     // ClipAbove excludes the complete structure region of every visible
     // window above the WDEF being drawn. Native WDEF chrome targets screen
     // RAM directly, so save those pixels and restore them after the raw draw.
     // Macintosh Toolbox Essentials (1992), pp. 4-106 and 4-118--4-119.
     let preserved_front_pixels =
         ppc_front_window_occlusion_pixels(memory, gworlds, window_list, window);
-    if ppc_window_proc_has_title_bar(proc_id) && !host_menu_bar_hidden {
+    if draw_title_bar {
         let go_away = memory
             .read_u8(window.wrapping_add(PPC_CWINDOW_GO_AWAY_OFFSET))
             .unwrap_or(0)
@@ -2839,27 +2859,102 @@ pub(super) fn ppc_draw_existing_window_frame(
             height,
             go_away,
         );
-    } else if proc_id == 1 {
+    } else if draw_dialog_box {
         ppc_draw_dialog_box_frame(memory, gworlds, window, height, width);
-    } else if matches!(proc_id, 2 | 3) {
+    } else if let Some(content) = plain_dialog_content {
         // plainDBox draws a one-pixel frame just outside the content; the
         // alternate dialog adds its drop shadow. Inside Macintosh Volume I
         // (1985), p. I-273.
-        if let Some(content) = ppc_window_global_content_bounds(memory, gworlds, window) {
-            ppc_draw_retained_dialog_frame_chrome(
-                memory,
-                gworlds,
-                content,
-                ppc_window_structure_bounds(proc_id, content),
-                proc_id,
-            );
-        }
+        ppc_draw_retained_dialog_frame_chrome(
+            memory,
+            gworlds,
+            content,
+            ppc_window_structure_bounds(proc_id, content),
+            proc_id,
+        );
     }
     if let Some(saved) = preserved_front_pixels {
+        ppc_restore_occluded_window_pixels(memory, saved);
+    }
+}
+
+/// Restore pixels previously captured by [`ppc_front_window_occlusion_pixels_within`].
+/// On 8bpp and 16bpp front buffers, contiguous horizontal runs are committed in
+/// bulk via `write_bytes` and `restore_detail` instead of one pixel at a time.
+pub(super) fn ppc_restore_occluded_window_pixels(
+    memory: &mut PpcSectionMem,
+    saved: PpcOccludedWindowPixels,
+) {
+    let front = saved.front_buffer;
+    if !matches!(front.depth, 8 | 16) {
         for (index, (x, y, pixel)) in saved.pixels.iter().copied().enumerate() {
-            let _ = ppc_quickdraw_write_raw_pixel(memory, saved.front_buffer, (x, y), pixel);
-            ppc_restore_saved_detail(memory, saved.front_buffer, (x, y), &saved.pixels, index);
+            let _ = ppc_quickdraw_write_raw_pixel(memory, front, (x, y), pixel);
+            ppc_restore_saved_detail(memory, front, (x, y), &saved.pixels, index);
         }
+        return;
+    }
+    let lanes = (front.depth / 8) as usize;
+    let slice = saved.pixels.as_slice();
+    let mut run_buf = Vec::new();
+    let mut start = 0usize;
+    while start < slice.len() {
+        let (x0, y0, _) = slice[start];
+        let mut end = start + 1;
+        while end < slice.len() {
+            let (x, y, _) = slice[end];
+            if y != y0 || x != x0 + (end - start) as i32 {
+                break;
+            }
+            end += 1;
+        }
+        let run_pixels = end - start;
+        let run_bytes = run_pixels * lanes;
+        let addr_ok = (x0 >= 0 && y0 >= 0)
+            .then(|| {
+                let x_u = x0 as u32;
+                let y_u = y0 as u32;
+                let end_x = x_u.checked_add(run_pixels as u32)?;
+                if y_u >= front.height
+                    || end_x > front.width
+                    || end_x.checked_mul(lanes as u32)? > front.row_bytes
+                {
+                    return None;
+                }
+                front
+                    .base_addr
+                    .checked_add(y_u.checked_mul(front.row_bytes)?)?
+                    .checked_add(x_u.checked_mul(lanes as u32)?)
+            })
+            .flatten();
+        if let Some(run_addr) = addr_ok {
+            run_buf.clear();
+            run_buf.reserve(run_bytes);
+            if lanes == 1 {
+                for &(_, _, pixel) in &slice[start..end] {
+                    run_buf.push(pixel as u8);
+                }
+            } else {
+                for &(_, _, pixel) in &slice[start..end] {
+                    run_buf.extend_from_slice(&pixel.to_be_bytes());
+                }
+            }
+            if memory.write_bytes(run_addr, &run_buf).is_some() {
+                memory.presentation().restore_detail(
+                    &saved.pixels,
+                    start * lanes,
+                    run_addr,
+                    run_bytes,
+                );
+                start = end;
+                continue;
+            }
+        }
+        for index in start..end {
+            let (x, y, pixel) = slice[index];
+            let _ = ppc_quickdraw_write_raw_pixel(memory, front, (x, y), pixel);
+            ppc_restore_saved_detail(memory, front, (x, y), &saved.pixels, index);
+        }
+        start = end;
     }
 }
 
@@ -2940,6 +3035,78 @@ pub(super) fn ppc_front_window_occlusion_pixels_within(
         return None;
     }
     let mut pixels = Vec::new();
+    let mut detail_spans: Vec<(usize, u32, usize)> = Vec::new();
+    if matches!(front_buffer.depth, 8 | 16) {
+        let lanes = (front_buffer.depth / 8) as usize;
+        let mut row_buf = Vec::new();
+        for (top, left, bottom, right) in rects {
+            let row_pixels = i32::from(right).saturating_sub(i32::from(left));
+            if row_pixels <= 0 {
+                continue;
+            }
+            let row_bytes = row_pixels as usize * lanes;
+            for y in i32::from(top)..i32::from(bottom) {
+                let row_addr = (left >= 0 && y >= 0)
+                    .then(|| {
+                        let x_u = left as u32;
+                        let y_u = y as u32;
+                        let end_x = x_u.checked_add(row_pixels as u32)?;
+                        if y_u >= front_buffer.height
+                            || end_x > front_buffer.width
+                            || end_x.checked_mul(lanes as u32)? > front_buffer.row_bytes
+                        {
+                            return None;
+                        }
+                        front_buffer
+                            .base_addr
+                            .checked_add(y_u.checked_mul(front_buffer.row_bytes)?)?
+                            .checked_add(x_u.checked_mul(lanes as u32)?)
+                    })
+                    .flatten();
+                if let Some(addr) = row_addr {
+                    row_buf.resize(row_bytes, 0);
+                    if memory.read_bytes_into(addr, &mut row_buf).is_some() {
+                        let start_index = pixels.len();
+                        pixels.reserve(row_pixels as usize);
+                        if lanes == 1 {
+                            for (dx, &byte) in row_buf.iter().enumerate() {
+                                pixels.push((i32::from(left) + dx as i32, y, u16::from(byte)));
+                            }
+                        } else {
+                            for (dx, chunk) in row_buf.chunks_exact(2).enumerate() {
+                                pixels.push((
+                                    i32::from(left) + dx as i32,
+                                    y,
+                                    u16::from_be_bytes([chunk[0], chunk[1]]),
+                                ));
+                            }
+                        }
+                        detail_spans.push((start_index * lanes, addr, row_bytes));
+                        continue;
+                    }
+                }
+                for x in i32::from(left)..i32::from(right) {
+                    if let Some(pixel) = ppc_quickdraw_read_pixel(memory, front_buffer, (x, y)) {
+                        let index = pixels.len();
+                        pixels.push((x, y, pixel));
+                        let address = front_buffer.base_addr
+                            + y as u32 * front_buffer.row_bytes
+                            + x as u32 * lanes as u32;
+                        detail_spans.push((index * lanes, address, lanes));
+                    }
+                }
+            }
+        }
+        let mut saved = crate::memory::SavedPixels::from(pixels);
+        let presentation = memory.presentation();
+        for (saved_offset, address, byte_len) in detail_spans {
+            presentation.capture_detail(&mut saved, saved_offset, address, byte_len);
+        }
+        return Some(PpcOccludedWindowPixels {
+            front_buffer,
+            pixels: saved,
+        });
+    }
     for (top, left, bottom, right) in rects {
         for y in i32::from(top)..i32::from(bottom) {
             for x in i32::from(left)..i32::from(right) {
@@ -3894,17 +4061,17 @@ pub(super) fn ppc_get_new_cwindow(
         return 0;
     };
     ppc_apply_wind_position(memory, gworlds, window_list, &bytes, bounds_ptr);
-    let mut window_cpu = cpu.clone();
-    window_cpu.gpr[3] = storage_ptr;
-    window_cpu.gpr[4] = bounds_ptr;
-    window_cpu.gpr[5] = title_ptr;
-    window_cpu.gpr[6] = u32::from(u16::from_be_bytes([bytes[10], bytes[11]]) != 0);
-    window_cpu.gpr[7] = u32::from(u16::from_be_bytes([bytes[8], bytes[9]]));
-    window_cpu.gpr[8] = behind;
-    window_cpu.gpr[9] = u32::from(u16::from_be_bytes([bytes[12], bytes[13]]) != 0);
-    window_cpu.gpr[10] = u32::from_be_bytes([bytes[14], bytes[15], bytes[16], bytes[17]]);
-    let window = ppc_new_window_from_cpu(
-        &window_cpu,
+    let mut window_gpr = cpu.gpr;
+    window_gpr[3] = storage_ptr;
+    window_gpr[4] = bounds_ptr;
+    window_gpr[5] = title_ptr;
+    window_gpr[6] = u32::from(u16::from_be_bytes([bytes[10], bytes[11]]) != 0);
+    window_gpr[7] = u32::from(u16::from_be_bytes([bytes[8], bytes[9]]));
+    window_gpr[8] = behind;
+    window_gpr[9] = u32::from(u16::from_be_bytes([bytes[12], bytes[13]]) != 0);
+    window_gpr[10] = u32::from_be_bytes([bytes[14], bytes[15], bytes[16], bytes[17]]);
+    let window = ppc_new_window_from_gprs(
+        &window_gpr,
         Some(&mut allocator),
         memory,
         heap_cursor,
@@ -5471,24 +5638,24 @@ pub(super) fn ppc_dispatch_legacy_window(
                 return Some(PpcImportAction::Return(ppc_i16_result(PPC_PARAM_ERR)));
             }
 
-            let mut window_cpu = cpu.clone();
-            window_cpu.gpr[3] = 0;
-            window_cpu.gpr[4] = bounds;
-            window_cpu.gpr[5] = 0;
-            window_cpu.gpr[6] = 0;
-            window_cpu.gpr[7] = match window_class {
+            let mut window_gpr = cpu.gpr;
+            window_gpr[3] = 0;
+            window_gpr[4] = bounds;
+            window_gpr[5] = 0;
+            window_gpr[6] = 0;
+            window_gpr[7] = match window_class {
                 5 => 1985,
                 13 => 2,
                 _ => 0,
             };
-            window_cpu.gpr[8] = u32::MAX;
-            window_cpu.gpr[9] = u32::from(attributes & 1 != 0);
-            window_cpu.gpr[10] = 0;
+            window_gpr[8] = u32::MAX;
+            window_gpr[9] = u32::from(attributes & 1 != 0);
+            window_gpr[10] = 0;
             let mut allocator = PpcProcessAllocatorView {
                 memory_manager: process_memory_manager,
             };
-            let window = ppc_new_window_from_cpu(
-                &window_cpu,
+            let window = ppc_new_window_from_gprs(
+                &window_gpr,
                 Some(&mut allocator),
                 memory,
                 heap_cursor,
@@ -5633,17 +5800,17 @@ pub(super) fn ppc_dispatch_legacy_window(
                 return Some(PpcImportAction::Return(0));
             };
             ppc_apply_wind_position(memory, gworlds, window_list, &bytes, bounds);
-            let mut window_cpu = cpu.clone();
-            window_cpu.gpr[3] = params.storage_ptr();
-            window_cpu.gpr[4] = bounds;
-            window_cpu.gpr[5] = title;
-            window_cpu.gpr[6] = u32::from(u16::from_be_bytes([bytes[10], bytes[11]]) != 0);
-            window_cpu.gpr[7] = u32::from(u16::from_be_bytes([bytes[8], bytes[9]]));
-            window_cpu.gpr[8] = params.behind();
-            window_cpu.gpr[9] = u32::from(u16::from_be_bytes([bytes[12], bytes[13]]) != 0);
-            window_cpu.gpr[10] = u32::from_be_bytes([bytes[14], bytes[15], bytes[16], bytes[17]]);
-            let window = ppc_new_window_from_cpu(
-                &window_cpu,
+            let mut window_gpr = cpu.gpr;
+            window_gpr[3] = params.storage_ptr();
+            window_gpr[4] = bounds;
+            window_gpr[5] = title;
+            window_gpr[6] = u32::from(u16::from_be_bytes([bytes[10], bytes[11]]) != 0);
+            window_gpr[7] = u32::from(u16::from_be_bytes([bytes[8], bytes[9]]));
+            window_gpr[8] = params.behind();
+            window_gpr[9] = u32::from(u16::from_be_bytes([bytes[12], bytes[13]]) != 0);
+            window_gpr[10] = u32::from_be_bytes([bytes[14], bytes[15], bytes[16], bytes[17]]);
+            let window = ppc_new_window_from_gprs(
+                &window_gpr,
                 Some(&mut allocator),
                 memory,
                 heap_cursor,
@@ -7615,6 +7782,33 @@ pub(super) fn ppc_dispatch_legacy_window(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ppc_new_window_from_cpu(
     cpu: &PpcCpu,
+    allocator: Option<&mut PpcProcessAllocatorView<'_>>,
+    memory: &mut PpcSectionMem,
+    heap_cursor: &mut u32,
+    heap_limit: u32,
+    last_mem_error: &mut i16,
+    handles: &mut Vec<PpcHandleRecord>,
+    gworlds: &mut Vec<PpcGWorldRecord>,
+    window_list: &SharedProcessWindowList,
+    host_menu_bar_hidden: bool,
+) -> u32 {
+    ppc_new_window_from_gprs(
+        &cpu.gpr,
+        allocator,
+        memory,
+        heap_cursor,
+        heap_limit,
+        last_mem_error,
+        handles,
+        gworlds,
+        window_list,
+        host_menu_bar_hidden,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn ppc_new_window_from_gprs(
+    gpr: &[u32; 32],
     mut allocator: Option<&mut PpcProcessAllocatorView<'_>>,
     memory: &mut PpcSectionMem,
     heap_cursor: &mut u32,
@@ -7626,8 +7820,8 @@ pub(super) fn ppc_new_window_from_cpu(
     host_menu_bar_hidden: bool,
 ) -> u32 {
     let previous_front = ppc_front_visible_window(memory, gworlds, window_list);
-    let window = ppc_new_cwindow(
-        cpu,
+    let window = ppc_new_cwindow_from_gprs(
+        gpr,
         allocator.as_deref_mut(),
         memory,
         heap_cursor,
@@ -7649,7 +7843,7 @@ pub(super) fn ppc_new_window_from_cpu(
         last_mem_error,
         handles,
         window,
-        cpu.gpr[5],
+        gpr[5],
     ) {
         return 0;
     }
@@ -7667,7 +7861,7 @@ pub(super) fn ppc_new_window_from_cpu(
         *last_mem_error = PPC_MEM_FULL_ERR;
         return 0;
     };
-    let initial = ppc_read_rect(memory, cpu.gpr[4]).unwrap_or((0, 0, 1, 1));
+    let initial = ppc_read_rect(memory, gpr[4]).unwrap_or((0, 0, 1, 1));
     let wrote = ppc_write_rect(memory, state, initial.0, initial.1, initial.2, initial.3).is_some()
         && ppc_write_rect(
             memory,
@@ -7692,7 +7886,7 @@ pub(super) fn ppc_new_window_from_cpu(
         previous_front,
         host_menu_bar_hidden,
     );
-    if cpu.gpr[6] != 0 && ppc_front_visible_process_window(memory, window_list) != Some(window) {
+    if gpr[6] != 0 && ppc_front_visible_process_window(memory, window_list) != Some(window) {
         ppc_draw_existing_window_frame(memory, gworlds, window_list, window, host_menu_bar_hidden);
     }
     *last_mem_error = PPC_NO_ERR;

@@ -13719,3 +13719,91 @@ fn ppc_zoom_box_part_zooms_out_a_resized_window_and_saves_its_user_state() {
     assert_eq!(ppc_zoom_box_part(&mut loaded.memory, window, standard), 7);
     assert_eq!(ppc_read_rect(&mut loaded.memory, state), Some(user));
 }
+
+#[test]
+fn ppc_occlusion_row_span_save_restore_preserves_8bpp_and_16bpp_pixels_and_kiosk_skips_chrome() {
+    for depth in [8u32, 16u32] {
+        let pef = synthetic_pef_with_import(b"NewCWindow");
+        let mut loaded = load_pef_application(&pef).unwrap();
+        loaded.cpu.gpr[3] = PPC_MAIN_GDEVICE;
+        loaded.cpu.gpr[4] = depth;
+        loaded.cpu.gpr[5] = 1;
+        loaded.cpu.gpr[6] = 1;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::SetDepth);
+
+        let bounds_ptr = PPC_DATA_BASE + 0x1000;
+        loaded.memory.add_region(bounds_ptr, vec![0; 32]);
+        let back = create_test_cwindow(
+            &mut loaded,
+            bounds_ptr,
+            (80, 80, 240, 320),
+            0,
+            true,
+            u32::MAX,
+        );
+        let _front = create_test_cwindow(
+            &mut loaded,
+            bounds_ptr,
+            (100, 220, 220, 380),
+            0,
+            true,
+            u32::MAX,
+        );
+        let front_buf = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+        // Place probes directly on `back`'s drawn border & title-bar region
+        // (right border x=320, title bar y=70 within front's overlap) so a
+        // missing or corrupted restore would be overwritten by back's chrome.
+        let _front_overlap_title = create_test_cwindow(
+            &mut loaded,
+            bounds_ptr,
+            (60, 220, 220, 380),
+            0,
+            true,
+            u32::MAX,
+        );
+        let probes = [
+            (320, 110, if depth == 8 { 0x42u16 } else { 0x3A5Cu16 }),
+            (260, 70, if depth == 8 { 0x7Eu16 } else { 0x6F12u16 }),
+            (320, 200, if depth == 8 { 0xA5u16 } else { 0x1C89u16 }),
+        ];
+        for &(x, y, val) in &probes {
+            assert!(ppc_quickdraw_write_raw_pixel(
+                &mut loaded.memory,
+                front_buf,
+                (x, y),
+                val,
+            ));
+        }
+
+        // Redraw back window frame with title bar active -> bulk row-span save/restore preserves front pixels.
+        ppc_draw_existing_window_frame(
+            &mut loaded.memory,
+            &loaded.gworlds,
+            &loaded.window_list,
+            back,
+            false,
+        );
+        for &(x, y, val) in &probes {
+            assert_eq!(
+                ppc_quickdraw_read_pixel(&mut loaded.memory, front_buf, (x, y)),
+                Some(val),
+                "depth={depth} front pixel at ({x},{y}) must survive back chrome redraw",
+            );
+        }
+
+        // Kiosk mode (host_menu_bar_hidden = true) on standard document proc_id 0 skips chrome & occlusion writes.
+        ppc_draw_existing_window_frame(
+            &mut loaded.memory,
+            &loaded.gworlds,
+            &loaded.window_list,
+            back,
+            true,
+        );
+        for &(x, y, val) in &probes {
+            assert_eq!(
+                ppc_quickdraw_read_pixel(&mut loaded.memory, front_buf, (x, y)),
+                Some(val),
+            );
+        }
+    }
+}

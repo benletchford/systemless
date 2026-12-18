@@ -140,17 +140,7 @@ pub(super) fn dispatch_bit_transfer_import(
                 op_color,
             );
             if let Some(saved) = saved_front {
-                for (index, (x, y, pixel)) in saved.pixels.iter().copied().enumerate() {
-                    let _ =
-                        ppc_quickdraw_write_raw_pixel(memory, saved.front_buffer, (x, y), pixel);
-                    ppc_restore_saved_detail(
-                        memory,
-                        saved.front_buffer,
-                        (x, y),
-                        &saved.pixels,
-                        index,
-                    );
-                }
+                ppc_restore_occluded_window_pixels(memory, saved);
             }
             if let Some(saved) = std_bits_arguments {
                 cpu.gpr[4..=8].copy_from_slice(&saved);

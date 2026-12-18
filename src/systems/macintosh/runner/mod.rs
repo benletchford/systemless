@@ -11370,16 +11370,20 @@ impl FixtureRunner {
             .bus
             .ram_already_holds_unobserved(color_table, &image[..len])
         {
-            self.bus.write_long(color_table, u32::from(depth));
-            self.bus.write_word(color_table + 4, 0x8000);
-            self.bus.write_word(color_table + 6, entry_count as u16 - 1);
-            for index in 0..entry_count {
-                let entry = color_table + 8 + index * 8;
-                let rgb = clut[index as usize];
-                self.bus.write_word(entry, 0);
-                self.bus.write_word(entry + 2, rgb[0]);
-                self.bus.write_word(entry + 4, rgb[1]);
-                self.bus.write_word(entry + 6, rgb[2]);
+            if crate::memory::bus::mem_write_trace_active() {
+                self.bus.write_long(color_table, u32::from(depth));
+                self.bus.write_word(color_table + 4, 0x8000);
+                self.bus.write_word(color_table + 6, entry_count as u16 - 1);
+                for index in 0..entry_count {
+                    let entry = color_table + 8 + index * 8;
+                    let rgb = clut[index as usize];
+                    self.bus.write_word(entry, 0);
+                    self.bus.write_word(entry + 2, rgb[0]);
+                    self.bus.write_word(entry + 4, rgb[1]);
+                    self.bus.write_word(entry + 6, rgb[2]);
+                }
+            } else {
+                self.bus.write_bytes(color_table, &image[..len]);
             }
         }
         // The renderer reads the device palette directly; keep it in step

@@ -1771,18 +1771,34 @@ pub(crate) fn ppc_apply_set_entries(
     // last index. A nonnegative start selects consecutive entries; -1 uses
     // each ColorSpec.value as its destination index. Validate every entry
     // before changing the device table so an invalid request is atomic.
-    let mut updates = Vec::with_capacity(count as usize + 1);
-    for offset in 0..=count as u32 {
-        let Some(entry) = table.checked_add(offset.saturating_mul(8)) else {
-            return false;
-        };
-        let Some(value) = memory.read_u16_be(entry) else {
-            return false;
-        };
+    let entry_count = count as usize + 1;
+    let table_bytes = entry_count * 8;
+    // Preserve exact address-overflow rejection from the per-entry walk:
+    // the last entry starts at `table + count * 8` and reads through `+ 6`.
+    if table
+        .checked_add((count as u32).saturating_mul(8))
+        .and_then(|last_entry| last_entry.checked_add(6))
+        .is_none()
+    {
+        return false;
+    }
+    let mut raw_entries = [0u8; 256 * 8];
+    if memory
+        .read_bytes_into(table, &mut raw_entries[..table_bytes])
+        .is_none()
+    {
+        return false;
+    }
+
+    let mut updates = [(0usize, [0u16; 3]); 256];
+    let mut update_len = 0usize;
+    for offset in 0..entry_count {
+        let raw = &raw_entries[offset * 8..offset * 8 + 8];
+        let value = u16::from_be_bytes([raw[0], raw[1]]);
         let index = if start == -1 {
             usize::from(value)
         } else if start >= 0 {
-            let Some(index) = (start as usize).checked_add(offset as usize) else {
+            let Some(index) = (start as usize).checked_add(offset) else {
                 return false;
             };
             index
@@ -1792,28 +1808,23 @@ pub(crate) fn ppc_apply_set_entries(
         if index >= screen_clut.len() {
             return false;
         }
-        let (Some(mut red), Some(mut green), Some(mut blue)) = (
-            entry
-                .checked_add(2)
-                .and_then(|addr| memory.read_u16_be(addr)),
-            entry
-                .checked_add(4)
-                .and_then(|addr| memory.read_u16_be(addr)),
-            entry
-                .checked_add(6)
-                .and_then(|addr| memory.read_u16_be(addr)),
-        ) else {
-            return false;
+        let [red, green, blue] = if let Some(replacement_clut) = replacement_clut {
+            replacement_clut[index]
+        } else {
+            [
+                u16::from_be_bytes([raw[2], raw[3]]),
+                u16::from_be_bytes([raw[4], raw[5]]),
+                u16::from_be_bytes([raw[6], raw[7]]),
+            ]
         };
-        if let Some(replacement_clut) = replacement_clut {
-            [red, green, blue] = replacement_clut[index];
-        }
         if !clut_protected[index] {
-            updates.push((index, [red, green, blue]));
+            updates[update_len] = (index, [red, green, blue]);
+            update_len += 1;
         }
     }
 
-    for &(index, color) in &updates {
+    let updates = &updates[..update_len];
+    for &(index, color) in updates {
         screen_clut[index] = color;
     }
 
@@ -1825,28 +1836,86 @@ pub(crate) fn ppc_apply_set_entries(
         })
         .flatten();
     if let Some(color_table) = color_table {
-        for &(index, [red, green, blue]) in &updates {
-            let Some(entry) = color_table.checked_add(8 + index as u32 * 8) else {
+        let mut out_buf = [0u8; 256 * 8];
+        let mut cursor = 0usize;
+        while cursor < updates.len() {
+            let first_index = updates[cursor].0;
+            let Some(run_start) = color_table.checked_add(8 + first_index as u32 * 8) else {
                 return false;
             };
-            let Some(red_addr) = entry.checked_add(2) else {
-                return false;
-            };
-            let Some(green_addr) = entry.checked_add(4) else {
-                return false;
-            };
-            let Some(blue_addr) = entry.checked_add(6) else {
-                return false;
-            };
-            let _ = memory.write_u16_be(entry, index as u16);
-            let _ = memory.write_u16_be(red_addr, red);
-            let _ = memory.write_u16_be(green_addr, green);
-            let _ = memory.write_u16_be(blue_addr, blue);
+            let mut run_len = 0usize;
+            while cursor + run_len < updates.len() {
+                let (index, [red, green, blue]) = updates[cursor + run_len];
+                if run_len > 0 && index != first_index + run_len {
+                    break;
+                }
+                let Some(entry) = color_table.checked_add(8 + index as u32 * 8) else {
+                    // Commit any earlier validated entries in this run before
+                    // returning false, matching per-entry overflow behavior.
+                    if run_len > 0 {
+                        ppc_write_ctable_entries(
+                            memory,
+                            run_start,
+                            &out_buf[..run_len * 8],
+                            &updates[cursor..cursor + run_len],
+                            color_table,
+                        );
+                    }
+                    return false;
+                };
+                if entry.checked_add(6).is_none() {
+                    if run_len > 0 {
+                        ppc_write_ctable_entries(
+                            memory,
+                            run_start,
+                            &out_buf[..run_len * 8],
+                            &updates[cursor..cursor + run_len],
+                            color_table,
+                        );
+                    }
+                    return false;
+                }
+                let dst = &mut out_buf[run_len * 8..run_len * 8 + 8];
+                dst[0..2].copy_from_slice(&(index as u16).to_be_bytes());
+                dst[2..4].copy_from_slice(&red.to_be_bytes());
+                dst[4..6].copy_from_slice(&green.to_be_bytes());
+                dst[6..8].copy_from_slice(&blue.to_be_bytes());
+                run_len += 1;
+            }
+            ppc_write_ctable_entries(
+                memory,
+                run_start,
+                &out_buf[..run_len * 8],
+                &updates[cursor..cursor + run_len],
+                color_table,
+            );
+            cursor += run_len;
         }
         let seed = ppc_next_ct_seed(toolbox_startup);
         let _ = memory.write_u32_be(color_table, seed);
     }
     true
+}
+
+fn ppc_write_ctable_entries(
+    memory: &mut PpcSectionMem,
+    run_start: u32,
+    bytes: &[u8],
+    entries: &[(usize, [u16; 3])],
+    color_table: u32,
+) {
+    if memory.write_bytes(run_start, bytes).is_some() {
+        return;
+    }
+    // Preserve partial-write behavior if part of the target range is unmapped
+    // or read-only.
+    for &(index, [red, green, blue]) in entries {
+        let entry = color_table + 8 + index as u32 * 8;
+        let _ = memory.write_u16_be(entry, index as u16);
+        let _ = memory.write_u16_be(entry + 2, red);
+        let _ = memory.write_u16_be(entry + 4, green);
+        let _ = memory.write_u16_be(entry + 6, blue);
+    }
 }
 
 pub(crate) fn ppc_restore_device_clut(

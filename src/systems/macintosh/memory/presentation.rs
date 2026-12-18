@@ -5017,12 +5017,17 @@ impl MacMemoryBus {
         });
         let initial_epoch = u64::from(width > 0 && height > 0);
         let mut guest_values = vec![0u8; width as usize * height as usize];
+        let hooks_active = super::bus::read_hooks_active();
         for y in 0..u32::from(height) {
             let row_start = (y * width) as usize;
             let row_addr = base + y * row_bytes;
             let row_end = row_start + width as usize;
-            for (i, slot) in guest_values[row_start..row_end].iter_mut().enumerate() {
-                *slot = self.read_byte(row_addr + i as u32);
+            if hooks_active {
+                for (i, slot) in guest_values[row_start..row_end].iter_mut().enumerate() {
+                    *slot = self.read_byte(row_addr + i as u32);
+                }
+            } else {
+                self.read_bytes_into(row_addr, &mut guest_values[row_start..row_end]);
             }
         }
         let mut presentation = Presentation {
