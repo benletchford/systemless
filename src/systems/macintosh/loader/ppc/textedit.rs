@@ -1719,22 +1719,31 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
         }
         b => b.is_ascii_punctuation(),
     };
-    // A leading decimal point belongs to the digits on its right, even
-    // after letters ("ab.12"). Scan from the digit so the point still
-    // stops a selection coming from the left.
-    if text.get(word_start) == Some(&b'.') && text.get(word_start + 1).is_some_and(u8::is_ascii_digit) {
+    // Roman TextEdit attaches these marks on one side only. Start a
+    // click on the mark at its digit, then include the mark after scanning
+    // so it still separates adjacent words ("a$12", "12%34").
+    let prefix = |i: usize| {
+        matches!(text.get(i), Some(b'.' | b'$')) && text.get(i + 1).is_some_and(u8::is_ascii_digit)
+    };
+    let suffix = |i: usize| i > 0 && text.get(i) == Some(&b'%') && text[i - 1].is_ascii_digit();
+    if prefix(word_start) {
         word_start += 1;
-        word_end = word_start;
+    } else if suffix(word_start) {
+        word_start -= 1;
     } else if word_start < text.len() && is_separator(word_start) {
         return (word_start, word_start + 1);
     }
+    word_end = word_start;
     while word_start > 0 && text[word_start - 1] > b' ' && !is_separator(word_start - 1) {
         word_start -= 1;
     }
-    if word_start > 0 && text[word_start - 1] == b'.' && text[word_start].is_ascii_digit() {
+    if word_start > 0 && prefix(word_start - 1) {
         word_start -= 1;
     }
     while word_end < text.len() && text[word_end] > b' ' && !is_separator(word_end) {
+        word_end += 1;
+    }
+    if suffix(word_end) {
         word_end += 1;
     }
     (word_start, word_end)
