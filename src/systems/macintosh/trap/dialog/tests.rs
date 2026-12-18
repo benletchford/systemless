@@ -15956,6 +15956,78 @@
     }
 
     #[test]
+    fn set_ditem_retyped_last_user_item_keeps_picture_handle() {
+        // Inside Macintosh Volume I, I-421: SetDItem may give an item a new
+        // type. A data-less userItem at the end of the list that becomes a
+        // picture item must still report the handle it was given.
+        let (mut disp, mut cpu, mut bus) = setup();
+        let dialog_ptr = bus.alloc(170);
+        let items_handle = bus.alloc(4);
+        let ditl_ptr = bus.alloc(16);
+        let picture_ptr = bus.alloc(10);
+        let picture_handle = bus.alloc(4);
+        let set_box_ptr = bus.alloc(8);
+        let get_box_ptr = bus.alloc(8);
+        let get_item_ptr = bus.alloc(4);
+        let get_type_ptr = bus.alloc(2);
+
+        bus.write_long(picture_handle, picture_ptr);
+        bus.write_long(items_handle, ditl_ptr);
+        bus.write_long(dialog_ptr + 156, items_handle);
+        bus.write_word(ditl_ptr, 0); // one item
+        bus.write_long(ditl_ptr + 2, 0);
+        bus.write_word(ditl_ptr + 6, 10);
+        bus.write_word(ditl_ptr + 8, 20);
+        bus.write_word(ditl_ptr + 10, 30);
+        bus.write_word(ditl_ptr + 12, 40);
+        bus.write_byte(ditl_ptr + 14, 0x80); // disabled userItem
+        bus.write_byte(ditl_ptr + 15, 0);
+
+        disp.dialog_items.insert(
+            dialog_ptr,
+            vec![DialogItem {
+                item_type: 0x80,
+                rect: (10, 20, 30, 40),
+                text: String::new(),
+                resource_id: 0,
+                proc_ptr: 0,
+                sel_start: 0,
+                sel_end: 0,
+            }],
+        );
+
+        bus.write_word(set_box_ptr, 10);
+        bus.write_word(set_box_ptr + 2, 20);
+        bus.write_word(set_box_ptr + 4, 30);
+        bus.write_word(set_box_ptr + 6, 40);
+        bus.write_long(TEST_SP, set_box_ptr);
+        bus.write_long(TEST_SP + 4, picture_handle);
+        bus.write_word(TEST_SP + 8, 64); // picItem
+        bus.write_word(TEST_SP + 10, 1);
+        bus.write_long(TEST_SP + 12, dialog_ptr);
+        disp.dispatch_dialog(true, 0x18E, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(
+            TrapDispatcher::dialog_item_handle_addr(&bus, dialog_ptr, 1),
+            Some(ditl_ptr + 2)
+        );
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, get_box_ptr);
+        bus.write_long(TEST_SP + 4, get_item_ptr);
+        bus.write_long(TEST_SP + 8, get_type_ptr);
+        bus.write_word(TEST_SP + 12, 1);
+        bus.write_long(TEST_SP + 14, dialog_ptr);
+        disp.dispatch_dialog(true, 0x18D, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(bus.read_word(get_type_ptr), 64);
+        assert_eq!(bus.read_long(get_item_ptr), picture_handle);
+    }
+
+    #[test]
     fn set_dialog_item_text_resizes_existing_text_handle() {
         let (mut disp, mut cpu, mut bus) = setup();
         let dialog_ptr = 0x200000u32;

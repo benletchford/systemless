@@ -762,6 +762,12 @@ impl super::TrapDispatcher {
         let mut offset = 2u32;
         for current_item in 1..=max_index + 1 {
             let item_handle_addr = ditl_ptr + offset;
+            // The requested item's own data length does not matter. SetDItem
+            // can retype a data-less userItem as a picture or icon, which a
+            // payload check would reject.
+            if current_item == item_no {
+                return Some(item_handle_addr);
+            }
             offset += 4; // itmhand
             offset += 8; // itmr
             let item_type = bus.read_byte(ditl_ptr + offset);
@@ -771,9 +777,6 @@ impl super::TrapDispatcher {
             let remaining = ditl_len.saturating_sub(offset);
             let payload_len = Self::ditl_item_payload_len(base_type, data_len_byte, remaining)?;
             let padded = (payload_len + 1) & !1;
-            if current_item == item_no {
-                return Some(item_handle_addr);
-            }
             offset += padded;
         }
 
