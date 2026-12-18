@@ -17495,6 +17495,17 @@
         }
 
         enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
+        // Mac OS 8.1 replaces the selection even when the TE scrap is empty.
+        let tracking = disp.dialog_tracking.as_mut().unwrap();
+        tracking.items[0].sel_start = 0;
+        tracking.items[0].sel_end = 1;
+        bus.write_word(addr::TE_SCRP_LENGTH, 0);
+        key_down(&mut disp, &mut cpu, &mut bus, item_hit_addr, 0x09, b'v', 0x0100);
+        let item = &disp.dialog_items[&dialog_ptr][0];
+        assert_eq!(item.text, "d");
+        assert_eq!((item.sel_start, item.sel_end), (0, 0));
+
+        enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
         // Copy a partial MacRoman selection without returning an item hit.
         let tracking = disp.dialog_tracking.as_mut().unwrap();
         tracking.edit_text = "Café!".into();

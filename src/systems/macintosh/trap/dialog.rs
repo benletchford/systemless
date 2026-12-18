@@ -5197,14 +5197,22 @@ impl super::TrapDispatcher {
                     }
                     (true, b'v') => {
                         let len = bus.read_word(addr::TE_SCRP_LENGTH) as usize;
-                        let handle = bus.read_long(addr::TE_SCRP_HANDLE);
-                        if len == 0 || handle == 0 || bus.read_long(handle) == 0 {
-                            return false;
+                        if len == 0 {
+                            // An empty paste still replaces the selection on Mac OS 8.1.
+                            if !buffer.delete_selection() {
+                                return false;
+                            }
+                        } else {
+                            let handle = bus.read_long(addr::TE_SCRP_HANDLE);
+                            if handle == 0 || bus.read_long(handle) == 0 {
+                                return false;
+                            }
+                            let retained = buffer.text().len() - buffer.selected_text().len();
+                            if retained + len > i16::MAX as usize {
+                                return false;
+                            }
+                            buffer.replace_selection(&bus.read_bytes(bus.read_long(handle), len));
                         }
-                        if buffer.text().len() - buffer.selected_text().len() + len > i16::MAX as usize {
-                            return false;
-                        }
-                        buffer.replace_selection(&bus.read_bytes(bus.read_long(handle), len));
                     }
                     (true, _) => return false,
                     (false, _) => buffer.apply_key(key),
