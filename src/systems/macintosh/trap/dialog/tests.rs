@@ -6054,7 +6054,10 @@
             active_user_item: None,
         });
         bus.write_long(crate::memory::globals::addr::DOUBLE_TIME, 20);
-        for (when, click_h) in [Some((100, click_h)), second_click].into_iter().flatten() {
+        for (when, click_h, modifiers) in [
+            Some((100, click_h, modifiers)),
+            second_click.map(|(when, h)| (when, h, 0)),
+        ].into_iter().flatten() {
             if disp.dialog_tracking.is_none() {
                 let mut tracking = dialog_tracking_state_for_test(dialog_ptr);
                 tracking.bounds = (100, 200, 200, 360);
@@ -8566,6 +8569,19 @@
     }
 
     #[test]
+    fn modal_plain_click_after_shift_click_matches_the_press_offset_and_time() {
+        // Mac OS 8.1 selects the word when Shift is released between presses.
+        for (when, x, expected) in [(107, 228, (0, 2)), (121, 228, (1, 1)), (107, 233, (2, 2))] {
+            let result = modal_dialog_edit_text_mouse_results_for_theme(
+                UiThemeId::ClassicSystem7, 228, 2, 0x0200, None, Some((when, x)),
+            );
+            assert_eq!(result.item_selection, expected);
+            assert_eq!(result.te_selection, (expected.0 as u16, expected.1 as u16));
+            assert!(result.queued_mouse_up_consumed);
+        }
+    }
+
+    #[test]
     fn modal_double_click_matches_insertion_offsets_across_pointer_motion() {
         // In "ab cde", distant clicks beyond the last glyph share the end
         // caret. Nearby clicks on opposite sides of a midpoint do not.
@@ -8855,7 +8871,8 @@
             let result = modal_dialog_edit_text_mouse_results_for_theme(
                 UiThemeId::ClassicSystem7, press, 2, 0x0200, Some((310, 220, anchor)), None,
             );
-            assert!(!result.repeat_press_is_double);
+            // The next press at 228 matches the original press, not the release.
+            assert_eq!(result.repeat_press_is_double, press == 228);
             assert_eq!(result.item_selection, (0, anchor));
             assert_eq!(result.te_selection, (0, anchor as u16));
             assert!(result.queued_mouse_up_consumed);
