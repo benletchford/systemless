@@ -1161,6 +1161,12 @@ pub struct ProcessResourceManagerState {
     pub(crate) resource_files: Vec<ProcessResourceFileRecord>,
     pub(crate) vfs_resource_files: ProcessVfsResourceFileRecords,
     pub(crate) vfs_resources: ProcessVfsResourceRecords,
+    /// Open resource files whose map in guest memory may no longer match
+    /// the file, brought back in line when the current trap returns.
+    pub(crate) stale_guest_resource_maps: HashSet<u16>,
+    /// Open resource files written out since their guest map last took its
+    /// header and data offsets from the fork.
+    pub(crate) rewritten_guest_resource_maps: HashSet<u16>,
 }
 
 /// Process-wide Resource Manager switches that are not represented in a

@@ -3722,6 +3722,418 @@ fn add_resource_for_writeback_test(
     handle
 }
 
+/// Walk the resource maps linked from TopMapHndl, as an application that
+/// bypasses the Resource Manager does, and return the handle and name held
+/// by the reference to `res_type`/`id` in the map of `refnum`.
+fn guest_map_reference(
+    bus: &crate::memory::MacMemoryBus,
+    refnum: u16,
+    res_type: [u8; 4],
+    id: i16,
+) -> Option<(u32, Vec<u8>)> {
+    let mut map_handle = bus.read_long(0x0A50);
+    while map_handle != 0 {
+        let map = bus.read_long(map_handle);
+        if bus.read_word(map + 20) == refnum {
+            let type_list = map + u32::from(bus.read_word(map + 24));
+            let name_list = map + u32::from(bus.read_word(map + 26));
+            for type_index in 0..u32::from(bus.read_word(type_list).wrapping_add(1)) {
+                let entry = type_list + 2 + type_index * 8;
+                if bus.read_long(entry) != u32::from_be_bytes(res_type) {
+                    continue;
+                }
+                let references = type_list + u32::from(bus.read_word(entry + 6));
+                for index in 0..u32::from(bus.read_word(entry + 4)) + 1 {
+                    let reference = references + index * 12;
+                    if bus.read_word(reference) as i16 != id {
+                        continue;
+                    }
+                    let name_offset = bus.read_word(reference + 2);
+                    let name = if name_offset == 0xFFFF {
+                        Vec::new()
+                    } else {
+                        let at = name_list + u32::from(name_offset);
+                        bus.read_bytes(at + 1, bus.read_byte(at) as usize)
+                    };
+                    return Some((bus.read_long(reference + 8), name));
+                }
+            }
+            return None;
+        }
+        map_handle = bus.read_long(map + 16);
+    }
+    None
+}
+
+// Inside Macintosh Volume I (1985), pp. I-126 to I-130: each open resource
+// file has a map in memory, linked from TopMapHndl, whose references hold
+// the resource handles. Applications that search the maps themselves must
+// see resources added to and removed from an open file.
+#[test]
+fn guest_resource_map_follows_added_and_removed_resources() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.vfs_rsrc.insert(
+        "Target".to_string(),
+        super::super::TrapDispatcher::empty_resource_fork_bytes(),
+    );
+    let refnum = disp.open_resource_file_from_vfs_key(&mut bus, "Target", true);
+    assert_eq!(guest_map_reference(&bus, refnum, *b"vers", 2), None);
+    let map_attrs = |bus: &crate::memory::MacMemoryBus| {
+        let mut map_handle = bus.read_long(0x0A50);
+        while bus.read_word(bus.read_long(map_handle) + 20) != refnum {
+            map_handle = bus.read_long(bus.read_long(map_handle) + 16);
+        }
+        bus.read_word(bus.read_long(map_handle) + 22)
+    };
+    // Map attributes recorded when the file was opened.
+    let opened_attrs = 0x0080; // mapReadOnly
+    let mut map_handle = bus.read_long(0x0A50);
+    while bus.read_word(bus.read_long(map_handle) + 20) != refnum {
+        map_handle = bus.read_long(bus.read_long(map_handle) + 16);
+    }
+    bus.write_word(bus.read_long(map_handle) + 22, opened_attrs);
+
+    let data_ptr = bus.alloc(4);
+    bus.write_bytes(data_ptr, &[1, 2, 3, 4]);
+    let handle = bus.alloc(4);
+    bus.write_long(handle, data_ptr);
+    let name_ptr = 0x25_0000u32;
+    write_pstring(&mut bus, name_ptr, b"Release");
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, name_ptr);
+    bus.write_word(TEST_SP + 4, 2);
+    bus.write_long(TEST_SP + 6, u32::from_be_bytes(*b"vers"));
+    bus.write_long(TEST_SP + 10, handle);
+    call_trap_word(&mut disp, 0xA9AB, &mut cpu, &mut bus).unwrap(); // AddResource
+    assert_eq!(bus.read_word(0x0A60), 0);
+    assert_eq!(
+        guest_map_reference(&bus, refnum, *b"vers", 2),
+        Some((handle, b"Release".to_vec()))
+    );
+
+    // DetachResource leaves a changed resource attached, so write it first.
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, handle);
+    call_trap_word(&mut disp, 0xA9B0, &mut cpu, &mut bus).unwrap(); // WriteResource
+    assert_eq!(bus.read_word(0x0A60), 0);
+    // The in-memory map's header records the fork as it was written.
+    let mut map_handle = bus.read_long(0x0A50);
+    while bus.read_word(bus.read_long(map_handle) + 20) != refnum {
+        map_handle = bus.read_long(bus.read_long(map_handle) + 16);
+    }
+    assert_eq!(
+        bus.read_bytes(bus.read_long(map_handle), 16),
+        disp.vfs_rsrc.get("Target").unwrap()[..16].to_vec()
+    );
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, handle);
+    call_trap_word(&mut disp, 0xA992, &mut cpu, &mut bus).unwrap(); // DetachResource
+    assert_eq!(bus.read_word(0x0A60), 0);
+    assert_eq!(
+        guest_map_reference(&bus, refnum, *b"vers", 2),
+        Some((0, b"Release".to_vec()))
+    );
+
+    bus.write_byte(crate::memory::globals::addr::RES_LOAD, 0);
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_word(TEST_SP, 2);
+    bus.write_long(TEST_SP + 2, u32::from_be_bytes(*b"vers"));
+    call_trap_word(&mut disp, 0xA81F, &mut cpu, &mut bus).unwrap(); // Get1Resource
+    let reloaded = bus.read_long(TEST_SP + 6);
+    assert_ne!(reloaded, 0);
+    assert_eq!(
+        guest_map_reference(&bus, refnum, *b"vers", 2),
+        Some((reloaded, b"Release".to_vec()))
+    );
+
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, reloaded);
+    call_trap_word(&mut disp, 0xA9AD, &mut cpu, &mut bus).unwrap(); // RmveResource
+    assert_eq!(bus.read_word(0x0A60), 0);
+    assert_eq!(guest_map_reference(&bus, refnum, *b"vers", 2), None);
+    assert_eq!(map_attrs(&bus), opened_attrs);
+}
+
+#[test]
+fn guest_resource_map_rejects_references_outside_its_allocation() {
+    let (_, _, mut bus) = setup();
+    let map = bus.alloc(50);
+    let handle = bus.alloc(4);
+    bus.write_long(handle, map);
+    bus.write_long(addr::TOP_MAP_HNDL, handle);
+    bus.write_word(map + 20, 7);
+    bus.write_word(map + 24, 28);
+    bus.write_word(map + 26, 50);
+    bus.write_word(map + 28, 0);
+    bus.write_long(map + 30, u32::from_be_bytes(*b"vers"));
+    bus.write_word(map + 34, 0);
+    bus.write_word(map + 36, 10);
+    bus.write_word(map + 38, 1);
+    bus.write_word(map + 40, u16::MAX);
+    let lookup = |bus: &crate::memory::MacMemoryBus| {
+        super::guest_map::guest_reference_address(bus, 7, *b"vers", 1)
+    };
+    assert_eq!(lookup(&bus), Some((handle, map + 38)));
+    bus.write_word(map + 36, 12);
+    assert_eq!(lookup(&bus), None);
+    bus.write_word(map + 36, 10);
+    bus.write_word(map + 40, 0);
+    assert_eq!(lookup(&bus), None);
+    bus.write_long(handle, u32::MAX - 8);
+    assert_eq!(lookup(&bus), None);
+}
+
+// A jCheckLoad callback receives a reference record inside the map, so the
+// map must not move until the callback returns.
+#[test]
+fn guest_resource_map_stays_in_place_during_checkload_callback() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.vfs_rsrc.insert(
+        "Target".to_string(),
+        super::super::TrapDispatcher::empty_resource_fork_bytes(),
+    );
+    let refnum = disp.open_resource_file_from_vfs_key(&mut bus, "Target", true);
+    let map_handle = bus.read_long(0x0A50);
+    let map = bus.read_long(map_handle);
+    disp.resource_checkload_stack
+        .push(super::super::dispatch::ResourceCheckLoadState {
+            return_pc: 0,
+            result_sp: None,
+            reference: map + 28,
+            map_handle,
+            temporary_map: None,
+            res_load_before: None,
+            d_regs: [0; 8],
+            a_regs: [0; 8],
+        });
+
+    let data_ptr = bus.alloc(2);
+    let handle = bus.alloc(4);
+    bus.write_long(handle, data_ptr);
+    write_pstring(&mut bus, 0x25_0000, b"");
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, 0x25_0000);
+    bus.write_word(TEST_SP + 4, 2);
+    bus.write_long(TEST_SP + 6, u32::from_be_bytes(*b"vers"));
+    bus.write_long(TEST_SP + 10, handle);
+    call_trap_word(&mut disp, 0xA9AB, &mut cpu, &mut bus).unwrap(); // AddResource
+    assert_eq!(bus.read_word(0x0A60), 0);
+    assert_eq!(bus.read_long(map_handle), map);
+    assert_eq!(guest_map_reference(&bus, refnum, *b"vers", 2), None);
+
+    disp.resource_checkload_stack.clear();
+    disp.sync_stale_guest_resource_maps(&mut bus);
+    assert_eq!(
+        guest_map_reference(&bus, refnum, *b"vers", 2),
+        Some((handle, Vec::new()))
+    );
+}
+
+// Inside Macintosh: Promotional Edition (1985), "Modifying System
+// References": a reference added by AddReference names a system resource,
+// so its record holds that resource's handle.
+#[test]
+fn guest_resource_map_addreference_entry_holds_source_handle() {
+    let (mut disp, mut cpu, mut bus, source_handle, _source_ptr) = addreference_setup();
+    disp.vfs_rsrc.insert(
+        "Prefs".to_string(),
+        super::super::TrapDispatcher::empty_resource_fork_bytes(),
+    );
+    let prefs_refnum = disp.open_resource_file_from_vfs_key(&mut bus, "Prefs", true);
+    let name_ptr = bus.alloc(32);
+    write_pstring(&mut bus, name_ptr, b"PrefsCursor");
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, name_ptr);
+    bus.write_word(TEST_SP + 4, 210);
+    bus.write_long(TEST_SP + 6, source_handle);
+    call_trap_word(&mut disp, 0xA9AC, &mut cpu, &mut bus).unwrap(); // AddReference
+    assert_eq!(bus.read_word(0x0A60), 0);
+
+    assert_eq!(
+        guest_map_reference(&bus, prefs_refnum, *b"CURS", 210),
+        Some((source_handle, b"PrefsCursor".to_vec()))
+    );
+}
+
+// Applications that walk a map and those that call GetIndResource must see
+// a file's resources in the same order.
+#[test]
+fn guest_resource_map_lists_resources_in_getindresource_order() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.vfs_rsrc.insert(
+        "Target".to_string(),
+        super::super::TrapDispatcher::empty_resource_fork_bytes(),
+    );
+    let refnum = disp.open_resource_file_from_vfs_key(&mut bus, "Target", true);
+    write_pstring(&mut bus, 0x25_0000, b"");
+    for id in [5i16, 3] {
+        let data_ptr = bus.alloc(2);
+        let handle = bus.alloc(4);
+        bus.write_long(handle, data_ptr);
+        cpu.write_reg(Register::A7, TEST_SP);
+        bus.write_long(TEST_SP, 0x25_0000);
+        bus.write_word(TEST_SP + 4, id as u16);
+        bus.write_long(TEST_SP + 6, u32::from_be_bytes(*b"vers"));
+        bus.write_long(TEST_SP + 10, handle);
+        call_trap_word(&mut disp, 0xA9AB, &mut cpu, &mut bus).unwrap(); // AddResource
+        assert_eq!(bus.read_word(0x0A60), 0);
+    }
+
+    let mut map_handle = bus.read_long(0x0A50);
+    while bus.read_word(bus.read_long(map_handle) + 20) != refnum {
+        map_handle = bus.read_long(bus.read_long(map_handle) + 16);
+    }
+    let map = bus.read_long(map_handle);
+    let type_list = map + u32::from(bus.read_word(map + 24));
+    let references = type_list + u32::from(bus.read_word(type_list + 8));
+    let map_ids: Vec<i16> = (0..u32::from(bus.read_word(type_list + 6)) + 1)
+        .map(|index| bus.read_word(references + index * 12) as i16)
+        .collect();
+    assert_eq!(map_ids, vec![5, 3]);
+
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_word(TEST_SP, 1);
+    bus.write_long(TEST_SP + 2, u32::from_be_bytes(*b"vers"));
+    call_trap_word(&mut disp, 0xA80E, &mut cpu, &mut bus).unwrap(); // Get1IndResource
+    let first = bus.read_long(TEST_SP + 6);
+    assert_eq!(bus.read_long(references + 8), first);
+}
+
+// With SetResLoad(FALSE) a resource's handle can exist before its data is
+// in memory; a system reference to it still holds that handle.
+#[test]
+fn guest_resource_map_addreference_entry_holds_unloaded_source_handle() {
+    let (mut disp, mut cpu, mut bus, source_handle, source_ptr) = addreference_setup();
+    disp.untrack_handle_ptr(source_ptr);
+    bus.write_long(source_handle, 0);
+    disp.vfs_rsrc.insert(
+        "Prefs".to_string(),
+        super::super::TrapDispatcher::empty_resource_fork_bytes(),
+    );
+    let prefs_refnum = disp.open_resource_file_from_vfs_key(&mut bus, "Prefs", true);
+    let name_ptr = bus.alloc(2);
+    write_pstring(&mut bus, name_ptr, b"");
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, name_ptr);
+    bus.write_word(TEST_SP + 4, 210);
+    bus.write_long(TEST_SP + 6, source_handle);
+    call_trap_word(&mut disp, 0xA9AC, &mut cpu, &mut bus).unwrap(); // AddReference
+    assert_eq!(bus.read_word(0x0A60), 0);
+    assert_eq!(
+        guest_map_reference(&bus, prefs_refnum, *b"CURS", 210),
+        Some((source_handle, Vec::new()))
+    );
+}
+
+// DetachResource ends the source resource's association with its handle,
+// so a system reference to it must not keep publishing that handle.
+#[test]
+fn guest_resource_map_addreference_entry_drops_detached_source_handle() {
+    let (mut disp, mut cpu, mut bus, source_handle, _source_ptr) = addreference_setup();
+    disp.vfs_rsrc.insert(
+        "Prefs".to_string(),
+        super::super::TrapDispatcher::empty_resource_fork_bytes(),
+    );
+    let prefs_refnum = disp.open_resource_file_from_vfs_key(&mut bus, "Prefs", true);
+    let name_ptr = bus.alloc(2);
+    write_pstring(&mut bus, name_ptr, b"");
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, name_ptr);
+    bus.write_word(TEST_SP + 4, 210);
+    bus.write_long(TEST_SP + 6, source_handle);
+    call_trap_word(&mut disp, 0xA9AC, &mut cpu, &mut bus).unwrap(); // AddReference
+    assert_eq!(bus.read_word(0x0A60), 0);
+    assert_eq!(
+        guest_map_reference(&bus, prefs_refnum, *b"CURS", 210),
+        Some((source_handle, Vec::new()))
+    );
+
+    // While Prefs is current the source handle resolves to its changed
+    // system reference, which DetachResource leaves alone.
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_word(TEST_SP, 0);
+    call_trap_word(&mut disp, 0xA998, &mut cpu, &mut bus).unwrap(); // UseResFile
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, source_handle);
+    call_trap_word(&mut disp, 0xA992, &mut cpu, &mut bus).unwrap(); // DetachResource
+    assert_eq!(bus.read_word(0x0A60), 0);
+    assert_eq!(
+        guest_map_reference(&bus, prefs_refnum, *b"CURS", 210),
+        Some((0, Vec::new()))
+    );
+}
+
+// The application's map records CurApRefNum once its resource fork has an
+// access path, while the Resource Manager keeps the file as reference 0.
+#[test]
+fn guest_resource_map_follows_application_map_under_curaprefnum() {
+    let (mut disp, _cpu, mut bus) = setup();
+    let data_ptr = setup_resources(&mut disp, &mut bus, b"MSZ2", 7, &[0x10, 0x20]);
+    let map = bus.alloc(30);
+    bus.write_word(map + 20, 2); // CurApRefNum
+    bus.write_word(map + 24, 28); // type list offset
+    bus.write_word(map + 26, 30); // name list offset
+    bus.write_word(map + 28, 0xFFFF); // no types
+    let map_handle = bus.alloc(4);
+    bus.write_long(map_handle, map);
+    bus.write_long(0x0A50, map_handle); // TopMapHndl
+    bus.write_word(addr::CUR_APREF_NUM, 2);
+
+    let handle = disp.get_or_create_resource_handle(&mut bus, *b"MSZ2", 7, data_ptr);
+    disp.sync_stale_guest_resource_maps(&mut bus);
+
+    assert_eq!(bus.read_long(0x0A50), map_handle);
+    assert_eq!(
+        guest_map_reference(&bus, 2, *b"MSZ2", 7),
+        Some((handle, Vec::new()))
+    );
+}
+
+// Inside Macintosh Volume I (1985), p. I-122: SetResInfo changes a
+// resource's ID in the map in memory; its data stays where it is.
+#[test]
+fn guest_resource_map_keeps_data_offset_when_setresinfo_changes_id() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    disp.vfs_rsrc.insert(
+        "Target".to_string(),
+        super::super::TrapDispatcher::empty_resource_fork_bytes(),
+    );
+    let refnum = disp.open_resource_file_from_vfs_key(&mut bus, "Target", true);
+    add_resource_for_writeback_test(&mut disp, &mut cpu, &mut bus, *b"vers", 1, &[1; 8], b"");
+    let handle =
+        add_resource_for_writeback_test(&mut disp, &mut cpu, &mut bus, *b"vers", 2, &[2; 4], b"");
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_word(TEST_SP, refnum);
+    call_trap_word(&mut disp, 0xA999, &mut cpu, &mut bus).unwrap(); // UpdateResFile
+    assert_eq!(bus.read_word(0x0A60), 0);
+
+    let data_offset = |bus: &crate::memory::MacMemoryBus, id: i16| {
+        let mut map_handle = bus.read_long(0x0A50);
+        while bus.read_word(bus.read_long(map_handle) + 20) != refnum {
+            map_handle = bus.read_long(bus.read_long(map_handle) + 16);
+        }
+        let map = bus.read_long(map_handle);
+        let type_list = map + u32::from(bus.read_word(map + 24));
+        let references = type_list + u32::from(bus.read_word(type_list + 8));
+        (0..u32::from(bus.read_word(type_list + 6)) + 1)
+            .map(|index| references + index * 12)
+            .find(|&reference| bus.read_word(reference) as i16 == id)
+            .map(|reference| bus.read_long(reference + 4) & 0x00FF_FFFF)
+    };
+    let written = data_offset(&bus, 2).unwrap();
+    assert_ne!(written, 0, "vers 2 follows vers 1 in the data section");
+
+    cpu.write_reg(Register::A7, TEST_SP);
+    bus.write_long(TEST_SP, 0); // name unchanged
+    bus.write_word(TEST_SP + 4, 5);
+    bus.write_long(TEST_SP + 6, handle);
+    call_trap_word(&mut disp, 0xA9A9, &mut cpu, &mut bus).unwrap(); // SetResInfo
+    assert_eq!(bus.read_word(0x0A60), 0);
+
+    assert_eq!(data_offset(&bus, 2), None);
+    assert_eq!(data_offset(&bus, 5), Some(written));
+}
+
 // Inside Macintosh Volume I (1985), p. I-125: WriteResource clears
 // resChanged on successful writes for changed resources.
 #[test]

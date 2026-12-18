@@ -1611,9 +1611,14 @@ impl super::TrapDispatcher {
         Some((res_type, res_id, name))
     }
 
-    pub(crate) fn rsrc_map_entry_for_handle(&self, handle: u32) -> Option<u32> {
+    pub(crate) fn rsrc_map_entry_for_handle(&self, bus: &MacMemoryBus, handle: u32) -> Option<u32> {
         let (_, res_type, res_id) = self.loaded_handles.get(&handle).copied()?;
         let refnum = self.resource_handle_files.get(&handle).copied()?;
+        if let Some((map_handle, reference)) =
+            guest_map::guest_reference_address(bus, refnum, res_type, res_id)
+        {
+            return Some(reference - bus.read_long(map_handle));
+        }
         let file_name = if refnum == 0 {
             self.launched_app_path()
         } else {
@@ -1892,6 +1897,7 @@ impl super::TrapDispatcher {
         }
         self.vfs_rsrc.insert(file_name.clone(), bytes);
         self.touch_vfs_entry(&file_name);
+        self.mark_guest_resource_map_rewritten(refnum);
         if super::dispatch::trace_resfile_enabled() {
             eprintln!(
                 "[RSRC] flushed resource refnum={} name={:?} bytes={}",
@@ -1903,14 +1909,22 @@ impl super::TrapDispatcher {
 
     // The private Resource Manager jCheckLoad vector uses A2 for the
     // reference record and A4 for its map handle (Apple ResourceMgr.a).
-    // Prefer the live application map; other files receive a complete map
-    // snapshot, keeping type/name/reference offsets meaningful to guest hooks.
+    // Prefer the file's live map in guest memory; a file without one gets a
+    // complete map snapshot, keeping type/name/reference offsets meaningful
+    // to guest hooks.
     fn checkload_reference(
         &mut self,
         bus: &mut MacMemoryBus,
         handle: u32,
     ) -> Option<(u32, u32, Option<(u32, u32)>)> {
         let (refnum, res_type, res_id) = self.resource_record_for_handle(handle)?;
+        self.sync_stale_guest_resource_maps(bus);
+        if let Some((map_handle, reference)) =
+            guest_map::guest_reference_address(bus, refnum, res_type, res_id)
+        {
+            bus.write_long(reference + 8, handle);
+            return Some((reference, map_handle, None));
+        }
         let path = if refnum == 0 {
             self.launched_app_path()
         } else {
@@ -9611,5 +9625,6 @@ impl super::TrapDispatcher {
     }
 }
 
+mod guest_map;
 #[cfg(test)]
 mod tests;
