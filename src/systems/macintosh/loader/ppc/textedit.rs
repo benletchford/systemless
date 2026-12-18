@@ -1722,9 +1722,9 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
     // Roman TextEdit attaches these marks on one side only. Start a
     // click on the mark at its digit, then include the mark after scanning
     // so it still separates adjacent words ("a$12", "12%34").
-    // MacRoman £ and ¥ prefix amounts like $, while ¢ and ‰ follow digits like %.
+    // MacRoman £, ¥ and the currency sign (0xDB) prefix amounts like $.
     let prefix = |i: usize| {
-        matches!(text.get(i), Some(b'.' | b'$' | 0xA3 | 0xB4))
+        matches!(text.get(i), Some(b'.' | b'$' | 0xA3 | 0xB4 | 0xDB))
             && text.get(i + 1).is_some_and(u8::is_ascii_digit)
     };
     let suffix = |i: usize| {
