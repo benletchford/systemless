@@ -2250,6 +2250,25 @@ fn ppc_te_word_bounds_handles_separators_and_numeric_commas() {
 }
 
 #[test]
+fn ppc_te_word_bounds_macroman_currency() {
+    // Mac OS 8.1 Roman TextEdit attaches currency marks on one side only.
+    for prefix in [0xA3, 0xB4] {
+        let text = [b'a', prefix, b'1', b'2', prefix];
+        assert_eq!(ppc_te_word_bounds(&text, 0), (0, 1));
+        for offset in 1..4 {
+            assert_eq!(ppc_te_word_bounds(&text, offset), (1, 4));
+        }
+        assert_eq!(ppc_te_word_bounds(&text, 4), (4, 5));
+    }
+    let text = b"\xA212\xA234";
+    assert_eq!(ppc_te_word_bounds(text, 0), (0, 1));
+    for offset in 1..4 {
+        assert_eq!(ppc_te_word_bounds(text, offset), (1, 4));
+    }
+    assert_eq!(ppc_te_word_bounds(text, 4), (4, 6));
+}
+
+#[test]
 fn ppc_te_word_bounds_split_macroman_punctuation() {
     // Mac OS 8.1 Roman selection keeps letters and ligatures inside words.
     for letter in [0xA7, 0xBF, 0xDE, 0xDF] {
