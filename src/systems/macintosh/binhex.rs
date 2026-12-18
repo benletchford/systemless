@@ -43,11 +43,19 @@ pub fn decode(bytes: &[u8]) -> Result<Option<BinHexFile>, String> {
 }
 
 fn find_payload_start(bytes: &[u8]) -> Option<usize> {
+    // Binary containers usually hit NUL early. Mail preambles can span many
+    // lines, so stop at the marker or the first NUL instead of a size limit.
     let marker_pos = bytes
         .windows(BINHEX_MARKER.len())
-        .position(|window| window == BINHEX_MARKER)?;
+        .position(|window| window[0] == 0 || window == BINHEX_MARKER)?;
+    if bytes[marker_pos] == 0 {
+        return None;
+    }
     let mut offset = marker_pos + BINHEX_MARKER.len();
     while offset < bytes.len() && !matches!(bytes[offset], b'\r' | b'\n') {
+        if bytes[offset] == 0 {
+            return None;
+        }
         offset += 1;
     }
     while bytes
@@ -374,5 +382,50 @@ mod tests {
         let err = decode(&hqx).expect_err("modified BinHex should fail CRC");
 
         assert!(err.contains("CRC mismatch"));
+    }
+
+    #[test]
+    fn ignores_binhex_marker_after_nul_in_binary_container() {
+        let mut fake_zip = b"PK\x03\x04\x14\x00\x00\x00".to_vec();
+        fake_zip.extend_from_slice(&make_binhex(
+            "Embedded.img",
+            *b"dImg",
+            *b"ddsk",
+            0,
+            b"data",
+            b"rsrc",
+        ));
+
+        assert!(!looks_like_binhex(&fake_zip));
+        assert!(decode(&fake_zip).unwrap().is_none());
+    }
+
+    #[test]
+    fn accepts_binhex_with_ascii_preamble() {
+        let mut hqx = b"From: classic-mac@example.com\r\nSubject: Demo\r\n\r\n".to_vec();
+        hqx.extend_from_slice(&make_binhex(
+            "Sample.img",
+            *b"dImg",
+            *b"ddsk",
+            0,
+            b"data fork",
+            b"rsrc fork",
+        ));
+
+        assert!(looks_like_binhex(&hqx));
+        let file = decode(&hqx)
+            .expect("BinHex with ASCII preamble should parse")
+            .expect("payload should be detected");
+        assert_eq!(file.name, "Sample.img");
+        assert_eq!(file.data, b"data fork");
+        assert_eq!(file.rsrc, b"rsrc fork");
+    }
+
+    #[test]
+    fn accepts_long_mail_preambles_and_rejects_binary_header_lines() {
+        let mut mail = b"quoted mail text\r\n".repeat(4096);
+        mail.extend(make_binhex("Game", *b"APPL", *b"TEST", 0, b"data", b"rsrc"));
+        assert_eq!(decode(&mail).unwrap().unwrap().data, b"data");
+        assert!(!looks_like_binhex(b"with BinHex\0junk\r:123:"));
     }
 }
