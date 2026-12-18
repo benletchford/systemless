@@ -1755,7 +1755,9 @@ pub(super) fn ppc_te_click(
     let double_time = memory
         .read_u32_be(crate::memory::globals::addr::DOUBLE_TIME)
         .unwrap_or(PPC_DEFAULT_DOUBLE_TIME_TICKS);
-    let is_double = previous_time != 0
+    // Shift extends from the anchor even on a rapid second press.
+    let is_double = !extend
+        && previous_time != 0
         && previous_offset == offset as u16
         && tick_count.wrapping_sub(previous_time) <= double_time;
     let (selection_start, selection_end, anchor) = if is_double && !text.is_empty() {
@@ -1788,7 +1790,7 @@ pub(super) fn ppc_te_click(
         (offset, offset, (offset, offset))
     };
     if let Some(direction) = direction {
-        *direction = (extend && !is_double).then_some((te_handle, anchor.0 as u16, offset as u16));
+        *direction = extend.then_some((te_handle, anchor.0 as u16, offset as u16));
     }
     let _ = memory.write_u16_be(
         te_ptr + PPC_TE_SEL_START_OFFSET,
