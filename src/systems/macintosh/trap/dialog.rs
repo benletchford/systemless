@@ -203,8 +203,8 @@ fn input_trace_text_bytes(value: &str) -> String {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum EditSelection {
-    Caret,
-    Extend,
+    Caret(u32),
+    Extend(u32),
     Click(u32),
 }
 
@@ -5413,17 +5413,21 @@ impl super::TrapDispatcher {
             // TextEdit compares insertion offsets, so clicks on opposite sides
             // of a caret can match even when several pixels apart.
             let caret = self.te_point_to_char(bus, text_handle, point);
-            let word = match selection {
-                EditSelection::Click(when) => self.modal_edit_click_is_double(bus, ModalEditClick {
-                    dialog: dialog_ptr,
-                    item: edit_item,
-                    caret,
-                    when,
-                }),
-                _ => false,
+            // Shift changes how this press selects text, but its offset and
+            // time still count toward the next ordinary double-click.
+            let (when, extend, allow_word) = match selection {
+                EditSelection::Click(when) => (when, false, true),
+                EditSelection::Extend(when) => (when, true, false),
+                EditSelection::Caret(when) => (when, false, false),
             };
+            let word = self.modal_edit_click_is_double(bus, ModalEditClick {
+                dialog: dialog_ptr,
+                item: edit_item,
+                caret,
+                when,
+            }) && allow_word;
             // As in TEClick, Shift keeps the opposite end of the selection fixed.
-            let anchor = if selection == EditSelection::Extend {
+            let anchor = if extend {
                 let start = bus.read_word(te_ptr + Self::TE_SEL_START_OFFSET) as i16;
                 if caret < start {
                     bus.read_word(te_ptr + Self::TE_SEL_END_OFFSET) as i16
@@ -14098,11 +14102,11 @@ impl super::TrapDispatcher {
                                                 saved.edit_text = saved.items[(hit - 1) as usize].text.clone();
                                                 let point = global_to_dialog_local_point(bounds, e.where_v, e.where_h);
                                                 let selection = if extend {
-                                                    EditSelection::Extend
+                                                    EditSelection::Extend(e.when)
                                                 } else if e.modifiers & 0x0200 == 0 {
                                                     EditSelection::Click(e.when)
                                                 } else {
-                                                    EditSelection::Caret
+                                                    EditSelection::Caret(e.when)
                                                 };
                                                 let drag_anchor = self.activate_dialog_edit_item(
                                                     bus, cpu, dialog_ptr, &mut saved.items, hit, Some((point, selection)),
