@@ -6743,16 +6743,27 @@ fn ppc_modal_dialog(
                 bounds,
                 event.where_v,
                 event.where_h,
-            )?;
-            let item = items.get(usize::from(hit).checked_sub(1)?)?;
+            );
+            let current_field = memory
+                .read_u16_be(dialog + DIALOG_EDIT_FIELD_OFFSET)
+                .unwrap_or(u16::MAX) as usize;
+            let index = hit.and_then(|number| usize::from(number).checked_sub(1));
+            // A press elsewhere breaks the double-click sequence, even when
+            // it misses every item and leaves the text selection unchanged.
+            if index != Some(current_field) {
+                if let Some(ptr) = memory
+                    .read_u32_be(dialog + DIALOG_TEXT_HANDLE_OFFSET)
+                    .filter(|&handle| handle != 0)
+                    .and_then(|handle| ppc_te_record_ptr(memory, handle))
+                {
+                    let _ = memory.write_u32_be(ptr + PPC_TE_CLICK_TIME_OFFSET, 0);
+                }
+            }
+            let hit = hit?;
+            let item_index = index?;
+            let item = items.get(item_index)?;
             if item.is_edit_text() {
-                // Only a new text selection replaces the moving edge. A click
-                // on the dialog background leaves the selection untouched.
                 startup.modal_shift_selection = None;
-                let item_index = usize::from(hit).saturating_sub(1);
-                let current_field = memory
-                    .read_u16_be(dialog + DIALOG_EDIT_FIELD_OFFSET)
-                    .unwrap_or(u16::MAX) as usize;
                 if current_field != item_index {
                     let mut allocator = PpcProcessAllocatorView {
                         memory_manager: process_memory_manager,

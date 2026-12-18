@@ -2820,6 +2820,11 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
     modal(&mut loaded, PpcQueuedEvent { when: 55, ..pointer(1, 81) });
     assert_eq!(selection(&mut loaded), (0, 0));
 
+    // A background press interrupts the pair even if the caret stays put.
+    modal(&mut loaded, PpcQueuedEvent { when: 58, ..pointer(1, 5) });
+    modal(&mut loaded, PpcQueuedEvent { when: 61, ..pointer(1, 81) });
+    assert_eq!(selection(&mut loaded), (0, 0));
+
     // A genuine double-click still extends and reverses by whole words.
     modal(&mut loaded, PpcQueuedEvent { when: 100, ..pointer(1, 86) });
     for (button, what, h, expected) in [
