@@ -5336,9 +5336,9 @@ impl super::TrapDispatcher {
                     continue;
                 }
             }
-            // Percent and MacRoman cent (¢) signs end the preceding number,
+            // Percent, cent (¢) and per mille (‰) signs end the preceding number,
             // even when more digits follow ("12%34").
-            if matches!(text[i], b'%' | 0xA2) && i > left && text[i - 1].is_ascii_digit() {
+            if matches!(text[i], b'%' | 0xA2 | 0xE4) && i > left && text[i - 1].is_ascii_digit() {
                 if pos <= i {
                     return (left as u16, (i + 1) as u16);
                 }
