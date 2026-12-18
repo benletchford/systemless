@@ -2383,6 +2383,8 @@ fn modal_dialog_tab_selects_the_next_field_and_arrows_move_its_caret() {
         (left, 0, 1, 4, 4),
         (left, shift, 1, 3, 4),
         (left, shift, 1, 2, 4),
+        // An ignored Command-S leaves the left edge active for Shift-Right.
+        (0x0173, 0x0100, 1, 2, 4),
         (right, shift, 1, 3, 4),
         (right, shift, 1, 4, 4),
         (right, shift, 1, 4, 5),

@@ -6950,7 +6950,7 @@ fn ppc_modal_dialog(
                 .read_u16_be(dialog + DIALOG_DEFAULT_ITEM_OFFSET)
                 .map(|item| item as i16);
             let filter_eval = evaluate_std_filter_proc(decision, default_item);
-            if let Some(item_hit) = filter_eval.item_hit() {
+            let key_hit = if let Some(item_hit) = filter_eval.item_hit() {
                 Some(item_hit as u16)
             } else if let Some(cancel_hit) = evaluate_dialog_filter_cancel(
                 decision,
@@ -7104,7 +7104,13 @@ fn ppc_modal_dialog(
                 None
             } else {
                 None
+            };
+            // Ignored keys leave the moving edge intact. TERec alone only
+            // records the sorted endpoints, so it cannot recover direction.
+            if key_hit.is_none() && !handled_edit_event {
+                startup.modal_shift_selection = previous_selection;
             }
+            key_hit
         }
         Some(6) => {
             let _ = ppc_draw_dialog(
