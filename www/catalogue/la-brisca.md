@@ -4,8 +4,8 @@ kind: game
 title: La Brisca
 summary: >-
   Classic 1998 Spanish-language Macintosh 68K trick-taking card game by Valeriano
-  Setien featuring full-color traditional Spanish Naipes (Heraclio Fournier Vitoria
-  deck) and four-player team play.
+  Setien featuring full-color traditional Spanish Naipes (Heraclio Fournier
+  Vitoria deck) and four-player team play.
 developer: Valeriano Setien
 publisher: Info-Mac Archive
 year: 1998
@@ -22,11 +22,11 @@ compatibility:
     systemless_version: d0f0171e3
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged labrisca.hqx archive on
-      Classic 68K (--prefer-classic-68k) at 800x600. Dismisses the startup screen
-      and Opciones dialog, deals traditional Spanish Naipes onto the green table,
-      plays the As de Oros from the player hand, and resolves the trick across
-      498 frontend ticks (1,008 guest ticks) with zero budget-exhausted frames.
+      Native headless ci-test replay of the unchanged labrisca.hqx archive on Classic
+      68K (--prefer-classic-68k) at 800x600. Dismisses the startup screen and Opciones
+      dialog, deals traditional Spanish Naipes onto the green table, plays the As de
+      Oros from the player hand, and resolves the trick across 498 frontend ticks (1,008
+      guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8243
 runtime:
@@ -38,10 +38,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/labrisca.hqx
-    expected_sha256: af6bd64f1eaf2de6e2db0fb0c313b4f4bef2dc8d8e7f379a4dcf82b4e77b76bd
-    expected_size: 730015
+    type: sha256
+    sha256: af6bd64f1eaf2de6e2db0fb0c313b4f4bef2dc8d8e7f379a4dcf82b4e77b76bd
+    size_bytes: 730015
   provenance:
     redistribution: permitted
     original: true
@@ -56,14 +55,15 @@ artifacts:
       redistribution.
     notes: >-
       Original BinHex-encoded archive labrisca.hqx (730,015 bytes, SHA-256
-      af6bd64f1eaf2de6e2db0fb0c313b4f4bef2dc8d8e7f379a4dcf82b4e77b76bd) containing
-      La Brisca for Classic 68K Macintosh.
+      af6bd64f1eaf2de6e2db0fb0c313b4f4bef2dc8d8e7f379a4dcf82b4e77b76bd) containing La Brisca for
+      Classic 68K Macintosh.
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/la-brisca/gameplay.png
+    type: sha256
+    sha256: 9f5fe71c3d0229d8699b24397afb441bfcc55f5debebd544555471b2ea5817e3
+    size_bytes: 136875
   provenance:
     redistribution: permitted
     original: true
@@ -77,8 +77,8 @@ artifacts:
       archive distribution.
     notes: >-
       Classic 68K gameplay capture showing the La Brisca table with traditional
-      Spanish Naipes cards dealt, trump suit revealed under the deck, and opponents'
-      cards on the table.
+      Spanish Naipes cards dealt, trump suit revealed under the deck, and opponents' cards
+      on the table.
 ---
 
 **La Brisca** is a 1998 Classic 68K Macintosh implementation of the traditional
