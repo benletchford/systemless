@@ -4945,6 +4945,7 @@
 
     #[derive(Debug, PartialEq, Eq)]
     struct ModalDialogEditTextMouseSnapshot {
+        repeat_press_is_double: bool,
         item_hit: u16,
         stack_after: u32,
         tracking_finished: bool,
@@ -6106,6 +6107,13 @@
             assert!(disp.modal_edit_drag.is_none());
             disp.dialog_items.insert(dialog_ptr, disp.dialog_tracking.take().unwrap().items);
         }
+        // Probe another press between a and b, still within DoubleTime.
+        let repeat_press_is_double = disp.modal_edit_click_is_double(&bus, super::ModalEditClick {
+            dialog: dialog_ptr,
+            item: 2,
+            caret: 1,
+            when: 115,
+        });
         let item = &disp.dialog_items[&dialog_ptr][1];
 
         assert!(disp
@@ -6113,6 +6121,7 @@
             .contains(&(dialog_ptr, 2)));
 
         ModalDialogEditTextMouseSnapshot {
+            repeat_press_is_double,
             item_hit: bus.read_word(item_hit_ptr),
             stack_after: cpu.read_reg(Register::A7),
             tracking_finished: disp.dialog_tracking.is_none(),
@@ -8790,6 +8799,7 @@
         );
         assert_eq!(result.item_selection, (0, 1));
         assert_eq!(result.te_selection, (0, 1));
+        assert!(result.repeat_press_is_double);
         assert!(result.queued_mouse_up_consumed);
     }
 
@@ -8800,6 +8810,7 @@
             let result = modal_dialog_edit_text_mouse_results_for_theme(
                 UiThemeId::ClassicSystem7, press, 2, 0x0200, Some((310, 220, anchor)), None,
             );
+            assert!(!result.repeat_press_is_double);
             assert_eq!(result.item_selection, (0, anchor));
             assert_eq!(result.te_selection, (0, anchor as u16));
             assert!(result.queued_mouse_up_consumed);
