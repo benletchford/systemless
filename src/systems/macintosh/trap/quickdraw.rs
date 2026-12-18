@@ -3381,9 +3381,20 @@ impl super::TrapDispatcher {
                 // Tail-call the guest proc with StdBits' Pascal frame
                 // (srcBits, srcRect, dstRect, mode, maskRgn — no dstBits, since
                 // the destination is the port) and let it drive the blit.
+                //
+                // The proc returns through glue that counts the call finished
+                // and then returns to the caller, so the re-entry guard below
+                // covers only CopyBits calls made while the proc is running.
                 if let Some(bits_proc) = self.custom_bits_proc(bus, cpu) {
                     let return_pc = cpu.read_reg(Register::PC);
                     let mut frame_sp = cpu.read_reg(Register::A7);
+                    let glue = self.bits_proc_return_glue(bus);
+                    if let Some(glue) = glue {
+                        frame_sp = frame_sp.wrapping_sub(4);
+                        bus.write_long(frame_sp, return_pc);
+                        let active = bus.read_word(glue + BITS_PROC_GLUE_ACTIVE_OFFSET);
+                        bus.write_word(glue + BITS_PROC_GLUE_ACTIVE_OFFSET, active.wrapping_add(1));
+                    }
                     for arg in [src_bits_ptr, src_rect_ptr, dst_rect_ptr] {
                         frame_sp = frame_sp.wrapping_sub(4);
                         bus.write_long(frame_sp, arg);
@@ -3394,7 +3405,7 @@ impl super::TrapDispatcher {
                     bus.write_long(frame_sp, mask_rgn);
                     self.bits_proc_reentry = Some((bits_proc, frame_sp));
                     frame_sp = frame_sp.wrapping_sub(4);
-                    bus.write_long(frame_sp, return_pc);
+                    bus.write_long(frame_sp, glue.unwrap_or(return_pc));
                     cpu.write_reg(Register::A7, frame_sp);
                     cpu.write_reg(Register::PC, bits_proc);
                     return Some(Ok(()));
@@ -22226,11 +22237,41 @@ impl super::TrapDispatcher {
             return None;
         }
         if let Some((active_proc, active_sp)) = self.bits_proc_reentry {
-            if active_proc == bits_proc && cpu.read_reg(Register::A7) <= active_sp {
+            if active_proc == bits_proc
+                && cpu.read_reg(Register::A7) <= active_sp
+                && self.bits_proc_call_active(bus)
+            {
                 return None;
             }
         }
         Some(bits_proc)
+    }
+
+    /// Whether a replacement bitsProc entered from CopyBits has yet to return.
+    /// Without return glue there is no way to tell, so the call is assumed to
+    /// be running.
+    fn bits_proc_call_active(&self, bus: &MacMemoryBus) -> bool {
+        self.bits_proc_return_glue == 0
+            || bus.read_word(self.bits_proc_return_glue + BITS_PROC_GLUE_ACTIVE_OFFSET) != 0
+    }
+
+    /// Return glue for replacement bitsProcs: it lowers the count of running
+    /// procs kept in its own last word, then returns to the CopyBits caller
+    /// whose address sits above the proc's arguments.
+    fn bits_proc_return_glue(&mut self, bus: &mut MacMemoryBus) -> Option<u32> {
+        if self.bits_proc_return_glue != 0 {
+            return Some(self.bits_proc_return_glue);
+        }
+        let glue = bus.alloc(BITS_PROC_GLUE_ACTIVE_OFFSET + 2);
+        if glue == 0 {
+            return None;
+        }
+        bus.write_word(glue, 0x5379); // SUBQ.W #1,(abs).L
+        bus.write_long(glue + 2, glue + BITS_PROC_GLUE_ACTIVE_OFFSET);
+        bus.write_word(glue + 6, 0x4E75); // RTS
+        bus.write_word(glue + BITS_PROC_GLUE_ACTIVE_OFFSET, 0);
+        self.bits_proc_return_glue = glue;
+        Some(glue)
     }
 
     fn copy_bits_fully_clipped_in_current_port(
@@ -26430,3 +26471,6 @@ pub(crate) fn qd_map_coordinate(value: i16, src0: i16, src1: i16, dst0: i16, dst
     };
     (scaled as i16).wrapping_add(dst0)
 }
+
+/// Offset of the running-proc count within the bitsProc return glue.
+const BITS_PROC_GLUE_ACTIVE_OFFSET: u32 = 8;

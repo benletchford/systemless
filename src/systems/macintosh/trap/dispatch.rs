@@ -2593,9 +2593,12 @@ pub struct TrapDispatcher {
     /// `(bitsProc address, stack pointer at the tail call)`. A custom bitsProc
     /// normally reaches the real transfer by calling CopyBits again; without
     /// this guard that second call would be handed back to the same proc
-    /// forever. While the stack pointer is still at or below the recorded value
-    /// we are nested inside the proc, so CopyBits performs the blit itself.
+    /// forever. While the proc has not returned through its glue and the stack
+    /// pointer is still at or below the recorded value we are nested inside the
+    /// proc, so CopyBits performs the blit itself.
     pub(crate) bits_proc_reentry: Option<(u32, u32)>,
+    /// Glue a replacement bitsProc returns through; 0 until first needed.
+    pub(crate) bits_proc_return_glue: u32,
     pub(crate) picture_stream_stack: Vec<super::picture_stream::PictureStreamFrame>,
     pub(crate) picture_write_stack: Vec<super::picture_stream::PictureWriteFrame>,
     pub(crate) picture_callback_stack: Vec<super::picture_callbacks::PictureCallbackFrame>,
@@ -4659,6 +4662,7 @@ impl TrapDispatcher {
             pending_native_trap_calls: HashMap::default(),
             native_trap_return_counts: HashMap::default(),
             bits_proc_reentry: None,
+            bits_proc_return_glue: 0,
             picture_stream_stack: Vec::new(),
             picture_write_stack: Vec::new(),
             picture_callback_stack: Vec::new(),
