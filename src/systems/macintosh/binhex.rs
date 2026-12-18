@@ -6,12 +6,6 @@
 //! loaders.
 
 const BINHEX_MARKER: &[u8] = b"with BinHex";
-/// Maximum number of leading preamble bytes scanned for the BinHex 4.0 header
-/// marker. BinHex is a 7-bit ASCII transport encoding (RFC 1741) whose header
-/// appears near the start of the file (optionally after a mail/Usenet preamble).
-/// Bounding the scan and stopping at the first NUL byte avoids scanning
-/// multi-megabyte binary containers and prevents false positives from embedded text.
-const BINHEX_HEADER_SCAN_LIMIT: usize = 64 * 1024;
 const BINHEX_ALPHABET: &[u8; 64] =
     b"!\"#$%&'()*+,-012345689@ABCDEFGHIJKLMNPQRSTUVXYZ[`abcdefhijklmpqr";
 const RLE_MARKER: u8 = 0x90;
@@ -49,16 +43,19 @@ pub fn decode(bytes: &[u8]) -> Result<Option<BinHexFile>, String> {
 }
 
 fn find_payload_start(bytes: &[u8]) -> Option<usize> {
-    let prefix = &bytes[..bytes.len().min(BINHEX_HEADER_SCAN_LIMIT)];
-    let search = match prefix.iter().position(|&b| b == 0) {
-        Some(nul) => &prefix[..nul],
-        None => prefix,
-    };
-    let marker_pos = search
+    // Binary containers usually hit NUL early. Mail preambles can span many
+    // lines, so stop at the marker or the first NUL instead of a size limit.
+    let marker_pos = bytes
         .windows(BINHEX_MARKER.len())
-        .position(|window| window == BINHEX_MARKER)?;
+        .position(|window| window[0] == 0 || window == BINHEX_MARKER)?;
+    if bytes[marker_pos] == 0 {
+        return None;
+    }
     let mut offset = marker_pos + BINHEX_MARKER.len();
     while offset < bytes.len() && !matches!(bytes[offset], b'\r' | b'\n') {
+        if bytes[offset] == 0 {
+            return None;
+        }
         offset += 1;
     }
     while bytes
@@ -422,5 +419,13 @@ mod tests {
         assert_eq!(file.name, "Sample.img");
         assert_eq!(file.data, b"data fork");
         assert_eq!(file.rsrc, b"rsrc fork");
+    }
+
+    #[test]
+    fn accepts_long_mail_preambles_and_rejects_binary_header_lines() {
+        let mut mail = b"quoted mail text\r\n".repeat(4096);
+        mail.extend(make_binhex("Game", *b"APPL", *b"TEST", 0, b"data", b"rsrc"));
+        assert_eq!(decode(&mail).unwrap().unwrap().data, b"data");
+        assert!(!looks_like_binhex(b"with BinHex\0junk\r:123:"));
     }
 }
