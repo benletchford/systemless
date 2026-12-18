@@ -6713,7 +6713,7 @@ fn test_set_ptr_size_zero_allocation_can_grow_within_minimum_bucket() {
     assert_eq!(bus.get_alloc_size(ptr), Some(1));
 }
 
-// Attempting to grow a Ptr beyond its aligned capacity returns
+// Growing a Ptr beyond its aligned capacity into a fixed block returns
 // memFullErr rather than silently moving the pointer. This matches
 // IM:Memory 1992's "SetPtrSize doesn't move the pointer" contract.
 #[test]
@@ -6725,6 +6725,16 @@ fn test_set_ptr_size_grow_beyond_capacity_returns_memfullerr() {
         .unwrap()
         .unwrap();
     let ptr = cpu.read_reg(Register::A0);
+    cpu.write_reg(Register::D0, 8);
+    dispatcher
+        .dispatch_memory(false, 0x1E, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        cpu.read_reg(Register::A0),
+        ptr + 128,
+        "a fixed block follows"
+    );
     cpu.write_reg(Register::A0, ptr);
     cpu.write_reg(Register::D0, 4096); // way beyond aligned 128
     dispatcher
@@ -10429,4 +10439,377 @@ fn extended_pram_bounds_partial_writes_and_zero_pads_reads() {
     cpu.write_reg(Register::D0, (5 << 16) | 253);
     dispatcher.dispatch_memory(false, 0x51, &mut cpu, &mut bus).unwrap().unwrap();
     assert_eq!(bus.read_bytes(ptr, 5), [0x11, 1, 2, 0, 0]);
+}
+
+fn new_ptr_via_trap(
+    dispatcher: &mut super::super::TrapDispatcher,
+    cpu: &mut MockCpu,
+    bus: &mut crate::memory::MacMemoryBus,
+    size: u32,
+) -> u32 {
+    cpu.write_reg(Register::D0, size);
+    dispatcher.current_trap_word = 0xA11E;
+    dispatcher
+        .dispatch_memory(false, 0x1E, cpu, bus)
+        .unwrap()
+        .unwrap();
+    cpu.read_reg(Register::A0)
+}
+
+fn new_handle_via_trap(
+    dispatcher: &mut super::super::TrapDispatcher,
+    cpu: &mut MockCpu,
+    bus: &mut crate::memory::MacMemoryBus,
+    size: u32,
+) -> u32 {
+    cpu.write_reg(Register::D0, size);
+    dispatcher.current_trap_word = 0xA122;
+    dispatcher
+        .dispatch_memory(false, 0x22, cpu, bus)
+        .unwrap()
+        .unwrap();
+    cpu.read_reg(Register::A0)
+}
+
+/// An application has handles, and so a master pointer block, long before
+/// it grows a pointer; start each growth test the same way.
+fn setup_with_master_pointer_block() -> (
+    super::super::TrapDispatcher,
+    MockCpu,
+    crate::memory::MacMemoryBus,
+) {
+    let (mut dispatcher, mut cpu, mut bus) = setup();
+    new_handle_via_trap(&mut dispatcher, &mut cpu, &mut bus, 4);
+    (dispatcher, cpu, bus)
+}
+
+fn set_ptr_size_via_trap(
+    dispatcher: &mut super::super::TrapDispatcher,
+    cpu: &mut MockCpu,
+    bus: &mut crate::memory::MacMemoryBus,
+    ptr: u32,
+    size: u32,
+) -> i32 {
+    cpu.write_reg(Register::A0, ptr);
+    cpu.write_reg(Register::D0, size);
+    dispatcher.current_trap_word = 0xA020;
+    dispatcher
+        .dispatch_memory(false, 0x20, cpu, bus)
+        .unwrap()
+        .unwrap();
+    cpu.read_reg(Register::D0) as i32
+}
+
+#[test]
+fn master_pointers_share_a_block_apart_from_handle_data() {
+    let (mut dispatcher, mut cpu, mut bus) = setup();
+    let first = new_handle_via_trap(&mut dispatcher, &mut cpu, &mut bus, 8);
+    let second = new_handle_via_trap(&mut dispatcher, &mut cpu, &mut bus, 8);
+
+    assert_eq!(second, first + 4, "master pointers come from one block");
+    let second_data = bus.read_long(second);
+    assert!(
+        !(second_data..second_data + 8).contains(&first) && bus.read_long(first) + 8 <= second_data,
+        "handle data follows other data, not a master pointer"
+    );
+
+    cpu.write_reg(Register::A0, first);
+    dispatcher
+        .dispatch_memory(false, 0x23, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(bus.get_alloc_size(first), None);
+    let reused = new_handle_via_trap(&mut dispatcher, &mut cpu, &mut bus, 8);
+    assert_eq!(reused, first, "a disposed master pointer is reused");
+    assert_eq!(bus.get_alloc_size(reused), Some(4));
+}
+
+#[test]
+fn set_ptr_size_grows_in_place_by_moving_unlocked_handles() {
+    let (mut dispatcher, mut cpu, mut bus) = setup_with_master_pointer_block();
+    let ptr = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 16);
+    let handle = new_handle_via_trap(&mut dispatcher, &mut cpu, &mut bus, 8);
+    let old_data = bus.read_long(handle);
+    assert_eq!(
+        old_data,
+        ptr + 16,
+        "the handle's data sits right after the pointer"
+    );
+    bus.write_bytes(old_data, &[1, 2, 3, 4, 5, 6, 7, 8]);
+    bus.write_bytes(ptr, &[0xAB; 16]);
+
+    assert_eq!(
+        set_ptr_size_via_trap(&mut dispatcher, &mut cpu, &mut bus, ptr, 64),
+        0
+    );
+
+    assert_eq!(
+        bus.get_alloc_size(ptr),
+        Some(64),
+        "the pointer grew where it is"
+    );
+    assert_eq!(bus.read_bytes(ptr, 16), vec![0xAB; 16]);
+    let new_data = bus.read_long(handle);
+    assert!(
+        new_data >= ptr + 64,
+        "the handle's data moved out of the way"
+    );
+    assert_eq!(bus.read_bytes(new_data, 8), vec![1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(bus.get_alloc_size(new_data), Some(8));
+    assert_eq!(bus.get_alloc_size(old_data), None);
+    assert_eq!(dispatcher.handle_for_ptr(new_data), Some(handle));
+}
+
+#[test]
+fn set_ptr_size_keeps_master_pointer_flags_when_moving_in_24_bit_mode() {
+    let (mut dispatcher, mut cpu, mut bus) = setup_with_master_pointer_block();
+    bus.set_addressing_32_bit(false);
+    let ptr = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 16);
+    let handle = new_handle_via_trap(&mut dispatcher, &mut cpu, &mut bus, 8);
+    let old_data = bus.read_long(handle);
+    bus.write_long(handle, old_data | 0x4000_0000);
+
+    assert_eq!(
+        set_ptr_size_via_trap(&mut dispatcher, &mut cpu, &mut bus, ptr, 64),
+        0
+    );
+
+    let master = bus.read_long(handle);
+    assert_eq!(
+        master & 0xff00_0000,
+        0x4000_0000,
+        "the purgeable flag survives"
+    );
+    assert!(master & 0x00ff_ffff >= ptr + 64);
+}
+
+#[test]
+fn set_ptr_size_does_not_move_a_locked_handle() {
+    let (mut dispatcher, mut cpu, mut bus) = setup_with_master_pointer_block();
+    let ptr = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 16);
+    let handle = new_handle_via_trap(&mut dispatcher, &mut cpu, &mut bus, 8);
+    let data = bus.read_long(handle);
+    cpu.write_reg(Register::A0, handle);
+    dispatcher
+        .dispatch_memory(false, 0x29, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        set_ptr_size_via_trap(&mut dispatcher, &mut cpu, &mut bus, ptr, 64),
+        -108,
+        "memFullErr"
+    );
+    assert_eq!(bus.read_long(handle), data);
+    assert_eq!(bus.get_alloc_size(ptr), Some(16));
+}
+
+#[test]
+fn set_ptr_size_does_not_move_a_nonrelocatable_block() {
+    let (mut dispatcher, mut cpu, mut bus) = setup();
+    let ptr = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 16);
+    let next = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 8);
+    assert_eq!(next, ptr + 16);
+
+    assert_eq!(
+        set_ptr_size_via_trap(&mut dispatcher, &mut cpu, &mut bus, ptr, 64),
+        -108,
+        "memFullErr"
+    );
+    assert_eq!(bus.get_alloc_size(ptr), Some(16));
+    assert_eq!(bus.get_alloc_size(next), Some(8));
+}
+
+#[test]
+fn set_ptr_size_grows_into_untouched_heap_at_the_bump_pointer() {
+    let (mut dispatcher, mut cpu, mut bus) = setup();
+    let ptr = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 16);
+
+    assert_eq!(
+        set_ptr_size_via_trap(&mut dispatcher, &mut cpu, &mut bus, ptr, 4096),
+        0
+    );
+    assert_eq!(bus.get_alloc_size(ptr), Some(4096));
+    let after = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 8);
+    assert!(
+        after >= ptr + 4096,
+        "later blocks go after the grown pointer"
+    );
+}
+
+#[test]
+fn set_ptr_size_moves_resource_data_and_its_resource_records() {
+    let (mut dispatcher, mut cpu, mut bus) = setup_with_master_pointer_block();
+    let ptr = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 16);
+    let data_ptr = bus.alloc(4);
+    assert_eq!(data_ptr, ptr + 16);
+    bus.write_bytes(data_ptr, &[0xDE, 0xAD, 0xBE, 0xEF]);
+    let handle = bus.alloc_master_pointer();
+    bus.write_long(handle, data_ptr);
+    dispatcher.track_handle_ptr(data_ptr, handle);
+    dispatcher.insert_loaded_resource_handle_for_test(handle, (data_ptr, *b"RSRC", 7));
+    dispatcher.insert_resource_handle_file_for_test(handle, 0);
+    dispatcher.set_loaded_resources_for_test(LoadedResources {
+        files: HashMap::from([(
+            0,
+            ResourceFileMap {
+                loaded: HashMap::from([((*b"RSRC", 7), data_ptr)]),
+                named: HashMap::new(),
+                names_by_id: HashMap::new(),
+                attrs: HashMap::new(),
+                map_attrs: 0,
+            },
+        )]),
+        names: HashMap::new(),
+        search_order: vec![0],
+        current_file: 0,
+    });
+
+    assert_eq!(
+        set_ptr_size_via_trap(&mut dispatcher, &mut cpu, &mut bus, ptr, 64),
+        0
+    );
+
+    let new_data = bus.read_long(handle);
+    assert_ne!(new_data, data_ptr);
+    assert_eq!(bus.read_bytes(new_data, 4), vec![0xDE, 0xAD, 0xBE, 0xEF]);
+    assert_eq!(
+        dispatcher.find_loaded_resource_any(*b"RSRC", 7),
+        Some((0, new_data))
+    );
+    assert_eq!(
+        dispatcher.loaded_handles.get(&handle).map(|entry| entry.0),
+        Some(new_data)
+    );
+}
+
+#[test]
+fn set_ptr_size_grows_over_a_free_block_and_keeps_its_tail_free() {
+    let (mut dispatcher, mut cpu, mut bus) = setup();
+    let ptr = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 16);
+    let freed = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 32);
+    let guard = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 8);
+    assert_eq!((freed, guard), (ptr + 16, ptr + 48));
+    cpu.write_reg(Register::A0, freed);
+    dispatcher
+        .dispatch_memory(false, 0x1F, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        set_ptr_size_via_trap(&mut dispatcher, &mut cpu, &mut bus, ptr, 24),
+        0
+    );
+    assert_eq!(bus.get_alloc_size(ptr), Some(24));
+    assert_eq!(
+        new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 24),
+        ptr + 24,
+        "the rest of the freed block stays available"
+    );
+    assert_eq!(
+        set_ptr_size_via_trap(&mut dispatcher, &mut cpu, &mut bus, ptr, 64),
+        -108,
+        "blocks that cannot move still stop the growth"
+    );
+}
+
+#[test]
+fn set_ptr_size_does_not_move_a_handle_locked_in_its_master_pointer() {
+    let (mut dispatcher, mut cpu, mut bus) = setup_with_master_pointer_block();
+    bus.set_addressing_32_bit(false);
+    let ptr = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 16);
+    let handle = new_handle_via_trap(&mut dispatcher, &mut cpu, &mut bus, 8);
+    let data = bus.read_long(handle);
+    bus.write_long(handle, data | 0x8000_0000);
+
+    assert_eq!(
+        set_ptr_size_via_trap(&mut dispatcher, &mut cpu, &mut bus, ptr, 64),
+        -108,
+        "memFullErr"
+    );
+    assert_eq!(bus.read_long(handle), data | 0x8000_0000);
+}
+
+#[test]
+fn set_ptr_size_stops_at_a_stack_at_the_heap_cursor() {
+    let (mut dispatcher, mut cpu, mut bus) = setup_with_master_pointer_block();
+    let ptr = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 16);
+    let stack = bus.heap_bump_ptr();
+    assert_eq!(stack, ptr + 16);
+    cpu.write_reg(Register::A7, stack);
+
+    assert_eq!(
+        set_ptr_size_via_trap(&mut dispatcher, &mut cpu, &mut bus, ptr, 64),
+        -108,
+        "memFullErr"
+    );
+    assert_eq!(bus.get_alloc_size(ptr), Some(16));
+}
+
+#[test]
+fn set_ptr_size_does_not_move_gworld_pixels() {
+    let (mut dispatcher, mut cpu, mut bus) = setup_with_master_pointer_block();
+    let pixmap = bus.alloc(50);
+    let pixmap_handle = bus.alloc_master_pointer();
+    bus.write_long(pixmap_handle, pixmap);
+    let ptr = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 16);
+    let pixels_handle = new_handle_via_trap(&mut dispatcher, &mut cpu, &mut bus, 8);
+    let pixels = bus.read_long(pixels_handle);
+    assert_eq!(pixels, ptr + 16);
+    bus.write_long(pixmap, pixels_handle);
+    dispatcher
+        .gworld_pixel_states
+        .set_quickdraw_pixel_state(pixmap_handle, 0);
+
+    assert_eq!(
+        set_ptr_size_via_trap(&mut dispatcher, &mut cpu, &mut bus, ptr, 64),
+        -108,
+        "memFullErr"
+    );
+    assert_eq!(bus.read_long(pixels_handle), pixels);
+}
+
+#[test]
+fn set_ptr_size_does_not_grow_over_free_space_past_the_stack() {
+    let (mut dispatcher, mut cpu, mut bus) = setup_with_master_pointer_block();
+    let ptr = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 16);
+    let freed = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 32);
+    new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 8);
+    cpu.write_reg(Register::A0, freed);
+    dispatcher
+        .dispatch_memory(false, 0x1F, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    cpu.write_reg(Register::A7, ptr + 24);
+
+    assert_eq!(
+        set_ptr_size_via_trap(&mut dispatcher, &mut cpu, &mut bus, ptr, 32),
+        -108,
+        "memFullErr"
+    );
+    assert_eq!(bus.get_alloc_size(ptr), Some(16));
+}
+
+#[test]
+fn set_ptr_size_extends_the_application_zone_over_moved_handles() {
+    let (mut dispatcher, mut cpu, mut bus) = setup_with_master_pointer_block();
+    let zone = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 64);
+    bus.write_long(addr::APP_L_ZONE, zone);
+    bus.write_long(addr::HEAP_END, zone + 64);
+    bus.write_long(addr::APPL_LIMIT, zone + 64);
+    bus.write_long(zone, zone + 64); // bkLim
+    let ptr = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 16);
+    let handle = new_handle_via_trap(&mut dispatcher, &mut cpu, &mut bus, 8);
+    bus.write_long(zone, ptr + 24);
+
+    assert_eq!(
+        set_ptr_size_via_trap(&mut dispatcher, &mut cpu, &mut bus, ptr, 64),
+        0
+    );
+
+    let moved = bus.read_long(handle);
+    let bk_lim = bus.read_long(zone);
+    assert!(bk_lim >= ptr + 64, "the zone covers the grown block");
+    assert!(bk_lim >= moved + 8, "the zone covers the moved handle");
+    assert!(bus.read_long(addr::HEAP_END) >= moved + 8);
 }

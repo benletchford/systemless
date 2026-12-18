@@ -972,7 +972,7 @@ impl super::TrapDispatcher {
             });
         }
 
-        let handle = bus.alloc(4);
+        let handle = bus.alloc_master_pointer();
         // IM:More Macintosh Toolbox 1993, 1-79: SetResLoad(FALSE) returns
         // an empty handle (master pointer NIL) for resource data that is not
         // already in memory. Keep the true data pointer in loaded_handles so
@@ -1943,7 +1943,7 @@ impl super::TrapDispatcher {
         if map == 0 {
             return None;
         }
-        let map_handle = bus.alloc(4);
+        let map_handle = bus.alloc_master_pointer();
         if map_handle == 0 {
             bus.free(map);
             return None;
@@ -6333,7 +6333,7 @@ impl super::TrapDispatcher {
                             (0, MEM_FULL_ERR)
                         } else {
                             scribble_temporary_allocation(bus, ptr, logical_size);
-                            let handle = bus.alloc(4);
+                            let handle = bus.alloc_master_pointer();
                             if handle == 0 {
                                 if ptr != 0 {
                                     bus.free(ptr);
@@ -8628,6 +8628,32 @@ impl super::TrapDispatcher {
             }
         });
         new_ptr
+    }
+
+    /// Point the Resource Manager's records of a resource's data at the new
+    /// address after the Memory Manager moved its relocatable block.
+    pub(crate) fn note_resource_data_moved(&mut self, handle: u32, old_ptr: u32, new_ptr: u32) {
+        self.with_resource_manager_mut(|resource_manager| {
+            if let Some(entry) = resource_manager.loaded_handles.get_mut(&handle) {
+                if entry.0 == old_ptr {
+                    entry.0 = new_ptr;
+                }
+            }
+            if let Some(resources) = resource_manager.resources.as_mut() {
+                for file in resources.files.values_mut() {
+                    for ptr in file.loaded.values_mut() {
+                        if *ptr == old_ptr {
+                            *ptr = new_ptr;
+                        }
+                    }
+                    for (_id, ptr) in file.named.values_mut() {
+                        if *ptr == old_ptr {
+                            *ptr = new_ptr;
+                        }
+                    }
+                }
+            }
+        });
     }
 
     /// Read a Pascal string filename from a parameter block's ioNamePtr.

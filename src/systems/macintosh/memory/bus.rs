@@ -2773,6 +2773,12 @@ impl MacMemoryBus {
         self.heap_allocator.allocate(size, 4, self.synthetic_floor)
     }
 
+    /// Allocate a master pointer in a block of master pointers.
+    pub(crate) fn alloc_master_pointer(&mut self) -> u32 {
+        self.heap_allocator
+            .allocate_master_pointer(self.synthetic_floor)
+    }
+
     pub(crate) fn system_trap_gateway(&self, word: u16) -> Option<u32> {
         self.trap_gateways.get(word)
     }
