@@ -600,3 +600,438 @@ fn classic_controller_offscreen_and_direct_color_targets_do_not_claim_window_pal
         assert!(!disp.window_palettes.contains_key(&port));
     }
 }
+
+/// Issues a controller call whose action filter takes over, then checks the
+/// stack frame the filter receives.
+fn classic_controller_call_into_filter(
+    disp: &mut TrapDispatcher,
+    cpu: &mut MockCpu,
+    bus: &mut MacMemoryBus,
+    instance: u32,
+    selector: u16,
+    arguments: &[u8],
+    filter: u32,
+) {
+    let size = arguments.len() as u32;
+    cpu.write_reg(Register::A7, TEST_SP);
+    cpu.write_reg(Register::D0, 0);
+    cpu.write_reg(Register::PC, 0x0004_0000);
+    bus.write_word(TEST_SP, size as u16);
+    bus.write_word(TEST_SP + 2, selector);
+    bus.write_bytes(TEST_SP + 4, arguments);
+    bus.write_long(TEST_SP + 4 + size, instance);
+    disp.dispatch_toolbox(true, 0x02A, cpu, bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(cpu.read_reg(Register::PC), filter);
+    assert_eq!(cpu.read_reg(Register::A7), TEST_SP - 20);
+    assert_eq!(
+        bus.read_long(TEST_SP - 20),
+        disp.movie_controller_filter_trampoline
+    );
+}
+
+/// Returns from a guest filter as Pascal code does, popping its arguments and
+/// leaving `handled` in the Boolean result slot, then runs the return glue.
+fn classic_controller_return_from_filter(
+    disp: &mut TrapDispatcher,
+    cpu: &mut MockCpu,
+    bus: &mut MacMemoryBus,
+    result_slot: u32,
+    handled: bool,
+) {
+    bus.write_word(result_slot, if handled { 0x0100 } else { 0 });
+    cpu.write_reg(Register::A7, result_slot);
+    cpu.write_reg(Register::D0, 0x7F2A);
+    disp.dispatch_toolbox(true, 0x02A, cpu, bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(cpu.read_reg(Register::PC), 0x0004_0000);
+}
+
+#[test]
+fn classic_controller_action_filter_sees_actions_before_the_controller() {
+    let (mut disp, mut cpu, mut bus, movie, _, _) = classic_controller_fixture();
+    let controller =
+        classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 11);
+    let filter = 0x0005_0000u32;
+    assert_eq!(
+        classic_controller_component(
+            &mut disp,
+            &mut cpu,
+            &mut bus,
+            controller,
+            8,
+            &filter.to_be_bytes(),
+        ),
+        0
+    );
+    let play = [
+        65536u32.to_be_bytes().as_slice(),
+        8u16.to_be_bytes().as_slice(),
+    ]
+    .concat();
+    classic_controller_call_into_filter(
+        &mut disp, &mut cpu, &mut bus, controller, 9, &play, filter,
+    );
+    // pascal Boolean (*MCActionFilter)(MovieController, short *action, void *params)
+    assert_eq!(bus.read_long(TEST_SP - 16), 65536);
+    assert_eq!(bus.read_long(TEST_SP - 12), TEST_SP - 2);
+    assert_eq!(bus.read_word(TEST_SP - 2), 8);
+    assert_eq!(bus.read_long(TEST_SP - 8), controller);
+    assert_eq!(disp.movie_states[&movie].rate, 0);
+    classic_controller_return_from_filter(&mut disp, &mut cpu, &mut bus, TEST_SP - 4, false);
+    assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 14);
+    assert_eq!(bus.read_long(TEST_SP + 14), 0);
+    assert_eq!(disp.movie_states[&movie].rate, 65536);
+    assert!(disp.movie_controller_filter_frames.is_empty());
+
+    // A filter that consumes the action leaves the movie alone.
+    let stop = [0u32.to_be_bytes().as_slice(), 8u16.to_be_bytes().as_slice()].concat();
+    classic_controller_call_into_filter(
+        &mut disp, &mut cpu, &mut bus, controller, 9, &stop, filter,
+    );
+    classic_controller_return_from_filter(&mut disp, &mut cpu, &mut bus, TEST_SP - 4, true);
+    assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 14);
+    assert_eq!(cpu.read_reg(Register::D0), 0);
+    assert_eq!(disp.movie_states[&movie].rate, 65536);
+
+    // MCIdle reaches the filter as mcActionIdle with no parameters.
+    classic_controller_call_into_filter(
+        &mut disp,
+        &mut cpu,
+        &mut bus,
+        controller,
+        0x1A,
+        &[],
+        filter,
+    );
+    assert_eq!(bus.read_word(TEST_SP - 2), 1);
+    assert_eq!(bus.read_long(TEST_SP - 16), 0);
+    classic_controller_return_from_filter(&mut disp, &mut cpu, &mut bus, TEST_SP - 4, false);
+    assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 8);
+    assert_eq!(cpu.read_reg(Register::D0), 1);
+}
+
+#[test]
+fn classic_controller_action_filter_rewrites_and_ref_con_forms() {
+    let (mut disp, mut cpu, mut bus, movie, _, _) = classic_controller_fixture();
+    let controller =
+        classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 11);
+    let filter = 0x0005_0000u32;
+    classic_controller_component(
+        &mut disp,
+        &mut cpu,
+        &mut bus,
+        controller,
+        8,
+        &filter.to_be_bytes(),
+    );
+    // The original form may rewrite the action it receives by address.
+    let step = [
+        65536u32.to_be_bytes().as_slice(),
+        0x1234u16.to_be_bytes().as_slice(),
+    ]
+    .concat();
+    classic_controller_call_into_filter(
+        &mut disp, &mut cpu, &mut bus, controller, 9, &step, filter,
+    );
+    bus.write_word(TEST_SP - 2, 8);
+    classic_controller_return_from_filter(&mut disp, &mut cpu, &mut bus, TEST_SP - 4, false);
+    assert_eq!(disp.movie_states[&movie].rate, 65536);
+
+    // pascal Boolean (*MCActionFilterWithRefCon)(MovieController, short action,
+    //     void *params, long refCon)
+    let arguments = [0x1357_9BDFu32.to_be_bytes(), filter.to_be_bytes()].concat();
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, 0x2D, &arguments),
+        0
+    );
+    let stop = [0u32.to_be_bytes().as_slice(), 8u16.to_be_bytes().as_slice()].concat();
+    classic_controller_call_into_filter(
+        &mut disp, &mut cpu, &mut bus, controller, 9, &stop, filter,
+    );
+    assert_eq!(bus.read_long(TEST_SP - 16), 0x1357_9BDF);
+    assert_eq!(bus.read_long(TEST_SP - 12), 0);
+    assert_eq!(bus.read_word(TEST_SP - 8), 8);
+    assert_eq!(bus.read_long(TEST_SP - 6), controller);
+    classic_controller_return_from_filter(&mut disp, &mut cpu, &mut bus, TEST_SP - 2, false);
+    assert_eq!(disp.movie_states[&movie].rate, 0);
+
+    // Removing the filter returns the controller to acting directly.
+    classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, 8, &[0; 4]);
+    let play = [
+        65536u32.to_be_bytes().as_slice(),
+        8u16.to_be_bytes().as_slice(),
+    ]
+    .concat();
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, 9, &play),
+        0
+    );
+    assert_eq!(disp.movie_states[&movie].rate, 65536);
+}
+
+#[test]
+fn classic_controller_get_ind_movie_returns_its_only_movie() {
+    let (mut disp, mut cpu, mut bus, movie, _, _) = classic_controller_fixture();
+    let controller =
+        classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 11);
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, 5, &[0, 0]),
+        movie as i32
+    );
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, 5, &[0, 1]),
+        0
+    );
+}
+
+#[test]
+fn classic_controller_action_filter_hears_when_idle_ends_playback() {
+    let (mut disp, mut cpu, mut bus, movie, _, _) = classic_controller_fixture();
+    let controller =
+        classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 11);
+    disp.set_tick_count_for_test(&mut bus, 0);
+    let play = [
+        65536u32.to_be_bytes().as_slice(),
+        8u16.to_be_bytes().as_slice(),
+    ]
+    .concat();
+    classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, 9, &play);
+    let filter = 0x0005_0000u32;
+    classic_controller_component(
+        &mut disp,
+        &mut cpu,
+        &mut bus,
+        controller,
+        8,
+        &filter.to_be_bytes(),
+    );
+
+    // Idle time short of the end leaves the movie playing: one filter call.
+    disp.set_tick_count_for_test(&mut bus, 30);
+    classic_controller_call_into_filter(
+        &mut disp,
+        &mut cpu,
+        &mut bus,
+        controller,
+        0x1A,
+        &[],
+        filter,
+    );
+    classic_controller_return_from_filter(&mut disp, &mut cpu, &mut bus, TEST_SP - 4, false);
+    assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 8);
+    assert_eq!(disp.movie_states[&movie].rate, 65536);
+
+    // Idle time past the end stops the movie, and the filter then sees
+    // mcActionPlay with a zero rate before MCIdle returns.
+    disp.set_tick_count_for_test(&mut bus, 90);
+    classic_controller_call_into_filter(
+        &mut disp,
+        &mut cpu,
+        &mut bus,
+        controller,
+        0x1A,
+        &[],
+        filter,
+    );
+    bus.write_word(TEST_SP - 4, 0);
+    cpu.write_reg(Register::A7, TEST_SP - 4);
+    cpu.write_reg(Register::D0, 0x7F2A);
+    disp.dispatch_toolbox(true, 0x02A, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(disp.movie_states[&movie].rate, 0);
+    assert_eq!(cpu.read_reg(Register::PC), filter);
+    assert_eq!(cpu.read_reg(Register::A7), TEST_SP - 20);
+    assert_eq!(bus.read_word(TEST_SP - 2), 8);
+    assert_eq!(bus.read_long(TEST_SP - 16), 0);
+    classic_controller_return_from_filter(&mut disp, &mut cpu, &mut bus, TEST_SP - 4, false);
+    assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 8);
+    assert_eq!(cpu.read_reg(Register::D0), 1);
+    assert!(disp.movie_controller_filter_frames.is_empty());
+}
+
+#[test]
+fn classic_controller_action_filter_result_follows_the_form_it_was_called_in() {
+    let (mut disp, mut cpu, mut bus, movie, _, _) = classic_controller_fixture();
+    let controller =
+        classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 11);
+    let filter = 0x0005_0000u32;
+    let arguments = [0x2468u32.to_be_bytes(), filter.to_be_bytes()].concat();
+    classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, 0x2D, &arguments);
+    let play = [
+        65536u32.to_be_bytes().as_slice(),
+        8u16.to_be_bytes().as_slice(),
+    ]
+    .concat();
+    classic_controller_call_into_filter(
+        &mut disp, &mut cpu, &mut bus, controller, 9, &play, filter,
+    );
+    // The filter removes itself while running, then consumes the action.
+    disp.movie_controllers
+        .get_mut(&controller)
+        .unwrap()
+        .action_filter = 0;
+    disp.movie_controllers
+        .get_mut(&controller)
+        .unwrap()
+        .action_filter_ref_con = None;
+    classic_controller_return_from_filter(&mut disp, &mut cpu, &mut bus, TEST_SP - 2, true);
+    assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 14);
+    assert_eq!(disp.movie_states[&movie].rate, 0);
+}
+
+#[test]
+fn classic_controller_idle_performs_an_action_its_filter_rewrites() {
+    let (mut disp, mut cpu, mut bus, movie, _, _) = classic_controller_fixture();
+    let controller =
+        classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 11);
+    disp.set_tick_count_for_test(&mut bus, 0);
+    let play = [
+        65536u32.to_be_bytes().as_slice(),
+        8u16.to_be_bytes().as_slice(),
+    ]
+    .concat();
+    classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, 9, &play);
+    let filter = 0x0005_0000u32;
+    classic_controller_component(
+        &mut disp,
+        &mut cpu,
+        &mut bus,
+        controller,
+        8,
+        &filter.to_be_bytes(),
+    );
+    disp.set_tick_count_for_test(&mut bus, 30);
+    classic_controller_call_into_filter(
+        &mut disp,
+        &mut cpu,
+        &mut bus,
+        controller,
+        0x1A,
+        &[],
+        filter,
+    );
+    // mcActionIdle becomes mcActionPlay with MCIdle's zero parameter.
+    bus.write_word(TEST_SP - 2, 8);
+    classic_controller_return_from_filter(&mut disp, &mut cpu, &mut bus, TEST_SP - 4, false);
+    assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 8);
+    assert_eq!(cpu.read_reg(Register::D0), 1);
+    assert_eq!(disp.movie_states[&movie].rate, 0);
+    assert_eq!(disp.movie_states[&movie].current_time, 0);
+    assert!(disp.movie_controller_filter_frames.is_empty());
+}
+
+#[test]
+fn classic_controller_action_filter_runs_through_an_auto_pop_component_call() {
+    let (mut disp, mut cpu, mut bus, movie, _, _) = classic_controller_fixture();
+    let controller =
+        classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 11);
+    let filter = 0x0005_0000u32;
+    classic_controller_component(
+        &mut disp,
+        &mut cpu,
+        &mut bus,
+        controller,
+        8,
+        &filter.to_be_bytes(),
+    );
+    // Called through the trap's saved address: the caller's return address
+    // sits on top of the stack, above the component selector.
+    let caller_pc = 0x0031_2200;
+    let sp = TEST_SP - 4;
+    bus.write_long(sp, caller_pc);
+    bus.write_long(TEST_SP, 0x0006_0009);
+    bus.write_long(TEST_SP + 4, 65536);
+    bus.write_word(TEST_SP + 8, 8);
+    bus.write_long(TEST_SP + 10, controller);
+    cpu.write_reg(Register::A7, sp);
+    cpu.write_reg(Register::D0, 0);
+    cpu.write_reg(Register::PC, 0x0031_2302);
+    disp.dispatch(0xAC2A, &mut cpu, &mut bus).unwrap();
+    assert_eq!(cpu.read_reg(Register::PC), filter);
+    assert_eq!(cpu.read_reg(Register::A7), TEST_SP - 20);
+    assert!(!disp.preserve_auto_pop_pc_once);
+
+    bus.write_word(TEST_SP - 4, 0);
+    cpu.write_reg(Register::A7, TEST_SP - 4);
+    cpu.write_reg(Register::D0, 0x7F2A);
+    cpu.write_reg(Register::PC, disp.movie_controller_filter_trampoline + 8);
+    disp.dispatch(0xA82A, &mut cpu, &mut bus).unwrap();
+    assert_eq!(cpu.read_reg(Register::PC), caller_pc);
+    assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 14);
+    assert_eq!(bus.read_long(TEST_SP + 14), 0);
+    assert_eq!(disp.movie_states[&movie].rate, 65536);
+}
+
+#[test]
+fn classic_controller_filter_return_survives_a_chained_component_dispatch_patch() {
+    let (mut disp, mut cpu, mut bus, movie, _, _) = classic_controller_fixture();
+    let controller =
+        classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 11);
+    let filter = 0x0005_0000u32;
+    classic_controller_component(
+        &mut disp,
+        &mut cpu,
+        &mut bus,
+        controller,
+        8,
+        &filter.to_be_bytes(),
+    );
+    let play = [
+        65536u32.to_be_bytes().as_slice(),
+        8u16.to_be_bytes().as_slice(),
+    ]
+    .concat();
+    classic_controller_call_into_filter(
+        &mut disp, &mut cpu, &mut bus, controller, 9, &play, filter,
+    );
+    // The return glue's request reaches the saved address through a patch,
+    // so the auto-pop gateway takes the long on top of the stack as a
+    // return address.
+    bus.write_word(TEST_SP - 4, 0);
+    cpu.write_reg(Register::A7, TEST_SP - 4);
+    cpu.write_reg(Register::D0, 0x7F2A);
+    cpu.write_reg(Register::PC, 0x0031_2302);
+    disp.dispatch(0xAC2A, &mut cpu, &mut bus).unwrap();
+    assert_eq!(cpu.read_reg(Register::PC), 0x0004_0000);
+    assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 14);
+    assert_eq!(bus.read_long(TEST_SP + 14), 0);
+    assert_eq!(disp.movie_states[&movie].rate, 65536);
+    assert!(!disp.preserve_auto_pop_pc_once);
+}
+
+#[test]
+fn classic_controller_draw_reaches_the_action_filter() {
+    let (mut disp, mut cpu, mut bus, movie, port, pixels) = classic_controller_fixture();
+    let controller =
+        classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 11);
+    let filter = 0x0005_0000u32;
+    classic_controller_component(
+        &mut disp,
+        &mut cpu,
+        &mut bus,
+        controller,
+        8,
+        &filter.to_be_bytes(),
+    );
+    bus.write_long(pixels, 0x1234_5678);
+    classic_controller_call_into_filter(
+        &mut disp,
+        &mut cpu,
+        &mut bus,
+        controller,
+        0x18,
+        &port.to_be_bytes(),
+        filter,
+    );
+    assert_eq!(bus.read_word(TEST_SP - 2), 2); // mcActionDraw
+    assert_eq!(bus.read_long(TEST_SP - 16), port);
+    // A filter that draws for itself leaves the controller's pixels alone.
+    classic_controller_return_from_filter(&mut disp, &mut cpu, &mut bus, TEST_SP - 4, true);
+    assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 12);
+    assert_eq!(cpu.read_reg(Register::D0), 1);
+    assert_eq!(bus.read_long(pixels), 0x1234_5678);
+}
