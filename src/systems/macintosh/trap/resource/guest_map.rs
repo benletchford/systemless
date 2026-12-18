@@ -56,7 +56,7 @@ pub(crate) fn guest_resource_map_handle(bus: &MacMemoryBus, refnum: u16) -> Opti
             return None;
         }
         let map = bus.read_long(handle);
-        if map == 0 {
+        if map == 0 || map.checked_add(28)? > bus.ram_size() {
             return None;
         }
         if matches(bus.read_word(map + MAP_REFNUM)) {
@@ -70,10 +70,20 @@ pub(crate) fn guest_resource_map_handle(bus: &MacMemoryBus, refnum: u16) -> Opti
 /// Read the reference-list entries of the map at `map`, or `None` when the
 /// map's offsets or counts are not plausible.
 fn read_guest_references(bus: &MacMemoryBus, map: u32) -> Option<Vec<GuestReference>> {
-    let type_list = map + u32::from(bus.read_word(map + MAP_TYPE_LIST_OFFSET));
-    let name_list = map + u32::from(bus.read_word(map + MAP_NAME_LIST_OFFSET));
+    // Guest offsets must stay inside this map, including later in-place writes.
+    let end = map.checked_add(bus.get_alloc_size(map)?)?;
+    if end > bus.ram_size() || map.checked_add(28)? > end {
+        return None;
+    }
+    let type_list = map.checked_add(u32::from(bus.read_word(map + MAP_TYPE_LIST_OFFSET)))?;
+    let name_list = map.checked_add(u32::from(bus.read_word(map + MAP_NAME_LIST_OFFSET)))?;
+    if type_list < map + 28 || type_list.checked_add(2)? > name_list || name_list > end {
+        return None;
+    }
     let type_count = bus.read_word(type_list).wrapping_add(1) as usize;
-    if type_count > MAX_REFERENCES {
+    if type_count > MAX_REFERENCES
+        || type_list.checked_add(2 + type_count as u32 * TYPE_ENTRY_LEN)? > name_list
+    {
         return None;
     }
     let mut references = Vec::new();
@@ -81,18 +91,31 @@ fn read_guest_references(bus: &MacMemoryBus, map: u32) -> Option<Vec<GuestRefere
         let type_entry = type_list + 2 + type_index * TYPE_ENTRY_LEN;
         let res_type = bus.read_long(type_entry).to_be_bytes();
         let count = bus.read_word(type_entry + 4) as usize + 1;
-        let ref_list = type_list + u32::from(bus.read_word(type_entry + 6));
+        let ref_list = type_list.checked_add(u32::from(bus.read_word(type_entry + 6)))?;
+        if ref_list < type_list + 2 + type_count as u32 * TYPE_ENTRY_LEN
+            || ref_list.checked_add(count as u32 * REFERENCE_LEN)? > name_list
+        {
+            return None;
+        }
         if references.len() + count > MAX_REFERENCES {
             return None;
         }
         for index in 0..count as u32 {
             let address = ref_list + index * REFERENCE_LEN;
             let name_offset = bus.read_word(address + 2);
-            let name = (name_offset != NO_NAME).then(|| {
-                let at = name_list + u32::from(name_offset);
+            let name = if name_offset != NO_NAME {
+                let at = name_list.checked_add(u32::from(name_offset))?;
+                if at >= end {
+                    return None;
+                }
                 let len = bus.read_byte(at) as usize;
-                bus.read_bytes(at + 1, len)
-            });
+                if at.checked_add(1 + len as u32)? > end {
+                    return None;
+                }
+                Some(bus.read_bytes(at + 1, len))
+            } else {
+                None
+            };
             references.push(GuestReference {
                 res_type,
                 id: bus.read_word(address) as i16,
@@ -230,7 +253,9 @@ impl TrapDispatcher {
         else {
             return;
         };
-        let references = read_guest_references(bus, map).unwrap_or_default();
+        let Some(references) = read_guest_references(bus, map) else {
+            return;
+        };
         let same_resources = references.len() == file.loaded.len()
             && references.iter().all(|reference| {
                 let key = (reference.res_type, reference.id);

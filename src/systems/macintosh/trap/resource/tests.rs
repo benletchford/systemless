@@ -3854,6 +3854,35 @@ fn guest_resource_map_follows_added_and_removed_resources() {
     assert_eq!(map_attrs(&bus), opened_attrs);
 }
 
+#[test]
+fn guest_resource_map_rejects_references_outside_its_allocation() {
+    let (_, _, mut bus) = setup();
+    let map = bus.alloc(50);
+    let handle = bus.alloc(4);
+    bus.write_long(handle, map);
+    bus.write_long(addr::TOP_MAP_HNDL, handle);
+    bus.write_word(map + 20, 7);
+    bus.write_word(map + 24, 28);
+    bus.write_word(map + 26, 50);
+    bus.write_word(map + 28, 0);
+    bus.write_long(map + 30, u32::from_be_bytes(*b"vers"));
+    bus.write_word(map + 34, 0);
+    bus.write_word(map + 36, 10);
+    bus.write_word(map + 38, 1);
+    bus.write_word(map + 40, u16::MAX);
+    let lookup = |bus: &crate::memory::MacMemoryBus| {
+        super::guest_map::guest_reference_address(bus, 7, *b"vers", 1)
+    };
+    assert_eq!(lookup(&bus), Some((handle, map + 38)));
+    bus.write_word(map + 36, 12);
+    assert_eq!(lookup(&bus), None);
+    bus.write_word(map + 36, 10);
+    bus.write_word(map + 40, 0);
+    assert_eq!(lookup(&bus), None);
+    bus.write_long(handle, u32::MAX - 8);
+    assert_eq!(lookup(&bus), None);
+}
+
 // A jCheckLoad callback receives a reference record inside the map, so the
 // map must not move until the callback returns.
 #[test]
@@ -3871,6 +3900,7 @@ fn guest_resource_map_stays_in_place_during_checkload_callback() {
             return_pc: 0,
             result_sp: None,
             reference: map + 28,
+            map_handle,
             temporary_map: None,
             res_load_before: None,
             d_regs: [0; 8],
