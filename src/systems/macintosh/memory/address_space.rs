@@ -528,7 +528,7 @@ impl GuestAddressSpaceState {
 
     /// Fixed-width counterpart of [`Self::note_write`] for scalar `u8`/`u16`/
     /// `u32`/`u64` stores, routing active presentation updates through
-    /// [`PresentationSlot::write_fixed_bytes`].
+    /// `PresentationSlot::write_fixed_bytes`.
     #[inline]
     fn note_write_fixed<const N: usize>(&mut self, addr: u32, bytes: [u8; N]) {
         #[cfg(test)]
