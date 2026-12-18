@@ -2269,6 +2269,16 @@ fn ppc_te_word_bounds_macroman_currency() {
 }
 
 #[test]
+fn ppc_te_word_bounds_attach_per_mille_only_to_preceding_digits() {
+    let text = b"12\xE434";
+    for offset in 0..3 {
+        assert_eq!(ppc_te_word_bounds(text, offset), (0, 3));
+    }
+    assert_eq!(ppc_te_word_bounds(text, 3), (3, 5));
+    assert_eq!(ppc_te_word_bounds(b"a\xE412", 1), (1, 2));
+}
+
+#[test]
 fn ppc_te_word_bounds_split_macroman_punctuation() {
     // Mac OS 8.1 Roman selection keeps letters and ligatures inside words.
     for letter in [0xA7, 0xBF, 0xDE, 0xDF] {
