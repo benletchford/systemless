@@ -7182,6 +7182,12 @@ pub(crate) fn dispatcher_target_for_import(
         ("InterfaceLib", "LMSetSysFontSize") => {
             PpcImportDispatcherTarget::LowMemoryAccessor(PpcLowMemoryAccessor::SetSysFontSize)
         }
+        ("InterfaceLib", "LMGetApFontID") => {
+            PpcImportDispatcherTarget::LowMemoryAccessor(PpcLowMemoryAccessor::GetApFontId)
+        }
+        ("InterfaceLib", "LMSetApFontID") => {
+            PpcImportDispatcherTarget::LowMemoryAccessor(PpcLowMemoryAccessor::SetApFontId)
+        }
         ("InterfaceLib", "LaunchApplication") => PpcImportDispatcherTarget::SystemCompatibility(
             PpcSystemCompatibilityOperation::LaunchApplication,
         ),

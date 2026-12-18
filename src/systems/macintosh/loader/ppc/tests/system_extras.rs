@@ -456,6 +456,34 @@ fn system_font_setters_share_the_low_memory_globals() {
 }
 
 #[test]
+fn application_font_accessors_share_the_ap_font_id_global() {
+    use crate::memory::globals::addr;
+    let mut loaded = loaded_with(b"LMGetApFontID");
+    loaded.cpu.gpr[3] = 0xffff_ffff;
+    run_test_import(&mut loaded, dispatcher_target_for_import("InterfaceLib", "LMGetApFontID"));
+    assert_eq!(loaded.cpu.gpr[3], 3);
+
+    loaded.cpu.gpr[3] = 4;
+    run_test_import(&mut loaded, dispatcher_target_for_import("InterfaceLib", "LMSetApFontID"));
+    assert_eq!(loaded.memory.read_u16_be(addr::AP_FONT_ID), Some(4));
+    loaded.cpu.gpr[3] = 0;
+    run_test_import(&mut loaded, dispatcher_target_for_import("InterfaceLib", "LMGetApFontID"));
+    assert_eq!(loaded.cpu.gpr[3], 4);
+    loaded.cpu.gpr[3] = 0;
+    run_test_import(&mut loaded, dispatcher_target_for_import("InterfaceLib", "GetAppFont"));
+    assert_eq!(loaded.cpu.gpr[3], 4);
+
+    // Font IDs are signed shorts; both getters sign-extend them.
+    loaded.cpu.gpr[3] = 0xffff;
+    run_test_import(&mut loaded, dispatcher_target_for_import("InterfaceLib", "LMSetApFontID"));
+    for getter in ["LMGetApFontID", "GetAppFont"] {
+        loaded.cpu.gpr[3] = 0;
+        run_test_import(&mut loaded, dispatcher_target_for_import("InterfaceLib", getter));
+        assert_eq!(loaded.cpu.gpr[3], 0xffff_ffff, "{getter}");
+    }
+}
+
+#[test]
 fn screen_resolution_accessors_report_the_seeded_72_dpi() {
     let mut loaded = loaded_with(b"LMGetScrHRes");
     for symbol in ["LMGetScrHRes", "LMGetScrVRes"] {
