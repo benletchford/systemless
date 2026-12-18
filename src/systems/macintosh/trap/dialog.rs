@@ -5155,9 +5155,17 @@ impl super::TrapDispatcher {
             && self.te_wrap_lines(font, self.tx_face as u8, size, &text, width).len() <= 1
     }
 
-    fn apply_modal_edit_key(tracking: &mut DialogTrackingState, key: u8) {
+    // Only a change to the field should trigger an editText item hit.
+    fn apply_modal_edit_key(
+        bus: &mut MacMemoryBus,
+        tracking: &mut DialogTrackingState,
+        key: u8,
+        command: bool,
+    ) -> bool {
+        use crate::memory::globals::addr;
+
         let Some(item) = tracking.items.get_mut((tracking.edit_item - 1) as usize) else {
-            return;
+            return false;
         };
         let text = encode_mac_roman_lossy(&tracking.edit_text);
         // A freshly focused field starts with its contents selected. After
@@ -5172,7 +5180,32 @@ impl super::TrapDispatcher {
             0x1F => text.len(),
             _ => {
                 let mut buffer = crate::text_edit::TextEditBuffer::new(text, start, end);
-                buffer.apply_key(key);
+                // Use the same guest TextEdit scrap as TECut, TECopy and TEPaste.
+                match (command, key.to_ascii_lowercase()) {
+                    (true, b'c' | b'x') => {
+                        if buffer.selected_text().is_empty() {
+                            return false;
+                        }
+                        Self::te_set_scrap_bytes(bus, buffer.selected_text());
+                        if key.eq_ignore_ascii_case(&b'c') {
+                            return false;
+                        }
+                        buffer.delete_selection();
+                    }
+                    (true, b'v') => {
+                        let len = bus.read_word(addr::TE_SCRP_LENGTH) as usize;
+                        let handle = bus.read_long(addr::TE_SCRP_HANDLE);
+                        if len == 0 || handle == 0 || bus.read_long(handle) == 0 {
+                            return false;
+                        }
+                        if buffer.text().len() - buffer.selected_text().len() + len > i16::MAX as usize {
+                            return false;
+                        }
+                        buffer.replace_selection(&bus.read_bytes(bus.read_long(handle), len));
+                    }
+                    (true, _) => return false,
+                    (false, _) => buffer.apply_key(key),
+                }
                 tracking.edit_text = decode_mac_roman(buffer.text());
                 buffer.selection().start
             }
@@ -5182,6 +5215,7 @@ impl super::TrapDispatcher {
         let caret = caret.min(i16::MAX as usize) as i16;
         item.sel_start = caret;
         item.sel_end = caret;
+        true
     }
 
     fn textedit_key_result(
@@ -14332,14 +14366,18 @@ impl super::TrapDispatcher {
                                         if matches!(char_code, 0x08 | 0x1C | 0x1D)
                                             || (matches!(char_code, 0x1E | 0x1F)
                                                 && self.modal_edit_is_single_line())
-                                            || (printable && e.modifiers & 0x0100 == 0)
+                                            || printable
                                         {
                                         let mut text_trace = None;
                                         let mut modified_key_to_set = None;
                                         if let Some(tracking) = self.dialog_tracking.as_mut() {
                                             let text_before = tracking.edit_text.clone();
-                                            if tracking.edit_item > 0 {
-                                                Self::apply_modal_edit_key(tracking, char_code);
+                                            if tracking.edit_item > 0
+                                                && Self::apply_modal_edit_key(
+                                                    bus, tracking, char_code,
+                                                    printable && e.modifiers & 0x0100 != 0,
+                                                )
+                                            {
                                                 modified_key_to_set =
                                                     Some((tracking.dialog_ptr, tracking.edit_item));
 

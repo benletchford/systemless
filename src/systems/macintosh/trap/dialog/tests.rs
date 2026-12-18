@@ -17423,6 +17423,41 @@
         }
 
         enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
+        // Copy a partial MacRoman selection without returning an item hit.
+        let tracking = disp.dialog_tracking.as_mut().unwrap();
+        tracking.edit_text = "Café!".into();
+        tracking.items[0].sel_start = 1;
+        tracking.items[0].sel_end = 4;
+        disp.event_queue.push_back(crate::trap::dispatch::QueuedEvent {
+            what: 3,
+            message: 0x0863, // Command-C
+            when: 0,
+            where_v: 0,
+            where_h: 0,
+            modifiers: 0x0100,
+        });
+        disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        let tracking = disp.dialog_tracking.as_ref().unwrap();
+        assert_eq!(tracking.edit_text, "Café!");
+        assert_eq!((tracking.items[0].sel_start, tracking.items[0].sel_end), (1, 4));
+        use crate::memory::globals::addr;
+        let scrap = bus.read_long(addr::TE_SCRP_HANDLE);
+        assert_eq!(bus.read_word(addr::TE_SCRP_LENGTH), 3);
+        assert_eq!(bus.read_bytes(bus.read_long(scrap), 3), b"af\x8E");
+
+        key_down(&mut disp, &mut cpu, &mut bus, item_hit_addr, 0x07, b'x', 0x0100);
+        let item = &disp.dialog_items[&dialog_ptr][0];
+        assert_eq!(item.text, "C!");
+        assert_eq!((item.sel_start, item.sel_end), (1, 1));
+        enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
+        key_down(&mut disp, &mut cpu, &mut bus, item_hit_addr, 0x09, b'v', 0x0100);
+        let item = &disp.dialog_items[&dialog_ptr][0];
+        assert_eq!(item.text, "Café!");
+        assert_eq!((item.sel_start, item.sel_end), (4, 4));
+
+        enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
         assert!(disp.modal_edit_is_single_line());
         for text in ["a\rb", "wide ".repeat(32).as_str()] {
             disp.dialog_tracking.as_mut().unwrap().edit_text = text.to_owned();
