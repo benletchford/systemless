@@ -8630,6 +8630,14 @@
         for (text, words) in [
             (b"$12%".as_slice(), &[4][..]),
             (b"a$12", &[1, 4]),
+            // MacRoman pound and yen prefix amounts, cents follow digits.
+            (b"\xA312", &[3]),
+            (b"\xB412", &[3]),
+            (b"12\xA2", &[3]),
+            (b"12\xA2ab", &[3, 5]),
+            (b"12\xA3", &[2, 3]),
+            (b"12\xB4", &[2, 3]),
+            (b"\xA212", &[1, 3]),
             (b"12%ab", &[3, 5]),
             (b"12%34", &[3, 5]),
             (b"12$34", &[2, 5]),
