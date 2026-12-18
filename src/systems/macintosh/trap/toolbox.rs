@@ -1735,7 +1735,7 @@ impl super::TrapDispatcher {
             return -50;
         }
 
-        let handle = bus.alloc(4);
+        let handle = bus.alloc_master_pointer();
         if handle == 0 {
             return -108;
         }
@@ -3801,7 +3801,11 @@ impl super::TrapDispatcher {
     /// Store `bytes` in a new handle; NIL when memory is exhausted.
     fn new_alias_handle(&mut self, bus: &mut MacMemoryBus, bytes: &[u8]) -> u32 {
         let alias_data = bus.alloc(bytes.len() as u32);
-        let alias_handle = if alias_data != 0 { bus.alloc(4) } else { 0 };
+        let alias_handle = if alias_data != 0 {
+            bus.alloc_master_pointer()
+        } else {
+            0
+        };
         if alias_handle == 0 {
             bus.free(alias_data);
             return 0;
@@ -4277,7 +4281,7 @@ impl super::TrapDispatcher {
 
     fn sync_scrap_handle(&mut self, bus: &mut MacMemoryBus) -> u32 {
         let handle = self.scrap.ensure_handle(|| {
-            let handle = bus.alloc(4);
+            let handle = bus.alloc_master_pointer();
             if handle != 0 {
                 bus.write_long(handle, 0);
             }
@@ -5023,7 +5027,7 @@ impl super::TrapDispatcher {
         // leak into controls below rView.
         let saved_clip_handle = bus.read_long(state.port.wrapping_add(28));
         let cell_clip_ptr = bus.alloc(10);
-        let cell_clip_handle = bus.alloc(4);
+        let cell_clip_handle = bus.alloc_master_pointer();
         if cell_clip_ptr == 0 || cell_clip_handle == 0 {
             if cell_clip_ptr != 0 {
                 bus.free(cell_clip_ptr);
@@ -11346,7 +11350,7 @@ impl super::TrapDispatcher {
                     };
                     bus.write_byte(new_str + i, b);
                 }
-                let handle = bus.alloc(4);
+                let handle = bus.alloc_master_pointer();
                 bus.write_long(handle, new_str);
                 bus.write_long(sp + 4, handle);
                 cpu.write_reg(Register::A7, sp + 4);
@@ -12448,8 +12452,8 @@ impl super::TrapDispatcher {
                         );
 
                         let list_ptr = bus.alloc(Self::LIST_RECORD_SIZE);
-                        let list_handle = bus.alloc(4);
-                        let cells_handle = bus.alloc(4);
+                        let list_handle = bus.alloc_master_pointer();
+                        let cells_handle = bus.alloc_master_pointer();
 
                         let list_def_proc_handle = self
                             .find_or_load_resource_any(bus, *b"LDEF", proc_id)
@@ -14922,7 +14926,7 @@ impl super::TrapDispatcher {
                         if alias_ptr != 0 {
                             let alias_data = bus.alloc(alias_data_bytes.len() as u32);
                             bus.write_bytes(alias_data, &alias_data_bytes);
-                            let alias_handle = bus.alloc(4);
+                            let alias_handle = bus.alloc_master_pointer();
                             bus.write_long(alias_handle, alias_data);
                             bus.write_long(alias_ptr, alias_handle);
                             self.track_handle_ptr(alias_data, alias_handle);
@@ -15135,7 +15139,7 @@ impl super::TrapDispatcher {
                             );
                             let alias_data = bus.alloc(alias_data_bytes.len() as u32);
                             bus.write_bytes(alias_data, &alias_data_bytes);
-                            let alias_handle = bus.alloc(4);
+                            let alias_handle = bus.alloc_master_pointer();
                             bus.write_long(alias_handle, alias_data);
                             bus.write_long(alias_ptr, alias_handle);
                             self.track_handle_ptr(alias_data, alias_handle);

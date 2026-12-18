@@ -1288,7 +1288,7 @@ impl super::TrapDispatcher {
                 bus.write_word(spec + 2 + component * 2, level);
             }
         }
-        let handle = bus.alloc(4);
+        let handle = bus.alloc_master_pointer();
         bus.write_long(handle, table);
         self.default_control_ctab = handle;
         handle
@@ -1322,7 +1322,7 @@ impl super::TrapDispatcher {
         }
 
         let aux_ptr = bus.alloc(Self::AUX_CTL_RECORD_SIZE);
-        let aux_handle = bus.alloc(4);
+        let aux_handle = bus.alloc_master_pointer();
         bus.write_long(aux_handle, aux_ptr);
         bus.write_long(aux_ptr + Self::AUX_CTL_NEXT_OFFSET, self.control_aux_head);
         bus.write_long(aux_ptr + Self::AUX_CTL_OWNER_OFFSET, ctrl_handle);
@@ -1490,7 +1490,7 @@ impl super::TrapDispatcher {
         ref_con: u32,
     ) -> (u32, u32) {
         let ctrl_ptr = bus.alloc(296);
-        let handle = bus.alloc(4);
+        let handle = bus.alloc_master_pointer();
         if ctrl_ptr == 0 || handle == 0 {
             return (0, 0);
         }
@@ -1588,7 +1588,7 @@ impl super::TrapDispatcher {
         }
 
         let data_ptr = bus.alloc(8);
-        let data_handle = bus.alloc(4);
+        let data_handle = bus.alloc_master_pointer();
         if data_ptr == 0 || data_handle == 0 {
             return 0;
         }
@@ -4968,7 +4968,7 @@ impl super::TrapDispatcher {
 
                 // Allocate ControlRecord (296 bytes: 40 fixed + 256 title)
                 let ctrl_ptr = bus.alloc(296);
-                let handle = bus.alloc(4);
+                let handle = bus.alloc_master_pointer();
                 bus.write_long(handle, ctrl_ptr);
 
                 // CNTL resource format (Macintosh TB Essentials 1992, 5-118):

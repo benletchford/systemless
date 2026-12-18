@@ -1008,7 +1008,7 @@ impl super::TrapDispatcher {
         for offset in (0..Self::TE_REC_MIN_SIZE).step_by(4) {
             bus.write_long(te_ptr + offset, 0);
         }
-        let handle = bus.alloc(4);
+        let handle = bus.alloc_master_pointer();
         if handle == 0 {
             return 0;
         }
@@ -1017,7 +1017,7 @@ impl super::TrapDispatcher {
     }
 
     pub(super) fn allocate_handle_with_data(bus: &mut MacMemoryBus, size: u32) -> u32 {
-        let handle = bus.alloc(4);
+        let handle = bus.alloc_master_pointer();
         if handle == 0 {
             return 0;
         }
@@ -2417,7 +2417,7 @@ impl super::TrapDispatcher {
 
         let metrics = get_font_metrics(self.tx_font, Self::font_lookup_size(self.tx_size));
         let line_height = metrics.ascent + metrics.descent + metrics.leading;
-        let h_text = bus.alloc(4);
+        let h_text = bus.alloc_master_pointer();
         if h_text != 0 {
             bus.write_long(h_text, 0);
         }
@@ -3772,7 +3772,7 @@ impl super::TrapDispatcher {
             let item_handle = match base_type {
                 DIALOG_ITEM_STATIC_TEXT | DIALOG_ITEM_EDIT_TEXT => {
                     let text_bytes = encode_mac_roman_lossy(&item.text);
-                    let handle = bus.alloc(4);
+                    let handle = bus.alloc_master_pointer();
                     let text_ptr = if text_bytes.is_empty() {
                         0
                     } else {
@@ -3810,7 +3810,7 @@ impl super::TrapDispatcher {
                         let title_len = bus.read_byte(cntl_ptr + 22) as usize;
                         let title = bus.read_bytes(cntl_ptr + 23, title_len.min(255));
                         let ctrl_ptr = bus.alloc(296);
-                        let handle = bus.alloc(4);
+                        let handle = bus.alloc_master_pointer();
                         bus.write_long(handle, ctrl_ptr);
                         self.initialize_control_record(
                             bus,
@@ -3870,7 +3870,7 @@ impl super::TrapDispatcher {
             .copied()
             .unwrap_or(0);
         let ctrl_ptr = bus.alloc(296);
-        let handle = bus.alloc(4);
+        let handle = bus.alloc_master_pointer();
         if ctrl_ptr == 0 || handle == 0 {
             return 0;
         }
@@ -4041,7 +4041,7 @@ impl super::TrapDispatcher {
         let mut items_handle =
             bus.read_long(dialog_ptr + crate::dialog_manager::DIALOG_ITEMS_OFFSET);
         if items_handle == 0 {
-            items_handle = bus.alloc(4);
+            items_handle = bus.alloc_master_pointer();
             let empty_ditl_ptr = bus.alloc(2);
             bus.write_word(empty_ditl_ptr, 0xFFFF);
             bus.write_long(items_handle, empty_ditl_ptr);
@@ -4345,7 +4345,7 @@ impl super::TrapDispatcher {
         let items = Self::parse_ditl(bus, ditl_data, ditl_len);
 
         let items_handle = {
-            let handle = bus.alloc(4);
+            let handle = bus.alloc_master_pointer();
             bus.write_long(handle, ditl_data);
             Self::duplicate_handle_data(bus, handle)
         };
@@ -4762,7 +4762,7 @@ impl super::TrapDispatcher {
         }
 
         let data_ptr = bus.read_long(handle);
-        let new_handle = bus.alloc(4);
+        let new_handle = bus.alloc_master_pointer();
         if data_ptr == 0 {
             bus.write_long(new_handle, 0);
             return new_handle;
@@ -5771,7 +5771,7 @@ impl super::TrapDispatcher {
         for offset in 0..byte_size {
             bus.write_byte(table_ptr + offset, bus.read_byte(resource_ptr + offset));
         }
-        let table_handle = bus.alloc(4);
+        let table_handle = bus.alloc_master_pointer();
         bus.write_long(table_handle, table_ptr);
         Some(table_handle)
     }
@@ -12312,7 +12312,7 @@ impl super::TrapDispatcher {
                     let items_handle = if let Some((_, ditl_handle_ptr)) =
                         self.find_or_load_resource_any(bus, *b"DITL", items_id)
                     {
-                        let handle = bus.alloc(4);
+                        let handle = bus.alloc_master_pointer();
                         bus.write_long(handle, ditl_handle_ptr);
                         Self::duplicate_handle_data(bus, handle)
                     } else {
@@ -13124,7 +13124,7 @@ impl super::TrapDispatcher {
                             for (j, &b) in s.iter().enumerate() {
                                 bus.write_byte(data_ptr + 1 + j as u32, b);
                             }
-                            let handle = bus.alloc(4);
+                            let handle = bus.alloc_master_pointer();
                             if handle != 0 {
                                 bus.write_long(handle, data_ptr);
                                 bus.write_long(addr::DA_STRINGS + i as u32 * 4, handle);
@@ -13255,7 +13255,7 @@ impl super::TrapDispatcher {
                                 crate::dialog_manager::dialog_item_control_proc_id(base_type)
                                     .unwrap_or(0);
                             self.control_manager.set_proc_id(ctrl_rec, proc_id);
-                            let handle = bus.alloc(4);
+                            let handle = bus.alloc_master_pointer();
                             bus.write_long(handle, ctrl_rec);
                             self.control_manager.associate_handle(handle, ctrl_rec);
                             bus.write_long(params.handle_ptr(), handle);
@@ -18674,7 +18674,7 @@ impl super::TrapDispatcher {
                                 Ok(params) => {
                                     let ditl_info = self.find_or_load_resource_any(bus, *b"DITL", params.ditl_id());
                                     if let Some((_refnum, ditl_ptr)) = ditl_info {
-                                        let ditl_handle = bus.alloc(4);
+                                        let ditl_handle = bus.alloc_master_pointer();
                                         bus.write_long(ditl_handle, ditl_ptr);
                                         self.append_ditl_to_dialog(
                                             bus,

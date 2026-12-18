@@ -10813,3 +10813,153 @@ fn set_ptr_size_extends_the_application_zone_over_moved_handles() {
     assert!(bk_lim >= moved + 8, "the zone covers the moved handle");
     assert!(bus.read_long(addr::HEAP_END) >= moved + 8);
 }
+
+#[test]
+fn set_ptr_size_moves_an_internal_handle_from_a_master_pointer_block() {
+    let (mut dispatcher, mut cpu, mut bus) = setup_with_master_pointer_block();
+    let ptr = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 16);
+    let data = bus.alloc(10);
+    let handle = bus.alloc_master_pointer();
+    bus.write_long(handle, data);
+    bus.write_bytes(data, &[5; 10]);
+    assert_eq!(data, ptr + 16);
+
+    assert_eq!(
+        set_ptr_size_via_trap(&mut dispatcher, &mut cpu, &mut bus, ptr, 64),
+        0
+    );
+
+    let moved = bus.read_long(handle);
+    assert!(moved >= ptr + 64);
+    assert_eq!(bus.read_bytes(moved, 10), vec![5; 10]);
+    assert_eq!(bus.get_alloc_size(moved), Some(10));
+}
+
+#[test]
+fn set_ptr_size_does_not_move_a_block_two_master_pointers_name() {
+    let (mut dispatcher, mut cpu, mut bus) = setup_with_master_pointer_block();
+    let ptr = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 16);
+    let data = bus.alloc(10);
+    let first = bus.alloc_master_pointer();
+    let second = bus.alloc_master_pointer();
+    bus.write_long(first, data);
+    bus.write_long(second, data);
+
+    assert_eq!(
+        set_ptr_size_via_trap(&mut dispatcher, &mut cpu, &mut bus, ptr, 64),
+        -108,
+        "memFullErr"
+    );
+    assert_eq!(bus.read_long(first), data);
+}
+
+#[test]
+fn set_ptr_size_does_not_move_a_relocated_block_two_master_pointers_name() {
+    let (mut dispatcher, mut cpu, mut bus) = setup_with_master_pointer_block();
+    let ptr = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 16);
+    let data = bus.alloc(10);
+    let first = bus.alloc_master_pointer();
+    bus.write_long(first, data);
+    assert_eq!(
+        set_ptr_size_via_trap(&mut dispatcher, &mut cpu, &mut bus, ptr, 32),
+        0
+    );
+    let moved = bus.read_long(first);
+    assert_ne!(moved, data);
+    let second = bus.alloc_master_pointer();
+    bus.write_long(second, moved);
+
+    assert_eq!(
+        set_ptr_size_via_trap(&mut dispatcher, &mut cpu, &mut bus, ptr, moved - ptr + 8),
+        -108,
+        "memFullErr"
+    );
+    assert_eq!(bus.read_long(first), moved);
+    assert_eq!(bus.read_long(second), moved);
+}
+
+#[test]
+fn set_ptr_size_does_not_move_the_resource_map_of_an_unfinished_checkload() {
+    let (mut dispatcher, mut cpu, mut bus) = setup_with_master_pointer_block();
+    let ptr = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 16);
+    let map = bus.alloc(32);
+    let map_handle = bus.alloc_master_pointer();
+    bus.write_long(map_handle, map);
+    dispatcher
+        .resource_checkload_stack
+        .push(super::super::dispatch::ResourceCheckLoadState {
+            return_pc: 0,
+            result_sp: None,
+            reference: map + 16,
+            map_handle,
+            temporary_map: None,
+            res_load_before: None,
+            d_regs: [0; 8],
+            a_regs: [0; 8],
+        });
+
+    assert_eq!(
+        set_ptr_size_via_trap(&mut dispatcher, &mut cpu, &mut bus, ptr, 64),
+        -108,
+        "memFullErr"
+    );
+    assert_eq!(bus.read_long(map_handle), map);
+}
+
+#[test]
+fn set_ptr_size_keeps_control_manager_records_with_a_moved_control() {
+    let (mut dispatcher, mut cpu, mut bus) = setup_with_master_pointer_block();
+    let ptr = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 16);
+    let record = bus.alloc(32);
+    let control = bus.alloc_master_pointer();
+    bus.write_long(control, record);
+    dispatcher.control_manager.register(control, record, 16, 0);
+
+    assert_eq!(
+        set_ptr_size_via_trap(&mut dispatcher, &mut cpu, &mut bus, ptr, 64),
+        0
+    );
+
+    let moved = bus.read_long(control);
+    assert_ne!(moved, record);
+    assert_eq!(dispatcher.control_manager.proc_id(moved), 16);
+    assert!(!dispatcher.control_manager.contains_pointer(record));
+}
+
+#[test]
+fn set_ptr_size_does_not_move_a_control_under_tracking() {
+    let (mut dispatcher, mut cpu, mut bus) = setup_with_master_pointer_block();
+    let ptr = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 16);
+    let record = bus.alloc(32);
+    let control = bus.alloc_master_pointer();
+    bus.write_long(control, record);
+    dispatcher.control_tracking = Some(super::super::dispatch::ControlTrackingState {
+        ctrl_handle: control,
+        ctrl_ptr: record,
+        popup_tracking: false,
+        active_menu: 0,
+        highlighted_item: 0,
+        saved_pixels: Default::default(),
+        dropdown_rect: (0, 0, 0, 0),
+        popup_content_top: 0,
+        popup_scroll_direction: None,
+        simple_part: 0,
+        simple_screen_rect: (0, 0, 0, 0),
+        simple_highlighted: false,
+        saved_hilite: 0,
+        stack_ptr: 0,
+        scrollbar_action_proc: 0,
+        scrollbar_part: 0,
+        scrollbar_last_action_tick: 0,
+        scrollbar_repeat_stage: 0,
+        scrollbar_idle_refires: 0,
+        scrollbar_callback_pending: false,
+    });
+
+    assert_eq!(
+        set_ptr_size_via_trap(&mut dispatcher, &mut cpu, &mut bus, ptr, 64),
+        -108,
+        "memFullErr"
+    );
+    assert_eq!(bus.read_long(control), record);
+}

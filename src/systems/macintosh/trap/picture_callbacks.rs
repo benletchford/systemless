@@ -37,6 +37,13 @@ pub(crate) struct PictureCallbackFrame {
     owned_patterns: Vec<u32>,
 }
 
+impl PictureCallbackFrame {
+    /// The blocks this frame frees when its callback returns.
+    pub(crate) fn owned_blocks(&self) -> impl Iterator<Item = u32> + '_ {
+        self.temporary.iter().chain(&self.owned_patterns).copied()
+    }
+}
+
 fn rect(data: &[u8]) -> [i16; 4] {
     std::array::from_fn(|index| i16::from_be_bytes([data[index * 2], data[index * 2 + 1]]))
 }
@@ -316,7 +323,7 @@ impl TrapDispatcher {
             let mut handles = Vec::new();
             for fill in [0u8, 0xff, 0xff] {
                 let data = bus.alloc(28);
-                let handle = bus.alloc(4);
+                let handle = bus.alloc_master_pointer();
                 if data == 0 || handle == 0 {
                     if data != 0 {
                         bus.free(data);
@@ -402,7 +409,7 @@ impl TrapDispatcher {
             return true;
         };
         let allocate_region = |bus: &mut MacMemoryBus, bytes: &[u8]| -> Option<u32> {
-            let handle = bus.alloc(4);
+            let handle = bus.alloc_master_pointer();
             let data = bus.alloc(bytes.len() as u32);
             if handle == 0 || data == 0 {
                 if handle != 0 {
@@ -438,7 +445,7 @@ impl TrapDispatcher {
         };
         let success = (|| {
             if frame.mapped_clip == 0 {
-                frame.mapped_clip = bus.alloc(4);
+                frame.mapped_clip = bus.alloc_master_pointer();
                 if frame.mapped_clip == 0 {
                     return false;
                 }
@@ -887,7 +894,7 @@ impl TrapDispatcher {
                     let mut handle = 0;
                     if size != 0 {
                         let data = bus.alloc(u32::from(size));
-                        handle = bus.alloc(4);
+                        handle = bus.alloc_master_pointer();
                         if data == 0 || handle == 0 {
                             if data != 0 {
                                 bus.free(data);
