@@ -25,10 +25,9 @@ compatibility:
     environment: >-
       Native headless ci-test replay of the unchanged zap-t-balls-ii-10.hqx archive
       on PowerPC at 640x480 / 8-bit color. Completes the shareware registration
-      countdown, starts Level 1 via File -> New Game submenu, verifies the scenic
-      backdrop, bouncing ball physics, timer countdown, mouse-controlled movement,
-      and vertical laser firing across 1,080 frontend ticks with zero
-      budget-exhausted frames.
+      countdown, starts Level 1 via File -> New Game submenu, verifies the scenic backdrop,
+      bouncing ball physics, timer countdown, mouse-controlled movement, and vertical
+      laser firing across 1,080 frontend ticks with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8440
   - date: "2026-12-20"
@@ -43,24 +42,24 @@ compatibility:
     evidence: https://github.com/benletchford/systemless/issues/8440
 runtime:
   executable_path: Zap'T'Balls II v1.0/Zap'T'Balls II
+  screen_depth: 8
   screen_size:
   - 640
   - 480
-  screen_depth: 8
 artifacts:
 - id: archive
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/arc/zap-t-balls-ii-10.hqx
-    expected_sha256: 48bef02a3cbeb00f66c117e3234a8fb57f4a65d7c8dc2703e7ae09f7fce2c1f6
-    expected_size: 5291205
+    type: sha256
+    sha256: 48bef02a3cbeb00f66c117e3234a8fb57f4a65d7c8dc2703e7ae09f7fce2c1f6
+    size_bytes: 5291205
   provenance:
     redistribution: permitted
     original: true
     sources:
-    - https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/arc/zap-t-balls-ii-10.hqx
+    - >-
+      https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/arc/zap-t-balls-ii-10.hqx
     - https://github.com/benletchford/systemless/issues/8440
     license: Shareware
     rights_holder: Richard Bannister / Titan Software
@@ -68,15 +67,16 @@ artifacts:
       Classic Macintosh shareware arcade game submitted directly by Titan Software
       (titan@indigo.ie) to the public Info-Mac archive for free redistribution.
     notes: >-
-      Original BinHex-encoded StuffIt archive zap-t-balls-ii-10.hqx (5,291,205
-      bytes, SHA-256 48bef02a3cbeb00f66c117e3234a8fb57f4a65d7c8dc2703e7ae09f7fce2c1f6)
+      Original BinHex-encoded StuffIt archive zap-t-balls-ii-10.hqx (5,291,205 bytes,
+      SHA-256 48bef02a3cbeb00f66c117e3234a8fb57f4a65d7c8dc2703e7ae09f7fce2c1f6)
       containing the fat PowerPC/68K application Zap'T'Balls II v1.0/Zap'T'Balls II.
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/zap-t-balls-ii-10/screenshot.png
+    type: sha256
+    sha256: c0de60f2e1aa15bb12620e35b840d0dd3923803b549efe76e13ced2b860deeb8
+    size_bytes: 154081
   provenance:
     redistribution: permitted
     original: true
@@ -88,7 +88,7 @@ artifacts:
     permission: Captured from the unchanged zap-t-balls-ii-10.hqx archive running in Systemless.
 ---
 
-![Zap'T'Balls II 1.0 gameplay](incoming/zap-t-balls-ii-10/screenshot.png)
+![Zap'T'Balls II 1.0 gameplay](https://assets.systemless.org/catalogue/media/sha256/c0/c0de60f2e1aa15bb12620e35b840d0dd3923803b549efe76e13ced2b860deeb8.png)
 
 **Zap'T'Balls II 1.0** is a classic Macintosh Pang-style arcade game by Richard
 Bannister (Titan Software). Move your character horizontally with the mouse and
