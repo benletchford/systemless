@@ -23,10 +23,10 @@ compatibility:
     architecture: 68k
     environment: >-
       Native headless ci-test replay of the unchanged boogers-152.hqx archive on
-      Classic 68K at 800x600. Boots cleanly to the title screen, starts a new game
-      via Game -> New Game, fires with Space, catches a falling booger, and
-      increments the score from 0 to 10 across 640 frontend ticks (1,212 guest
-      ticks) with zero budget-exhausted frames.
+      Classic 68K at 800x600. Boots cleanly to the title screen, starts a new game via Game
+      -> New Game, fires with Space, catches a falling booger, and increments the
+      score from 0 to 10 across 640 frontend ticks (1,212 guest ticks) with zero
+      budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8409
 runtime:
@@ -39,10 +39,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/boogers-152.hqx
-    expected_sha256: 31c80d93767575924aee33dc826cba957c9aee15f4e5bd47b1bc6f77c099ebf9
-    expected_size: 192847
+    type: sha256
+    sha256: 31c80d93767575924aee33dc826cba957c9aee15f4e5bd47b1bc6f77c099ebf9
+    size_bytes: 192847
   provenance:
     redistribution: permitted
     original: true
@@ -53,15 +52,16 @@ artifacts:
     rights_holder: Mark Kornweibel
     permission: "Author-submitted classic Macintosh freeware (From: mark@actIII.com, Mark Kornweibel: \"Since I've made so much money on Boogers, it is now FREEWARE.\") distributed via the Info-Mac Archive."
     notes: >-
-      Original BinHex-encoded StuffIt archive boogers-152.hqx (192,847 bytes,
-      SHA-256 31c80d93767575924aee33dc826cba957c9aee15f4e5bd47b1bc6f77c099ebf9)
-      containing BOOGERS! 1.5.2.
+      Original BinHex-encoded StuffIt archive boogers-152.hqx (192,847 bytes, SHA-256
+      31c80d93767575924aee33dc826cba957c9aee15f4e5bd47b1bc6f77c099ebf9) containing
+      BOOGERS! 1.5.2.
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/boogers-152/gameplay.png
+    type: sha256
+    sha256: c6d8b46b614e93b40d4103cea7d65027aec041c01768814511f3340a271832a0
+    size_bytes: 5201
   provenance:
     redistribution: permitted
     original: true
@@ -71,14 +71,14 @@ artifacts:
     license: Freeware
     rights_holder: Mark Kornweibel
     permission: >-
-      Fresh Systemless capture from the freely redistributable Boogers 1.5.2
-      Info-Mac distribution.
+      Fresh Systemless capture from the freely redistributable Boogers 1.5.2 Info-Mac
+      distribution.
     notes: >-
-      Classic 68K 460x280 content-only gameplay capture of Boogers 1.5.2 showing
-      the tank, brick wall, fuel bar, and live score counter at 10.
+      Classic 68K 460x280 content-only gameplay capture of Boogers 1.5.2 showing the
+      tank, brick wall, fuel bar, and live score counter at 10.
 ---
 
-![Boogers 1.5.2 gameplay](incoming/boogers-152/gameplay.png)
+![Boogers 1.5.2 gameplay](https://assets.systemless.org/catalogue/media/sha256/c6/c6d8b46b614e93b40d4103cea7d65027aec041c01768814511f3340a271832a0.png)
 
 **Boogers 1.5.2** is a classic 68K Macintosh arcade game by **Mark Kornweibel**,
 originally created in 1993 and updated and released as freeware in 1998.
