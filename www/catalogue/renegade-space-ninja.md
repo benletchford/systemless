@@ -3,9 +3,8 @@ id: renegade-space-ninja
 kind: game
 title: Renegade Space Ninja 1.0
 summary: >-
-  Classic Macintosh 2D fighting game in the spirit of Street Fighter II by
-  John Stiles, featuring six fighters, punch/kick/throw combat, and mystic
-  energy blasts.
+  Classic Macintosh 2D fighting game in the spirit of Street Fighter II by John
+  Stiles, featuring six fighters, punch/kick/throw combat, and mystic energy blasts.
 developer: John Stiles
 publisher: John Stiles
 year: 1996
@@ -24,11 +23,10 @@ compatibility:
     architecture: ppc
     environment: >-
       Native headless ci-test replay of the unchanged renegade-space-ninja-10.hqx
-      archive on PowerPC at 640x480. Boots cleanly through the intro story and
-      animated title screen, enters 1 Player character select, selects a fighter,
-      and runs live 1v1 fighting gameplay with movement and mystic energy blast
-      attacks across 530 frontend ticks (530 guest ticks) with zero
-      budget-exhausted frames.
+      archive on PowerPC at 640x480. Boots cleanly through the intro story and animated
+      title screen, enters 1 Player character select, selects a fighter, and runs live
+      1v1 fighting gameplay with movement and mystic energy blast attacks across 530
+      frontend ticks (530 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8391
   - date: "2026-12-20"
@@ -37,11 +35,10 @@ compatibility:
     architecture: 68k
     environment: >-
       Native headless ci-test replay of the unchanged renegade-space-ninja-10.hqx
-      archive on Classic 68K at 640x480. Boots cleanly through the intro story
-      and animated title screen, enters 1 Player character select, selects a
-      fighter, and runs live 1v1 fighting gameplay with movement and fiery
-      energy projectile attacks across 530 frontend ticks (1,130 guest ticks)
-      with zero budget-exhausted frames.
+      archive on Classic 68K at 640x480. Boots cleanly through the intro story and
+      animated title screen, enters 1 Player character select, selects a fighter, and runs
+      live 1v1 fighting gameplay with movement and fiery energy projectile attacks across
+      530 frontend ticks (1,130 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8391
 runtime:
@@ -54,32 +51,30 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/renegade-space-ninja-10.hqx
-    expected_sha256: e68d74dc67aae8cbba6f468c774585c6654e5b4661d5b3bcec37b5b1b4ff5b6e
-    expected_size: 1976871
+    type: sha256
+    sha256: e68d74dc67aae8cbba6f468c774585c6654e5b4661d5b3bcec37b5b1b4ff5b6e
+    size_bytes: 1976871
   provenance:
     redistribution: permitted
     original: true
     sources:
-    - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/renegade-space-ninja-10.hqx
+    - >-
+      https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/renegade-space-ninja-10.hqx
     - https://github.com/benletchford/systemless/issues/8391
     license: Freeware
     rights_holder: John Stiles
-    permission: >-
-      Author-submitted classic Macintosh game (From: John Stiles,
-      jstiles@cello.gina.calstate.edu) distributed via the Info-Mac Archive.
+    permission: "Author-submitted classic Macintosh game (From: John Stiles, jstiles@cello.gina.calstate.edu) distributed via the Info-Mac Archive."
     notes: >-
-      Original BinHex-encoded StuffIt archive renegade-space-ninja-10.hqx
-      (1,976,871 bytes, SHA-256
-      e68d74dc67aae8cbba6f468c774585c6654e5b4661d5b3bcec37b5b1b4ff5b6e)
+      Original BinHex-encoded StuffIt archive renegade-space-ninja-10.hqx (1,976,871
+      bytes, SHA-256 e68d74dc67aae8cbba6f468c774585c6654e5b4661d5b3bcec37b5b1b4ff5b6e)
       containing the fat PowerPC/68K application RSN 1.0/RSN.
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/renegade-space-ninja/gameplay.png
+    type: sha256
+    sha256: 4a2691c4788e4622ee2878bbb6536d90443a79191ccedf37a0a1ca7194ea08d3
+    size_bytes: 446787
   provenance:
     redistribution: permitted
     original: true
@@ -89,14 +84,14 @@ artifacts:
     license: Freeware
     rights_holder: John Stiles
     permission: >-
-      Fresh Systemless capture from the freely redistributable Renegade Space
-      Ninja 1.0 Info-Mac distribution.
+      Fresh Systemless capture from the freely redistributable Renegade Space Ninja
+      1.0 Info-Mac distribution.
     notes: >-
       PowerPC 640x480 content-only gameplay capture of Renegade Space Ninja 1.0
       showing live 1v1 combat with health bars and a mystic energy attack.
 ---
 
-![Renegade Space Ninja gameplay](incoming/renegade-space-ninja/gameplay.png)
+![Renegade Space Ninja gameplay](https://assets.systemless.org/catalogue/media/sha256/4a/4a2691c4788e4622ee2878bbb6536d90443a79191ccedf37a0a1ca7194ea08d3.png)
 
 **Renegade Space Ninja 1.0** is a classic 2D fighting game for PowerPC and 68K
 Macintosh by **John Stiles**, inspired by *Street Fighter II*.
