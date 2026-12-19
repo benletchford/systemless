@@ -5371,10 +5371,17 @@ impl super::TrapDispatcher {
             if !text[i].is_ascii_punctuation() && !is_separator(text[i]) {
                 continue;
             }
-            // Roman TextEdit binds punctuation to an adjacent nonbreaking
-            // space (MacRoman 0xCA), but still breaks on its other side.
+            // A numeric suffix stays attached to its digit even when a
+            // following nonbreaking space also binds it to the next word.
+            let numeric_suffix = matches!(text[i], b'%' | 0xA2 | 0xE4)
+                && i > left
+                && text[i - 1].is_ascii_digit();
             let bound_left = i > left && text[i - 1] == 0xCA;
             let bound_right = text.get(i + 1) == Some(&0xCA);
+            if numeric_suffix && bound_right {
+                continue;
+            }
+            // Other punctuation breaks on the side without a nonbreaking space.
             if bound_left || bound_right {
                 if !bound_left {
                     if pos < i {
@@ -5401,7 +5408,7 @@ impl super::TrapDispatcher {
             }
             // Percent, cent (¢) and per mille (‰) signs end the preceding number,
             // even when more digits follow ("12%34").
-            if matches!(text[i], b'%' | 0xA2 | 0xE4) && i > left && text[i - 1].is_ascii_digit() {
+            if numeric_suffix {
                 if pos <= i {
                     return (left as u16, (i + 1) as u16);
                 }
