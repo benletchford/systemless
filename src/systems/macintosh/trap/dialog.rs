@@ -5387,9 +5387,9 @@ impl super::TrapDispatcher {
                 left = i + 1;
                 continue;
             }
-            // $, MacRoman £ and ¥, and a leading decimal point start a word
+            // MacRoman currency prefixes ($, £, ¥, ¤) and a leading dot start a word
             // before a digit. Internal periods joined above.
-            if matches!(text[i], b'$' | 0xA3 | 0xB4 | b'.')
+            if matches!(text[i], b'$' | 0xA3 | 0xB4 | 0xDB | b'.')
                 && text.get(i + 1).is_some_and(u8::is_ascii_digit)
             {
                 if pos < i {
