@@ -7059,9 +7059,9 @@ fn ppc_modal_dialog(
                         // Copy leaves the selection and its moving edge intact.
                         handled_edit_event = cut && *last_mem_error == PPC_NO_ERR;
                     }
-                } else if !command || character.is_ascii_control() {
-                    // TEKey sees only the byte, so an unhandled printable Command
-                    // shortcut would replace the selection with its character.
+                } else if !command || matches!(character, 0x1c | 0x1d) {
+                    // TEKey only sees the byte. Keep horizontal navigation, but
+                    // don't turn unhandled shortcuts into typing or deletion.
                     let mut allocator = PpcProcessAllocatorView {
                         memory_manager: process_memory_manager,
                     };

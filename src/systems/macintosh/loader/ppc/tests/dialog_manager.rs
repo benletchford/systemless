@@ -2415,6 +2415,10 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
         (0x0843, 0x0100, 0, 0, 1),
         (right, 0, 0, 1, 1),
         (0x0778, 0x0100, 0, 1, 1),
+        // Command-Backspace and Command-Forward Delete leave both
+        // neighbors of the insertion point intact.
+        (0x3308, 0x0100, 0, 1, 1),
+        (0x757f, 0x0100, 0, 1, 1),
     ] {
         loaded.cpu.pc = loaded.entry_pc;
         loaded.cpu.lr = PPC_HALT_PC;
@@ -2448,7 +2452,7 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
             loaded.memory.read_u32_be(te_ptr + PPC_TE_HTEXT_OFFSET),
             Some(item_text_handles[expected_field])
         );
-        if matches!(message, 0x0863 | 0x0758 | 0x0976 | 0x0843 | 0x0778) {
+        if matches!(message, 0x0863 | 0x0758 | 0x0976 | 0x0843 | 0x0778 | 0x3308 | 0x757f) {
             let expected = match message {
                 0x0863 => {
                     assert_eq!(ppc_te_scrap_bytes(&mut loaded.memory), b"ia");
