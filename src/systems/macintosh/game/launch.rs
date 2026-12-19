@@ -1654,7 +1654,7 @@ fn find_exported_resource_sidecar(
         let Ok(rel) = path.strip_prefix(root) else {
             continue;
         };
-        let sidecar = root.join(format!("__rsrc__{}", rel.to_string_lossy()));
+        let sidecar = root.join(prefixed_sidecar_path(rel));
         if let Ok(bytes) = std::fs::read(&sidecar) {
             if !bytes.is_empty() {
                 return Some((root.to_path_buf(), host_relative_guest_path(rel), bytes));
@@ -1689,12 +1689,17 @@ fn read_regular_sidecar(root: &std::path::Path, rel: &std::path::Path) -> Option
     None
 }
 
+fn prefixed_sidecar_path(rel: &std::path::Path) -> std::path::PathBuf {
+    let mut prefixed = std::ffi::OsString::from("__rsrc__");
+    prefixed.push(rel.as_os_str());
+    prefixed.into()
+}
+
 fn read_exported_resource_sidecar_for_rel(
     root: &std::path::Path,
     rel: &std::path::Path,
 ) -> Option<Vec<u8>> {
-    let prefixed = format!("__rsrc__{}", rel.to_string_lossy());
-    read_regular_sidecar(root, std::path::Path::new(&prefixed)).or_else(|| {
+    read_regular_sidecar(root, &prefixed_sidecar_path(rel)).or_else(|| {
         let sidecar = rel.parent()?.join(".rsrc").join(rel.file_name()?);
         read_regular_sidecar(root, &sidecar)
     })
@@ -9363,6 +9368,26 @@ mod tests {
         assert_eq!(
             runner.dispatcher().vfs.get("Disc/Install/Game"),
             Some(b"data fork".as_slice())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prefixed_sidecar_lookup_preserves_host_filename_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+        let media = tempfile::tempdir().unwrap();
+        let root = media.path();
+        let rel = std::path::Path::new(std::ffi::OsStr::from_bytes(b"Movie\xff"));
+        std::fs::write(root.join("__rsrc__Movie\u{fffd}"), b"other").unwrap();
+        assert_eq!(read_exported_resource_sidecar_for_rel(root, rel), None);
+
+        let exact = std::ffi::OsStr::from_bytes(b"__rsrc__Movie\xff");
+        std::fs::write(root.join(exact), b"correct").unwrap();
+        let (_, _, fork) = find_exported_resource_sidecar(&root.join(rel)).unwrap();
+        assert_eq!(fork, b"correct");
+        assert_eq!(
+            read_exported_resource_sidecar_for_rel(root, rel).as_deref(),
+            Some(&b"correct"[..])
         );
     }
 
