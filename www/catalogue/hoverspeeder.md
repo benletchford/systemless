@@ -24,11 +24,10 @@ compatibility:
     environment: >-
       Native headless ci-test replay of the unchanged hoverspeeder.hqx archive on
       PowerPC (--prefer-powerpc) at 800x600. Dismisses the QuickDraw speed advisory,
-      advances through the M2GE v2 splash and HOVERSPEEDER title screen, starts Course
-      1 (Yellow-Green Plain), accelerates to MAX power past the green starting light
-      (TIME 00:01:23), and steers right across the scrolling perspective-2D track
-      across 2,010 frontend ticks (2,010 guest ticks) with zero budget-exhausted
-      frames.
+      advances through the M2GE v2 splash and HOVERSPEEDER title screen, starts Course 1
+      (Yellow-Green Plain), accelerates to MAX power past the green starting light (TIME
+      00:01:23), and steers right across the scrolling perspective-2D track across 2,010
+      frontend ticks (2,010 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8351
 runtime:
@@ -41,10 +40,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/hoverspeeder.hqx
-    expected_sha256: a629a8910f5a5d0b4d2b35d26ed66e67b85258f3cd9e18d3676ce16717a4bb0e
-    expected_size: 1133937
+    type: sha256
+    sha256: a629a8910f5a5d0b4d2b35d26ed66e67b85258f3cd9e18d3676ce16717a4bb0e
+    size_bytes: 1133937
   provenance:
     redistribution: permitted
     original: true
@@ -64,8 +62,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/hoverspeeder/gameplay.png
+    type: sha256
+    sha256: d26f3aea90e6422cf085d76866aa662a6cf2a7fe2caa09aba4feaef0a2661b1e
+    size_bytes: 9016
   provenance:
     redistribution: permitted
     original: true
@@ -78,12 +77,12 @@ artifacts:
       Fresh Systemless capture from the freely redistributable HoverSpeeder 1.00(E)
       Info-Mac shareware distribution.
     notes: >-
-      PowerPC 320x176 content-only gameplay capture of HoverSpeeder 1.00(E) on Course 1
-      (Yellow-Green Plain) accelerating at MAX power and steering right past the
+      PowerPC 320x176 content-only gameplay capture of HoverSpeeder 1.00(E) on Course
+      1 (Yellow-Green Plain) accelerating at MAX power and steering right past the
       starting gate.
 ---
 
-![HoverSpeeder 1.00(E) gameplay](incoming/hoverspeeder/gameplay.png)
+![HoverSpeeder 1.00(E) gameplay](https://assets.systemless.org/catalogue/media/sha256/d2/d26f3aea90e6422cf085d76866aa662a6cf2a7fe2caa09aba4feaef0a2661b1e.png)
 
 **HoverSpeeder 1.00(E)** is a classic Macintosh perspective-2D jet-hover racing
 game by **A. Takano (CoolBreezeSTUDIO)**, built on the M2GE v2 engine. Race
