@@ -1690,11 +1690,11 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
     }
     // Roman TextEdit joins hyphenated letters, but splits numeric ranges
     // and repeated hyphens. Keep accented MacRoman letters eligible.
-    // Currency, trademark and math symbols split words just like punctuation.
+    // Spacing acute and diaeresis (0xAB, 0xAC) also split words.
     let macroman_separator = |b: u8| {
         matches!(
             b,
-            0xA0..=0xA6 | 0xA8..=0xAA | 0xAD | 0xB0..=0xBD | 0xC0..=0xC9
+            0xA0..=0xA6 | 0xA8..=0xAD | 0xB0..=0xBD | 0xC0..=0xC9
                 | 0xD0..=0xD7 | 0xDA..=0xDD | 0xE0..=0xE4 | 0xF0
         )
     };
