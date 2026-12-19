@@ -4,6 +4,7 @@
 //! packs), runner initialization, and post-load configuration so all
 //! frontends behave identically.
 
+use crate::disk_image::HfsPlusRoot;
 use crate::loader::cfrg::{
     parse_cfrg_resource, select_powerpc_application_fragment, ARCH_POWERPC, LOCATION_ON_DISK_FLAT,
     USAGE_LIB, WHOLE_FORK,
@@ -363,7 +364,7 @@ pub fn load_game_from_path(
     runner.clear_executable_candidates();
     if let Ok(folder) = std::env::var("SYSTEMLESS_INSTALL_FOLDER") {
         let image = std::rc::Rc::new(read_host_file(path)?);
-        let (contents, shared) = extract_shared_disk_image(image)?
+        let (contents, shared) = extract_shared_disk_image(image, HfsPlusRoot::LaunchPath)?
             .ok_or_else(|| "--install-folder requires an HFS disk image".to_owned())?;
         return launch_installed_disc_folder(runner, contents, shared, &folder);
     }
@@ -481,6 +482,45 @@ pub fn load_game_from_path_with_volumes<P: AsRef<std::path::Path>>(
     Ok((app, mounted.into_iter().map(|(volume, _)| volume).collect()))
 }
 
+/// Insert media between guest execution slices and post a disk insertion
+/// event after its contents are available through the File Manager.
+pub fn insert_locked_volume_from_path(
+    runner: &mut FixtureRunner,
+    path: &std::path::Path,
+) -> Result<MountedVolume, String> {
+    let volume = if path.is_dir() {
+        mount_locked_volume_from_path(runner, path)?
+    } else {
+        let image = std::rc::Rc::new(read_host_file(path)?);
+        mount_locked_volume_shared_image(runner, image, HfsPlusRoot::VolumeName)?
+    };
+    runner.notify_disk_insertion(volume.ref_num);
+    Ok(volume)
+}
+
+/// Insert an in-memory disk image between guest execution slices.
+pub fn insert_locked_volume_image(
+    runner: &mut FixtureRunner,
+    bytes: &[u8],
+) -> Result<MountedVolume, String> {
+    let (image, _) = crate::disk_image::extract_disk_image(bytes, false, HfsPlusRoot::VolumeName)?
+        .ok_or_else(|| "not a supported disk image".to_string())?;
+    let volume = mount_locked_volume_contents(runner, image)?;
+    runner.notify_disk_insertion(volume.ref_num);
+    Ok(volume)
+}
+
+/// Insert an image owned by the host. Contiguous file extents retain the
+/// image as their backing storage for the lifetime of the mounted disk.
+pub fn insert_owned_volume_image(
+    runner: &mut FixtureRunner,
+    bytes: Vec<u8>,
+) -> Result<MountedVolume, String> {
+    let volume = mount_locked_volume_shared_image(runner, std::rc::Rc::new(bytes), HfsPlusRoot::VolumeName)?;
+    runner.notify_disk_insertion(volume.ref_num);
+    Ok(volume)
+}
+
 /// Mount a disk image or host folder as an additional hardware-locked volume.
 ///
 /// Disk images are those accepted by [`mount_locked_volume_image`]. A folder
@@ -494,7 +534,7 @@ pub fn mount_locked_volume_from_path(
 ) -> Result<MountedVolume, String> {
     if !path.is_dir() {
         let image: std::rc::Rc<dyn AsRef<[u8]>> = std::rc::Rc::new(read_host_file(path)?);
-        return mount_locked_volume_shared_image(runner, image);
+        return mount_locked_volume_shared_image(runner, image, HfsPlusRoot::LaunchPath);
     }
 
     let canonical = std::fs::canonicalize(path)
@@ -593,8 +633,9 @@ pub fn mount_locked_volume_image(
 fn mount_locked_volume_shared_image(
     runner: &mut FixtureRunner,
     image: std::rc::Rc<dyn AsRef<[u8]>>,
+    root: HfsPlusRoot,
 ) -> Result<MountedVolume, String> {
-    let (contents, shared) = extract_shared_disk_image(image)?.ok_or_else(|| {
+    let (contents, shared) = extract_shared_disk_image(image, root)?.ok_or_else(|| {
         "not a supported disk image (DiskCopy 4.2, raw HFS or HFS+, Apple partition map, or UDIF)"
             .to_string()
     })?;
@@ -628,6 +669,37 @@ fn mount_locked_volume_contents_with_shared_data(
     if name.is_empty() || name.contains('/') {
         return Err(format!("invalid volume name {volume_name:?}"));
     }
+    // A root with a resource-fork prefix would alias another volume
+    // during lock checks and unmount. Reject it before publishing any files.
+    // Match the ASCII case folding used by volume lookup.
+    if TrapDispatcher::resource_fork_backing_path(&name.to_ascii_lowercase()).is_some() {
+        return Err(format!("reserved volume name {volume_name:?}"));
+    }
+    // Both disk images and host folders can contain distinct names that
+    // resolve to the same guest path. Validate before publishing any entry.
+    let mut targets = std::collections::HashMap::new();
+    for (raw, is_file) in dirs
+        .iter()
+        .map(|dir| (dir, false))
+        .chain(files.iter().map(|file| (&file.path, true)))
+    {
+        let path = TrapDispatcher::normalize_vfs_path(raw);
+        if (!path.contains('/') && (is_file || path != name))
+            || targets.insert(path.to_ascii_lowercase(), is_file).is_some()
+        {
+            return Err(format!("ambiguous guest path on mounted volume: {path:?}"));
+        }
+    }
+    // A colon can introduce implicit directories. Check after collecting all
+    // entries so the result does not depend on host directory iteration order.
+    for path in targets.keys() {
+        for (end, _) in path.match_indices('/') {
+            if targets.get(&path[..end]) == Some(&true) {
+                return Err(format!("file used as a directory on mounted folder: {path:?}"));
+            }
+        }
+    }
+
     // Volumes are top-level VFS directories, so any existing volume, folder or
     // file of the same name would merge with this one.
     let dispatcher = runner.dispatcher();
@@ -640,6 +712,13 @@ fn mount_locked_volume_contents_with_shared_data(
         || !vfs_files_on_volume(runner, &name).is_empty();
     if in_use {
         return Err(format!("volume name {name:?} is already in use"));
+    }
+
+    // The File Manager also exposes the magnitude of this reference as a
+    // positive signed drive number. Reusing a released reference could make
+    // a stale working directory address a different disc.
+    if *dispatcher.next_vfs_volume_ref_num == i16::MIN {
+        return Err("no more drive numbers are available in this session".into());
     }
 
     let dispatcher = runner.dispatcher_mut();
@@ -680,6 +759,7 @@ fn mount_locked_volume_contents_with_shared_data(
             dispatcher.set_vfs_entry_dates(&path, file.created_date, file.modified_date);
         }
     }
+    dispatcher.register_removable_volume(ref_num);
     Ok(MountedVolume {
         name,
         ref_num,
@@ -975,7 +1055,7 @@ fn load_shared_disk_image(
     runner: &mut FixtureRunner,
     image: std::rc::Rc<dyn AsRef<[u8]>>,
 ) -> Result<LoadedApp, String> {
-    let (contents, shared) = extract_shared_disk_image(image)?
+    let (contents, shared) = extract_shared_disk_image(image, HfsPlusRoot::LaunchPath)?
         .ok_or_else(|| "Not a DC42/raw HFS disk image".to_string())?;
     load_disk_image_payload(
         runner,
@@ -1065,6 +1145,7 @@ fn launch_installed_disc_folder(
 /// returning, per file, the range of `image` that holds it.
 fn extract_shared_disk_image(
     image: std::rc::Rc<dyn AsRef<[u8]>>,
+    root: HfsPlusRoot,
 ) -> Result<
     Option<(
         crate::disk_image::DiskImageContents,
@@ -1073,7 +1154,7 @@ fn extract_shared_disk_image(
     String,
 > {
     let Some((contents, ranges)) =
-        crate::disk_image::extract_dc42_or_hfs_deferring_data((*image).as_ref())?
+        crate::disk_image::extract_disk_image((*image).as_ref(), true, root)?
     else {
         return Ok(None);
     };
@@ -1580,7 +1661,7 @@ fn find_exported_resource_sidecar(
         let Ok(rel) = path.strip_prefix(root) else {
             continue;
         };
-        let sidecar = root.join(format!("__rsrc__{}", rel.to_string_lossy()));
+        let sidecar = root.join(prefixed_sidecar_path(rel));
         if let Ok(bytes) = std::fs::read(&sidecar) {
             if !bytes.is_empty() {
                 return Some((root.to_path_buf(), host_relative_guest_path(rel), bytes));
@@ -1590,22 +1671,45 @@ fn find_exported_resource_sidecar(
     None
 }
 
+// Sidecars are looked up separately from the directory walk. Apply the
+// same no-symlinks policy to each component, including hidden directories.
+// As in collect_host_directory, the host tree must be stable during import.
+fn read_regular_sidecar(root: &std::path::Path, rel: &std::path::Path) -> Option<Vec<u8>> {
+    let mut path = root.to_owned();
+    let mut parts = rel.components().peekable();
+    while let Some(part) = parts.next() {
+        let std::path::Component::Normal(name) = part else {
+            return None;
+        };
+        path.push(name);
+        let kind = std::fs::symlink_metadata(&path).ok()?.file_type();
+        if parts.peek().is_none() {
+            if !kind.is_file() {
+                return None;
+            }
+            return std::fs::read(path).ok().filter(|bytes| !bytes.is_empty());
+        }
+        if !kind.is_dir() {
+            return None;
+        }
+    }
+    None
+}
+
+fn prefixed_sidecar_path(rel: &std::path::Path) -> std::path::PathBuf {
+    let mut prefixed = std::ffi::OsString::from("__rsrc__");
+    prefixed.push(rel.as_os_str());
+    prefixed.into()
+}
+
 fn read_exported_resource_sidecar_for_rel(
     root: &std::path::Path,
     rel: &std::path::Path,
 ) -> Option<Vec<u8>> {
-    let sidecar = root.join(format!("__rsrc__{}", rel.to_string_lossy()));
-    if let Ok(bytes) = std::fs::read(sidecar) {
-        if !bytes.is_empty() {
-            return Some(bytes);
-        }
-    }
-    let parent = rel.parent()?;
-    let file_name = rel.file_name()?;
-    let sidecar = root.join(parent).join(".rsrc").join(file_name);
-    std::fs::read(sidecar)
-        .ok()
-        .filter(|bytes| !bytes.is_empty())
+    read_regular_sidecar(root, &prefixed_sidecar_path(rel)).or_else(|| {
+        let sidecar = rel.parent()?.join(".rsrc").join(rel.file_name()?);
+        read_regular_sidecar(root, &sidecar)
+    })
 }
 
 /// Load a game from an extracted host directory.
@@ -6048,6 +6152,52 @@ mod tests {
     }
 
     #[test]
+    fn live_insertion_rejects_reused_hfsplus_directory_ids() {
+        let mut builder = hfsplus::testutil::HfsPlusImageBuilder::new();
+        builder.add_file("First", b"", 0o100644);
+        builder.add_file("Other", b"", 0o100644);
+        let mut bytes = builder.build();
+        // Replace both file records with empty folders sharing one catalog ID.
+        for name in ["First", "Other"] {
+            let key: Vec<_> = name.encode_utf16().flat_map(u16::to_be_bytes).collect();
+            let start = bytes.windows(key.len()).position(|w| w == key).unwrap() + key.len();
+            assert_eq!(&bytes[start..start + 2], &[0, 2]);
+            bytes[start..start + 2].copy_from_slice(&1u16.to_be_bytes());
+            bytes[start + 8..start + 12].copy_from_slice(&42u32.to_be_bytes());
+        }
+        let mut runner = new_runner();
+        let before = runner.event_manager_snapshot().queue_len;
+        let error = insert_owned_volume_image(&mut runner, bytes).unwrap_err();
+        assert!(error.contains("repeated HFS+ directory ID"), "{error}");
+        assert_eq!(runner.event_manager_snapshot().queue_len, before);
+        assert!(mounted_volume_summary(&runner).is_empty());
+    }
+
+    #[test]
+    fn live_insertion_rejects_case_collisions_in_disk_images() {
+        let mut builder = hfsplus::testutil::HfsPlusImageBuilder::new();
+        builder.add_file("Intro", b"first", 0o100644);
+        builder.add_file("INTRO", b"second", 0o100644);
+        let bytes = builder.build();
+        let mut runner = new_runner();
+        let before = runner.event_manager_snapshot().queue_len;
+        for owned in [false, true] {
+            let result = if owned {
+                insert_owned_volume_image(&mut runner, bytes.clone())
+            } else {
+                insert_locked_volume_image(&mut runner, &bytes)
+            };
+            assert!(result.unwrap_err().contains("ambiguous guest path"));
+            assert_eq!(runner.event_manager_snapshot().queue_len, before);
+        }
+        let mut valid = hfsplus::testutil::HfsPlusImageBuilder::new();
+        valid.add_file("Intro", b"first", 0o100644);
+        let volume = insert_owned_volume_image(&mut runner, valid.build()).unwrap();
+        assert_eq!(volume.file_count, 1);
+        assert_eq!(runner.event_manager_snapshot().queue_len, before + 1);
+    }
+
+    #[test]
     fn disk_image_payload_preserves_source_volume_lock_state() {
         let mut builder = hfsplus::testutil::HfsPlusImageBuilder::new();
         builder.add_file("Data File", b"contents", 0o100644);
@@ -9492,6 +9642,177 @@ mod tests {
             runner.dispatcher().vfs.get("Disc/Install/Game"),
             Some(b"data fork".as_slice())
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prefixed_sidecar_lookup_preserves_host_filename_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+        let media = tempfile::tempdir().unwrap();
+        let root = media.path();
+        let rel = std::path::Path::new(std::ffi::OsStr::from_bytes(b"Movie\xff"));
+        std::fs::write(root.join("__rsrc__Movie\u{fffd}"), b"other").unwrap();
+        assert_eq!(read_exported_resource_sidecar_for_rel(root, rel), None);
+
+        let exact = std::ffi::OsStr::from_bytes(b"__rsrc__Movie\xff");
+        std::fs::write(root.join(exact), b"correct").unwrap();
+        let (_, _, fork) = find_exported_resource_sidecar(&root.join(rel)).unwrap();
+        assert_eq!(fork, b"correct");
+        assert_eq!(
+            read_exported_resource_sidecar_for_rel(root, rel).as_deref(),
+            Some(&b"correct"[..])
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn live_insertion_skips_linked_resource_sidecars() {
+        use std::os::unix::fs::symlink;
+        let media = tempfile::tempdir().unwrap();
+        let folder = media.path().join("Disc");
+        let sibling = media.path().join("Other");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::create_dir(&sibling).unwrap();
+        for name in ["Intro", "Movie", "Credits"] {
+            std::fs::write(folder.join(name), b"data").unwrap();
+            std::fs::write(sibling.join(name), b"unrelated").unwrap();
+        }
+        symlink(sibling.join("Intro"), folder.join("__rsrc__Intro")).unwrap();
+        symlink(&sibling, folder.join(".rsrc")).unwrap();
+        std::fs::write(folder.join("__rsrc__Credits"), b"credits").unwrap();
+
+        let mut runner = new_runner();
+        insert_locked_volume_from_path(&mut runner, &folder).unwrap();
+        let forks = &runner.dispatcher().vfs_rsrc;
+        assert!(forks.get("Disc/Intro").is_none());
+        assert!(forks.get("Disc/Movie").is_none());
+        assert_eq!(forks.get("Disc/Credits").unwrap(), b"credits");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn live_insertion_rejects_a_file_used_as_a_parent_before_mounting() {
+        let media = tempfile::tempdir().unwrap();
+        let folder = media.path().join("Disc");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("Movies"), b"file").unwrap();
+        std::fs::write(folder.join("movies:Clips:Intro"), b"flat").unwrap();
+
+        let mut runner = new_runner();
+        let before = runner.event_manager_snapshot().queue_len;
+        assert!(insert_locked_volume_from_path(&mut runner, &folder).is_err());
+        assert!(runner.dispatcher().vfs_volume_by_name("Disc").is_none());
+        assert!(runner.vfs_directory_snapshot("Disc").is_none());
+        assert!(runner.vfs_file_snapshot("Disc/Movies").is_none());
+        assert_eq!(runner.event_manager_snapshot().queue_len, before);
+
+        std::fs::remove_file(folder.join("movies:Clips:Intro")).unwrap();
+        let volume = insert_locked_volume_from_path(&mut runner, &folder).unwrap();
+        assert_eq!(volume.file_count, 1);
+        assert_eq!(runner.event_manager_snapshot().queue_len, before + 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn live_insertion_rejects_colliding_guest_paths_before_mounting() {
+        let media = tempfile::tempdir().unwrap();
+        let folder = media.path().join("Disc");
+        std::fs::create_dir_all(folder.join("Movies")).unwrap();
+        std::fs::write(folder.join("Movies/Intro"), b"nested").unwrap();
+        std::fs::write(folder.join("Movies:Intro"), b"flat").unwrap();
+
+        let mut runner = new_runner();
+        let before = runner.event_manager_snapshot().queue_len;
+        assert!(insert_locked_volume_from_path(&mut runner, &folder).is_err());
+        assert!(runner.dispatcher().vfs_volume_by_name("Disc").is_none());
+        assert!(runner.vfs_directory_snapshot("Disc").is_none());
+        assert!(runner.vfs_file_snapshot("Disc/Movies/Intro").is_none());
+        assert_eq!(runner.event_manager_snapshot().queue_len, before);
+
+        std::fs::remove_file(folder.join("Movies:Intro")).unwrap();
+        let volume = insert_locked_volume_from_path(&mut runner, &folder).unwrap();
+        assert_eq!(volume.file_count, 1);
+        assert_eq!(runner.event_manager_snapshot().queue_len, before + 1);
+    }
+
+    #[test]
+    fn live_insertion_rejects_resource_backing_names_before_mounting() {
+        let media = tempfile::tempdir().unwrap();
+        let mut runner = new_runner();
+        let before = runner.event_manager_snapshot().queue_len;
+        for name in ["__rsrc__Disc", "__RsRc__Disc"] {
+            let folder = media.path().join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("Movie"), b"movie bytes").unwrap();
+            assert!(insert_locked_volume_from_path(&mut runner, &folder).is_err());
+            assert!(runner.dispatcher().vfs_volume_by_name(name).is_none());
+            assert!(runner.vfs_directory_snapshot(name).is_none());
+            assert!(runner.vfs_file_snapshot(&format!("{name}/Movie")).is_none());
+            assert_eq!(runner.event_manager_snapshot().queue_len, before);
+        }
+    }
+
+    #[test]
+    fn live_insertion_preserves_released_references_at_drive_number_limit() {
+        let media = tempfile::tempdir().unwrap();
+        let image = write_volume_test_image(media.path(), "disc.img");
+        let bytes = std::fs::read(image).unwrap();
+        let mut runner = new_runner();
+        runner.dispatcher_mut().next_vfs_volume_ref_num.with_mut(|next| *next = -i16::MAX);
+        let mounted = insert_locked_volume_image(&mut runner, &bytes).unwrap();
+        assert_eq!(mounted.ref_num, -i16::MAX);
+        runner.unmount_removable_volume(mounted.ref_num).unwrap();
+        let before = runner.event_manager_snapshot().queue_len;
+        assert!(insert_locked_volume_image(&mut runner, &bytes).is_err());
+        assert!(runner.dispatcher().vfs_volume_by_name(&mounted.name).is_none());
+        assert_eq!(runner.event_manager_snapshot().queue_len, before);
+    }
+
+    #[test]
+    fn live_insertion_withdraws_only_the_removed_discs_pending_event() {
+        let media = tempfile::tempdir().unwrap();
+        let mut runner = new_runner();
+        let before = runner.event_manager_snapshot().queue_len;
+        let insert = |runner: &mut FixtureRunner, name: &str| {
+            let folder = media.path().join(name);
+            std::fs::create_dir(&folder).unwrap();
+            insert_locked_volume_from_path(runner, &folder).unwrap()
+        };
+        let first = insert(&mut runner, "First");
+        let second = insert(&mut runner, "Second");
+        assert_eq!(runner.event_manager_snapshot().queue_len, before + 2);
+        assert!(runner.unmount_removable_volume(-1).is_err());
+        assert_eq!(runner.event_manager_snapshot().queue_len, before + 2);
+        runner.unmount_removable_volume(first.ref_num).unwrap();
+        assert_eq!(runner.event_manager_snapshot().queue_len, before + 1);
+        let event = runner.dispatcher().event_queue.get(before).unwrap();
+        assert_eq!((event.what, event.message), (7, u32::from(second.ref_num.unsigned_abs())));
+    }
+
+    #[test]
+    fn live_insertion_posts_the_mounted_drives_number_once() {
+        use crate::memory::{globals::addr, MemoryBus};
+
+        let media = tempfile::tempdir().unwrap();
+        let image = write_volume_test_image(media.path(), "disc.img");
+        let bytes = std::fs::read(&image).unwrap();
+        let mut runner = new_runner();
+        let before = runner.event_manager_snapshot().queue_len;
+        let mounted = insert_locked_volume_image(&mut runner, &bytes).unwrap();
+        assert_eq!(mounted.name, "TestVolume");
+        let event = runner.dispatcher().event_queue.get(before).unwrap();
+        assert_eq!((event.what, event.message), (7, u32::from(mounted.ref_num.unsigned_abs())));
+        assert!(runner.vfs_file_snapshot(&format!("{}/Data File", mounted.name)).is_some());
+        assert!(insert_locked_volume_from_path(&mut runner, &image).is_err());
+        assert_eq!(runner.event_manager_snapshot().queue_len, before + 1);
+
+        // SysEvtMask suppresses the notification without preventing mounting.
+        runner.bus_mut().write_word(addr::SYS_EVT_MASK, 0);
+        let folder = media.path().join("Disc Two");
+        std::fs::create_dir(&folder).unwrap();
+        let second = insert_locked_volume_from_path(&mut runner, &folder).unwrap();
+        assert_ne!(mounted.ref_num, second.ref_num);
+        assert_eq!(runner.event_manager_snapshot().queue_len, before + 1);
     }
 
     #[test]

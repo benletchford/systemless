@@ -5473,6 +5473,33 @@ impl TrapDispatcher {
         ref_num
     }
 
+    pub(crate) fn register_removable_volume(&mut self, ref_num: i16) {
+        self.process_file_system
+            .with_mut(|fs| fs.register_removable_volume(ref_num));
+    }
+
+    pub(crate) fn unmount_removable_volume(
+        &mut self,
+        ref_num: i16,
+    ) -> std::result::Result<(), i16> {
+        self.process_file_system.with_mut(|fs| {
+            self.event_queue.with_mut(|queue| fs.unmount_removable_volume(ref_num, queue))
+        })
+    }
+
+    pub(crate) fn unmount_volume_spec(&mut self, name: &str, reference: i16) -> i16 {
+        self.process_file_system.with_mut(|fs| {
+            self.event_queue.with_mut(|queue| fs.unmount_volume_spec(name, reference, queue))
+        })
+    }
+
+    pub(crate) fn take_unmounted_volumes(
+        &mut self,
+    ) -> Vec<crate::process_context::UnmountedVolume> {
+        self.process_file_system
+            .with_mut(|fs| fs.unmounted_volumes.drain(..).collect())
+    }
+
     pub(crate) fn vfs_volume_by_name(&self, name: &str) -> Option<&VfsVolume> {
         let normalized = Self::normalize_vfs_path(name);
         self.vfs_volumes

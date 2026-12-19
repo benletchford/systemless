@@ -116,7 +116,7 @@ async function qualify(runtime,wasm,cases) {
   try {
    const bytes=guestBytes.slice(0);
    const config={id:'gpu-compute-'+architecture,architecture,launch_modifiers:[],show_menu_bar:true,screen_depth:null,application_partition_size:null,remove_paths:[],runtime_pacing:{max_ticks_per_paint:2,reset_slack_ticks:4,cpu_mhz:25,adaptive_min_cpu_mhz:null},arrows_as_numpad:false};
-   post('boot',{protocolVersion:8,moduleUrl,wasmUrl,gameBytes:bytes,config:JSON.stringify(config),pluginForks:[],gpuCompute},[bytes]);
+   post('boot',{protocolVersion:9,moduleUrl,wasmUrl,gameBytes:bytes,config:JSON.stringify(config),pluginForks:[],gpuCompute},[bytes]);
    await next(m=>m.type==='ready',180000);
    console.log('booted',label);
    let status=null;
