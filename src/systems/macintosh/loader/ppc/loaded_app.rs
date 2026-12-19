@@ -145,6 +145,45 @@ pub struct PpcLoadedApp {
     pub(crate) rave: PpcRaveState,
     pub(crate) glm_page_free_all_queue: VecDeque<u32>,
     pub(crate) glm_error: u32,
+    #[cfg(feature = "ppc-jit-wasm")]
+    pub(crate) wasm_jit: wasm_jit::PpcWasmJitState,
+}
+
+#[cfg(feature = "ppc-jit-wasm")]
+impl PpcLoadedApp {
+    pub fn set_ppc_wasm_jit_enabled(&mut self, enabled: bool) {
+        self.wasm_jit.set_enabled(enabled);
+    }
+
+    pub fn ppc_wasm_jit_enabled(&self) -> bool {
+        self.wasm_jit.is_enabled()
+    }
+
+    pub fn take_ppc_wasm_jit_compiles(&mut self) -> Vec<ppc::jit_wasm::WasmCompileJob> {
+        self.wasm_jit.take_pending_compiles()
+    }
+
+    pub fn complete_ppc_wasm_jit_compile(
+        &mut self,
+        job_id: u64,
+        handle: u32,
+    ) -> ppc::jit_wasm::WasmInstallOutcome {
+        let emulate_data = self.cpu.alignment_policy == ppc::PpcAlignmentPolicy::EmulateData;
+        self.wasm_jit
+            .complete_compile(job_id, handle, &mut self.memory, emulate_data)
+    }
+
+    pub fn cancel_ppc_wasm_jit_compile(&mut self, job_id: u64) -> bool {
+        self.wasm_jit.cancel_compile(job_id)
+    }
+
+    pub fn take_ppc_wasm_jit_retired(&mut self) -> Vec<u32> {
+        self.wasm_jit.take_retired_handles()
+    }
+
+    pub fn ppc_wasm_jit_stats(&self) -> ppc::jit_wasm::WasmJitStats {
+        self.wasm_jit.stats()
+    }
 }
 
 /// Work a callback runner does right after an asynchronous callback returns,

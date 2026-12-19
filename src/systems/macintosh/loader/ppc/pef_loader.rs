@@ -1274,6 +1274,8 @@ fn load_pef_application_with_optional_disk_fragment(
         rave: PpcRaveState::default(),
         glm_page_free_all_queue: VecDeque::new(),
         glm_error: 0,
+        #[cfg(feature = "ppc-jit-wasm")]
+        wasm_jit: wasm_jit::PpcWasmJitState::default(),
     })
 }
 

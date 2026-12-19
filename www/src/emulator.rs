@@ -602,6 +602,44 @@ impl Machine {
             .set_classic_gl_gpu_renderer(Box::new(proxy.clone()));
     }
 
+    #[cfg(all(feature = "ppc-jit-wasm", target_arch = "wasm32"))]
+    pub fn set_ppc_wasm_jit_enabled(&mut self, enabled: bool) -> bool {
+        self.runner.set_ppc_wasm_jit_enabled(enabled)
+    }
+
+    #[cfg(all(feature = "ppc-jit-wasm", target_arch = "wasm32"))]
+    pub fn take_ppc_wasm_jit_compiles(
+        &mut self,
+    ) -> Vec<systemless::systems::macintosh::loader::ppc::wasm_jit::WasmCompileJob> {
+        self.runner.take_ppc_wasm_jit_compiles()
+    }
+
+    #[cfg(all(feature = "ppc-jit-wasm", target_arch = "wasm32"))]
+    pub fn complete_ppc_wasm_jit_compile(
+        &mut self,
+        job_id: u64,
+        handle: u32,
+    ) -> Option<systemless::systems::macintosh::loader::ppc::wasm_jit::WasmInstallOutcome> {
+        self.runner.complete_ppc_wasm_jit_compile(job_id, handle)
+    }
+
+    #[cfg(all(feature = "ppc-jit-wasm", target_arch = "wasm32"))]
+    pub fn cancel_ppc_wasm_jit_compile(&mut self, job_id: u64) -> bool {
+        self.runner.cancel_ppc_wasm_jit_compile(job_id)
+    }
+
+    #[cfg(all(feature = "ppc-jit-wasm", target_arch = "wasm32"))]
+    pub fn take_ppc_wasm_jit_retired(&mut self) -> Vec<u32> {
+        self.runner.take_ppc_wasm_jit_retired()
+    }
+
+    #[cfg(all(feature = "ppc-jit-wasm", target_arch = "wasm32"))]
+    pub fn ppc_wasm_jit_stats(
+        &self,
+    ) -> Option<systemless::systems::macintosh::loader::ppc::wasm_jit::WasmJitStats> {
+        self.runner.ppc_wasm_jit_stats()
+    }
+
     pub fn screen_size(&self) -> (u32, u32) {
         let (_, _, w, h, _) = self.runner.dispatcher().screen_mode;
         (w as u32, h as u32)
