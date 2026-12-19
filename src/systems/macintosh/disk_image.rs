@@ -438,9 +438,6 @@ fn extract_hfsplus(bytes: &[u8], root: HfsPlusRoot) -> Result<DiskImageContents,
         &catalog,
         extents.as_ref(),
         &volume_name,
-        hfsplus::catalog::CNID_ROOT_FOLDER,
-        "",
-        "",
         &mut dirs,
         &mut files,
     )?;
@@ -468,23 +465,28 @@ fn extract_hfsplus(bytes: &[u8], root: HfsPlusRoot) -> Result<DiskImageContents,
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn collect_hfsplus_directory<R: Read + Seek>(
     reader: &mut R,
     volume: &hfsplus::volume::VolumeHeader,
     catalog: &hfsplus::btree::BTreeHeaderRecord,
     extents: Option<&hfsplus::btree::BTreeHeaderRecord>,
     volume_name: &str,
-    parent_cnid: u32,
-    raw_dir: &str,
-    vfs_dir: &str,
     dirs: &mut Vec<String>,
     files: &mut Vec<DiskImageFile>,
 ) -> Result<(), String> {
-    let entries = hfsplus::catalog::list_directory(reader, volume, catalog, parent_cnid)
-        .map_err(|e| format!("failed to list HFS+ directory {vfs_dir}: {e}"))?;
-
-    for entry in entries {
+    // Preserve depth-first file order without using one call frame per
+    // directory. A catalog ID identifies a single folder, including the root.
+    let root = hfsplus::catalog::CNID_ROOT_FOLDER;
+    let mut seen = std::collections::HashSet::from([root]);
+    let entries = hfsplus::catalog::list_directory(reader, volume, catalog, root)
+        .map_err(|e| format!("failed to list HFS+ root: {e}"))?;
+    let mut stack = vec![(root, String::new(), String::new(), entries.into_iter())];
+    while let Some((parent, raw_dir, vfs_dir, entries)) = stack.last_mut() {
+        let Some(entry) = entries.next() else {
+            stack.pop();
+            continue;
+        };
+        let parent_cnid = *parent;
         let Some(cleaned_name) = clean_component(&entry.name) else {
             continue;
         };
@@ -493,19 +495,13 @@ fn collect_hfsplus_directory<R: Read + Seek>(
 
         match entry.kind {
             hfsplus::EntryKind::Directory => {
+                if !seen.insert(entry.cnid) {
+                    return Err(format!("repeated HFS+ directory ID {}", entry.cnid));
+                }
+                let children = hfsplus::catalog::list_directory(reader, volume, catalog, entry.cnid)
+                    .map_err(|e| format!("failed to list HFS+ directory {vfs_path}: {e}"))?;
                 dirs.push(prefixed_path(volume_name, &vfs_path));
-                collect_hfsplus_directory(
-                    reader,
-                    volume,
-                    catalog,
-                    extents,
-                    volume_name,
-                    entry.cnid,
-                    &raw_path,
-                    &vfs_path,
-                    dirs,
-                    files,
-                )?;
+                stack.push((entry.cnid, raw_path, vfs_path, children.into_iter()));
             }
             hfsplus::EntryKind::File | hfsplus::EntryKind::Symlink => {
                 let lookup_path = format!("/{raw_path}");
