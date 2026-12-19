@@ -39,9 +39,9 @@ pub struct Glyph {
     pub data_offset: usize,
 }
 
-/// Fallback for the two control bytes drawn by the Chicago 12 strike in #1753.
+/// Fallback for control bytes drawn by the Chicago 12 strike in #1753.
 /// Generate a dotted arrow and a hollow box from their measured ink bounds.
-pub(super) fn system_control_glyph(
+pub(crate) fn system_control_glyph(
     family: i16,
     size: i16,
     ch: char,
@@ -70,7 +70,7 @@ pub(super) fn system_control_glyph(
     });
     match ch {
         '\u{10}' => Some((&ARROW, &ARROW_INK[..])),
-        '\u{4}' => Some((&MISSING, &MISSING_INK[..])),
+        '\u{4}' | '\u{7f}' => Some((&MISSING, &MISSING_INK[..])),
         _ => None,
     }
 }

@@ -3448,7 +3448,10 @@ impl super::TrapDispatcher {
         clip: (i16, i16, i16, i16),
         text_index: Option<u8>,
     ) -> i16 {
+        // Mac OS 8.1 shows a hollow box for DEL in Chicago 12 edit fields.
+        // Prefer the guest strike when it supplies its own glyph.
         let Some((glyph, data)) = crate::quickdraw::text::get_unicode_glyph(font_id, font_size, ch)
+            .or_else(|| crate::quickdraw::fonts::system_control_glyph(font_id, font_size, ch))
         else {
             return 6;
         };
