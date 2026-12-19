@@ -5353,7 +5353,8 @@ impl super::TrapDispatcher {
             return (start as u16, end as u16);
         }
         // Roman TextEdit joins letters across a single apostrophe, hyphen
-        // or period. Between digits, a comma replaces the hyphen in that set.
+        // or period. Between digits, comma and the MacRoman fraction slash
+        // (0xDA) also join, while hyphen and ASCII slash separate.
         let (start, end) = Self::te_word_bounds_in_text(&text, pos);
         // MacRoman currency signs, legal symbols, math symbols and punctuation separate words.
         // A right single quote also acts as an apostrophe between letters or digits.
@@ -5373,7 +5374,7 @@ impl super::TrapDispatcher {
             if i > left && i + 1 < end as usize {
                 let (prev, next) = (text[i - 1], text[i + 1]);
                 if (matches!(text[i], b'\'' | 0xD5 | b'-' | b'.') && letter(prev) && letter(next))
-                    || (matches!(text[i], b'\'' | 0xD5 | b',' | b'.')
+                    || (matches!(text[i], b'\'' | 0xD5 | b',' | b'.' | 0xDA)
                         && prev.is_ascii_digit()
                         && next.is_ascii_digit())
                 {

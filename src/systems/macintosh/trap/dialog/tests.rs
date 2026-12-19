@@ -8742,6 +8742,24 @@
     }
 
     #[test]
+    fn modal_word_selection_joins_fraction_slash_only_between_digits() {
+        let (mut disp, _, mut bus) = setup();
+        for (text, joined) in [
+            (b"1\xDA2", true),
+            (b"1/2", false),
+            (b"a\xDAb", false),
+            (b"1\xDAb", false),
+            (b"a\xDA2", false),
+        ] {
+            let handle = make_te_with_text(&mut disp, &mut bus, text);
+            for pos in 0..3 {
+                let expected = if joined { (0, 3) } else { (pos as u16, pos as u16 + 1) };
+                assert_eq!(disp.modal_word_bounds(&bus, handle, pos), expected);
+            }
+        }
+    }
+
+    #[test]
     fn modal_word_selection_stops_at_separators_even_between_digits() {
         let (mut disp, _, mut bus) = setup();
         for &sep in br##"!"#&()*+/:;<=>?@[\]^_`{|}~"## {
