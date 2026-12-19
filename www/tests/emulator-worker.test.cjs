@@ -425,3 +425,234 @@ test('a runtime without GPU compute support releases the compute worker', async 
   assert.deepEqual(w.messages.map(m => [m.type, m.state, m.message]),
     [['gpuCompute', 'failed', 'Runtime does not support GPU compute']]);
 });
+
+function fakeM68kJitExports() {
+  const noop = () => 0n;
+  return {
+    memory: new WebAssembly.Memory({ initial: 1 }),
+    m68k_wasm_jit_read_u8: noop,
+    m68k_wasm_jit_read_u16: noop,
+    m68k_wasm_jit_read_u32: noop,
+    m68k_wasm_jit_write_u8: noop,
+    m68k_wasm_jit_write_u16: noop,
+    m68k_wasm_jit_write_u32: noop,
+    m68k_wasm_jit_code_changed: () => 0,
+  };
+}
+
+// Minimal valid WebAssembly module exporting `run(i32, i32) -> i32` returning 42.
+const MINIMAL_RUN_42_WASM = new Uint8Array([
+  0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+  0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f,
+  0x03, 0x02, 0x01, 0x00,
+  0x07, 0x07, 0x01, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x00,
+  0x0a, 0x06, 0x01, 0x04, 0x00, 0x41, 0x2a, 0x0b,
+]);
+
+test('m68k wasm JIT compiles queued regions asynchronously and dispatches installed handles', async () => {
+  const w = worker(() => 1, 6, false, { globals: { WebAssembly } });
+  const installed = [];
+  let queued = [{ id: 7, wasmBytes: MINIMAL_RUN_42_WASM }];
+  let retired = [];
+  let enabled = false;
+  w.override({
+    setM68kWasmJitEnabled: v => { enabled = v; return true; },
+    takeM68kWasmJitCompiles: () => { const out = queued; queued = []; return out; },
+    takeM68kWasmJitRetired: () => { const out = retired; retired = []; return out; },
+    completeM68kWasmJitCompile: (id, handle) => { installed.push([id, handle]); return true; },
+    cancelM68kWasmJitCompile: () => true,
+  });
+  w.context.__exports = fakeM68kJitExports();
+  vm.runInContext('startM68kWasmJit(__exports, true)', w.context);
+  assert.equal(enabled, true);
+
+  await w.send('frame');
+  const deadline = Date.now() + 2000;
+  while (installed.length === 0 && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.deepEqual(installed, [[7, 1]]);
+  assert.equal(w.context.self.systemlessM68kJitRun(1, 0, 0), 42);
+
+  // Retiring the handle on the next frame releases its dispatch slot.
+  retired = [1];
+  await w.send('frame');
+  assert.equal(w.context.self.systemlessM68kJitRun(1, 0, 0), 0);
+});
+
+test('m68k wasm JIT discards stale compile results without installing dispatch handles', async () => {
+  const w = worker(() => 1, 6, false, { globals: { WebAssembly } });
+  let queued = [{ id: 9, wasmBytes: MINIMAL_RUN_42_WASM }];
+  let completed = 0;
+  w.override({
+    setM68kWasmJitEnabled: () => true,
+    takeM68kWasmJitCompiles: () => { const out = queued; queued = []; return out; },
+    takeM68kWasmJitRetired: () => [],
+    completeM68kWasmJitCompile: () => { completed += 1; return false; },
+    cancelM68kWasmJitCompile: () => true,
+  });
+  w.context.__exports = fakeM68kJitExports();
+  vm.runInContext('startM68kWasmJit(__exports, true)', w.context);
+  await w.send('frame');
+  const deadline = Date.now() + 2000;
+  while (completed === 0 && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.equal(completed, 1);
+  assert.equal(w.context.self.systemlessM68kJitRun(1, 0, 0), 0);
+});
+
+test('m68k wasm JIT cancels pending job when module compilation fails', async () => {
+  const w = worker(() => 1, 6, false, { globals: { WebAssembly } });
+  let queued = [{ id: 13, wasmBytes: new Uint8Array([0xde, 0xad, 0xbe, 0xef]) }];
+  const cancelled = [];
+  w.override({
+    setM68kWasmJitEnabled: () => true,
+    takeM68kWasmJitCompiles: () => { const out = queued; queued = []; return out; },
+    takeM68kWasmJitRetired: () => [],
+    completeM68kWasmJitCompile: () => { throw new Error('must not complete failed compile'); },
+    cancelM68kWasmJitCompile: id => { cancelled.push(id); return true; },
+  });
+  w.context.__exports = fakeM68kJitExports();
+  vm.runInContext('startM68kWasmJit(__exports, true)', w.context);
+  await w.send('frame');
+  const deadline = Date.now() + 2000;
+  while (cancelled.length === 0 && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.deepEqual(cancelled, [13]);
+});
+
+test('m68k wasm JIT cancels pending compiles and clears handles on shutdown', async () => {
+  let resolveCompile;
+  const fakeWasm = {
+    compile: () => new Promise(resolve => { resolveCompile = resolve; }),
+    instantiate: async () => ({ exports: { run: () => 99 } }),
+  };
+  const w = worker(() => 1, 6, false, { globals: { WebAssembly: fakeWasm } });
+  let queued = [{ id: 11, wasmBytes: MINIMAL_RUN_42_WASM }];
+  let completed = 0;
+  w.override({
+    setM68kWasmJitEnabled: () => true,
+    takeM68kWasmJitCompiles: () => { const out = queued; queued = []; return out; },
+    takeM68kWasmJitRetired: () => [],
+    completeM68kWasmJitCompile: () => { completed += 1; return true; },
+    cancelM68kWasmJitCompile: () => true,
+    flushSaves: async () => {},
+    free() {},
+  });
+  w.context.__exports = fakeM68kJitExports();
+  vm.runInContext('startM68kWasmJit(__exports, true)', w.context);
+  await w.send('frame');
+  await w.send('shutdown');
+  resolveCompile({});
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(completed, 0);
+  assert.equal(w.context.self.systemlessM68kJitRun(1, 0, 0), 0);
+});
+
+test('m68k wasm JIT installs compiled regions into growable WebAssembly.Table before completeCompile and recycles retired slots', async () => {
+  const w = worker(() => 1, 6, false, { globals: { WebAssembly } });
+  const table = new WebAssembly.Table({ initial: 0, element: 'anyfunc' });
+  const events = [];
+  let queued = [{ id: 21, wasmBytes: MINIMAL_RUN_42_WASM }];
+  let retired = [];
+  let tableMode = null;
+  let enabledCalls = [];
+  w.override({
+    setM68kWasmJitTableDispatch: v => { tableMode = v; },
+    setM68kWasmJitEnabled: v => { enabledCalls.push(v); return true; },
+    takeM68kWasmJitCompiles: () => { const out = queued; queued = []; return out; },
+    takeM68kWasmJitRetired: () => { const out = retired; retired = []; return out; },
+    completeM68kWasmJitCompile: (id, slot) => {
+      // Ordering invariant: slot must already contain the compiled export and never be 0.
+      assert.ok(slot > 0, `expected non-zero slot, got ${slot}`);
+      const fn = table.get(slot);
+      assert.equal(typeof fn, 'function');
+      assert.equal(fn(0, 0), 42);
+      events.push([id, slot]);
+      return true;
+    },
+    cancelM68kWasmJitCompile: () => true,
+  });
+  w.context.__exports = { ...fakeM68kJitExports(), __indirect_function_table: table };
+  vm.runInContext('startM68kWasmJit(__exports, true)', w.context);
+  assert.equal(tableMode, true);
+  assert.deepEqual(enabledCalls, [true]);
+
+  await w.send('frame');
+  const deadline = Date.now() + 2000;
+  while (events.length < 1 && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.equal(events.length, 1);
+  const firstSlot = events[0][1];
+  assert.equal(table.get(firstSlot)(0, 0), 42);
+
+  // Duplicate retire must clear slot once and recycle it without double-free.
+  retired = [firstSlot, firstSlot];
+  queued = [{ id: 22, wasmBytes: MINIMAL_RUN_42_WASM }];
+  await w.send('frame');
+  while (events.length < 2 && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.equal(events[1][1], firstSlot, 'retired table slot must be recycled');
+  assert.equal(table.get(firstSlot)(0, 0), 42);
+
+  // stopM68kWasmJit disables JIT on machine before clearing slots.
+  vm.runInContext('stopM68kWasmJit()', w.context);
+  assert.deepEqual(enabledCalls, [true, false]);
+  assert.equal(table.get(firstSlot), null);
+});
+
+test('m68k wasm JIT rolls back table slots on stale reject or completeCompile throw and falls back on non-growable table', async () => {
+  const w = worker(() => 1, 6, false, { globals: { WebAssembly } });
+  // Non-growable table (maximum === initial) must fall back to JS trampoline.
+  const fixedTable = new WebAssembly.Table({ initial: 1, maximum: 1, element: 'anyfunc' });
+  let tableMode = null;
+  w.override({
+    setM68kWasmJitTableDispatch: v => { tableMode = v; },
+    setM68kWasmJitEnabled: () => true,
+    takeM68kWasmJitCompiles: () => [],
+    takeM68kWasmJitRetired: () => [],
+    completeM68kWasmJitCompile: () => false,
+    cancelM68kWasmJitCompile: () => true,
+  });
+  w.context.__exports = { ...fakeM68kJitExports(), __indirect_function_table: fixedTable };
+  vm.runInContext('startM68kWasmJit(__exports, true)', w.context);
+  assert.equal(tableMode, false);
+
+  // Growable table: stale reject + throw rollback + free-list reuse.
+  const growTable = new WebAssembly.Table({ initial: 1, element: 'anyfunc' });
+  let queued = [
+    { id: 31, wasmBytes: MINIMAL_RUN_42_WASM },
+    { id: 32, wasmBytes: MINIMAL_RUN_42_WASM },
+  ];
+  const cancelled = [];
+  let seen = 0;
+  w.override({
+    setM68kWasmJitTableDispatch: v => { tableMode = v; },
+    setM68kWasmJitEnabled: () => true,
+    takeM68kWasmJitCompiles: () => { const out = queued; queued = []; return out; },
+    takeM68kWasmJitRetired: () => [],
+    completeM68kWasmJitCompile: (id, slot) => {
+      seen += 1;
+      if (id === 31) return false;
+      throw new Error('simulated completeCompile failure');
+    },
+    cancelM68kWasmJitCompile: id => { cancelled.push(id); return true; },
+  });
+  w.context.__exports = { ...fakeM68kJitExports(), __indirect_function_table: growTable };
+  vm.runInContext('startM68kWasmJit(__exports, true)', w.context);
+  assert.equal(tableMode, true);
+  await w.send('frame');
+  const deadline = Date.now() + 2000;
+  while ((seen < 2 || cancelled.length < 1) && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.equal(seen, 2);
+  assert.deepEqual(cancelled, [32]);
+  for (let i = 0; i < growTable.length; i += 1) {
+    assert.equal(growTable.get(i), null, `slot ${i} must be cleared after reject/throw rollback`);
+  }
+});
