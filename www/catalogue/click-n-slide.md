@@ -40,10 +40,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/click-n-slide.hqx
-    expected_sha256: ab99fc352b1ed8c91236433642da1796e6d2d809fc402726629ae04c26a6018c
-    expected_size: 697178
+    type: sha256
+    sha256: ab99fc352b1ed8c91236433642da1796e6d2d809fc402726629ae04c26a6018c
+    size_bytes: 697178
   provenance:
     redistribution: permitted
     original: true
@@ -61,8 +60,9 @@ artifacts:
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/click-n-slide/gameplay.png
+    type: sha256
+    sha256: ba6fc4e3edc492edc4811435b79a1d41c461a9ab747c6167ba666d68ab89b1d9
+    size_bytes: 179396
   provenance:
     redistribution: permitted
     original: true
@@ -79,7 +79,7 @@ artifacts:
       3x3 Snow Leopard puzzle after two consecutive tile slides.
 ---
 
-![Click 'N Slide 1.1 gameplay](incoming/click-n-slide/gameplay.png)
+![Click 'N Slide 1.1 gameplay](https://assets.systemless.org/catalogue/media/sha256/ba/ba6fc4e3edc492edc4811435b79a1d41c461a9ab747c6167ba666d68ab89b1d9.png)
 
 **Click 'N Slide 1.1** is a classic PowerPC Macintosh sliding picture puzzle
 game by **NetCent Communications** (**NCBuy Entertainment Network**).
