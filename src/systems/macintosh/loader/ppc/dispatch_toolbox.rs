@@ -199,6 +199,23 @@ pub(super) fn dispatch_toolbox_import(
         }
         PpcImportDispatcherTarget::BitAnd => Some(PpcImportAction::Return(cpu.gpr[3] & cpu.gpr[4])),
         PpcImportDispatcherTarget::BitOr => Some(PpcImportAction::Return(cpu.gpr[3] | cpu.gpr[4])),
+        PpcImportDispatcherTarget::BitShift => {
+            // Inside Macintosh Volume I, I-472 / Operating System Utilities 3-13:
+            // BitShift(long value, short count) logically shifts value left for
+            // positive count and right for negative count; |count| mod 64 >= 32
+            // yields 0, matching the 68K BitShift ($A85C) trap implementation.
+            let value = cpu.gpr[3];
+            let count = cpu.gpr[4] as i16;
+            let shift = u32::from(count.unsigned_abs()) & 63;
+            let result = if shift >= 32 {
+                0
+            } else if count >= 0 {
+                value << shift
+            } else {
+                value >> shift
+            };
+            Some(PpcImportAction::Return(result))
+        }
         PpcImportDispatcherTarget::BitTst => {
             // Inside Macintosh: Operating System Utilities (1992), 3-13:
             // bit zero is the high-order bit of the first addressed byte.
