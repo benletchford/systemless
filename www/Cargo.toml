@@ -13,6 +13,9 @@ default-run = "systemless-org"
 name = "systemless-org"
 path = "src/main.rs"
 
+[features]
+ppc-jit-wasm = ["systemless/ppc-jit-wasm"]
+
 [dependencies]
 base64 = "0.22"
 gloo-net = { version = "0.6", features = ["http"] }

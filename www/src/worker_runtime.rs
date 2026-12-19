@@ -364,6 +364,65 @@ impl WorkerMachine {
         self.machine.set_external_q3_renderer_enabled(enabled);
     }
 
+    #[cfg(all(feature = "ppc-jit-wasm", target_arch = "wasm32"))]
+    #[wasm_bindgen(js_name = ppcWasmJitFunctionTable)]
+    pub fn ppc_wasm_jit_function_table(&self) -> JsValue {
+        wasm_bindgen::function_table()
+    }
+
+    #[cfg(all(feature = "ppc-jit-wasm", target_arch = "wasm32"))]
+    #[wasm_bindgen(js_name = setPpcWasmJitTableDispatch)]
+    pub fn set_ppc_wasm_jit_table_dispatch(&mut self, use_table: bool) {
+        // Invalidate any installed/pending regions before switching handle
+        // interpretation so JS-array handles can never be dispatched via
+        // `call_indirect` (or vice versa).
+        self.machine.set_ppc_wasm_jit_enabled(false);
+        crate::ppc_wasm_jit::set_table_dispatch(use_table);
+    }
+
+    #[cfg(all(feature = "ppc-jit-wasm", target_arch = "wasm32"))]
+    #[wasm_bindgen(js_name = setPpcWasmJitEnabled)]
+    pub fn set_ppc_wasm_jit_enabled(&mut self, enabled: bool) -> bool {
+        if enabled {
+            crate::ppc_wasm_jit::register_worker_dispatch();
+        }
+        self.machine.set_ppc_wasm_jit_enabled(enabled)
+    }
+
+    #[cfg(all(feature = "ppc-jit-wasm", target_arch = "wasm32"))]
+    #[wasm_bindgen(js_name = takePpcWasmJitCompiles)]
+    pub fn take_ppc_wasm_jit_compiles(&mut self) -> Array {
+        crate::ppc_wasm_jit::compile_jobs_to_js(self.machine.take_ppc_wasm_jit_compiles())
+    }
+
+    #[cfg(all(feature = "ppc-jit-wasm", target_arch = "wasm32"))]
+    #[wasm_bindgen(js_name = completePpcWasmJitCompile)]
+    pub fn complete_ppc_wasm_jit_compile(&mut self, job_id: f64, handle: u32) -> bool {
+        matches!(
+            self.machine
+                .complete_ppc_wasm_jit_compile(job_id as u64, handle),
+            Some(systemless::systems::macintosh::loader::ppc::wasm_jit::WasmInstallOutcome::Installed { .. })
+        )
+    }
+
+    #[cfg(all(feature = "ppc-jit-wasm", target_arch = "wasm32"))]
+    #[wasm_bindgen(js_name = cancelPpcWasmJitCompile)]
+    pub fn cancel_ppc_wasm_jit_compile(&mut self, job_id: f64) -> bool {
+        self.machine.cancel_ppc_wasm_jit_compile(job_id as u64)
+    }
+
+    #[cfg(all(feature = "ppc-jit-wasm", target_arch = "wasm32"))]
+    #[wasm_bindgen(js_name = takePpcWasmJitRetired)]
+    pub fn take_ppc_wasm_jit_retired(&mut self) -> Vec<u32> {
+        self.machine.take_ppc_wasm_jit_retired()
+    }
+
+    #[cfg(all(feature = "ppc-jit-wasm", target_arch = "wasm32"))]
+    #[wasm_bindgen(js_name = ppcWasmJitStats)]
+    pub fn ppc_wasm_jit_stats(&self) -> Object {
+        crate::ppc_wasm_jit::stats_to_js(self.machine.ppc_wasm_jit_stats().unwrap_or_default())
+    }
+
     #[wasm_bindgen(js_name = mouseDown)]
     pub fn mouse_down(&mut self, vertical: i16, horizontal: i16) {
         self.machine.mouse_down(vertical, horizontal);
