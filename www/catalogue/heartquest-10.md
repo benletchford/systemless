@@ -23,12 +23,11 @@ compatibility:
     systemless_version: e1daea343
     architecture: ppc
     environment: >-
-      Native headless ci-test replay of the unchanged heart-quest-10.hqx fat
-      binary archive on PowerPC at 800x600. Boots cleanly to the outdoor
-      playfield, starts Level 1 via Game -> New game, enters active fullscreen
-      gameplay on click with animated spinning hearts, ticks Bonus from 250 to
-      200, and steers the butterfly with mouse movement across 285 frontend
-      ticks with zero budget-exhausted frames.
+      Native headless ci-test replay of the unchanged heart-quest-10.hqx fat binary
+      archive on PowerPC at 800x600. Boots cleanly to the outdoor playfield, starts
+      Level 1 via Game -> New game, enters active fullscreen gameplay on click with
+      animated spinning hearts, ticks Bonus from 250 to 200, and steers the butterfly with
+      mouse movement across 285 frontend ticks with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8432
   - date: "2026-12-20"
@@ -36,12 +35,11 @@ compatibility:
     systemless_version: e1daea343
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged heart-quest-10.hqx fat
-      binary archive on Classic 68K at 800x600. Boots cleanly, starts Level 1
-      via Game -> New game, enters active fullscreen gameplay on click with
-      animated spinning hearts, ticks Bonus from 250 to 200, and steers the
-      butterfly with mouse movement across 285 frontend ticks with zero
-      budget-exhausted frames.
+      Native headless ci-test replay of the unchanged heart-quest-10.hqx fat binary
+      archive on Classic 68K at 800x600. Boots cleanly, starts Level 1 via Game -> New
+      game, enters active fullscreen gameplay on click with animated spinning hearts,
+      ticks Bonus from 250 to 200, and steers the butterfly with mouse movement across
+      285 frontend ticks with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8432
 runtime:
@@ -54,10 +52,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/arc/heart-quest-10.hqx
-    expected_sha256: 180821ff0731e4831f5346822c0eba72357072760dcdad6cbc928f2713485c89
-    expected_size: 167516
+    type: sha256
+    sha256: 180821ff0731e4831f5346822c0eba72357072760dcdad6cbc928f2713485c89
+    size_bytes: 167516
   provenance:
     redistribution: permitted
     original: true
@@ -67,20 +64,18 @@ artifacts:
     - https://github.com/benletchford/systemless/issues/8432
     license: Shareware
     rights_holder: Ingemar Ragnemalm
-    permission: >-
-      Classic Macintosh shareware arcade game submitted directly by the author
-      (Ingemar Ragnemalm) to the public Info-Mac archive as part of Shareware
-      Pack #1 for free redistribution.
+    permission: "Classic Macintosh shareware arcade game submitted directly by the author (Ingemar Ragnemalm) to the public Info-Mac archive as part of Shareware Pack #1 for free redistribution."
     notes: >-
       Original BinHex-encoded StuffIt archive heart-quest-10.hqx (167,516 bytes,
-      SHA-256 180821ff0731e4831f5346822c0eba72357072760dcdad6cbc928f2713485c89)
-      containing the fat binary HeartQuest 1.0 Folder/HeartQuest(fat) 1.0.
+      SHA-256 180821ff0731e4831f5346822c0eba72357072760dcdad6cbc928f2713485c89) containing
+      the fat binary HeartQuest 1.0 Folder/HeartQuest(fat) 1.0.
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/heartquest-10/gameplay.png
+    type: sha256
+    sha256: f66ce6199233ed3d3b3f773abcb9d38f25caa0c9d6398df8f9622260e7140384
+    size_bytes: 218950
   provenance:
     redistribution: permitted
     original: true
@@ -92,7 +87,7 @@ artifacts:
     permission: Captured from the unchanged heart-quest-10.hqx archive running in Systemless.
 ---
 
-![HeartQuest 1.0 gameplay](incoming/heartquest-10/gameplay.png)
+![HeartQuest 1.0 gameplay](https://assets.systemless.org/catalogue/media/sha256/f6/f66ce6199233ed3d3b3f773abcb9d38f25caa0c9d6398df8f9622260e7140384.png)
 
 **HeartQuest 1.0** is a classic non-violent color Macintosh arcade game by
 Ingemar Ragnemalm and the flagship demonstration of his Sprite Animation
