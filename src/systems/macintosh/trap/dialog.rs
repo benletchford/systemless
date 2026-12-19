@@ -5178,9 +5178,9 @@ impl super::TrapDispatcher {
         } else {
             (0, text.len())
         };
-        let caret = match key {
-            0x1E => 0,
-            0x1F => text.len(),
+        let caret = match (command, key) {
+            (false, 0x1E) => 0,
+            (false, 0x1F) => text.len(),
             _ => {
                 let mut buffer = crate::text_edit::TextEditBuffer::new(text, start, end);
                 // Use the same guest TextEdit scrap as TECut, TECopy and TEPaste.
@@ -5211,9 +5211,9 @@ impl super::TrapDispatcher {
                             buffer.replace_selection(&bus.read_bytes(bus.read_long(handle), len));
                         }
                     }
-                    // Keep arrow navigation, but don't interpret an unhandled
-                    // shortcut such as Command-Backspace as an ordinary edit.
-                    (true, 0x1C | 0x1D) | (false, _) => buffer.apply_key(key),
+                    (false, _) => buffer.apply_key(key),
+                    // Unhandled shortcuts (including Command-arrows) leave
+                    // the selection intact and do not return an item hit.
                     (true, _) => return false,
                 }
                 tracking.edit_text = decode_mac_roman(buffer.text());

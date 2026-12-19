@@ -17480,7 +17480,16 @@
             .contains(&(dialog_ptr, 1)));
 
         enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
-        for (key_code, char_code) in [(0u8, b'a'), (11, b'B'), (14, 0x8E), (0x33, 0x08)] {
+        for (key_code, char_code) in [
+            (0u8, b'a'),
+            (11, b'B'),
+            (14, 0x8E),
+            (0x33, 0x08),
+            (0x7B, 0x1C),
+            (0x7C, 0x1D),
+            (0x7E, 0x1E),
+            (0x7D, 0x1F),
+        ] {
             disp.event_queue
                 .push_back(crate::trap::dispatch::QueuedEvent {
                     what: 3,
