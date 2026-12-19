@@ -5211,8 +5211,10 @@ impl super::TrapDispatcher {
                             buffer.replace_selection(&bus.read_bytes(bus.read_long(handle), len));
                         }
                     }
+                    // Keep arrow navigation, but don't interpret an unhandled
+                    // shortcut such as Command-Backspace as an ordinary edit.
+                    (true, 0x1C | 0x1D) | (false, _) => buffer.apply_key(key),
                     (true, _) => return false,
-                    (false, _) => buffer.apply_key(key),
                 }
                 tracking.edit_text = decode_mac_roman(buffer.text());
                 buffer.selection().start
@@ -14387,7 +14389,7 @@ impl super::TrapDispatcher {
                                             if tracking.edit_item > 0
                                                 && Self::apply_modal_edit_key(
                                                     bus, tracking, char_code,
-                                                    printable && e.modifiers & 0x0100 != 0,
+                                                    e.modifiers & 0x0100 != 0,
                                                 )
                                             {
                                                 modified_key_to_set =

@@ -17480,11 +17480,11 @@
             .contains(&(dialog_ptr, 1)));
 
         enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
-        for char_code in [b'a', b'B', 0x8E] {
+        for (key_code, char_code) in [(0u8, b'a'), (11, b'B'), (14, 0x8E), (0x33, 0x08)] {
             disp.event_queue
                 .push_back(crate::trap::dispatch::QueuedEvent {
                     what: 3,
-                    message: u32::from(char_code),
+                    message: (u32::from(key_code) << 8) | u32::from(char_code),
                     when: 0,
                     where_v: 0,
                     where_h: 0,
