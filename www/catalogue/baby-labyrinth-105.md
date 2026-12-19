@@ -22,10 +22,10 @@ compatibility:
     architecture: 68k
     environment: >-
       Native headless ci-test replay of the unchanged baby-labyrinth-105-plus.hqx
-      archive on Classic 68K at 800x600. Boots cleanly to the Marian labyrinth
-      window and responds to arrow key movement (Up and Right) across 290
-      frontend ticks (890 guest ticks) with zero budget-exhausted frames,
-      animating the character through the maze.
+      archive on Classic 68K at 800x600. Boots cleanly to the Marian labyrinth window and
+      responds to arrow key movement (Up and Right) across 290 frontend ticks (890
+      guest ticks) with zero budget-exhausted frames, animating the character through the
+      maze.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8421
 runtime:
@@ -38,10 +38,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/baby-labyrinth-105-plus.hqx
-    expected_sha256: 6847483b0e2fc56ef249a83be7d3250825bc8a7023a9a3a61123146a483bd16a
-    expected_size: 2028473
+    type: sha256
+    sha256: 6847483b0e2fc56ef249a83be7d3250825bc8a7023a9a3a61123146a483bd16a
+    size_bytes: 2028473
   provenance:
     redistribution: permitted
     original: true
@@ -55,17 +54,17 @@ artifacts:
       Bettini) submitted directly by the author to the Info-Mac Archive for free
       distribution.
     notes: >-
-      Original BinHex-encoded StuffIt archive baby-labyrinth-105-plus.hqx
-      (2,028,473 bytes, SHA-256
-      6847483b0e2fc56ef249a83be7d3250825bc8a7023a9a3a61123146a483bd16a)
-      containing the Classic 68K application BabyLabyrinth 1.05+ f/BabyLabyrinth
-      1.0.5 and bundled animation sets.
+      Original BinHex-encoded StuffIt archive baby-labyrinth-105-plus.hqx (2,028,473
+      bytes, SHA-256 6847483b0e2fc56ef249a83be7d3250825bc8a7023a9a3a61123146a483bd16a)
+      containing the Classic 68K application BabyLabyrinth 1.05+ f/BabyLabyrinth 1.0.5
+      and bundled animation sets.
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/baby-labyrinth-105/gameplay.png
+    type: sha256
+    sha256: ae152ba89fbf92f6f8526d7d36bee21cf7d7d6ac15fd8dc0f11f17fb3f13d97b
+    size_bytes: 14063
   provenance:
     redistribution: permitted
     original: true
@@ -79,7 +78,7 @@ artifacts:
       Systemless.
 ---
 
-![BabyLabyrinth 1.0.5+ gameplay](incoming/baby-labyrinth-105/gameplay.png)
+![BabyLabyrinth 1.0.5+ gameplay](https://assets.systemless.org/catalogue/media/sha256/ae/ae152ba89fbf92f6f8526d7d36bee21cf7d7d6ac15fd8dc0f11f17fb3f13d97b.png)
 
 **BabyLabyrinth 1.0.5+** is a Classic Macintosh monochrome maze game by Simone
 Bettini designed for young children. Guide animated characters through simple
