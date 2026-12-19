@@ -5211,6 +5211,9 @@ impl super::TrapDispatcher {
                             buffer.replace_selection(&bus.read_bytes(bus.read_long(handle), len));
                         }
                     }
+                    // Mac OS 8.1 ModalDialog inserts Forward Delete as a
+                    // literal byte. The shared key handler treats it as Backspace.
+                    (false, 0x7F) => buffer.replace_selection(&[key]),
                     (false, _) => buffer.apply_key(key),
                     // Unhandled shortcuts (including Command-arrows) leave
                     // the selection intact and do not return an item hit.
@@ -14402,11 +14405,10 @@ impl super::TrapDispatcher {
                                     crate::dialog_manager::DialogFilterDecision::Unhandled => {
                                         let char_code = (e.message & 0xFF) as u8;
                                         let key_code = ((e.message >> 8) & 0xFF) as u8;
-                                        let printable = matches!(char_code, 0x20..=0x7E | 0x80..=0xFF);
                                         if matches!(char_code, 0x08 | 0x1C | 0x1D)
                                             || (matches!(char_code, 0x1E | 0x1F)
                                                 && self.modal_edit_is_single_line())
-                                            || printable
+                                            || char_code >= 0x20
                                         {
                                         let mut text_trace = None;
                                         let mut modified_key_to_set = None;
