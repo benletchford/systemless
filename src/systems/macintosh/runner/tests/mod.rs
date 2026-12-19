@@ -306,6 +306,8 @@ pub(super) fn halted_ppc_app_with_sound(sound: PpcSoundState) -> LoadedApp {
         rave: Default::default(),
         glm_page_free_all_queue: VecDeque::new(),
         glm_error: 0,
+        #[cfg(feature = "ppc-jit-wasm")]
+        wasm_jit: Default::default(),
         draw_sprocket: PpcDrawSprocketState::default(),
     })
 }

@@ -3008,6 +3008,56 @@ impl FixtureRunner {
         );
     }
 
+    #[cfg(feature = "ppc-jit-wasm")]
+    pub fn set_ppc_wasm_jit_enabled(&mut self, enabled: bool) -> bool {
+        let Some(ppc_app) = self.native.application_mut() else {
+            return false;
+        };
+        ppc_app.set_ppc_wasm_jit_enabled(enabled);
+        true
+    }
+
+    #[cfg(feature = "ppc-jit-wasm")]
+    pub fn take_ppc_wasm_jit_compiles(&mut self) -> Vec<ppc::jit_wasm::WasmCompileJob> {
+        self.native
+            .application_mut()
+            .map(PpcLoadedApp::take_ppc_wasm_jit_compiles)
+            .unwrap_or_default()
+    }
+
+    #[cfg(feature = "ppc-jit-wasm")]
+    pub fn complete_ppc_wasm_jit_compile(
+        &mut self,
+        job_id: u64,
+        handle: u32,
+    ) -> Option<ppc::jit_wasm::WasmInstallOutcome> {
+        self.native
+            .application_mut()
+            .map(|app| app.complete_ppc_wasm_jit_compile(job_id, handle))
+    }
+
+    #[cfg(feature = "ppc-jit-wasm")]
+    pub fn cancel_ppc_wasm_jit_compile(&mut self, job_id: u64) -> bool {
+        self.native
+            .application_mut()
+            .is_some_and(|app| app.cancel_ppc_wasm_jit_compile(job_id))
+    }
+
+    #[cfg(feature = "ppc-jit-wasm")]
+    pub fn take_ppc_wasm_jit_retired(&mut self) -> Vec<u32> {
+        self.native
+            .application_mut()
+            .map(PpcLoadedApp::take_ppc_wasm_jit_retired)
+            .unwrap_or_default()
+    }
+
+    #[cfg(feature = "ppc-jit-wasm")]
+    pub fn ppc_wasm_jit_stats(&self) -> Option<ppc::jit_wasm::WasmJitStats> {
+        self.native
+            .application()
+            .map(PpcLoadedApp::ppc_wasm_jit_stats)
+    }
+
     /// Dump unsupported PPC runtime stops. No-op unless
     /// `SYSTEMLESS_PPC_UNIMPL_HIST=1` is set.
     pub fn print_ppc_unimpl_histogram(&self, top_n: usize) {

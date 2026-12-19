@@ -38,7 +38,7 @@ resolver = "2"
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
 m68k = { version = "0.17.0" }
-ppc = "0.9.0"
+ppc = "0.9.3"
 thiserror = "2"
 tracing = "0.1"
 serde = { version = "1", features = ["derive"] }
@@ -100,6 +100,8 @@ wgpu-compute = ["dep:wgpu", "dep:futures-channel"]
 # by executable-memory policy can omit this feature and use m68k's portable trace
 # executor and ppc's interpreter.
 jit = ["m68k/jit", "ppc/jit"]
+# Opt-in WebAssembly region JIT for PowerPC apps in browser workers.
+ppc-jit-wasm = ["ppc/jit-wasm"]
 # Exposes `scripted_traces`, deterministic trap-replay test scaffolding.
 # Off by default so it stays out of the published public API and docs.
 test-support = ["wgpu?/counters"]
@@ -188,3 +190,6 @@ debug = "line-tables-only"
 debug-assertions = true
 overflow-checks = true
 incremental = false
+
+[patch.crates-io]
+ppc = { git = "https://github.com/benletchford/ppc-rs", rev = "4470c1760407d2d20eecee328847345ee2522665" }
