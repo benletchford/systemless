@@ -23,9 +23,9 @@ compatibility:
     environment: >-
       Native headless ci-test replay of the unchanged slabbers-10.hqx archive on
       Classic 68K at 800x600. Boots cleanly to the title menu, enters the story
-      introduction on Play, advances on click into active gameplay with animated
-      Slabber dolls, and responds to mouse clicks (updating Points from 0 to -3)
-      across 495 frontend ticks with zero budget-exhausted frames.
+      introduction on Play, advances on click into active gameplay with animated Slabber dolls,
+      and responds to mouse clicks (updating Points from 0 to -3) across 495 frontend
+      ticks with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8426
 runtime:
@@ -38,10 +38,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/arc/slabbers-10.hqx
-    expected_sha256: 14a88ec9b016198be092e9146da64ddaa25302a25716f41e59819f16264492c0
-    expected_size: 774034
+    type: sha256
+    sha256: 14a88ec9b016198be092e9146da64ddaa25302a25716f41e59819f16264492c0
+    size_bytes: 774034
   provenance:
     redistribution: permitted
     original: true
@@ -52,19 +51,19 @@ artifacts:
     license: Freeware
     rights_holder: Ragnar Brynjulfsson
     permission: >-
-      Classic Macintosh arcade shooter submitted directly by the author
-      (Ragnar Brynjulfsson) to the public Info-Mac archive for free
-      redistribution.
+      Classic Macintosh arcade shooter submitted directly by the author (Ragnar
+      Brynjulfsson) to the public Info-Mac archive for free redistribution.
     notes: >-
-      Original BinHex-encoded StuffIt archive slabbers-10.hqx (774,034 bytes,
-      SHA-256 14a88ec9b016198be092e9146da64ddaa25302a25716f41e59819f16264492c0)
-      containing Slabbers/Slabbers 1.0.
+      Original BinHex-encoded StuffIt archive slabbers-10.hqx (774,034 bytes, SHA-256
+      14a88ec9b016198be092e9146da64ddaa25302a25716f41e59819f16264492c0) containing
+      Slabbers/Slabbers 1.0.
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/slabbers-10/gameplay.png
+    type: sha256
+    sha256: fd3ce6760b0a8380144f6182f165faa9b461ed68f29d0c25d71cad8ef58e656e
+    size_bytes: 7042
   provenance:
     redistribution: permitted
     original: true
@@ -76,7 +75,7 @@ artifacts:
     permission: Captured from the unchanged slabbers-10.hqx archive running in Systemless.
 ---
 
-![Slabbers 1.0 gameplay](incoming/slabbers-10/gameplay.png)
+![Slabbers 1.0 gameplay](https://assets.systemless.org/catalogue/media/sha256/fd/fd3ce6760b0a8380144f6182f165faa9b461ed68f29d0c25d71cad8ef58e656e.png)
 
 **Slabbers 1.0** is a fast-paced, hand-drawn 1-bit Classic Macintosh arcade
 shooter by Ragnar Brynjulfsson. After buying cheap Slabber dolls as Christmas
