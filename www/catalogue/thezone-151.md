@@ -21,13 +21,12 @@ compatibility:
     systemless_version: c1fedcc0d
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged zone-151.hqx archive on
-      Classic 68K at 800x600. Dismisses the shareware registration dialog (Not
-      Yet), advances past the DAPPSoft splash screen to the main menu, starts
-      active gameplay (Play The Game), and verifies ship rotation (Keypad 6),
-      thrust and Speed gauge (Keypad 8), plasma firing (Command), asteroid
-      movement, radar heading rotation, and Bonus countdown across 530 frontend
-      ticks with zero budget-exhausted frames.
+      Native headless ci-test replay of the unchanged zone-151.hqx archive on Classic
+      68K at 800x600. Dismisses the shareware registration dialog (Not Yet), advances
+      past the DAPPSoft splash screen to the main menu, starts active gameplay (Play
+      The Game), and verifies ship rotation (Keypad 6), thrust and Speed gauge (Keypad
+      8), plasma firing (Command), asteroid movement, radar heading rotation, and Bonus
+      countdown across 530 frontend ticks with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8436
 runtime:
@@ -40,10 +39,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/arc/zone-151.hqx
-    expected_sha256: 28ce2b629f23baa9b0be1d8ba34f5ba112085fc8141810efdb2db93e953dd6b2
-    expected_size: 1457790
+    type: sha256
+    sha256: 28ce2b629f23baa9b0be1d8ba34f5ba112085fc8141810efdb2db93e953dd6b2
+    size_bytes: 1457790
   provenance:
     redistribution: permitted
     original: true
@@ -54,19 +52,20 @@ artifacts:
     license: Shareware
     rights_holder: DAPPSoft
     permission: >-
-      Classic Macintosh shareware arcade game (playable up to level 10
-      unregistered) submitted directly by DAPPSoft to the public Info-Mac
-      archive for free redistribution.
+      Classic Macintosh shareware arcade game (playable up to level 10 unregistered)
+      submitted directly by DAPPSoft to the public Info-Mac archive for free
+      redistribution.
     notes: >-
-      Original BinHex-encoded StuffIt archive zone-151.hqx (1,457,790 bytes,
-      SHA-256 28ce2b629f23baa9b0be1d8ba34f5ba112085fc8141810efdb2db93e953dd6b2)
-      containing TheZone_1.5.1_Installer/TheZone 1.5.1 ƒ/TheZone.
+      Original BinHex-encoded StuffIt archive zone-151.hqx (1,457,790 bytes, SHA-256
+      28ce2b629f23baa9b0be1d8ba34f5ba112085fc8141810efdb2db93e953dd6b2) containing
+      TheZone_1.5.1_Installer/TheZone 1.5.1 ƒ/TheZone.
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/thezone-151/gameplay.png
+    type: sha256
+    sha256: 055bcc3cdc49296e48539555816baf2c51dc55458fb7806a91b140aeb1a3ed8f
+    size_bytes: 26910
   provenance:
     redistribution: permitted
     original: true
@@ -78,7 +77,7 @@ artifacts:
     permission: Captured from the unchanged zone-151.hqx archive running in Systemless.
 ---
 
-![TheZone 1.5.1 gameplay](incoming/thezone-151/gameplay.png)
+![TheZone 1.5.1 gameplay](https://assets.systemless.org/catalogue/media/sha256/05/055bcc3cdc49296e48539555816baf2c51dc55458fb7806a91b140aeb1a3ed8f.png)
 
 **TheZone 1.5.1** is a classic Macintosh inertial space-arcade shooter by
 DAPPSoft featuring 3D-rendered sprites, bouncy collision physics, enemy waves,
