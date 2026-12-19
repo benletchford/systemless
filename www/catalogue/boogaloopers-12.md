@@ -3,9 +3,9 @@ id: boogaloopers-12
 kind: game
 title: Boogaloopers 1.2
 summary: >-
-  Fast-paced PowerPC Macintosh arcade game by Stick Man Games where you steer a
-  ship with the mouse to encircle and destroy destructive Boogas in the Void while
-  dodging Spaztix and Rat Bassards.
+  Fast-paced PowerPC Macintosh 256-color arcade action game set in the Void
+  between the matter and anti-matter universes, where you pilot your ship with
+  the mouse to eliminate destructive Boogas while dodging Spaztix and Rat Bassards.
 developer: Stick Man Games, Inc.
 publisher: Stick Man Games, Inc.
 year: 1998
@@ -17,68 +17,74 @@ launch_enabled: true
 compatibility:
   status: playable
   verified:
-  - date: "2026-12-17"
+  - date: "2026-12-20"
     tester: Catalogue maintainer
-    systemless_version: f0bc42cb5
+    systemless_version: 97e5ee638
     architecture: ppc
     environment: >-
-      Native headless ci-test replay of the unchanged Boogaloopers 1.2 BinHex archive
-      on PowerPC (--prefer-powerpc) and headless Chromium browser pacing verification
-      (60.04 host FPS, 60.04 guest ticks/s, 10.6 ms frame time, 0 rAF gaps > 50 ms, 0
-      console errors). Dismisses the System Options dialog, advances past the Stick Man
-      Games splash screen, clicks Demo on the shareware dialog, starts Sector 1, and
-      enters live gameplay with player movement and Boogas spawning across 1,145 frontend
-      ticks with zero budget-exhausted frames.
+      Native headless ci-test replay of the unchanged boogalooper-12.hqx archive on
+      PowerPC at 800x600. Boots cleanly through the System Options dialog, Stick Man
+      Games splash screen, shareware Demo dialog, main menu, and starting sector
+      selector into Sector 21 gameplay with responsive mouse movement and firing
+      across 820 frontend ticks (820 guest ticks) with zero budget-exhausted frames.
     status: playable
-    evidence: https://github.com/benletchford/systemless/issues/8070
+    evidence: https://github.com/benletchford/systemless/issues/8387
+runtime:
+  executable_path: boogaloopers 1.2 ƒ/boogaloopers
+  screen_size:
+  - 800
+  - 600
 artifacts:
 - id: archive
   role: archive
   format: hqx
   source:
-    type: sha256
-    sha256: bcbf725cabaa808c5636acb1988c5fe41a5d6d802640bd0d5ee0008d42ba75bc
-    size_bytes: 2552088
+    type: url
+    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/boogalooper-12.hqx
+    expected_sha256: bcbf725cabaa808c5636acb1988c5fe41a5d6d802640bd0d5ee0008d42ba75bc
+    expected_size: 2552088
   provenance:
     redistribution: permitted
     original: true
     sources:
     - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/boogalooper-12.hqx
-    - https://github.com/benletchford/systemless/issues/8070
+    - https://github.com/benletchford/systemless/issues/8387
     license: Shareware
     rights_holder: Stick Man Games, Inc.
-    permission: >-
-      Author-submitted shareware to the Info-Mac Archive (info@smgames.com). Bundled
-      Read Me Section 8 (Distribution Info) explicitly permits non-profit distribution
-      without prior written notice provided the software is not modified in any way and
-      is distributed in its entirety.
+    permission: "Author-submitted classic Macintosh shareware (From: info@smgames.com, Copyright © 1997-98 Stick Man Games, Inc.) distributed via the Info-Mac Archive."
     notes: >-
-      Original BinHex-encoded StuffIt archive containing the PowerPC boogaloopers 1.2
-      application, data files, Order Form, and Read Me (2,552,088 bytes, SHA-256
-      bcbf725cabaa808c5636acb1988c5fe41a5d6d802640bd0d5ee0008d42ba75bc).
+      Original BinHex-encoded StuffIt archive boogalooper-12.hqx (2,552,088 bytes,
+      SHA-256 bcbf725cabaa808c5636acb1988c5fe41a5d6d802640bd0d5ee0008d42ba75bc)
+      containing Boogaloopers 1.2.
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: sha256
-    sha256: b6dbfb83a6afa3838c9a8f98ed3750592ea8864c96ed1016ad5f9736c781b5b3
-    size_bytes: 225667
+    type: incoming
+    path: catalogue/incoming/boogaloopers-12/gameplay.png
   provenance:
     redistribution: permitted
     original: true
     content_only: true
     sources:
-    - https://github.com/benletchford/systemless/issues/8070
+    - https://github.com/benletchford/systemless/issues/8387
+    license: Shareware
     rights_holder: Stick Man Games, Inc.
     permission: >-
       Fresh Systemless capture from the freely redistributable Boogaloopers 1.2
-      distribution.
+      Info-Mac distribution.
+    notes: >-
+      PowerPC 640x480 content-only gameplay capture of Boogaloopers 1.2 showing
+      Sector 21 action with the player ship, 3D-rendered Boogas and Void enemies,
+      and the bottom status HUD.
 ---
 
-**Boogaloopers 1.2** is a fast-paced 1998 PowerPC Macintosh arcade game by Stick
-Man Games, Inc. Guide your ship with the mouse through the Void, looping your
-energy tail around clusters of Boogas and enemies to collapse them in a spatial
-well without breaking your tether or colliding with hazards.
+![Boogaloopers 1.2 gameplay](incoming/boogaloopers-12/gameplay.png)
 
-Click **OK** on the System Options dialog, click **Demo** on the shareware
-prompt, then choose **start** and select a starting sector to play.
+**Boogaloopers 1.2** (1998) is a classic PowerPC Macintosh arcade action game by
+**Stick Man Games, Inc.**
+
+Set in the Void between the matter and anti-matter universes, Boogaloopers puts
+you in control of a cosmic janitor ship tasked with eliminating balls of energy
+called Boogas before they collapse the Void, while contending with 11 different
+denizens including Spaztix and Rat Bassards across unlimited sectors.
