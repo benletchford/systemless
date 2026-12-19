@@ -2343,9 +2343,7 @@ pub(super) fn ppc_te_copy_or_cut(
     let Some(selected) = ppc_te_selected_bytes(memory, handles, te_handle) else {
         return PPC_NIL_HANDLE_ERR;
     };
-    if selected.is_empty() {
-        return PPC_NO_ERR;
-    }
+    // Copy and Cut at an insertion point clear the previous TextEdit scrap.
     let result = ppc_te_set_scrap_bytes(
         allocator.as_deref_mut(),
         memory,
@@ -2355,7 +2353,7 @@ pub(super) fn ppc_te_copy_or_cut(
         handles,
         &selected,
     );
-    if result != PPC_NO_ERR || !cut {
+    if result != PPC_NO_ERR || !cut || selected.is_empty() {
         return result;
     }
     ppc_te_replace_selection(

@@ -2407,6 +2407,14 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
         (left, shift, 0, 1, 2),
         (0x0758, 0x0100, 0, 1, 1),
         (0x0976, 0x0100, 0, 2, 2),
+        // At a caret, Copy and Cut both clear the scrap. Reselect and
+        // copy "i" between them so each starts with nonempty scrap.
+        (0x0843, 0x0100, 0, 2, 2),
+        (left, 0, 0, 1, 1),
+        (left, shift, 0, 0, 1),
+        (0x0843, 0x0100, 0, 0, 1),
+        (right, 0, 0, 1, 1),
+        (0x0778, 0x0100, 0, 1, 1),
     ] {
         loaded.cpu.pc = loaded.entry_pc;
         loaded.cpu.lr = PPC_HALT_PC;
@@ -2440,7 +2448,7 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
             loaded.memory.read_u32_be(te_ptr + PPC_TE_HTEXT_OFFSET),
             Some(item_text_handles[expected_field])
         );
-        if matches!(message, 0x0863 | 0x0758 | 0x0976) {
+        if matches!(message, 0x0863 | 0x0758 | 0x0976 | 0x0843 | 0x0778) {
             let expected = match message {
                 0x0863 => {
                     assert_eq!(ppc_te_scrap_bytes(&mut loaded.memory), b"ia");
@@ -2449,6 +2457,11 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
                 0x0758 => {
                     assert_eq!(ppc_te_scrap_bytes(&mut loaded.memory), b"a");
                     b"iilot"
+                }
+                0x0843 | 0x0778 => {
+                    let scrap = if start == end { &b""[..] } else { &b"i"[..] };
+                    assert_eq!(ppc_te_scrap_bytes(&mut loaded.memory), scrap);
+                    b"iailot"
                 }
                 _ => b"iailot",
             };
