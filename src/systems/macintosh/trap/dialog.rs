@@ -5359,12 +5359,12 @@ impl super::TrapDispatcher {
         // or period. Between digits, comma and the MacRoman fraction slash
         // (0xDA) also join, while hyphen and ASCII slash separate.
         let (start, end) = Self::te_word_bounds_in_text(&text, pos);
-        // MacRoman currency signs, legal symbols, math symbols and punctuation separate words.
+        // The literal Forward Delete glyph separates words like MacRoman punctuation.
         // A right single quote also acts as an apostrophe between letters or digits.
         let is_separator = |b: u8| {
             matches!(
                 b,
-                0xA0..=0xA6 | 0xA8..=0xAD | 0xB0..=0xBD | 0xC0..=0xC9
+                0x7F | 0xA0..=0xA6 | 0xA8..=0xAD | 0xB0..=0xBD | 0xC0..=0xC9
                     | 0xD0..=0xD7 | 0xDA..=0xDD | 0xE0..=0xE4 | 0xF0
             )
         };

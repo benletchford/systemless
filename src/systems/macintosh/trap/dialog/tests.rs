@@ -8700,6 +8700,15 @@
     }
 
     #[test]
+    fn modal_word_selection_isolates_the_literal_forward_delete_byte() {
+        let (mut disp, _, mut bus) = setup();
+        let handle = make_te_with_text(&mut disp, &mut bus, b"a\x7Fb");
+        for (pos, expected) in [(0, (0, 1)), (1, (1, 2)), (2, (2, 3))] {
+            assert_eq!(disp.modal_word_bounds(&bus, handle, pos), expected);
+        }
+    }
+
+    #[test]
     fn modal_word_selection_includes_a_leading_decimal_point() {
         let (mut disp, _, mut bus) = setup();
         for text in [b".123".as_slice(), b"ab .123", b"ab.123", b"..123", b"-.123"] {
