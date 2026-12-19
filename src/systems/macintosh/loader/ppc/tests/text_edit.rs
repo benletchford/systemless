@@ -2366,3 +2366,18 @@ fn ppc_te_word_bounds_join_words_across_embedded_nonbreaking_spaces() {
     assert_eq!(ppc_te_word_bounds(b"a\xCA", 1), (1, 2));
     assert_eq!(ppc_te_word_bounds(b"\xCAc", 0), (0, 1));
 }
+
+#[test]
+fn ppc_te_word_bounds_join_numeric_suffixes_across_nonbreaking_spaces() {
+    for suffix in [b'%', 0xA2, 0xE4] {
+        let amount = [b'1', suffix, 0xCA, b'2'];
+        for offset in 0..amount.len() {
+            assert_eq!(ppc_te_word_bounds(&amount, offset), (0, 4));
+        }
+        let spaced = [b'1', suffix, b' ', b'2'];
+        assert_eq!(ppc_te_word_bounds(&spaced, 0), (0, 2));
+        assert_eq!(ppc_te_word_bounds(&spaced, 2), (2, 3));
+        assert_eq!(ppc_te_word_bounds(&[b'1', suffix, 0xCA], 1), (0, 2));
+        assert_eq!(ppc_te_word_bounds(&[b'a', suffix, 0xCA, b'2'], 0), (0, 1));
+    }
+}

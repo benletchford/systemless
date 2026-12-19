@@ -1692,13 +1692,18 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
     let letter = |b: u8| {
         b.is_ascii_alphabetic() || (!b.is_ascii() && !is_space(b) && !macroman_separator(b))
     };
+    let suffix = |i: usize| {
+        i > 0 && matches!(text.get(i), Some(b'%' | 0xA2 | 0xE4)) && text[i - 1].is_ascii_digit()
+    };
     // Roman TextEdit keeps an embedded nonbreaking space inside a word.
     // Use the same boundary for clicks on the gap and scans from either side.
     let word_char = |b: u8| letter(b) || b.is_ascii_digit();
     let space_break = |i: usize| match text.get(i) {
         Some(b' ') => true,
         Some(0xCA) => {
-            i == 0 || !word_char(text[i - 1]) || !text.get(i + 1).copied().is_some_and(word_char)
+            i == 0
+                || !(word_char(text[i - 1]) || suffix(i - 1))
+                || !text.get(i + 1).copied().is_some_and(word_char)
         }
         _ => false,
     };
@@ -1728,6 +1733,9 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
                 && text.get(i + 1).is_some_and(u8::is_ascii_digit))
         }
         0xCA => space_break(i),
+        // A numeric suffix normally ends the word, but an embedded
+        // nonbreaking space connects it to the following word.
+        _ if suffix(i) && text.get(i + 1) == Some(&0xCA) => space_break(i + 1),
         b if macroman_separator(b) => true,
         b'-' => !(i > 0 && letter(text[i - 1]) && text.get(i + 1).copied().is_some_and(letter)),
         b => b.is_ascii_punctuation(),
@@ -1739,9 +1747,6 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
     let prefix = |i: usize| {
         matches!(text.get(i), Some(b'.' | b'$' | 0xA3 | 0xB4 | 0xDB))
             && text.get(i + 1).is_some_and(u8::is_ascii_digit)
-    };
-    let suffix = |i: usize| {
-        i > 0 && matches!(text.get(i), Some(b'%' | 0xA2 | 0xE4)) && text[i - 1].is_ascii_digit()
     };
     if prefix(word_start) {
         word_start += 1;
