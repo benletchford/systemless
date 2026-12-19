@@ -15905,10 +15905,6 @@ impl super::TrapDispatcher {
         }
     }
 
-    fn inverse_table_byte_count(res: u16) -> usize {
-        1usize << (usize::from(res) * 3)
-    }
-
     fn build_inverse_table_bytes(clut: &[[u16; 3]; 256], res: u16) -> Vec<u8> {
         if res == 4 && Self::uses_standard_mac_4bpp_gworld_clut(clut) {
             return Self::standard_mac_4bpp_gworld_itable().to_vec();
@@ -15917,36 +15913,9 @@ impl super::TrapDispatcher {
             return Self::standard_mac_8bpp_itable().to_vec();
         }
 
-        let entries = Self::inverse_table_byte_count(res);
-        let mut table = vec![0u8; entries];
-        let res_bits = u32::from(res);
-        let mask = (1u32 << res_bits) - 1;
-        let shift = 16u32 - res_bits;
-        let centre = 1u32 << (15u32 - res_bits);
-
-        for cell in 0u32..entries as u32 {
-            let qb = cell & mask;
-            let qg = (cell >> res_bits) & mask;
-            let qr = (cell >> (res_bits * 2)) & mask;
-            let cr = ((qr << shift) | centre) as i64;
-            let cg = ((qg << shift) | centre) as i64;
-            let cb = ((qb << shift) | centre) as i64;
-            let mut best_idx = 0u8;
-            let mut best_dist = i64::MAX;
-            for (idx, entry) in clut.iter().enumerate() {
-                let dr = cr - i64::from(entry[0]);
-                let dg = cg - i64::from(entry[1]);
-                let db = cb - i64::from(entry[2]);
-                let dist = dr * dr + dg * dg + db * db;
-                if dist < best_dist {
-                    best_dist = dist;
-                    best_idx = idx as u8;
-                }
-            }
-            table[cell as usize] = best_idx;
-        }
-
-        table
+        let indexed: [(u8, [u16; 3]); 256] =
+            std::array::from_fn(|idx| (idx as u8, clut[idx]));
+        crate::quickdraw::color::build_exact_inverse_table_bytes(&indexed, res)
     }
 
     fn cached_inverse_table_bytes(&mut self, clut: &[[u16; 3]; 256], res: u16) -> Vec<u8> {

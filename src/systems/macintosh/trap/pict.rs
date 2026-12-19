@@ -5716,7 +5716,260 @@ fn blit_one_bit_row(
     clip_region: Option<&PictureRegion>,
     dst_clip: Option<&DstClip>,
 ) {
-    let mut draw = |bus: &mut MacMemoryBus, (pic_x, x_start, x_end, is_set): (i32, i32, i32, bool)| {
+    let y0 = y_start.max(0);
+    let y1 = y_end.min(screen_h);
+    if y0 >= y1 || screen_w <= 0 {
+        return;
+    }
+
+    if scrn_ps == 8 && !crate::memory::bus::mem_write_trace_active() {
+        // Coalesce contiguous horizontal pixel runs across the merged 1-bit row
+        // and write each visible span in a single `bus.write_bytes` call.
+        let mut run_bytes: Vec<u8> = Vec::new();
+        let mut runs: Vec<(i32, usize, usize)> = Vec::new();
+        let mut push_group = |(pic_x, x_start, x_end, is_set): (i32, i32, i32, bool)| {
+            let color_idx = if is_set {
+                fg_idx
+            } else if src_copy {
+                bg_idx
+            } else {
+                return;
+            };
+            if clip_region.is_some_and(|clip| !clip.contains(pic_y, pic_x)) {
+                return;
+            }
+            let x0 = x_start.max(0);
+            let x1 = x_end.min(screen_w);
+            if x0 >= x1 {
+                return;
+            }
+            let count = (x1 - x0) as usize;
+            if let Some(last) = runs.last_mut() {
+                if last.0 + last.2 as i32 == x0 {
+                    run_bytes.resize(run_bytes.len() + count, color_idx);
+                    last.2 += count;
+                    return;
+                }
+            }
+            let off = run_bytes.len();
+            run_bytes.resize(off + count, color_idx);
+            runs.push((x0, off, count));
+        };
+
+        let mut pending: Option<(i32, i32, i32, bool)> = None;
+        for px in 0..width {
+            let Some(&byte) = row_data.get((px / 8) as usize) else {
+                break;
+            };
+            let is_set = byte & (0x80 >> (px % 8)) != 0;
+            let Some((pic_x, x_start, x_end)) = map_x(px) else {
+                continue;
+            };
+            if let Some(group) = pending.as_mut() {
+                if group.1 == x_start && group.2 == x_end {
+                    group.3 |= is_set;
+                    continue;
+                }
+            }
+            if let Some(group) = pending.replace((pic_x, x_start, x_end, is_set)) {
+                push_group(group);
+            }
+        }
+        if let Some(group) = pending {
+            push_group(group);
+        }
+        if runs.is_empty() {
+            return;
+        }
+        for y in y0..y1 {
+            let row_addr = screen_base + (y as u32) * screen_rb;
+            match dst_clip_simple_row_span(dst_clip, y, 0, screen_w) {
+                RowClipSpan::Empty => continue,
+                RowClipSpan::Single(clip_left, clip_right) => {
+                    for &(rx, off, len) in &runs {
+                        let cx0 = rx.max(clip_left);
+                        let cx1 = (rx + len as i32).min(clip_right);
+                        if cx0 < cx1 {
+                            let start = off + (cx0 - rx) as usize;
+                            let end = off + (cx1 - rx) as usize;
+                            bus.write_bytes(row_addr + cx0 as u32, &run_bytes[start..end]);
+                        }
+                    }
+                }
+                RowClipSpan::Complex => {
+                    let spans = dst_clip_row_spans(dst_clip, y, 0, screen_w);
+                    for &(rx, off, len) in &runs {
+                        let rx1 = rx + len as i32;
+                        for &(sl, sr) in &spans {
+                            let cx0 = rx.max(sl);
+                            let cx1 = rx1.min(sr);
+                            if cx0 < cx1 {
+                                let start = off + (cx0 - rx) as usize;
+                                let end = off + (cx1 - rx) as usize;
+                                bus.write_bytes(row_addr + cx0 as u32, &run_bytes[start..end]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    if scrn_ps == 1
+        && !crate::memory::bus::read_hooks_active()
+        && !crate::memory::bus::mem_write_trace_active()
+    {
+        // Pack touched 1bpp destination pixels into byte-level (mask, bits)
+        // vectors so each contiguous modified byte span writes once via
+        // `bus.write_bytes` instead of reading/writing per bit.
+        let byte_width = ((screen_w as usize) + 7) / 8;
+        let mut mask_row = vec![0u8; byte_width];
+        let mut bits_row = vec![0u8; byte_width];
+        let mut min_byte = byte_width;
+        let mut max_byte = 0usize;
+        let mut push_group = |(pic_x, x_start, x_end, is_set): (i32, i32, i32, bool)| {
+            let color_idx = if is_set {
+                fg_idx
+            } else if src_copy {
+                bg_idx
+            } else {
+                return;
+            };
+            if clip_region.is_some_and(|clip| !clip.contains(pic_y, pic_x)) {
+                return;
+            }
+            let x0 = x_start.max(0);
+            let x1 = x_end.min(screen_w);
+            if x0 >= x1 {
+                return;
+            }
+            let set_bit = color_idx != 0;
+            let b0 = (x0 as usize) / 8;
+            let b1 = ((x1 - 1) as usize) / 8;
+            min_byte = min_byte.min(b0);
+            max_byte = max_byte.max(b1 + 1);
+            for x in x0..x1 {
+                let bi = (x as usize) / 8;
+                let bit = 1u8 << (7 - ((x as u32) % 8));
+                mask_row[bi] |= bit;
+                if set_bit {
+                    bits_row[bi] |= bit;
+                } else {
+                    bits_row[bi] &= !bit;
+                }
+            }
+        };
+
+        let mut pending: Option<(i32, i32, i32, bool)> = None;
+        for px in 0..width {
+            let Some(&byte) = row_data.get((px / 8) as usize) else {
+                break;
+            };
+            let is_set = byte & (0x80 >> (px % 8)) != 0;
+            let Some((pic_x, x_start, x_end)) = map_x(px) else {
+                continue;
+            };
+            if let Some(group) = pending.as_mut() {
+                if group.1 == x_start && group.2 == x_end {
+                    group.3 |= is_set;
+                    continue;
+                }
+            }
+            if let Some(group) = pending.replace((pic_x, x_start, x_end, is_set)) {
+                push_group(group);
+            }
+        }
+        if let Some(group) = pending {
+            push_group(group);
+        }
+        if min_byte >= max_byte {
+            return;
+        }
+        let mut scratch = Vec::with_capacity(max_byte - min_byte);
+        let mut write_clipped_span_1bpp = |bus: &mut MacMemoryBus, row_addr: u32, cl: i32, cr: i32| {
+            let start_b = min_byte.max((cl as usize) / 8);
+            let end_b = max_byte.min(((cr - 1) as usize) / 8 + 1);
+            if start_b >= end_b {
+                return;
+            }
+            let mut b = start_b;
+            while b < end_b {
+                let mut m = mask_row[b];
+                let px_start = (b * 8) as i32;
+                if px_start < cl {
+                    let drop = (cl - px_start) as u32;
+                    m &= 0xFFu8 >> drop;
+                }
+                if px_start + 8 > cr {
+                    let keep = (cr - px_start) as u32;
+                    m &= !((1u8 << (8 - keep)) - 1);
+                }
+                if m == 0 {
+                    b += 1;
+                    continue;
+                }
+                // Gather a maximal contiguous run of touched bytes.
+                let run_start = b;
+                let mut all_full = m == 0xFF;
+                let mut run_end = b + 1;
+                while run_end < end_b {
+                    let mut rm = mask_row[run_end];
+                    let rpx = (run_end * 8) as i32;
+                    if rpx < cl {
+                        rm &= 0xFFu8 >> (cl - rpx) as u32;
+                    }
+                    if rpx + 8 > cr {
+                        let keep = (cr - rpx) as u32;
+                        rm &= !((1u8 << (8 - keep)) - 1);
+                    }
+                    if rm == 0 {
+                        break;
+                    }
+                    all_full &= rm == 0xFF;
+                    run_end += 1;
+                }
+                let run_len = run_end - run_start;
+                let addr = row_addr + run_start as u32;
+                if all_full {
+                    bus.write_bytes(addr, &bits_row[run_start..run_end]);
+                } else {
+                    scratch.resize(run_len, 0);
+                    bus.read_bytes_into(addr, &mut scratch);
+                    for (i, dst) in scratch.iter_mut().enumerate() {
+                        let bi = run_start + i;
+                        let mut rm = mask_row[bi];
+                        let rpx = (bi * 8) as i32;
+                        if rpx < cl {
+                            rm &= 0xFFu8 >> (cl - rpx) as u32;
+                        }
+                        if rpx + 8 > cr {
+                            let keep = (cr - rpx) as u32;
+                            rm &= !((1u8 << (8 - keep)) - 1);
+                        }
+                        *dst = (*dst & !rm) | (bits_row[bi] & rm);
+                    }
+                    bus.write_bytes(addr, &scratch);
+                }
+                b = run_end;
+            }
+        };
+        for y in y0..y1 {
+            let row_addr = screen_base + (y as u32) * screen_rb;
+            match dst_clip_simple_row_span(dst_clip, y, 0, screen_w) {
+                RowClipSpan::Empty => continue,
+                RowClipSpan::Single(cl, cr) => write_clipped_span_1bpp(bus, row_addr, cl, cr),
+                RowClipSpan::Complex => {
+                    for (cl, cr) in dst_clip_row_spans(dst_clip, y, 0, screen_w) {
+                        write_clipped_span_1bpp(bus, row_addr, cl, cr);
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    let draw = |bus: &mut MacMemoryBus, (pic_x, x_start, x_end, is_set): (i32, i32, i32, bool)| {
         let color_idx = if is_set {
             fg_idx
         } else if src_copy {
@@ -5729,7 +5982,7 @@ fn blit_one_bit_row(
         }
         // Enlarged bitmaps cover every destination pixel, as CopyBits does.
         // Imaging With QuickDraw (1994), pp. 3-113, 3-116
-        for y in y_start..y_end {
+        for y in y0..y1 {
             for x in x_start..x_end {
                 write_pixel_clipped(
                     bus,
@@ -7159,7 +7412,10 @@ fn try_blit_row_8bpp_src_copy_fast(
         return true;
     }
 
-    if scrn_ps == 1 {
+    if scrn_ps == 1
+        && !crate::memory::bus::read_hooks_active()
+        && !crate::memory::bus::mem_write_trace_active()
+    {
         let write_span_1bpp = |bus: &mut MacMemoryBus, span_left: i32, span_right: i32| {
             let span_len = span_right - span_left;
             let src_start = (src_offset + span_left - dst_x) as usize;
