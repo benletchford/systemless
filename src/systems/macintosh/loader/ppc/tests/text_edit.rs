@@ -2264,6 +2264,19 @@ fn ppc_te_word_bounds_handles_separators_and_numeric_commas() {
 }
 
 #[test]
+fn ppc_te_word_bounds_join_digits_across_macroman_fraction_slash() {
+    // Roman TextEdit distinguishes the fraction slash from ASCII '/'.
+    for offset in 0..5 {
+        assert_eq!(ppc_te_word_bounds(b"12\xDA34", offset), (0, 5));
+    }
+    for text in [b"1/2", b"a\xDA2", b"1\xDAb"] {
+        for offset in 0..3 {
+            assert_eq!(ppc_te_word_bounds(text, offset), (offset, offset + 1));
+        }
+    }
+}
+
+#[test]
 fn ppc_te_word_bounds_macroman_currency() {
     // Mac OS 8.1 Roman TextEdit attaches currency marks on one side only.
     for prefix in [0xA3, 0xB4, 0xDB] {

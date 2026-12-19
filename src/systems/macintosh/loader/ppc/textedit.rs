@@ -1710,13 +1710,15 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
             let (prev, next) = (text[i - 1], text[i + 1]);
             !((letter(prev) && letter(next)) || (prev.is_ascii_digit() && next.is_ascii_digit()))
         }
-        b if is_space(b) || macroman_separator(b) => true,
-        b'-' => !(i > 0 && letter(text[i - 1]) && text.get(i + 1).copied().is_some_and(letter)),
-        b',' => {
+        // Like a comma, the MacRoman fraction slash joins adjacent digits.
+        // ASCII '/' remains ordinary punctuation.
+        b',' | 0xDA => {
             !(i > 0
                 && text[i - 1].is_ascii_digit()
                 && text.get(i + 1).is_some_and(u8::is_ascii_digit))
         }
+        b if is_space(b) || macroman_separator(b) => true,
+        b'-' => !(i > 0 && letter(text[i - 1]) && text.get(i + 1).copied().is_some_and(letter)),
         b => b.is_ascii_punctuation(),
     };
     // Roman TextEdit attaches these marks on one side only. Start a
