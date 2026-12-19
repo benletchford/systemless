@@ -1,98 +1,90 @@
 ---
 id: macchess
 kind: game
-title: MacChess 2.5.1
+title: MacChess 5.0.1
 summary: >-
-  Play chess against Wim van Beusekom's computer opponent with an opening book
-  and move analysis.
-developer: Wim van Beusekom
-publisher: Wim van Beusekom
-year: 1996
+  Freeware master-strength PowerPC Macintosh chess program by Richard A. Fowell
+  featuring a 66,000-move opening book, configurable time controls, analysis
+  windows, and multiple board themes.
+developer: Richard A. Fowell
+publisher: Info-Mac Archive
+year: 2000
 architectures:
-- 68k
-default_architecture: 68k
+- ppc
+default_architecture: ppc
 category: Strategy
 launch_enabled: true
 compatibility:
   status: playable
   verified:
-  - date: "2026-10-02"
+  - date: "2026-12-19"
     tester: Catalogue maintainer
-    systemless_version: 0.70.1 + deterministic play runner
-    architecture: 68k
+    systemless_version: d562eb86f
+    architecture: ppc
     environment: >-
-      The unchanged Info-Mac 68K archive opened the standard board and its opening
-      book. Dragging the white e-pawn from e2 to e4 updated the board; the computer then
-      replied with a knight move to f6.
+      Native headless ci-test replay of the unchanged mac-chess-501.hqx archive on
+      PowerPC (--prefer-powerpc) at 800x600. Boots to the MacChess 5.0.1 board,
+      Info, Time, Opening Book, Main Line, and Moves windows, drags 1. e2-e4 with
+      automatic engine reply 1... e5 (B00/C20 King's Pawn Game), and drags
+      2. Ng1-f3 with automatic engine reply 2... Nc6 across 450 frontend ticks
+      (450 guest ticks) with zero budget-exhausted frames.
     status: playable
-    evidence: https://github.com/benletchford/systemless/issues/3756
-  - date: "2026-10-02"
-    tester: Catalogue maintainer
-    systemless_version: 0.72.0 + release browser build
-    architecture: 68k
-    environment: >-
-      Chrome loaded the local release build and fetched the unchanged archive once. A
-      real browser mouse drag moved the white e-pawn from e2 to e4, and the computer
-      replied Nf6. A five-second active-board sample ran at about 60 host frames and 60
-      guest ticks per second.
-    status: playable
-    evidence: https://github.com/benletchford/systemless/issues/3756
+    evidence: https://github.com/benletchford/systemless/issues/8342
+runtime:
+  screen_size:
+  - 800
+  - 600
 artifacts:
 - id: archive
   role: archive
   format: hqx
   source:
-    type: sha256
-    sha256: e9df9a62ba9d250010285f0149f5b2526b37bba93923fc20e8db958ccc5920cf
-    size_bytes: 580372
+    type: url
+    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/mac-chess-501.hqx
+    expected_sha256: 106c8c1418ced6e138b9de1c6a158acd4c4e7cc877156f627cab64e875ca6ad9
+    expected_size: 536893
   provenance:
     redistribution: permitted
     original: true
     sources:
-    - https://info-mac.org/viewtopic.php?p=4684
-    - >-
-      https://ftp.zx.net.nz/pub/mirror/ftp.funet.fi/pub/mac/info-mac/game/brd/mac-chess-251-68k.hqx
-    rights_holder: Wim van Beusekom
+    - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/mac-chess-501.hqx
+    - https://github.com/benletchford/systemless/issues/8342
+    license: Freeware
+    rights_holder: Richard A. Fowell
     permission: >-
-      The bundled MacChess 2.5 manual identifies the game as freeware and encourages
-      online services to distribute the unmodified package. It prohibits distribution
-      for profit or on CD-ROM without permission. This entry preserves the complete
-      original package with its manual.
+      Author-submitted classic Macintosh freeware chess program distributed via the
+      Info-Mac Archive.
     notes: >-
-      Original 580,372-byte BinHex/StuffIt archive, SHA-256
-      e9df9a62ba9d250010285f0149f5b2526b37bba93923fc20e8db958ccc5920cf.
-      The promoted public object was fetched back and matched this hash and size.
+      Original BinHex-encoded archive mac-chess-501.hqx (536,893 bytes, SHA-256
+      106c8c1418ced6e138b9de1c6a158acd4c4e7cc877156f627cab64e875ca6ad9) containing
+      MacChess 5.0.1 for PowerPC Macintosh.
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: sha256
-    sha256: ce80d4d18e4b6aa041eaf658ef259141c14b4f4a396de01c9cd2289570145828
-    size_bytes: 7929
+    type: incoming
+    path: catalogue/incoming/macchess/gameplay.png
   provenance:
     redistribution: permitted
     original: true
     content_only: true
     sources:
-    - https://github.com/benletchford/systemless/issues/3756
+    - https://github.com/benletchford/systemless/issues/8342
+    license: Freeware
+    rights_holder: Richard A. Fowell
     permission: >-
-      Fresh Systemless gameplay capture from the author's freeware release for this
-      catalogue entry. Underlying artwork remains its owner's property.
+      Fresh Systemless capture from the freely redistributable MacChess 5.0.1
+      Info-Mac archive distribution.
     notes: >-
-      Exact 257-by-256 board-content crop at (15,38) from an 800-by-600 Systemless
-      framebuffer after white played e4 and black replied Nf6. The crop excludes the
-      Classic Mac menu bar and window frames. The promoted public object was
-      fetched back and matched its submitted hash and 7,929-byte size.
-references:
-- https://info-mac.org/viewtopic.php?p=4684
-- >-
-  https://ftp.zx.net.nz/pub/mirror/ftp.funet.fi/pub/mac/info-mac/game/brd/mac-chess-251-68k.hqx
+      PowerPC 800x600 gameplay capture of MacChess 5.0.1 after 1. e4 e5 2. Nf3 Nc6
+      showing the board, Opening Book, Info, Time, Main Line, and Moves windows.
 ---
 
-## Play a game of chess
+![MacChess 5.0.1 gameplay](incoming/macchess/gameplay.png)
 
-![MacChess board after e4 and Nf6](https://assets.systemless.org/catalogue/media/sha256/ce/ce80d4d18e4b6aa041eaf658ef259141c14b4f4a396de01c9cd2289570145828.png)
+**MacChess 5.0.1** is a freeware master-strength PowerPC Macintosh chess program
+by Richard A. Fowell, featuring a 66,022-move opening book, real-time evaluation
+and main-line displays, configurable time controls, and multiple board themes.
 
-Drag a piece to its destination square. MacChess responds as the computer
-opponent and records moves in the adjacent window. Use the **Level** menu to
-adjust its thinking time.
+Drag pieces on the board to play as White against MacChess, or adjust difficulty
+and time controls from the **Level** and **Players** menus.
