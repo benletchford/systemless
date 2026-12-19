@@ -5371,6 +5371,24 @@ impl super::TrapDispatcher {
             if !text[i].is_ascii_punctuation() && !is_separator(text[i]) {
                 continue;
             }
+            // Roman TextEdit binds punctuation to an adjacent nonbreaking
+            // space (MacRoman 0xCA), but still breaks on its other side.
+            let bound_left = i > left && text[i - 1] == 0xCA;
+            let bound_right = text.get(i + 1) == Some(&0xCA);
+            if bound_left || bound_right {
+                if !bound_left {
+                    if pos < i {
+                        return (left as u16, i as u16);
+                    }
+                    left = i;
+                } else if !bound_right {
+                    if pos <= i {
+                        return (left as u16, (i + 1) as u16);
+                    }
+                    left = i + 1;
+                }
+                continue;
+            }
             if i > left && i + 1 < end as usize {
                 let (prev, next) = (text[i - 1], text[i + 1]);
                 if (matches!(text[i], b'\'' | 0xD5 | b'-' | b'.') && letter(prev) && letter(next))

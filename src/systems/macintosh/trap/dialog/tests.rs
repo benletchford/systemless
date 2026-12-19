@@ -8875,6 +8875,23 @@
     }
 
     #[test]
+    fn modal_word_selection_binds_punctuation_to_nonbreaking_space() {
+        let (mut disp, _, mut bus) = setup();
+        for mark in [b'-', b'.', b'\'', b'+', b'/'] {
+            for (text, split) in [
+                ([b'a', mark, 0xCA, b'b'], 1),
+                ([b'a', 0xCA, mark, b'b'], 3),
+            ] {
+                let handle = make_te_with_text(&mut disp, &mut bus, &text);
+                for pos in 0..4 {
+                    let expected = if pos < split { (0, split as u16) } else { (split as u16, 4) };
+                    assert_eq!(disp.modal_word_bounds(&bus, handle, pos), expected, "{text:?} at {pos}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn modal_word_selection_requires_compatible_neighbors() {
         let (mut disp, _, mut bus) = setup();
         for text in [b"12-34", b"ab-12", b"12.cd", b"ab'12", b"ab- c"] {
