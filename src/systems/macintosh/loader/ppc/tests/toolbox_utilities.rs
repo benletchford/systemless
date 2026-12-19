@@ -432,6 +432,37 @@ fn toolbox_random_uses_quickdraw_globals_seed_after_init_graf() {
 }
 
 #[test]
+fn hle_import_runner_bit_shift_shifts_left_and_right() {
+    let pef = synthetic_pef_with_import(b"BitShift");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    assert_eq!(
+        loaded.imports[0].dispatcher_target,
+        PpcImportDispatcherTarget::BitShift
+    );
+
+    for (value, count, expected) in [
+        (0x1234_5678u32, 4i16, 0x2345_6780u32),
+        (0x8000_0008u32, -3i16, 0x1000_0001u32),
+        (0x1234_5678u32, 0i16, 0x1234_5678u32),
+        (0x1234_5678u32, 32i16, 0u32),
+        (0x1234_5678u32, -32i16, 0u32),
+        (0x0000_0001u32, 81i16, 1u32 << 17),
+    ] {
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = PPC_HALT_PC;
+        loaded.cpu.gpr[3] = value;
+        loaded.cpu.gpr[4] = count as i32 as u32;
+        let probe = loaded.run_with_hle_imports(64);
+        assert_eq!(probe.handled_import_count, 1);
+        assert_eq!(probe.unsupported_import_index, None);
+        assert_eq!(
+            loaded.cpu.gpr[3], expected,
+            "BitShift({value:#x}, {count})"
+        );
+    }
+}
+
+#[test]
 fn hle_import_runner_bit_tst_uses_msb_first_bit_offsets() {
     let pef = synthetic_pef_with_import(b"BitTst");
     let mut loaded = load_pef_application(&pef).unwrap();
