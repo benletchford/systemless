@@ -1692,6 +1692,11 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
     let letter = |b: u8| {
         b.is_ascii_alphabetic() || (!b.is_ascii() && !is_space(b) && !macroman_separator(b))
     };
+    // MacRoman £, ¥ and the currency sign (0xDB) prefix amounts like $.
+    let prefix = |i: usize| {
+        matches!(text.get(i), Some(b'.' | b'$' | 0xA3 | 0xB4 | 0xDB))
+            && text.get(i + 1).is_some_and(u8::is_ascii_digit)
+    };
     let suffix = |i: usize| {
         i > 0 && matches!(text.get(i), Some(b'%' | 0xA2 | 0xE4)) && text[i - 1].is_ascii_digit()
     };
@@ -1703,7 +1708,7 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
         Some(0xCA) => {
             i == 0
                 || !(word_char(text[i - 1]) || suffix(i - 1))
-                || !text.get(i + 1).copied().is_some_and(word_char)
+                || !(text.get(i + 1).copied().is_some_and(word_char) || prefix(i + 1))
         }
         _ => false,
     };
@@ -1717,6 +1722,9 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
         return (word_start, word_end);
     }
     let is_separator = |i: usize| match text[i] {
+        // A numeric prefix following an embedded nonbreaking space
+        // belongs to the same word even when scanning from the left.
+        _ if i > 0 && text[i - 1] == 0xCA && prefix(i) => space_break(i - 1),
         // Periods and both forms of apostrophe join like neighbors only.
         b'.' | b'\'' | 0xD5 => {
             if i == 0 || i + 1 == text.len() {
@@ -1743,11 +1751,6 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
     // Roman TextEdit attaches these marks on one side only. Start a
     // click on the mark at its digit, then include the mark after scanning
     // so it still separates adjacent words ("a$12", "12%34").
-    // MacRoman £, ¥ and the currency sign (0xDB) prefix amounts like $.
-    let prefix = |i: usize| {
-        matches!(text.get(i), Some(b'.' | b'$' | 0xA3 | 0xB4 | 0xDB))
-            && text.get(i + 1).is_some_and(u8::is_ascii_digit)
-    };
     if prefix(word_start) {
         word_start += 1;
     } else if suffix(word_start) {
