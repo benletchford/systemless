@@ -21,10 +21,10 @@ compatibility:
     systemless_version: c91545271
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged vector-25.hqx archive on
-      68K at 512x342. Completes procedural vector landscape generation and
-      responds to live keyboard camera movement and rotation across 340 frontend
-      ticks (940 guest ticks) with zero budget-exhausted frames.
+      Native headless ci-test replay of the unchanged vector-25.hqx archive on 68K at
+      512x342. Completes procedural vector landscape generation and responds to live
+      keyboard camera movement and rotation across 340 frontend ticks (940 guest ticks)
+      with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8395
 runtime:
@@ -37,10 +37,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/vector-25.hqx
-    expected_sha256: 2a176e19115bb5152fb0a276a3b9dd1554e0b2ca389566d8d0363d952e263e6c
-    expected_size: 7475
+    type: sha256
+    sha256: 2a176e19115bb5152fb0a276a3b9dd1554e0b2ca389566d8d0363d952e263e6c
+    size_bytes: 7475
   provenance:
     redistribution: permitted
     original: true
@@ -51,15 +50,16 @@ artifacts:
     rights_holder: Tom Barbalet
     permission: "Author-submitted classic Macintosh freeware game (From: Tom Barbalet, zjd107@rsphy1.anu.edu.au, 10 Jul 1995) distributed via the Info-Mac Archive."
     notes: >-
-      Original BinHex-encoded StuffIt archive vector-25.hqx (7,475 bytes,
-      SHA-256 2a176e19115bb5152fb0a276a3b9dd1554e0b2ca389566d8d0363d952e263e6c)
-      containing the 68K application vect_250 folder/Vector 2.5.
+      Original BinHex-encoded StuffIt archive vector-25.hqx (7,475 bytes, SHA-256
+      2a176e19115bb5152fb0a276a3b9dd1554e0b2ca389566d8d0363d952e263e6c) containing the 68K
+      application vect_250 folder/Vector 2.5.
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/vector-2-5/gameplay.png
+    type: sha256
+    sha256: e46626622fc557721f3faa7893f280bc3e98bf1bb612c2872a970d55547f7e0c
+    size_bytes: 7398
   provenance:
     redistribution: permitted
     original: true
@@ -69,15 +69,15 @@ artifacts:
     license: Freeware
     rights_holder: Tom Barbalet
     permission: >-
-      Fresh Systemless capture from the freely redistributable Vector 2.5
-      Info-Mac distribution.
+      Fresh Systemless capture from the freely redistributable Vector 2.5 Info-Mac
+      distribution.
     notes: >-
-      68K 512x342 content-only gameplay capture of Vector 2.5 showing the
-      procedural 3D wireframe terrain mesh, building, stick trees, and altitude
-      indicator after camera rotation and movement.
+      68K 512x342 content-only gameplay capture of Vector 2.5 showing the procedural
+      3D wireframe terrain mesh, building, stick trees, and altitude indicator after
+      camera rotation and movement.
 ---
 
-![Vector 2.5 gameplay](incoming/vector-2-5/gameplay.png)
+![Vector 2.5 gameplay](https://assets.systemless.org/catalogue/media/sha256/e4/e46626622fc557721f3faa7893f280bc3e98bf1bb612c2872a970d55547f7e0c.png)
 
 **Vector 2.5** is a compact 8 KB classic 68K Macintosh 3D wireframe landscape
 exploration game by **Tom Barbalet**.
