@@ -1703,12 +1703,29 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
     // Roman TextEdit keeps an embedded nonbreaking space inside a word.
     // Use the same boundary for clicks on the gap and scans from either side.
     let word_char = |b: u8| letter(b) || b.is_ascii_digit();
-    let space_break = |i: usize| match text.get(i) {
+    // Classify consecutive nonbreaking spaces by their outer neighbors.
+    // Cache the run so scanning a long gap in either direction stays linear.
+    let mut last_gap = (0, 0, false);
+    let mut space_break = |i: usize| match text.get(i) {
         Some(b' ') => true,
         Some(0xCA) => {
-            i == 0
-                || !(word_char(text[i - 1]) || suffix(i - 1))
-                || !(text.get(i + 1).copied().is_some_and(word_char) || prefix(i + 1))
+            let (start, end, breaks) = last_gap;
+            if (start..end).contains(&i) {
+                return breaks;
+            }
+            let mut start = i;
+            let mut end = i + 1;
+            while start > 0 && text[start - 1] == 0xCA {
+                start -= 1;
+            }
+            while text.get(end) == Some(&0xCA) {
+                end += 1;
+            }
+            let breaks = start == 0
+                || !(word_char(text[start - 1]) || suffix(start - 1))
+                || !(text.get(end).copied().is_some_and(word_char) || prefix(end));
+            last_gap = (start, end, breaks);
+            breaks
         }
         _ => false,
     };
@@ -1721,7 +1738,7 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
         }
         return (word_start, word_end);
     }
-    let is_separator = |i: usize| match text[i] {
+    let mut is_separator = |i: usize| match text[i] {
         // A numeric prefix following an embedded nonbreaking space
         // belongs to the same word even when scanning from the left.
         _ if i > 0 && text[i - 1] == 0xCA && prefix(i) => space_break(i - 1),
