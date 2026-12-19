@@ -5948,6 +5948,18 @@
         drag: Option<(i16, i16, i16)>,
         second_click: Option<(u32, i16)>,
     ) -> ModalDialogEditTextMouseSnapshot {
+        modal_edit_mouse_sequence(theme_id, click_h, active, modifiers, drag, second_click, false)
+    }
+
+    fn modal_edit_mouse_sequence(
+        theme_id: UiThemeId,
+        click_h: i16,
+        active: i16,
+        modifiers: u16,
+        drag: Option<(i16, i16, i16)>,
+        second_click: Option<(u32, i16)>,
+        tab_first: bool,
+    ) -> ModalDialogEditTextMouseSnapshot {
         let (mut disp, mut cpu, mut bus) = setup();
         disp.set_ui_theme_id(theme_id);
         let dialog_ptr = bus.alloc(170);
@@ -6053,6 +6065,21 @@
             active_button: None,
             active_user_item: None,
         });
+        if tab_first {
+            cpu.write_reg(Register::A7, TEST_SP);
+            disp.event_queue.push_back(crate::trap::dispatch::QueuedEvent {
+                what: 3,
+                message: 0x3009,
+                when: 90,
+                where_v: 150,
+                where_h: click_h,
+                modifiers: 0,
+            });
+            disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)
+                .unwrap()
+                .unwrap();
+            assert_eq!(disp.dialog_tracking.as_ref().unwrap().edit_item, 2);
+        }
         bus.write_long(crate::memory::globals::addr::DOUBLE_TIME, 20);
         for (when, click_h, modifiers) in [
             Some((100, click_h, modifiers)),
@@ -8925,6 +8952,16 @@
             assert_eq!(result.te_selection, (0, anchor as u16));
             assert!(result.queued_mouse_up_consumed);
         }
+    }
+
+    #[test]
+    fn modal_shift_click_after_tab_extends_the_new_full_selection() {
+        // Tab selects all of "Second", replacing the previous 2..4 selection.
+        let result = modal_edit_mouse_sequence(
+            UiThemeId::ClassicSystem7, 310, 1, 0x0200, None, None, true,
+        );
+        assert_eq!(result.item_selection, (0, 6));
+        assert_eq!(result.te_selection, (0, 6));
     }
 
     #[test]

@@ -14352,8 +14352,12 @@ impl super::TrapDispatcher {
                                             {
                                                 let idx = next - 1;
                                                 tracking.edit_item = next as i16;
-                                                tracking.edit_text =
-                                                    tracking.items[idx].text.clone();
+                                                // Tab selects the entire field. A later Shift-click
+                                                // binds the shared TERecord from these item offsets.
+                                                let item = &mut tracking.items[idx];
+                                                item.sel_start = 0;
+                                                item.sel_end = item.text.chars().count().min(i16::MAX as usize) as i16;
+                                                tracking.edit_text = item.text.clone();
                                                 tracking.edit_text_modified = false;
                                                 bus.write_word(
                                                     dialog_ptr
