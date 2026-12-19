@@ -3009,6 +3009,43 @@ impl FixtureRunner {
         );
     }
 
+    #[cfg(feature = "m68k-jit-wasm")]
+    pub fn set_m68k_wasm_jit_enabled(&mut self, enabled: bool) -> bool {
+        self.m68k.cpu.set_m68k_wasm_jit_enabled(enabled);
+        true
+    }
+
+    #[cfg(feature = "m68k-jit-wasm")]
+    pub fn take_m68k_wasm_jit_compiles(&mut self) -> Vec<m68k::jit_wasm::WasmCompileJob> {
+        self.m68k.cpu.take_m68k_wasm_jit_compiles()
+    }
+
+    #[cfg(feature = "m68k-jit-wasm")]
+    pub fn complete_m68k_wasm_jit_compile(
+        &mut self,
+        job_id: u64,
+        handle: u32,
+    ) -> m68k::jit_wasm::WasmInstallOutcome {
+        self.m68k
+            .cpu
+            .complete_m68k_wasm_jit_compile(job_id, handle, &mut self.bus)
+    }
+
+    #[cfg(feature = "m68k-jit-wasm")]
+    pub fn cancel_m68k_wasm_jit_compile(&mut self, job_id: u64) -> bool {
+        self.m68k.cpu.cancel_m68k_wasm_jit_compile(job_id)
+    }
+
+    #[cfg(feature = "m68k-jit-wasm")]
+    pub fn take_m68k_wasm_jit_retired(&mut self) -> Vec<u32> {
+        self.m68k.cpu.take_m68k_wasm_jit_retired()
+    }
+
+    #[cfg(feature = "m68k-jit-wasm")]
+    pub fn m68k_wasm_jit_stats(&self) -> m68k::jit_wasm::WasmJitStats {
+        self.m68k.cpu.m68k_wasm_jit_stats()
+    }
+
     /// Dump unsupported PPC runtime stops. No-op unless
     /// `SYSTEMLESS_PPC_UNIMPL_HIST=1` is set.
     pub fn print_ppc_unimpl_histogram(&self, top_n: usize) {

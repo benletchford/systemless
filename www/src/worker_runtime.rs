@@ -364,6 +364,65 @@ impl WorkerMachine {
         self.machine.set_external_q3_renderer_enabled(enabled);
     }
 
+    #[cfg(all(feature = "m68k-jit-wasm", target_arch = "wasm32"))]
+    #[wasm_bindgen(js_name = m68kWasmJitFunctionTable)]
+    pub fn m68k_wasm_jit_function_table(&self) -> JsValue {
+        wasm_bindgen::function_table()
+    }
+
+    #[cfg(all(feature = "m68k-jit-wasm", target_arch = "wasm32"))]
+    #[wasm_bindgen(js_name = setM68kWasmJitTableDispatch)]
+    pub fn set_m68k_wasm_jit_table_dispatch(&mut self, use_table: bool) {
+        // Invalidate any installed/pending regions before switching handle
+        // interpretation so JS-array handles can never be dispatched via
+        // `call_indirect` (or vice versa).
+        self.machine.set_m68k_wasm_jit_enabled(false);
+        crate::m68k_wasm_jit::set_table_dispatch(use_table);
+    }
+
+    #[cfg(all(feature = "m68k-jit-wasm", target_arch = "wasm32"))]
+    #[wasm_bindgen(js_name = setM68kWasmJitEnabled)]
+    pub fn set_m68k_wasm_jit_enabled(&mut self, enabled: bool) -> bool {
+        if enabled {
+            crate::m68k_wasm_jit::register_worker_dispatch();
+        }
+        self.machine.set_m68k_wasm_jit_enabled(enabled)
+    }
+
+    #[cfg(all(feature = "m68k-jit-wasm", target_arch = "wasm32"))]
+    #[wasm_bindgen(js_name = takeM68kWasmJitCompiles)]
+    pub fn take_m68k_wasm_jit_compiles(&mut self) -> Array {
+        crate::m68k_wasm_jit::compile_jobs_to_js(self.machine.take_m68k_wasm_jit_compiles())
+    }
+
+    #[cfg(all(feature = "m68k-jit-wasm", target_arch = "wasm32"))]
+    #[wasm_bindgen(js_name = completeM68kWasmJitCompile)]
+    pub fn complete_m68k_wasm_jit_compile(&mut self, job_id: f64, handle: u32) -> bool {
+        matches!(
+            self.machine
+                .complete_m68k_wasm_jit_compile(job_id as u64, handle),
+            systemless::systems::macintosh::cpu::wasm_jit::WasmInstallOutcome::Installed { .. }
+        )
+    }
+
+    #[cfg(all(feature = "m68k-jit-wasm", target_arch = "wasm32"))]
+    #[wasm_bindgen(js_name = cancelM68kWasmJitCompile)]
+    pub fn cancel_m68k_wasm_jit_compile(&mut self, job_id: f64) -> bool {
+        self.machine.cancel_m68k_wasm_jit_compile(job_id as u64)
+    }
+
+    #[cfg(all(feature = "m68k-jit-wasm", target_arch = "wasm32"))]
+    #[wasm_bindgen(js_name = takeM68kWasmJitRetired)]
+    pub fn take_m68k_wasm_jit_retired(&mut self) -> Vec<u32> {
+        self.machine.take_m68k_wasm_jit_retired()
+    }
+
+    #[cfg(all(feature = "m68k-jit-wasm", target_arch = "wasm32"))]
+    #[wasm_bindgen(js_name = m68kWasmJitStats)]
+    pub fn m68k_wasm_jit_stats(&self) -> Object {
+        crate::m68k_wasm_jit::stats_to_js(self.machine.m68k_wasm_jit_stats())
+    }
+
     #[wasm_bindgen(js_name = mouseDown)]
     pub fn mouse_down(&mut self, vertical: i16, horizontal: i16) {
         self.machine.mouse_down(vertical, horizontal);
