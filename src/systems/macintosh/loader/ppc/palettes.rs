@@ -1435,39 +1435,7 @@ pub(crate) fn ppc_inverse_table_bytes(colors: &[(u8, [u16; 3])], resolution: u16
         }
     }
 
-    let entry_count = 1usize << (usize::from(resolution) * 3);
-    let mut table = vec![0; entry_count];
-    if colors.is_empty() {
-        return table;
-    }
-    let component_mask = (1u32 << resolution) - 1;
-    let component_shift = 16 - u32::from(resolution);
-    let cell_center = 1u32 << (15 - u32::from(resolution));
-    for (cell, destination) in table.iter_mut().enumerate() {
-        let cell = cell as u32;
-        let quantized_blue = cell & component_mask;
-        let quantized_green = (cell >> resolution) & component_mask;
-        let quantized_red = (cell >> (resolution * 2)) & component_mask;
-        let target = [
-            (quantized_red << component_shift) | cell_center,
-            (quantized_green << component_shift) | cell_center,
-            (quantized_blue << component_shift) | cell_center,
-        ];
-        let mut best_index = colors[0].0;
-        let mut best_distance = u64::MAX;
-        for &(index, rgb) in colors {
-            let red = i64::from(target[0]) - i64::from(rgb[0]);
-            let green = i64::from(target[1]) - i64::from(rgb[1]);
-            let blue = i64::from(target[2]) - i64::from(rgb[2]);
-            let distance = (red * red + green * green + blue * blue) as u64;
-            if distance < best_distance {
-                best_index = index;
-                best_distance = distance;
-            }
-        }
-        *destination = best_index;
-    }
-    table
+    crate::quickdraw::color::build_exact_inverse_table_bytes(colors, resolution)
 }
 
 #[allow(clippy::too_many_arguments)]

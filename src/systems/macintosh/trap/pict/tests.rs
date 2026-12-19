@@ -3747,3 +3747,221 @@ fn packed_one_bit_picture_ors_rows_and_columns_when_shrunk() {
     expected[7] = 255;
     assert_eq!(bus.read_bytes(screen, 32), expected);
 }
+
+#[test]
+fn one_bit_pict_row_fast_path_matches_clipped_8bpp_and_1bpp_with_write_probe() {
+    // Build a v1 PICT with a 16x4 1bpp BitsRect (alternating bit runs),
+    // exercising both `srcCopy` (mode 0) and `srcOr` (mode 1) onto 8bpp and
+    // 1bpp destinations under simple rectangular clip, complex multi-span clip,
+    // and active MacMemoryBus write-probe observation.
+    let make_1bpp_pict = |mode: u16| -> Vec<u8> {
+        let mut body = Vec::new();
+        body.push(0x90); // BitsRect (1bpp BitMap)
+        for v in [
+            2u16, // rowBytes = 2
+            0, 0, 4, 16, // bounds
+            0, 0, 4, 16, // srcRect
+            0, 0, 4, 16, // dstRect
+            mode,
+        ] {
+            body.extend_from_slice(&v.to_be_bytes());
+        }
+        // 4 rows of 2 bytes each: sparse runs, full byte, mixed bits.
+        for row in [
+            [0b1111_0000u8, 0b0000_1111],
+            [0b1010_1010, 0b1111_1111],
+            [0b0000_0000, 0b0011_1100],
+            [0b1111_1111, 0b0000_0000],
+        ] {
+            body.extend_from_slice(&row);
+        }
+        finish_v1_picture((0, 0, 4, 16), &body)
+    };
+
+    let clut = TrapDispatcher::standard_mac_8bpp_clut();
+    // Complex two-span clip region: allows x in [2..7) and [10..15) for y in [0..4).
+    let complex_clip = DstClip::new(
+        (0, 0, 4, 16),
+        vec![DstClipRegion::complex(
+            0,
+            2,
+            4,
+            15,
+            vec![vec![2, 7, 10, 15]; 4],
+        )],
+    );
+    let simple_clip = DstClip::new((1, 3, 4, 14), vec![]);
+
+    let rows: [[u8; 2]; 4] = [
+        [0b1111_0000, 0b0000_1111],
+        [0b1010_1010, 0b1111_1111],
+        [0b0000_0000, 0b0011_1100],
+        [0b1111_1111, 0b0000_0000],
+    ];
+
+    for (mode, src_copy) in [(0u16, true), (1u16, false)] {
+        let pict_bytes = make_1bpp_pict(mode);
+        for (clip_name, clip_opt) in [
+            ("none", None),
+            ("simple", Some(&simple_clip)),
+            ("complex", Some(&complex_clip)),
+        ] {
+            // 8bpp destination
+            {
+                let mut bus = MacMemoryBus::new(2 * 1024 * 1024);
+                let screen = 0x08_0000u32;
+                let pic = 0x10_0000u32;
+                bus.write_bytes(pic, &pict_bytes);
+                bus.write_bytes(screen, &[0x5A; 64]);
+                bus.begin_write_probe();
+                let (ok, _) = draw_picture(
+                    &mut bus,
+                    pic,
+                    0,
+                    0,
+                    4,
+                    16,
+                    (screen, 16, 16, 4, 8),
+                    &clut,
+                    0,
+                    clip_opt,
+                );
+                let probed = bus.finish_write_probe_ranges();
+                assert!(ok, "8bpp mode={mode} clip={clip_name}");
+
+                let mut expected = vec![0x5Au8; 64];
+                for y in 0..4i32 {
+                    for x in 0..16i32 {
+                        let bit = rows[y as usize][(x / 8) as usize] & (0x80 >> (x % 8)) != 0;
+                        if clip_opt.is_some_and(|c| !c.contains(x, y)) {
+                            continue;
+                        }
+                        if bit {
+                            expected[(y * 16 + x) as usize] = 255;
+                        } else if src_copy {
+                            expected[(y * 16 + x) as usize] = 0;
+                        }
+                    }
+                }
+                let actual = bus.read_bytes(screen, 64);
+                assert_eq!(actual, expected, "8bpp pixels mode={mode} clip={clip_name}");
+                // Every modified byte must be covered by the write probe, and
+                // untouched bytes under srcOr / clipped-out spans must not be probed.
+                for (i, (&exp, &orig)) in expected.iter().zip(std::iter::repeat(&0x5Au8)).enumerate()
+                {
+                    let addr = screen + i as u32;
+                    let is_probed = probed.iter().any(|r| r.contains(&addr));
+                    if exp != orig {
+                        assert!(
+                            is_probed,
+                            "write probe missed 8bpp addr {addr:#x} mode={mode} clip={clip_name}"
+                        );
+                    } else if !src_copy || clip_opt.is_some_and(|c| !c.contains((i % 16) as i32, (i / 16) as i32)) {
+                        assert!(
+                            !is_probed,
+                            "write probe spuriously recorded untouched 8bpp addr {addr:#x} mode={mode} clip={clip_name}"
+                        );
+                    }
+                }
+            }
+
+            // 1bpp destination
+            {
+                let mut bus = MacMemoryBus::new(2 * 1024 * 1024);
+                let screen = 0x08_0000u32;
+                let pic = 0x10_0000u32;
+                bus.write_bytes(pic, &pict_bytes);
+                bus.write_bytes(screen, &[0x3C; 8]);
+                bus.begin_write_probe();
+                let (ok, _) = draw_picture(
+                    &mut bus,
+                    pic,
+                    0,
+                    0,
+                    4,
+                    16,
+                    (screen, 2, 16, 4, 1),
+                    &clut,
+                    0,
+                    clip_opt,
+                );
+                let probed = bus.finish_write_probe_ranges();
+                assert!(ok, "1bpp mode={mode} clip={clip_name}");
+
+                let mut expected = vec![0x3Cu8; 8];
+                for y in 0..4i32 {
+                    for x in 0..16i32 {
+                        let bit = rows[y as usize][(x / 8) as usize] & (0x80 >> (x % 8)) != 0;
+                        if clip_opt.is_some_and(|c| !c.contains(x, y)) {
+                            continue;
+                        }
+                        let byte_i = (y * 2 + x / 8) as usize;
+                        let mask = 1u8 << (7 - (x % 8));
+                        if bit {
+                            expected[byte_i] |= mask;
+                        } else if src_copy {
+                            expected[byte_i] &= !mask;
+                        }
+                    }
+                }
+                let actual = bus.read_bytes(screen, 8);
+                assert_eq!(actual, expected, "1bpp pixels mode={mode} clip={clip_name}");
+                for (i, (&exp, &orig)) in expected.iter().zip(std::iter::repeat(&0x3Cu8)).enumerate()
+                {
+                    let addr = screen + i as u32;
+                    let is_probed = probed.iter().any(|r| r.contains(&addr));
+                    if exp != orig {
+                        assert!(
+                            is_probed,
+                            "write probe missed 1bpp addr {addr:#x} mode={mode} clip={clip_name}"
+                        );
+                    }
+                }
+                // Under srcOr row 2 byte 0 has all 8 source bits clear -> must never be probed.
+                if !src_copy {
+                    let untouched_addr = screen + 4;
+                    assert!(
+                        !probed.iter().any(|r| r.contains(&untouched_addr)),
+                        "write probe spuriously recorded untouched 1bpp byte {untouched_addr:#x} clip={clip_name}"
+                    );
+                }
+            }
+        }
+    }
+
+    // Verify 1bpp `srcCopy` full-byte rows still report read+write hits when
+    // `access_watch` is armed (falling back cleanly from the read-skipping fast path).
+    {
+        let pict_bytes = make_1bpp_pict(0);
+        let mut bus = MacMemoryBus::new(2 * 1024 * 1024);
+        let screen = 0x08_0000u32;
+        let pic = 0x10_0000u32;
+        bus.write_bytes(pic, &pict_bytes);
+        bus.write_bytes(screen, &[0xAA; 8]);
+        bus.begin_write_probe();
+        bus.arm_access_watch(screen, screen + 8);
+        let (ok, _) = draw_picture(
+            &mut bus,
+            pic,
+            0,
+            0,
+            4,
+            16,
+            (screen, 2, 16, 4, 1),
+            &clut,
+            0,
+            None,
+        );
+        assert!(ok);
+        let hits = bus.take_access_watch().unwrap_or_default();
+        bus.cancel_write_probe();
+        assert!(
+            hits.iter().any(|h| !h.write && h.address == screen),
+            "1bpp access_watch must still observe destination reads on full-byte rows"
+        );
+        assert!(
+            hits.iter().any(|h| h.write && h.address == screen),
+            "1bpp access_watch must still observe destination writes on full-byte rows"
+        );
+    }
+}
