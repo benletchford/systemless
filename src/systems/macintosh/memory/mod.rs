@@ -143,6 +143,16 @@ impl m68k::AddressBus for MacMemoryBus {
         self.store_filter_for_batch()
     }
 
+    #[inline]
+    fn code_page_epoch(&mut self) -> Option<u64> {
+        MacMemoryBus::code_page_epoch(self)
+    }
+
+    #[inline]
+    fn mark_code_page(&mut self, page: u32) -> bool {
+        MacMemoryBus::mark_code_page(self, page)
+    }
+
     /// A PowerPC process's memory around the 68K PC and stack, read-only.
     fn fast_mem_regions(&mut self) -> [Option<m68k::FastMemRegion>; m68k::MAX_FAST_MEM_REGIONS] {
         let mut out = [None; m68k::MAX_FAST_MEM_REGIONS];

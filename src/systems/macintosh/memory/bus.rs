@@ -6,7 +6,7 @@ use std::cell::{RefCell, UnsafeCell};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::OnceLock;
 
@@ -944,8 +944,10 @@ pub struct MacMemoryBus {
     pub(crate) copy_map_cache: super::presentation::CopyMapCache,
     /// Inline JIT store filter (`m68k::AddressBus::tracked_store_filter`):
     /// byte 0 global, then one byte per 4 KiB page of RAM and one spare.
-    /// Page bytes: 0 proven plain RAM, 1 unknown, 2 proven observed. Allocated
-    /// on the first tracked batch, never moved afterwards.
+    /// Page bytes: 0 proven plain RAM, 1 unknown, 2 proven observed, 3 tracked
+    /// code page (bit 0 set on unknown and code pages so scalar bus writes
+    /// handle both in one test). Allocated on the first tracked batch or code
+    /// epoch query, never moved afterwards.
     store_filter: Option<Box<[u8]>>,
     /// `STORE_FILTER_EVENTS` value last applied to `store_filter`.
     store_filter_seen: u64,
@@ -982,6 +984,10 @@ pub struct MacMemoryBus {
     powerpc_region_anchors: [u32; 2],
     /// Those regions for one direct-read layout, as (pointer, base, length).
     powerpc_regions: Option<([u64; 2], Vec<(*const u8, u32, u32)>)>,
+    /// Out-of-line code-page coherency state for `m68k::AddressBus::code_page_epoch`.
+    /// Allocated alongside `store_filter` on owned RAM; kept out of line so hot
+    /// `MacMemoryBus` fields do not shift cache lines.
+    code_epoch: Option<Box<CodePageEpochState>>,
 }
 
 /// Immutable snapshot of system-owned protected-code ranges. Trap Manager
@@ -1284,6 +1290,146 @@ pub(crate) struct SuspendedWriteProbe {
     journal: WriteProbeJournal,
     generation: u64,
     stores: u32,
+}
+
+/// Process-wide non-zero epoch generator for `CodePageEpochState` so distinct
+/// `MacMemoryBus` instances on the same thread never share validation stamps.
+static NEXT_CODE_PAGE_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+#[inline]
+fn next_code_page_epoch() -> u64 {
+    loop {
+        let epoch = NEXT_CODE_PAGE_EPOCH.fetch_add(1, Ordering::Relaxed);
+        if epoch != 0 && epoch != u64::MAX {
+            return epoch;
+        }
+    }
+}
+
+/// Number of writes to a tracked 4 KiB code page before that page opts out of
+/// code-page epoch tracking. High enough that startup jump-table patching stays
+/// tracked, low enough that a hot mixed code+data page stops bumping the global
+/// epoch and regains direct inline JIT stores.
+const MIXED_CODE_PAGE_BUMP_THRESHOLD: u8 = 32;
+
+struct CodePageEpochState {
+    epoch: u64,
+    code_pages: Box<[u64]>,
+    code_page_bumps: Box<[u8]>,
+    min_page: usize,
+    max_page: usize,
+    has_code_pages: bool,
+}
+
+impl CodePageEpochState {
+    fn new(pages: usize) -> Self {
+        let words = pages.div_ceil(64);
+        Self {
+            epoch: next_code_page_epoch(),
+            code_pages: vec![0u64; words].into_boxed_slice(),
+            code_page_bumps: vec![0u8; pages].into_boxed_slice(),
+            min_page: usize::MAX,
+            max_page: 0,
+            has_code_pages: false,
+        }
+    }
+
+    #[inline]
+    fn is_code_page(&self, page: usize) -> bool {
+        if !self.has_code_pages {
+            return false;
+        }
+        let word = page >> 6;
+        word < self.code_pages.len() && (self.code_pages[word] & (1u64 << (page & 63))) != 0
+    }
+
+    #[inline]
+    fn mark_code_page(&mut self, page: usize) -> bool {
+        let Some(&bumps) = self.code_page_bumps.get(page) else {
+            return false;
+        };
+        if bumps >= MIXED_CODE_PAGE_BUMP_THRESHOLD {
+            return false;
+        }
+        let word = page >> 6;
+        self.code_pages[word] |= 1u64 << (page & 63);
+        if page < self.min_page {
+            self.min_page = page;
+        }
+        if page > self.max_page {
+            self.max_page = page;
+        }
+        self.has_code_pages = true;
+        true
+    }
+
+    fn record_bumped_page(&mut self, page: usize) {
+        if let Some(bumps) = self.code_page_bumps.get_mut(page) {
+            if *bumps < MIXED_CODE_PAGE_BUMP_THRESHOLD {
+                *bumps += 1;
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn bump(&mut self, cause_page: Option<usize>, filter: Option<&mut [u8]>) {
+        if let Some(page) = cause_page {
+            self.record_bumped_page(page);
+        }
+        self.epoch = next_code_page_epoch();
+        if self.has_code_pages {
+            if let Some(filter) = filter {
+                let last = filter.len().saturating_sub(1);
+                for (word_idx, word) in self.code_pages.iter_mut().enumerate() {
+                    let mut bits = *word;
+                    if bits == 0 {
+                        continue;
+                    }
+                    *word = 0;
+                    let base_page = word_idx << 6;
+                    while bits != 0 {
+                        let bit = bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        let idx = 1 + base_page + bit;
+                        if idx < last {
+                            filter[idx] = 1;
+                        }
+                    }
+                }
+            } else {
+                self.code_pages.fill(0);
+            }
+            self.min_page = usize::MAX;
+            self.max_page = 0;
+            self.has_code_pages = false;
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn note_pages_written_slow(
+        &mut self,
+        first_page: usize,
+        last_page: usize,
+        filter: Option<&mut [u8]>,
+    ) {
+        let end = last_page.min(self.max_page);
+        let mut hit = false;
+        for page in first_page.max(self.min_page)..=end {
+            let word = page >> 6;
+            if word >= self.code_pages.len() {
+                break;
+            }
+            if (self.code_pages[word] & (1u64 << (page & 63))) != 0 {
+                self.record_bumped_page(page);
+                hit = true;
+            }
+        }
+        if hit {
+            self.bump(None, filter);
+        }
+    }
 }
 
 /// RAM storage - either a stable owned allocation or borrowed slice.
@@ -1918,6 +2064,7 @@ impl MacMemoryBus {
             foreign_address_space: None,
             powerpc_region_anchors: [0; 2],
             powerpc_regions: None,
+            code_epoch: None,
         };
         bus.write_word(super::globals::addr::ROM85, 0x7FFF);
         bus.write_bytes(
@@ -2020,6 +2167,7 @@ impl MacMemoryBus {
             foreign_address_space: None,
             powerpc_region_anchors: [0; 2],
             powerpc_regions: None,
+            code_epoch: None,
         }
     }
 
@@ -2036,12 +2184,14 @@ impl MacMemoryBus {
     /// Retain one native process's sparse mappings for serialized cross-ISA access.
     pub(crate) fn attach_guest_address_space(&mut self, memory: SharedGuestAddressSpace) {
         debug_assert!(self.foreign_address_space.is_none());
+        self.invalidate_code_page_epoch();
         memory.set_presentation(self.presentation.clone());
         memory.set_quickdraw_gpu_renderer(self.quickdraw_gpu_renderer.clone());
         self.foreign_address_space = Some(memory);
     }
 
     pub(crate) fn detach_guest_address_space(&mut self) {
+        self.invalidate_code_page_epoch();
         self.foreign_address_space = None;
     }
 
@@ -2911,12 +3061,45 @@ impl MacMemoryBus {
         protected_ranges_overlap(&self.readonly_code_ranges, address as u64, end)
     }
 
-    /// Note a bulk store into armed legacy sound buffers: one `Option` test
-    /// per operation. `address` is an already translated RAM address.
+    /// Note a bulk store into armed legacy sound buffers or tracked code pages:
+    /// `address` is an already translated RAM address.
     #[inline(always)]
-    fn note_bulk_store(&self, address: u32, len: u32) {
+    fn note_bulk_store(&mut self, address: u32, len: u32) {
         if self.legacy_sound_watch.is_some() {
             self.note_bulk_store_slow(address, len);
+        }
+        self.note_code_pages_written(address, len as usize);
+    }
+
+    #[inline(always)]
+    fn note_code_pages_written(&mut self, address: u32, len: usize) {
+        if len == 0 {
+            return;
+        }
+        let Some(state) = self.code_epoch.as_deref() else {
+            return;
+        };
+        if !state.has_code_pages {
+            return;
+        }
+        let first_page = (address >> STORE_FILTER_PAGE_SHIFT) as usize;
+        let last_page =
+            ((u64::from(address) + (len as u64 - 1)) >> STORE_FILTER_PAGE_SHIFT) as usize;
+        if last_page < state.min_page || first_page > state.max_page {
+            return;
+        }
+        let filter = self.store_filter.as_deref_mut();
+        if let Some(state) = self.code_epoch.as_deref_mut() {
+            state.note_pages_written_slow(first_page, last_page, filter);
+        }
+    }
+
+    fn invalidate_code_page_epoch(&mut self) {
+        let filter = self.store_filter.as_deref_mut();
+        if let Some(state) = self.code_epoch.as_deref_mut() {
+            if state.has_code_pages {
+                state.bump(None, filter);
+            }
         }
     }
 
@@ -3000,7 +3183,11 @@ impl MacMemoryBus {
                     1 << STORE_FILTER_PAGE_SHIFT,
                 )
             });
-            if main_or_alternate && (page as usize) + 1 < last {
+            let is_code = self
+                .code_epoch
+                .as_deref()
+                .is_some_and(|s| s.is_code_page(page as usize));
+            if main_or_alternate && (page as usize) + 1 < last && !is_code {
                 filter[1 + page as usize] = value;
             }
         }
@@ -3008,6 +3195,7 @@ impl MacMemoryBus {
 
     pub(crate) fn write_readonly_code_word(&mut self, address: u32, value: u16) {
         if (address as u64) + 2 <= self.ram_size as u64 {
+            self.note_code_pages_written(address, 2);
             self.ram.write_word_in_bounds(address as usize, value);
         }
     }
@@ -3371,9 +3559,28 @@ impl MacMemoryBus {
     ) -> R {
         let ram = &mut self.ram;
         let watch = self.legacy_sound_watch.as_deref();
+        let code_epoch = &mut self.code_epoch;
+        let store_filter = &mut self.store_filter;
         let mut store = |address: u32, data: &[u8]| {
             if let Some(watch) = watch {
                 watch.note(address, data.len() as u32);
+            }
+            if !data.is_empty() {
+                if let Some(state) = code_epoch.as_deref_mut() {
+                    if state.has_code_pages {
+                        let first_page = (address >> STORE_FILTER_PAGE_SHIFT) as usize;
+                        let last_page = ((u64::from(address) + (data.len() as u64 - 1))
+                            >> STORE_FILTER_PAGE_SHIFT)
+                            as usize;
+                        if last_page >= state.min_page && first_page <= state.max_page {
+                            state.note_pages_written_slow(
+                                first_page,
+                                last_page,
+                                store_filter.as_deref_mut(),
+                            );
+                        }
+                    }
+                }
             }
             ram.write_bytes_in_bounds(address as usize, data)
         };
@@ -3543,6 +3750,17 @@ impl MacMemoryBus {
 
     /// Load data into memory at the given address
     pub fn load(&mut self, address: u32, data: &[u8]) {
+        if !data.is_empty() {
+            let contiguous = u32::try_from(data.len() - 1)
+                .ok()
+                .and_then(|delta| address.checked_add(delta))
+                .is_some();
+            if contiguous {
+                self.note_code_pages_written(address, data.len());
+            } else {
+                self.invalidate_code_page_epoch();
+            }
+        }
         for (i, &byte) in data.iter().enumerate() {
             let addr = address.wrapping_add(i as u32);
             if addr < self.ram_size {
@@ -3582,6 +3800,8 @@ impl MacMemoryBus {
                     std::mem::take(bytes).into_boxed_slice(),
                 )));
                 self.ram = RamStorage::Shared(shared.clone());
+                self.invalidate_code_page_epoch();
+                self.code_epoch = None;
                 shared
             }
             RamStorage::Shared(ram) => ram.clone(),
@@ -3616,7 +3836,10 @@ impl MacMemoryBus {
 
     /// Select the guest MMU address width. The default is 32-bit addressing.
     pub fn set_addressing_32_bit(&mut self, enabled: bool) {
-        self.addressing_32_bit = enabled;
+        if enabled != self.addressing_32_bit {
+            self.invalidate_code_page_epoch();
+            self.addressing_32_bit = enabled;
+        }
     }
 
     /// Whether guest memory accesses currently use all 32 address bits.
@@ -3865,7 +4088,7 @@ impl MacMemoryBus {
             self.record_write_probe_range(foreign_address, 2);
             self.ram
                 .write_word_in_bounds(foreign_address as usize, value);
-            self.learn_store_page(foreign_address);
+            self.note_scalar_store_pages(foreign_address, 2);
             return;
         }
         self.write_byte(address, (value >> 8) as u8);
@@ -3912,22 +4135,29 @@ impl MacMemoryBus {
             self.record_write_probe_range(foreign_address, 4);
             self.ram
                 .write_long_in_bounds(foreign_address as usize, value);
-            self.learn_store_page(foreign_address);
+            self.note_scalar_store_pages(foreign_address, 4);
             return;
         }
         self.write_word(address, (value >> 16) as u16);
         self.write_word(address.wrapping_add(2), value as u16);
     }
 
-    /// The JIT store filter for a tracked batch, brought up to date. Called by
-    /// `run_batch` right after `tracked_mem` returned a window.
-    pub(crate) fn store_filter_for_batch(&mut self) -> *const u8 {
+    fn ensure_store_filter_and_code_epoch(&mut self) {
+        let pages = (self.ram_size as usize).div_ceil(1 << STORE_FILTER_PAGE_SHIFT);
         if self.store_filter.is_none() {
-            let pages = (self.ram_size as usize).div_ceil(1 << STORE_FILTER_PAGE_SHIFT);
             self.store_filter = Some(vec![1u8; 1 + pages + 1].into_boxed_slice());
             // Force the first refresh to compute the global byte.
             self.store_filter_seen = 0;
         }
+        if self.code_epoch.is_none() && matches!(self.ram, RamStorage::Owned(_)) {
+            self.code_epoch = Some(Box::new(CodePageEpochState::new(pages)));
+        }
+    }
+
+    /// The JIT store filter for a tracked batch, brought up to date. Called by
+    /// `run_batch` right after `tracked_mem` returned a window.
+    pub(crate) fn store_filter_for_batch(&mut self) -> *const u8 {
+        self.ensure_store_filter_and_code_epoch();
         self.refresh_store_filter();
         self.store_filter
             .as_deref()
@@ -3994,13 +4224,64 @@ impl MacMemoryBus {
         }
     }
 
+    /// Piggyback code-page invalidation on the existing scalar store-filter
+    /// check: bit 0 is set on both unknown (1) and tracked code (3) pages,
+    /// leaving plain (0) and observed (2) pages at zero extra cost.
+    #[inline]
+    fn note_scalar_store_page(&mut self, address: u32) {
+        let page = address >> STORE_FILTER_PAGE_SHIFT;
+        let active = self
+            .store_filter
+            .as_deref()
+            .is_some_and(|f| (page as usize) + 2 < f.len() && (f[1 + page as usize] & 1) != 0);
+        if active {
+            self.handle_store_filter_page(page);
+        }
+    }
+
+    #[inline]
+    fn note_scalar_store_pages(&mut self, address: u32, len: u32) {
+        self.note_scalar_store_page(address);
+        let last = address + (len - 1);
+        if (last >> STORE_FILTER_PAGE_SHIFT) != (address >> STORE_FILTER_PAGE_SHIFT) {
+            self.note_scalar_store_page(last);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn handle_store_filter_page(&mut self, page: u32) {
+        let is_code = self
+            .code_epoch
+            .as_deref()
+            .is_some_and(|s| s.is_code_page(page as usize));
+        if is_code {
+            let filter = self.store_filter.as_deref_mut();
+            if let Some(state) = self.code_epoch.as_deref_mut() {
+                state.bump(Some(page as usize), filter);
+            }
+        }
+        let unknown = self
+            .store_filter
+            .as_deref()
+            .is_some_and(|f| (page as usize) + 2 < f.len() && f[1 + page as usize] == 1);
+        if unknown {
+            self.classify_store_page(page);
+        }
+    }
+
     #[inline(never)]
     fn classify_store_page(&mut self, page: u32) {
         // Proofs are only valid against current presentation/protection.
         self.refresh_store_filter();
+        let is_code = self
+            .code_epoch
+            .as_deref()
+            .is_some_and(|s| s.is_code_page(page as usize));
         let size = 1u32 << STORE_FILTER_PAGE_SHIFT;
         let start = page << STORE_FILTER_PAGE_SHIFT;
-        let plain = u64::from(start) + u64::from(size) <= u64::from(self.ram_size)
+        let plain = !is_code
+            && u64::from(start) + u64::from(size) <= u64::from(self.ram_size)
             && self.foreign_address_space.is_none()
             && self.route(start, size as usize) == GuestMemoryRoute::Flat
             && !self.readonly_code_overlaps(start, size)
@@ -4018,8 +4299,50 @@ impl MacMemoryBus {
             .as_deref_mut()
             .and_then(|f| f.get_mut(1 + page as usize))
         {
-            *byte = if plain { 0 } else { 2 };
+            *byte = if is_code {
+                3
+            } else if plain {
+                0
+            } else {
+                2
+            };
         }
+    }
+
+    #[inline]
+    pub(crate) fn code_page_epoch(&mut self) -> Option<u64> {
+        if !self.addressing_32_bit
+            || self.foreign_address_space.is_some()
+            || !matches!(self.ram, RamStorage::Owned(_))
+        {
+            return None;
+        }
+        self.ensure_store_filter_and_code_epoch();
+        self.code_epoch.as_deref().map(|s| s.epoch)
+    }
+
+    #[inline]
+    pub(crate) fn mark_code_page(&mut self, page: u32) -> bool {
+        if !self.addressing_32_bit
+            || self.foreign_address_space.is_some()
+            || !matches!(self.ram, RamStorage::Owned(_))
+        {
+            return false;
+        }
+        self.ensure_store_filter_and_code_epoch();
+        let Some(state) = self.code_epoch.as_deref_mut() else {
+            return false;
+        };
+        if !state.mark_code_page(page as usize) {
+            return false;
+        }
+        if let Some(filter) = self.store_filter.as_deref_mut() {
+            let idx = 1 + page as usize;
+            if idx + 1 < filter.len() {
+                filter[idx] = 3;
+            }
+        }
+        true
     }
 
     #[cfg(test)]
@@ -4049,6 +4372,7 @@ impl MacMemoryBus {
             // the legacy sound buffers' store-order watch.
             return None;
         }
+        self.invalidate_code_page_epoch();
         let ptr = match &mut self.ram {
             RamStorage::Owned(v) => v.as_mut_ptr(),
             RamStorage::Shared(_) => return None,
@@ -4384,7 +4708,7 @@ impl MemoryBus for MacMemoryBus {
         if address < self.ram_size {
             self.ram.set_in_bounds(address as usize, value);
             self.refresh_store_filter();
-            self.learn_store_page(address);
+            self.note_scalar_store_page(address);
         } else {
                 tracing::warn!(
                 "Write to unmapped address ${:08X} = ${:02X}",
@@ -4436,7 +4760,7 @@ impl MemoryBus for MacMemoryBus {
         if fast {
             self.ram
                 .write_word_in_bounds(foreign_address as usize, value);
-            self.learn_store_page(foreign_address);
+            self.note_scalar_store_pages(foreign_address, 2);
             return;
         }
         self.write_word_observed(address, foreign_address, value);
@@ -4479,7 +4803,7 @@ impl MemoryBus for MacMemoryBus {
         if fast {
             self.ram
                 .write_long_in_bounds(foreign_address as usize, value);
-            self.learn_store_page(foreign_address);
+            self.note_scalar_store_pages(foreign_address, 4);
             return;
         }
         self.write_long_observed(address, foreign_address, value);
@@ -4705,6 +5029,7 @@ impl MemoryBus for MacMemoryBus {
                             self.note_bulk_store(start + i * stride, 1);
                         }
                     }
+                    self.note_code_pages_written(start, span as usize);
                     if let Some(slice) = self.ram.slice_at_mut(start as usize, span as usize) {
                         let stride = stride as usize;
                         for i in 0..count as usize {
@@ -6677,5 +7002,211 @@ mod tests {
         assert_eq!(donor.read_bytes(ALIAS, 4), [0xaa; 4]);
         receiver.detach_guest_address_space();
         assert_eq!(receiver.read_bytes(ALIAS, 4), [9, 9, 9, 9]);
+    }
+
+    #[test]
+    fn code_page_epoch_tracks_every_write_path_and_preserves_clean_data_writes() {
+        const CODE_PAGE: u32 = 4;
+        const CODE_ADDR: u32 = CODE_PAGE << STORE_FILTER_PAGE_SHIFT;
+        const DATA_PAGE: u32 = 6;
+        const DATA_ADDR: u32 = DATA_PAGE << STORE_FILTER_PAGE_SHIFT;
+
+        let mut bus = MacMemoryBus::new(128 * 1024);
+        let mut other = MacMemoryBus::new(128 * 1024);
+
+        // Lazy initialization works before `store_filter_for_batch`, and distinct
+        // buses on the same thread receive distinct valid epochs.
+        let epoch0 = bus.code_page_epoch().expect("owned 32-bit bus has epoch");
+        let other_epoch = other.code_page_epoch().expect("second bus has epoch");
+        assert_ne!(epoch0, 0);
+        assert_ne!(epoch0, u64::MAX);
+        assert_ne!(epoch0, other_epoch);
+
+        assert!(bus.mark_code_page(CODE_PAGE));
+        assert_eq!(bus.store_filter_byte(1 + CODE_PAGE as usize), Some(3));
+
+        // Writes to unmarked data pages must not bump the epoch.
+        bus.write_byte(DATA_ADDR, 0x11);
+        bus.write_word(DATA_ADDR + 2, 0x2233);
+        bus.write_long(DATA_ADDR + 4, 0x4455_6677);
+        bus.write_bytes(DATA_ADDR + 16, &[1, 2, 3, 4]);
+        bus.fill_zeros(DATA_ADDR + 32, 16);
+        bus.fill_bytes(DATA_ADDR + 48, 16, 0xAA);
+        assert!(bus.copy_ram_bytes(DATA_ADDR, DATA_ADDR + 64, 16));
+        assert_eq!(bus.code_page_epoch(), Some(epoch0));
+        assert_eq!(bus.store_filter_byte(1 + DATA_PAGE as usize), Some(0));
+
+        // Every RAM mutation path touching a marked code page must bump the epoch.
+        let mut prev = epoch0;
+        let check_bump = |bus: &mut MacMemoryBus, prev: &mut u64, label: &str| {
+            let next = bus.code_page_epoch().expect("epoch stays active");
+            assert_ne!(next, *prev, "{label} must bump code_page_epoch");
+            *prev = next;
+        };
+
+        // 1. write_byte
+        bus.write_byte(CODE_ADDR + 4, 0x99);
+        check_bump(&mut bus, &mut prev, "write_byte");
+
+        // 2. write_word (in-page)
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.write_word(CODE_ADDR + 8, 0x4E71);
+        check_bump(&mut bus, &mut prev, "write_word");
+
+        // 3. write_word straddling into the marked code page from page CODE_PAGE - 1
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.write_word(CODE_ADDR - 1, 0x1234);
+        check_bump(&mut bus, &mut prev, "cross-page write_word");
+
+        // 4. write_long (in-page and straddling)
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.write_long(CODE_ADDR + 12, 0x4E71_4E71);
+        check_bump(&mut bus, &mut prev, "write_long");
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.write_long(CODE_ADDR - 2, 0xDEAD_BEEF);
+        check_bump(&mut bus, &mut prev, "cross-page write_long");
+
+        // 5. write_word_observed / write_long_observed under a write probe
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.begin_write_probe();
+        bus.write_word(CODE_ADDR + 16, 0x5566);
+        check_bump(&mut bus, &mut prev, "write_word under write probe");
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.write_long(CODE_ADDR + 20, 0x7788_99AA);
+        check_bump(&mut bus, &mut prev, "write_long under write probe");
+        bus.cancel_write_probe();
+
+        // 6. Bulk write paths
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.write_bytes(CODE_ADDR + 24, &[0x4E, 0x71, 0x4E, 0x75]);
+        check_bump(&mut bus, &mut prev, "write_bytes");
+
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.fill_zeros(CODE_ADDR + 32, 8);
+        check_bump(&mut bus, &mut prev, "fill_zeros");
+
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.fill_bytes(CODE_ADDR + 40, 8, 0x55);
+        check_bump(&mut bus, &mut prev, "fill_bytes");
+
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.fill_bytes_strided(CODE_ADDR + 48, 4, 4, 0x77);
+        check_bump(&mut bus, &mut prev, "fill_bytes_strided");
+
+        assert!(bus.mark_code_page(CODE_PAGE));
+        assert!(bus.copy_ram_bytes(DATA_ADDR, CODE_ADDR + 64, 8));
+        check_bump(&mut bus, &mut prev, "copy_ram_bytes");
+
+        assert!(bus.mark_code_page(CODE_PAGE));
+        let identity: [u8; 256] = core::array::from_fn(|i| i as u8);
+        assert!(bus.copy_mapped_ram_bytes(DATA_ADDR, CODE_ADDR + 80, 8, &identity));
+        check_bump(&mut bus, &mut prev, "copy_mapped_ram_bytes");
+
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.block_move(DATA_ADDR, CODE_ADDR + 96, 8);
+        check_bump(&mut bus, &mut prev, "block_move");
+
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.load(CODE_ADDR + 112, &[0x4E, 0x71]);
+        check_bump(&mut bus, &mut prev, "load");
+
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.write_readonly_code_word(CODE_ADDR + 120, 0x4E75);
+        check_bump(&mut bus, &mut prev, "write_readonly_code_word");
+
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.with_presentation_and_ram(|_, store| {
+            store(CODE_ADDR + 128, &[0x4E, 0x71]);
+        });
+        check_bump(&mut bus, &mut prev, "with_presentation_and_ram");
+    }
+
+    #[test]
+    fn code_page_epoch_survives_filter_refresh_and_invalidates_on_mode_or_window_changes() {
+        use crate::memory::GuestAddressSpace;
+
+        const CODE_PAGE: u32 = 5;
+        const CODE_ADDR: u32 = CODE_PAGE << STORE_FILTER_PAGE_SHIFT;
+
+        let mut bus = MacMemoryBus::new(128 * 1024);
+        let mut prev = bus.code_page_epoch().unwrap();
+
+        // Store-filter refresh resets page bytes to 1 (bit 0 still set), so a
+        // subsequent scalar write still bumps the epoch.
+        assert!(bus.mark_code_page(CODE_PAGE));
+        super::super::note_store_filter_event();
+        bus.refresh_store_filter();
+        bus.write_byte(CODE_ADDR, 0xAA);
+        let next = bus.code_page_epoch().unwrap();
+        assert_ne!(next, prev);
+        prev = next;
+
+        // Direct writable fast_mem_window invalidates marked code pages.
+        assert!(bus.mark_code_page(CODE_PAGE));
+        assert!(bus.fast_mem_window().is_some());
+        let next = bus.code_page_epoch().unwrap();
+        assert_ne!(next, prev);
+        prev = next;
+
+        // Switching to 24-bit mode disables epoch and bumps before returning to 32-bit.
+        assert!(bus.mark_code_page(CODE_PAGE));
+        bus.set_addressing_32_bit(false);
+        assert_eq!(bus.code_page_epoch(), None);
+        assert!(!bus.mark_code_page(CODE_PAGE));
+        bus.set_addressing_32_bit(true);
+        let next = bus.code_page_epoch().unwrap();
+        assert_ne!(next, prev);
+        prev = next;
+
+        // Attaching/detaching a foreign address space disables and bumps the epoch.
+        assert!(bus.mark_code_page(CODE_PAGE));
+        let foreign = GuestAddressSpace::new();
+        bus.attach_guest_address_space(foreign.shared_view());
+        assert_eq!(bus.code_page_epoch(), None);
+        assert!(!bus.mark_code_page(CODE_PAGE));
+        bus.detach_guest_address_space();
+        let next = bus.code_page_epoch().unwrap();
+        assert_ne!(next, prev);
+
+        // Sharing RAM permanently disables owned code-page epoch tracking.
+        assert!(bus.mark_code_page(CODE_PAGE));
+        assert!(bus.shared_ram_region(0x1000, 16).is_some());
+        assert_eq!(bus.code_page_epoch(), None);
+        assert!(!bus.mark_code_page(CODE_PAGE));
+
+        // Externally wrapped RAM never claims epoch tracking.
+        let mut backing = vec![0u8; 64 * 1024];
+        let mut external =
+            unsafe { MacMemoryBus::wrap_external(backing.as_mut_ptr(), backing.len(), LowMemGlobals::new()) };
+        assert_eq!(external.code_page_epoch(), None);
+        assert!(!external.mark_code_page(1));
+    }
+
+    #[test]
+    fn hot_mixed_code_page_opts_out_after_threshold_and_regains_plain_stores() {
+        const MIXED_PAGE: u32 = 7;
+        const MIXED_ADDR: u32 = MIXED_PAGE << STORE_FILTER_PAGE_SHIFT;
+        const CLEAN_PAGE: u32 = 8;
+
+        let mut bus = MacMemoryBus::new(128 * 1024);
+        assert!(bus.code_page_epoch().is_some());
+
+        for _ in 0..MIXED_CODE_PAGE_BUMP_THRESHOLD {
+            assert!(bus.mark_code_page(MIXED_PAGE));
+            assert!(bus.mark_code_page(CLEAN_PAGE));
+            let before = bus.code_page_epoch().unwrap();
+            bus.write_long(MIXED_ADDR, 0x1234_5678);
+            assert_ne!(bus.code_page_epoch().unwrap(), before);
+        }
+
+        // Mixed page now opts out while clean code pages remain eligible.
+        assert!(!bus.mark_code_page(MIXED_PAGE));
+        assert!(bus.mark_code_page(CLEAN_PAGE));
+        // After opting out, writes to the mixed page classify it as plain RAM (0)
+        // and no longer bump the epoch for clean code pages.
+        let stable = bus.code_page_epoch().unwrap();
+        bus.write_long(MIXED_ADDR, 0x8765_4321);
+        assert_eq!(bus.code_page_epoch(), Some(stable));
+        assert_eq!(bus.store_filter_byte(1 + MIXED_PAGE as usize), Some(0));
     }
 }
