@@ -5371,14 +5371,16 @@ impl super::TrapDispatcher {
             if !text[i].is_ascii_punctuation() && !is_separator(text[i]) {
                 continue;
             }
-            // A numeric suffix stays attached to its digit even when a
-            // following nonbreaking space also binds it to the next word.
+            // Keep numeric prefixes and suffixes attached to their digit
+            // when a nonbreaking space binds the opposite side.
+            let numeric_prefix = matches!(text[i], b'$' | 0xA3 | 0xB4 | 0xDB | b'.')
+                && text.get(i + 1).is_some_and(u8::is_ascii_digit);
             let numeric_suffix = matches!(text[i], b'%' | 0xA2 | 0xE4)
                 && i > left
                 && text[i - 1].is_ascii_digit();
             let bound_left = i > left && text[i - 1] == 0xCA;
             let bound_right = text.get(i + 1) == Some(&0xCA);
-            if numeric_suffix && bound_right {
+            if (numeric_prefix && bound_left) || (numeric_suffix && bound_right) {
                 continue;
             }
             // Other punctuation breaks on the side without a nonbreaking space.
@@ -5417,9 +5419,7 @@ impl super::TrapDispatcher {
             }
             // MacRoman currency prefixes ($, £, ¥, ¤) and a leading dot start a word
             // before a digit. Internal periods joined above.
-            if matches!(text[i], b'$' | 0xA3 | 0xB4 | 0xDB | b'.')
-                && text.get(i + 1).is_some_and(u8::is_ascii_digit)
-            {
+            if numeric_prefix {
                 if pos < i {
                     return (left as u16, i as u16);
                 }
