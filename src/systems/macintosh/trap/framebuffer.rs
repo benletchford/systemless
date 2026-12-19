@@ -4137,8 +4137,11 @@ impl super::TrapDispatcher {
                         header[4], header[5], header[6], header[7],
                     ])) << 32),
             );
-            for chunk in bytes.chunks_exact(8) {
-                mix_u64(&mut digest, u64::from_le_bytes(chunk.try_into().unwrap()));
+            // Mix each ColorSpec in halves. With full-width words, paired
+            // changes to bit 63 cancel across the odd multiplication.
+            for chunk in bytes.chunks_exact(4) {
+                let half = u32::from_le_bytes(chunk.try_into().unwrap());
+                mix_u64(&mut digest, u64::from(half));
             }
             Some((ctab, header, &*bytes))
         } else {
@@ -7899,6 +7902,26 @@ mod redraw_chrome_tests {
                 actual.outline_presentation_rgb(),
                 expected.outline_presentation_rgb()
             );
+        }
+    }
+
+    #[test]
+    fn color_mirror_refreshes_after_paired_blue_changes() {
+        let (_, _, mut bus) = setup_with_port();
+        let mut disp = TrapDispatcher::new();
+        let base = bus.alloc(16 * 16);
+        disp.set_screen_mode_for_test(base, 16, 16, 16, 8);
+        let main = disp.ensure_main_gdevice(&mut bus);
+        bus.write_long(0x08A4, main);
+        let ctab = TrapDispatcher::main_gdevice_ctab(&bus).unwrap();
+        bus.write_word(ctab + 6, 1);
+        for blue in [0, 0x0080] {
+            bus.write_word(ctab + 14, blue);
+            bus.write_word(ctab + 22, blue);
+            disp.refresh_color_mirror(&bus);
+            let mirror = disp.color_mirror.borrow();
+            assert_eq!(mirror.entries[0].1[2], blue);
+            assert_eq!(mirror.entries[1].1[2], blue);
         }
     }
 
