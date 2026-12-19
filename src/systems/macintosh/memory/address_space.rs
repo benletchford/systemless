@@ -283,6 +283,15 @@ struct GuestAddressSpaceState {
     quiet_presentation_pages: QuietPresentationPages,
     regions: PpcSectionMem,
     ordinary_regions: Vec<OrdinaryRegionMapping>,
+    /// Sorted, coalesced non-overlapping `[start, end)` intervals of every
+    /// nonempty valid entry in `ordinary_regions`. Allows `route_range_state`
+    /// and `sparse_mapping_overlaps_state` to classify ordinary sparse ranges
+    /// in O(log K) instead of linearly scanning every section/heap chunk.
+    ordinary_merged: Vec<(u64, u64)>,
+    /// True if any entry in `ordinary_regions` is empty or overflows `u64`, in
+    /// which case range queries fall back to the original linear scan so
+    /// degenerate edge cases preserve exact semantics.
+    ordinary_has_degenerate: bool,
     shared_regions: Vec<SharedRegionMapping>,
     /// Derived envelope of nonempty shared mappings; extended on every insert
     /// and copied with detached snapshots. It only rejects impossible hits.
@@ -904,6 +913,51 @@ fn read_shared_bytes(
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OrdinaryRangeMatch {
+    None,
+    Partial,
+    Full,
+}
+
+fn insert_ordinary_merged(merged: &mut Vec<(u64, u64)>, start: u64, end: u64) {
+    let idx = merged.partition_point(|&(_, m_end)| m_end < start);
+    let mut new_start = start;
+    let mut new_end = end;
+    let mut j = idx;
+    while j < merged.len() && merged[j].0 <= new_end {
+        new_start = new_start.min(merged[j].0);
+        new_end = new_end.max(merged[j].1);
+        j += 1;
+    }
+    if idx == j {
+        merged.insert(idx, (new_start, new_end));
+    } else {
+        merged[idx] = (new_start, new_end);
+        if j > idx + 1 {
+            merged.drain(idx + 1..j);
+        }
+    }
+}
+
+#[inline]
+fn classify_ordinary_range(
+    state: &GuestAddressSpaceState,
+    start: u64,
+    end: u64,
+) -> OrdinaryRangeMatch {
+    let merged = &state.ordinary_merged;
+    let idx = merged.partition_point(|&(_, m_end)| m_end <= start);
+    if idx >= merged.len() || merged[idx].0 >= end {
+        return OrdinaryRangeMatch::None;
+    }
+    if merged[idx].0 <= start && end <= merged[idx].1 {
+        OrdinaryRangeMatch::Full
+    } else {
+        OrdinaryRangeMatch::Partial
+    }
+}
+
 #[inline]
 fn ranges_cover_ordinary(state: &GuestAddressSpaceState, start: u64, end: u64) -> bool {
     let mut cursor = start;
@@ -1206,12 +1260,20 @@ fn route_range_state(
         return GuestMemoryRoute::Unmapped;
     }
 
-    let ordinary_overlap = ranges_overlap(start, end, ordinary_ranges(state));
-    if ordinary_overlap {
-        if ranges_cover_ordinary(state, start, end) {
-            return GuestMemoryRoute::Sparse;
+    if !state.ordinary_has_degenerate {
+        match classify_ordinary_range(state, start, end) {
+            OrdinaryRangeMatch::Full => return GuestMemoryRoute::Sparse,
+            OrdinaryRangeMatch::Partial => return GuestMemoryRoute::Mixed,
+            OrdinaryRangeMatch::None => {}
         }
-        return GuestMemoryRoute::Mixed;
+    } else {
+        let ordinary_overlap = ranges_overlap(start, end, ordinary_ranges(state));
+        if ordinary_overlap {
+            if ranges_cover_ordinary(state, start, end) {
+                return GuestMemoryRoute::Sparse;
+            }
+            return GuestMemoryRoute::Mixed;
+        }
     }
 
     let Some(flat_limit) = flat_limit else {
@@ -1239,6 +1301,34 @@ fn sparse_mapping_overlaps_state(state: &GuestAddressSpaceState, address: u32, l
         return true;
     };
     let range_start = u64::from(address);
+    if !state.ordinary_has_degenerate {
+        let merged = &state.ordinary_merged;
+        let idx = merged.partition_point(|&(_, m_end)| m_end <= range_start);
+        for &(ordinary_start, ordinary_end) in &merged[idx..] {
+            if ordinary_start >= end {
+                break;
+            }
+            let mut cursor = ordinary_start.max(range_start);
+            let clipped_end = ordinary_end.min(end);
+            while cursor < clipped_end {
+                let mut shared_end = cursor;
+                for shared in &state.shared_regions {
+                    let Some(mapping_end) = mapping_end(shared.base, shared.region.len()) else {
+                        continue;
+                    };
+                    let mapping_start = u64::from(shared.base);
+                    if mapping_start <= cursor && cursor < mapping_end {
+                        shared_end = shared_end.max(mapping_end.min(clipped_end));
+                    }
+                }
+                if shared_end == cursor {
+                    return true;
+                }
+                cursor = shared_end;
+            }
+        }
+        return false;
+    }
     for ordinary in &state.ordinary_regions {
         let Some(ordinary_end) = mapping_end(ordinary.base, ordinary.len) else {
             return true;
@@ -1843,6 +1933,8 @@ impl Clone for GuestAddressSpace {
             quiet_presentation_pages: QuietPresentationPages::default(),
             quickdraw_gpu_renderer: Default::default(),
             ordinary_regions: state.ordinary_regions.clone(),
+            ordinary_merged: state.ordinary_merged.clone(),
+            ordinary_has_degenerate: state.ordinary_has_degenerate,
             shared_bounds: state.shared_bounds.clone(),
             shared_pages: state.shared_pages.clone(),
             shared_regions: state
@@ -1933,10 +2025,15 @@ impl GuestAddressSpace {
     /// Map a writable region. Newer mappings take precedence over overlaps.
     pub fn add_region(&mut self, base: u32, bytes: Vec<u8>) {
         let state = self.state_mut();
-        state.ordinary_regions.push(OrdinaryRegionMapping {
-            base,
-            len: bytes.len(),
-        });
+        let len = bytes.len();
+        state.ordinary_regions.push(OrdinaryRegionMapping { base, len });
+        if len == 0 {
+            state.ordinary_has_degenerate = true;
+        } else if let Some(end) = mapping_end(base, len) {
+            insert_ordinary_merged(&mut state.ordinary_merged, u64::from(base), end);
+        } else {
+            state.ordinary_has_degenerate = true;
+        }
         state.regions.add_region(base, bytes);
         state.retire_all_code_tokens();
         state.renew_layout_epoch();
@@ -1945,10 +2042,15 @@ impl GuestAddressSpace {
     /// Map a read-only region. Newer mappings take precedence over overlaps.
     pub fn add_readonly_region(&mut self, base: u32, bytes: Vec<u8>) {
         let state = self.state_mut();
-        state.ordinary_regions.push(OrdinaryRegionMapping {
-            base,
-            len: bytes.len(),
-        });
+        let len = bytes.len();
+        state.ordinary_regions.push(OrdinaryRegionMapping { base, len });
+        if len == 0 {
+            state.ordinary_has_degenerate = true;
+        } else if let Some(end) = mapping_end(base, len) {
+            insert_ordinary_merged(&mut state.ordinary_merged, u64::from(base), end);
+        } else {
+            state.ordinary_has_degenerate = true;
+        }
         state.regions.add_readonly_region(base, bytes);
         state.retire_all_code_tokens();
         state.renew_layout_epoch();
@@ -6148,5 +6250,70 @@ mod tests {
             PpcMemory::read_u64_be(&mut memory, 0x0002_0108),
             Some(0x0123_4567_89AB_CDEF)
         );
+    }
+
+    #[test]
+    fn ordinary_merged_routes_bulk_adjacent_overlapping_and_gap_ranges() {
+        let mut space = GuestAddressSpace::new();
+        // Two touching ordinary regions (0x1000..0x1020 and 0x1020..0x1040)
+        // plus a third overlapping region (0x1030..0x1050) and a disjoint
+        // region (0x2000..0x2040).
+        space.add_region(0x1000, vec![0x11; 0x20]);
+        space.add_region(0x1020, vec![0x22; 0x20]);
+        space.add_readonly_region(0x1030, vec![0x33; 0x20]);
+        space.add_region(0x2000, vec![0x44; 0x40]);
+
+        let flat_limit = Some(0x10_0000);
+        // Contiguous multi-byte span crossing touching + overlapping ordinary regions.
+        assert_eq!(
+            space.route(0x1010, 0x38, flat_limit),
+            GuestMemoryRoute::Sparse
+        );
+        // Inside the disjoint gap (0x1050..0x2000): falls back to Flat below limit.
+        assert_eq!(space.route(0x1100, 16, flat_limit), GuestMemoryRoute::Flat);
+        assert_eq!(space.route(0x1100, 16, None), GuestMemoryRoute::Unmapped);
+        // Spanning an ordinary region and a gap -> Mixed.
+        assert_eq!(space.route(0x1048, 16, flat_limit), GuestMemoryRoute::Mixed);
+        assert_eq!(space.route(0x1FF8, 16, flat_limit), GuestMemoryRoute::Mixed);
+        // Below all ordinary regions -> Flat.
+        assert_eq!(space.route(0x0200, 16, flat_limit), GuestMemoryRoute::Flat);
+        // Above all ordinary regions -> Flat below limit, Unmapped above limit.
+        assert_eq!(space.route(0x3000, 16, flat_limit), GuestMemoryRoute::Flat);
+        assert_eq!(
+            space.route(0x20_0000, 16, flat_limit),
+            GuestMemoryRoute::Unmapped
+        );
+
+        // Detached clone must preserve ordinary_merged routing identically.
+        let cloned = space.clone();
+        assert_eq!(
+            cloned.route(0x1010, 0x38, flat_limit),
+            GuestMemoryRoute::Sparse
+        );
+        assert_eq!(cloned.route(0x1100, 16, flat_limit), GuestMemoryRoute::Flat);
+        assert_eq!(
+            cloned.route(0x1048, 16, flat_limit),
+            GuestMemoryRoute::Mixed
+        );
+
+        // `sparse_mapping_overlaps` with a shared alias covering part of the
+        // merged ordinary interval must report false inside the covered subrange
+        // and true wherever an uncovered ordinary byte remains.
+        let mut shared_space = space.clone();
+        let alias = SharedRamRegion::from_owned_bytes(vec![0xAA; 0x30]);
+        // SAFETY: `alias` stays alive for the duration of `shared_space` in this test.
+        unsafe { shared_space.add_shared_region(0x1010, alias) };
+        assert!(!super::sparse_mapping_overlaps_state(shared_space.state(), 0x1010, 0x30));
+        assert!(super::sparse_mapping_overlaps_state(shared_space.state(), 0x1000, 0x20));
+        assert!(super::sparse_mapping_overlaps_state(shared_space.state(), 0x1030, 0x20));
+        assert!(!super::sparse_mapping_overlaps_state(shared_space.state(), 0x1100, 0x100));
+
+        // Degenerate zero-length region falls back cleanly without breaking routes.
+        space.add_region(0x1800, Vec::new());
+        assert_eq!(
+            space.route(0x1010, 0x38, flat_limit),
+            GuestMemoryRoute::Sparse
+        );
+        assert_eq!(space.route(0x1100, 16, flat_limit), GuestMemoryRoute::Flat);
     }
 }

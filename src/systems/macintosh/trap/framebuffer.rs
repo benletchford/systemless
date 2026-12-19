@@ -4103,40 +4103,56 @@ impl super::TrapDispatcher {
     /// the depth, so a colour-to-grayscale change at the same depth keeps it.
     /// One bulk read of the table per digest is far cheaper than the scans
     /// the caches avoid.
-    /// The digest together with the table's header and entry bytes, so a
-    /// mirror refresh does not read the table twice.
-    fn color_environment(&self, bus: &MacMemoryBus) -> (u64, Option<(u32, [u8; 8], Vec<u8>)>) {
+    /// The digest together with the table's header and entry bytes (stored in
+    /// the caller's stack buffer), so a mirror refresh neither allocates nor
+    /// reads the table twice on unchanged frames.
+    fn color_environment<'a>(
+        &self,
+        bus: &MacMemoryBus,
+        buf: &'a mut [u8; 256 * 8],
+    ) -> (u64, Option<(u32, [u8; 8], &'a [u8])>) {
         const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
         const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+        #[inline]
+        fn mix_u64(digest: &mut u64, word: u64) {
+            *digest ^= word;
+            *digest = digest.wrapping_mul(FNV_PRIME);
+        }
         let mut digest = FNV_OFFSET;
-        let mut mix = |bytes: &[u8]| {
-            for &byte in bytes {
-                digest ^= u64::from(byte);
-                digest = digest.wrapping_mul(FNV_PRIME);
-            }
-        };
         let (_, _, _, _, depth) = self.screen_mode;
-        mix(&depth.to_le_bytes());
+        mix_u64(&mut digest, u64::from(depth));
         let table = if let Some(ctab) = Self::main_gdevice_ctab(bus) {
             let mut header = [0u8; 8];
             bus.read_bytes_into(ctab, &mut header);
             let entries = usize::from(u16::from_be_bytes([header[6], header[7]]))
                 .saturating_add(1)
                 .min(256);
-            let mut bytes = vec![0u8; entries * 8];
-            bus.read_bytes_into(ctab + 8, &mut bytes);
-            mix(&ctab.to_le_bytes());
-            mix(&header[4..8]);
-            mix(&bytes);
-            Some((ctab, header, bytes))
+            let bytes = &mut buf[..entries * 8];
+            bus.read_bytes_into(ctab + 8, bytes);
+            mix_u64(&mut digest, 1);
+            mix_u64(
+                &mut digest,
+                u64::from(ctab)
+                    | (u64::from(u32::from_le_bytes([
+                        header[4], header[5], header[6], header[7],
+                    ])) << 32),
+            );
+            // Mix each ColorSpec in halves. With full-width words, paired
+            // changes to bit 63 cancel across the odd multiplication.
+            for chunk in bytes.chunks_exact(4) {
+                let half = u32::from_le_bytes(chunk.try_into().unwrap());
+                mix_u64(&mut digest, u64::from(half));
+            }
+            Some((ctab, header, &*bytes))
         } else {
-            mix(&[0xFF]);
+            mix_u64(&mut digest, 0);
             None
         };
         for rgb in self.device_clut.iter() {
-            for channel in rgb {
-                mix(&channel.to_le_bytes());
-            }
+            let packed = u64::from(rgb[0])
+                | (u64::from(rgb[1]) << 16)
+                | (u64::from(rgb[2]) << 32);
+            mix_u64(&mut digest, packed);
         }
         (digest, table)
     }
@@ -4187,7 +4203,8 @@ impl super::TrapDispatcher {
 
     /// Bring the mirror up to date with the colour environment now.
     pub(super) fn refresh_color_mirror(&self, bus: &MacMemoryBus) {
-        let (digest, table) = self.color_environment(bus);
+        let mut buf = [0u8; 256 * 8];
+        let (digest, table) = self.color_environment(bus, &mut buf);
         let mut mirror = self.color_mirror.borrow_mut();
         if mirror.digest != digest || mirror.entries.is_empty() && table.is_some() {
             mirror.digest = digest;
@@ -7885,6 +7902,26 @@ mod redraw_chrome_tests {
                 actual.outline_presentation_rgb(),
                 expected.outline_presentation_rgb()
             );
+        }
+    }
+
+    #[test]
+    fn color_mirror_refreshes_after_paired_blue_changes() {
+        let (_, _, mut bus) = setup_with_port();
+        let mut disp = TrapDispatcher::new();
+        let base = bus.alloc(16 * 16);
+        disp.set_screen_mode_for_test(base, 16, 16, 16, 8);
+        let main = disp.ensure_main_gdevice(&mut bus);
+        bus.write_long(0x08A4, main);
+        let ctab = TrapDispatcher::main_gdevice_ctab(&bus).unwrap();
+        bus.write_word(ctab + 6, 1);
+        for blue in [0, 0x0080] {
+            bus.write_word(ctab + 14, blue);
+            bus.write_word(ctab + 22, blue);
+            disp.refresh_color_mirror(&bus);
+            let mirror = disp.color_mirror.borrow();
+            assert_eq!(mirror.entries[0].1[2], blue);
+            assert_eq!(mirror.entries[1].1[2], blue);
         }
     }
 
