@@ -2193,6 +2193,20 @@ fn te_cal_text_takes_the_text_length_from_a_replaced_text_handle() {
 }
 
 #[test]
+fn ppc_te_word_bounds_distinguish_spacing_accents_from_accented_letters() {
+    for accent in [0xAB, 0xAC] {
+        let text = [b'a', accent, b'b'];
+        for offset in 0..text.len() {
+            assert_eq!(ppc_te_word_bounds(&text, offset), (offset, offset + 1));
+        }
+    }
+    // Precomposed é and ë still belong to the surrounding word.
+    for letter in [0x8E, 0x91] {
+        assert_eq!(ppc_te_word_bounds(&[b'a', letter, b'b'], 1), (0, 3));
+    }
+}
+
+#[test]
 fn ppc_te_word_bounds_handles_separators_and_numeric_commas() {
     assert_eq!(ppc_te_word_bounds(b"caf\x8E-bar", 3), (0, 8));
     for (text, ranges) in [
