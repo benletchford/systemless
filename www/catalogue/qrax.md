@@ -3,11 +3,11 @@ id: qrax
 kind: game
 title: Qrax 1.4
 summary: >-
-  Classic Macintosh 256-color Qix-style arcade game by James Shaw (Quarter Note
-  Software), challenging players to carve out and capture territory across 30+
-  levels while evading bouncing firestix and patrolling sparx.
+  Classic Macintosh Qix-style arcade game by James Shaw. Capture territory on
+  the playfield while evading sweeping firestix and border-patrolling sparx
+  across more than 30 increasingly challenging levels.
 developer: James Shaw
-publisher: Quarter Note Software
+publisher: James Shaw
 year: 1995
 architectures:
 - ppc
@@ -18,89 +18,89 @@ launch_enabled: true
 compatibility:
   status: playable
   verified:
-  - date: "2026-12-15"
+  - date: "2026-12-19"
     tester: Catalogue maintainer
-    systemless_version: 02d5ddfc6
+    systemless_version: 4a61fbaa6
     architecture: ppc
     environment: >-
-      Native headless ci-test replay of the unchanged Qrax 1.4 BinHex archive on
-      PowerPC at 640x480 8-bit 256-color depth. Boots cleanly to the title screen and
-      shareware dialog, dismisses Not yet, clicks New Game, enters Level 1 (CAPTURE 60%),
-      responds to numpad movement (6/5/8), draws a claim line, captures a filled blue
-      territory polygon, and increments score (235) and captured percentage (3%) across
-      842 frontend ticks with zero budget-exhausted frames.
+      Native headless ci-test replay of the unchanged qrax-14.hqx archive on
+      PowerPC (--prefer-powerpc) at 800x600. Accepts the 256-color switch
+      prompt, dismisses the shareware notice, starts a New Game, moves the
+      player marker along the border, and draws into the playfield to claim
+      territory (blue filled region, score 90, 1% claimed) with active firestix,
+      sparx, and stopwatch powerup across 1,115 frontend ticks (1,115 guest
+      ticks) with zero budget-exhausted frames.
     status: playable
-    evidence: https://github.com/benletchford/systemless/issues/7781
-  - date: "2026-12-15"
+    evidence: https://github.com/benletchford/systemless/issues/8353
+  - date: "2026-12-19"
     tester: Catalogue maintainer
-    systemless_version: 02d5ddfc6
+    systemless_version: 4a61fbaa6
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged Qrax 1.4 BinHex archive on
-      Classic 68K at 640x480 8-bit 256-color depth. Boots cleanly to the title screen and
-      shareware dialog, dismisses Not yet, clicks New Game, enters Level 1 (CAPTURE
-      60%), captures a filled blue territory polygon via numpad movement (6/5/8), and
-      increments score (235) and captured percentage (3%) across 842 frontend ticks with
-      zero budget-exhausted frames.
+      Native headless ci-test replay of the unchanged qrax-14.hqx archive on
+      Classic 68K (--prefer-classic-68k) at 800x600. Completes the same startup,
+      menu, movement, and territory-claim sequence (score 90, 1% claimed) across
+      1,115 frontend ticks (1,715 guest ticks) with zero budget-exhausted frames.
     status: playable
-    evidence: https://github.com/benletchford/systemless/issues/7781
+    evidence: https://github.com/benletchford/systemless/issues/8353
 runtime:
-  screen_depth: 8
   screen_size:
-  - 640
-  - 480
+  - 800
+  - 600
 artifacts:
 - id: archive
   role: archive
   format: hqx
   source:
-    type: sha256
-    sha256: 1500368f37684c6645b9f5b1a9944cf2498bb3bbdcb23ae828b1b22c260ace95
-    size_bytes: 1895515
+    type: url
+    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/qrax-14.hqx
+    expected_sha256: 1500368f37684c6645b9f5b1a9944cf2498bb3bbdcb23ae828b1b22c260ace95
+    expected_size: 1895515
   provenance:
     redistribution: permitted
     original: true
     sources:
     - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/qrax-14.hqx
-    - https://github.com/benletchford/systemless/issues/7781
+    - https://github.com/benletchford/systemless/issues/8353
     license: Shareware
-    rights_holder: James Shaw (Quarter Note Software)
+    rights_holder: James Shaw
     permission: >-
-      Author-submitted Info-Mac shareware distribution by James Shaw
-      (jhs@CS.Princeton.EDU, Quarter Note Software).
+      Author-submitted classic Macintosh shareware (US$15) distributed via the
+      Info-Mac Archive by James Shaw (jhs@CS.Princeton.EDU).
     notes: >-
-      Original BinHex-encoded StuffIt archive containing the fat (PowerPC/68K) Qrax
-      1.4 application and Register Qrax (1,895,515 bytes, SHA-256
-      1500368f37684c6645b9f5b1a9944cf2498bb3bbdcb23ae828b1b22c260ace95).
+      Original BinHex-encoded archive qrax-14.hqx (1,895,515 bytes, SHA-256
+      1500368f37684c6645b9f5b1a9944cf2498bb3bbdcb23ae828b1b22c260ace95)
+      containing the fat 68K/PowerPC Qrax 1.4 application.
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: sha256
-    sha256: 1d5c011d1ad8ac8476a98cf74c3ef496685f27c8af15c42c0ce25f88fef1b156
-    size_bytes: 11497
+    type: incoming
+    path: catalogue/incoming/qrax/gameplay.png
   provenance:
     redistribution: permitted
     original: true
     content_only: true
     sources:
-    - https://github.com/benletchford/systemless/issues/7781
-    rights_holder: James Shaw (Quarter Note Software)
+    - https://github.com/benletchford/systemless/issues/8353
+    license: Shareware
+    rights_holder: James Shaw
     permission: >-
-      Fresh Systemless capture from the freely redistributable Qrax 1.4 Macintosh
-      shareware distribution.
+      Fresh Systemless capture from the freely redistributable Qrax 1.4
+      Info-Mac shareware distribution.
     notes: >-
-      640-by-480 content-only PowerPC gameplay capture showing Level 1 with a
-      captured blue territory polygon, yellow player marker, animated firestix, patrolling
-      green sparx, stopwatch power-up, live score/percentage HUD, and no Classic Mac menu
-      bar.
-references:
-- https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/qrax-14.hqx
-- https://github.com/benletchford/systemless/issues/7781
+      PowerPC 640x480 content-only gameplay capture of Qrax 1.4 on Level 1
+      after claiming territory in the upper-left corner (score 90, 1% claimed)
+      with sweeping firestix, border sparx, and a stopwatch powerup.
 ---
 
-Qrax 1.4 is a Classic Macintosh 256-color Qix-style arcade game by James Shaw
-(Quarter Note Software). Carve out and capture territory on the playfield across
-more than 30 levels while dodging the sweeping firestix and patrolling sparx.
+![Qrax 1.4 gameplay](incoming/qrax/gameplay.png)
 
-![Qrax 1.4 gameplay](https://assets.systemless.org/catalogue/media/sha256/1d/1d5c011d1ad8ac8476a98cf74c3ef496685f27c8af15c42c0ce25f88fef1b156.png)
+**Qrax 1.4** is a classic Macintosh Qix-style arcade game by **James Shaw**.
+Guide your marker around the playfield perimeter and venture into open space to
+claim territory while avoiding the sweeping firestix and patrolling sparx across
+more than 30 levels.
+
+Click **Switch to 256** and **Not yet** on startup, click **New Game**, move
+with the numeric keypad (**8/4/5/6** or **8/4/2/6**), and hold **Shift** or
+**Z** to draw lines and claim territory.
