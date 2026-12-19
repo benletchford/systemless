@@ -8892,6 +8892,21 @@
     }
 
     #[test]
+    fn modal_word_selection_keeps_numeric_suffix_before_nonbreaking_space() {
+        let (mut disp, _, mut bus) = setup();
+        for suffix in [b'%', 0xA2, 0xE4] {
+            for (first, split) in [(b'1', 4), (b'a', 1)] {
+                let text = [first, suffix, 0xCA, b'2'];
+                let handle = make_te_with_text(&mut disp, &mut bus, &text);
+                for pos in 0..4 {
+                    let expected = if pos < split { (0, split as u16) } else { (split as u16, 4) };
+                    assert_eq!(disp.modal_word_bounds(&bus, handle, pos), expected, "{text:?} at {pos}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn modal_word_selection_requires_compatible_neighbors() {
         let (mut disp, _, mut bus) = setup();
         for text in [b"12-34", b"ab-12", b"12.cd", b"ab'12", b"ab- c"] {
