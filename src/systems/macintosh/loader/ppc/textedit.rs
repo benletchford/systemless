@@ -1679,15 +1679,6 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
     let mut word_start = offset.min(text.len().saturating_sub(1));
     let mut word_end = word_start;
     let is_space = |b: u8| matches!(b, b' ' | 0xCA); // MacRoman nonbreaking space
-    if text.get(word_start).copied().is_some_and(is_space) {
-        while word_start > 0 && is_space(text[word_start - 1]) {
-            word_start -= 1;
-        }
-        while text.get(word_end).copied().is_some_and(is_space) {
-            word_end += 1;
-        }
-        return (word_start, word_end);
-    }
     // Roman TextEdit joins hyphenated letters, but splits numeric ranges
     // and repeated hyphens. Keep accented MacRoman letters eligible.
     // Spacing acute and diaeresis (0xAB, 0xAC) also split words.
@@ -1701,6 +1692,25 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
     let letter = |b: u8| {
         b.is_ascii_alphabetic() || (!b.is_ascii() && !is_space(b) && !macroman_separator(b))
     };
+    // Roman TextEdit keeps an embedded nonbreaking space inside a word.
+    // Use the same boundary for clicks on the gap and scans from either side.
+    let word_char = |b: u8| letter(b) || b.is_ascii_digit();
+    let space_break = |i: usize| match text.get(i) {
+        Some(b' ') => true,
+        Some(0xCA) => {
+            i == 0 || !word_char(text[i - 1]) || !text.get(i + 1).copied().is_some_and(word_char)
+        }
+        _ => false,
+    };
+    if space_break(word_start) {
+        while word_start > 0 && space_break(word_start - 1) {
+            word_start -= 1;
+        }
+        while space_break(word_end) {
+            word_end += 1;
+        }
+        return (word_start, word_end);
+    }
     let is_separator = |i: usize| match text[i] {
         // Periods and both forms of apostrophe join like neighbors only.
         b'.' | b'\'' | 0xD5 => {
@@ -1717,7 +1727,8 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
                 && text[i - 1].is_ascii_digit()
                 && text.get(i + 1).is_some_and(u8::is_ascii_digit))
         }
-        b if is_space(b) || macroman_separator(b) => true,
+        0xCA => space_break(i),
+        b if macroman_separator(b) => true,
         b'-' => !(i > 0 && letter(text[i - 1]) && text.get(i + 1).copied().is_some_and(letter)),
         b => b.is_ascii_punctuation(),
     };

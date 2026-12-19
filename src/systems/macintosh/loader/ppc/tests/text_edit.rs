@@ -2354,3 +2354,15 @@ fn ppc_te_word_bounds_group_macroman_nonbreaking_spaces_with_spaces() {
     assert_eq!(ppc_te_word_bounds(text, 6), (5, 7));
     assert_eq!(ppc_te_word_bounds(b"a-\xCA", 0), (0, 1));
 }
+
+#[test]
+fn ppc_te_word_bounds_join_words_across_embedded_nonbreaking_spaces() {
+    for text in [b"a\xCAc", b"1\xCA2", b"\x8E\xCAc"] {
+        for offset in 0..text.len() {
+            assert_eq!(ppc_te_word_bounds(text, offset), (0, 3));
+        }
+    }
+    assert_eq!(ppc_te_word_bounds(b"a c", 1), (1, 2));
+    assert_eq!(ppc_te_word_bounds(b"a\xCA", 1), (1, 2));
+    assert_eq!(ppc_te_word_bounds(b"\xCAc", 0), (0, 1));
+}
