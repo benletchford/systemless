@@ -20,12 +20,7 @@ compatibility:
     tester: Catalogue maintainer
     systemless_version: ec9597961
     architecture: 68k
-    environment: >-
-      Native headless ci-test replay of the unchanged anacrostics-121.hqx archive on 68K
-      at 640x480. Accepts live keyboard quotation input in Edit Quotation, registers the
-      quote, updates the A-Z letter-frequency table (Letters left: 12), and activates
-      the Q&A editor across 199 frontend ticks (794 guest ticks) with zero
-      budget-exhausted frames.
+    environment: "Native headless ci-test replay of the unchanged anacrostics-121.hqx archive on 68K at 640x480. Accepts live keyboard quotation input in Edit Quotation, registers the quote, updates the A-Z letter-frequency table (Letters left: 12), and activates the Q&A editor across 199 frontend ticks (794 guest ticks) with zero budget-exhausted frames."
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8403
 runtime:
@@ -38,10 +33,9 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: url
-    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/anacrostics-121.hqx
-    expected_sha256: 79a6192ff10eabb82a61bfdf4947203eeef8002ad621b610dbe9ce50d1e13258
-    expected_size: 619691
+    type: sha256
+    sha256: 79a6192ff10eabb82a61bfdf4947203eeef8002ad621b610dbe9ce50d1e13258
+    size_bytes: 619691
   provenance:
     redistribution: permitted
     original: true
@@ -52,15 +46,16 @@ artifacts:
     rights_holder: M. Jordan (CRS)
     permission: "Author-submitted classic Macintosh shareware puzzle creator (From: mjordan@npcc.net) distributed via the Info-Mac Archive."
     notes: >-
-      Original BinHex-encoded StuffIt archive anacrostics-121.hqx (619,691 bytes, SHA-256
-      79a6192ff10eabb82a61bfdf4947203eeef8002ad621b610dbe9ce50d1e13258) containing the 68K
-      application Anacrostics from CRS/Anacrostics v1.21.
+      Original BinHex-encoded StuffIt archive anacrostics-121.hqx (619,691 bytes,
+      SHA-256 79a6192ff10eabb82a61bfdf4947203eeef8002ad621b610dbe9ce50d1e13258) containing
+      the 68K application Anacrostics from CRS/Anacrostics v1.21.
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: incoming
-    path: catalogue/incoming/anacrostics-1-21/gameplay.png
+    type: sha256
+    sha256: bb748b07f08d1afe0ac5cf6c232ce1013df8d3b6367367b7f4414e04634d2818
+    size_bytes: 6778
   provenance:
     redistribution: permitted
     original: true
@@ -70,14 +65,15 @@ artifacts:
     license: Shareware
     rights_holder: M. Jordan (CRS)
     permission: >-
-      Fresh Systemless capture from the freely redistributable Anacrostics 1.21 Info-Mac
-      distribution.
+      Fresh Systemless capture from the freely redistributable Anacrostics 1.21
+      Info-Mac distribution.
     notes: >-
-      68K 640x460 content-only capture of Anacrostics 1.21 showing a registered quotation,
-      live A-Z letter-frequency counts, and active Q&A and crostic puzzle editor controls.
+      68K 640x460 content-only capture of Anacrostics 1.21 showing a registered
+      quotation, live A-Z letter-frequency counts, and active Q&A and crostic puzzle editor
+      controls.
 ---
 
-![Anacrostics 1.21 gameplay](incoming/anacrostics-1-21/gameplay.png)
+![Anacrostics 1.21 gameplay](https://assets.systemless.org/catalogue/media/sha256/bb/bb748b07f08d1afe0ac5cf6c232ce1013df8d3b6367367b7f4414e04634d2818.png)
 
 **Anacrostics 1.21** is a classic 68K Macintosh acrostic quotation puzzle maker
 by **M. Jordan (CRS)**.
