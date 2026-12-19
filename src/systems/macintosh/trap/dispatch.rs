@@ -2805,6 +2805,7 @@ fn changes_resource_map(trap: u16) -> bool {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ClassicMovieController {
     pub movie: u32,
+    pub attached: bool,
     pub bounds: (i16, i16, i16, i16),
     pub port: u32,
     pub creation_flags: u32,
@@ -2863,6 +2864,9 @@ pub(crate) struct MovieState {
     /// Tracks in movie order (GetMovieIndTrack index 1 is `tracks[0]`).
     pub tracks: Vec<MovieTrack>,
     pub box_rect: (i16, i16, i16, i16),
+    /// The movie's display bounds as created, before any controller or
+    /// application moved or scaled it (GetMovieNaturalBoundsRect).
+    pub natural_box: (i16, i16, i16, i16),
     pub gworld_port: u32,
     pub gworld_gdh: u32,
     pub volume: i16,
@@ -2908,6 +2912,7 @@ impl MovieState {
         Self {
             tracks: Vec::new(),
             box_rect,
+            natural_box: box_rect,
             gworld_port: 0,
             gworld_gdh: 0,
             volume: 0x0100,

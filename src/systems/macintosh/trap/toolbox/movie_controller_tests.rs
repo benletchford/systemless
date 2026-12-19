@@ -123,6 +123,30 @@ fn classic_controller_action(
     classic_controller_component(disp, cpu, bus, instance, 9, &arguments)
 }
 
+fn classic_controller_bounds(
+    disp: &mut TrapDispatcher,
+    cpu: &mut MockCpu,
+    bus: &mut MacMemoryBus,
+    controller: u32,
+) -> (i16, i16, i16, i16) {
+    let out = 0x300900u32;
+    super::write_movie_box(bus, out, (0, 0, 0, 0));
+    assert_eq!(
+        classic_controller_component(disp, cpu, bus, controller, 0x10, &out.to_be_bytes()),
+        0
+    );
+    super::read_movie_box(bus, out).unwrap()
+}
+
+fn position_arguments(movie_rect: u32, controller_rect: u32, flags: u32) -> Vec<u8> {
+    [
+        flags.to_be_bytes(),
+        controller_rect.to_be_bytes(),
+        movie_rect.to_be_bytes(),
+    ]
+    .concat()
+}
+
 #[test]
 fn classic_controller_creation_owns_state_and_fits_the_movie() {
     let (mut disp, mut cpu, mut bus, movie, port, _) = classic_controller_fixture();
@@ -144,6 +168,179 @@ fn classic_controller_creation_owns_state_and_fits_the_movie() {
     let second = classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (2, 3, 6, 11), 0);
     assert_ne!(second, controller);
     assert_eq!(disp.movie_states[&movie].box_rect, (3, 5, 5, 9));
+}
+
+#[test]
+fn classic_controller_visibility_ignores_boolean_padding() {
+    let (mut disp, mut cpu, mut bus, movie, _, _) = classic_controller_fixture();
+    let controller =
+        classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 0);
+    let mut call = |selector, args: &[u8]| {
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, selector, args)
+    };
+    assert_eq!(call(0x0E, &[0, 0xFF]), 0);
+    assert_eq!(call(0x0F, &[]), 0);
+    assert_eq!(call(0x0E, &[1, 0]), 0);
+    assert_eq!(call(0x0F, &[]), 1);
+}
+
+#[test]
+fn classic_controller_detached_bounds_are_independent_of_visibility() {
+    let (mut disp, mut cpu, mut bus, movie, _, _) = classic_controller_fixture();
+    let controller =
+        classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (2, 3, 6, 11), 0);
+    let movie_box = (3, 5, 5, 9);
+    assert_eq!(disp.movie_states[&movie].box_rect, movie_box);
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, 0x0B, &[]),
+        1
+    );
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, 0x0A, &[0, 0xFF]),
+        0
+    );
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, 0x0B, &[]),
+        0
+    );
+    assert_eq!(
+        classic_controller_bounds(&mut disp, &mut cpu, &mut bus, controller),
+        (5, 5, 21, 9)
+    );
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, 0x0E, &[0, 0]),
+        0
+    );
+    assert_eq!(
+        classic_controller_bounds(&mut disp, &mut cpu, &mut bus, controller),
+        (5, 5, 21, 9)
+    );
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, 0x0A, &[1, 0]),
+        0
+    );
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, 0x0B, &[]),
+        1
+    );
+    assert_eq!(
+        classic_controller_bounds(&mut disp, &mut cpu, &mut bus, controller),
+        movie_box
+    );
+    assert_eq!(disp.movie_states[&movie].box_rect, movie_box);
+}
+
+#[test]
+fn classic_controller_new_attached_controller_reattaches_a_detached_instance() {
+    let (mut disp, mut cpu, mut bus, movie, port, _) = classic_controller_fixture();
+    let controller =
+        classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 0);
+    let mut call = |selector, args: &[u8]| {
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, selector, args)
+    };
+    assert_eq!(call(0x0A, &[0, 0]), 0);
+    let point = 0x0002_0003u32;
+    let args = [point.to_be_bytes(), port.to_be_bytes(), movie.to_be_bytes()].concat();
+    assert_eq!(call(0x17, &args), 0);
+    assert_eq!(call(0x0B, &[]), 1);
+    assert_eq!(
+        classic_controller_bounds(&mut disp, &mut cpu, &mut bus, controller),
+        (2, 3, 4, 7)
+    );
+}
+
+#[test]
+fn classic_controller_position_fits_the_movie_and_places_the_detached_bar() {
+    let (mut disp, mut cpu, mut bus, movie, _, _) = classic_controller_fixture();
+    let controller =
+        classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 0);
+    let (movie_rect, bar_rect) = (0x300700, 0x300800);
+    super::write_movie_box(&mut bus, movie_rect, (10, 20, 20, 32));
+    super::write_movie_box(&mut bus, bar_rect, (40, -2, 56, 80));
+    disp.movie_states.get_mut(&movie).unwrap().rendered_sample = Some(0);
+    let args = position_arguments(movie_rect, 0, 0);
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, 0x24, &args),
+        0
+    );
+    assert_eq!(disp.movie_states[&movie].box_rect, (14, 24, 16, 28));
+    assert_eq!(disp.movie_states[&movie].rendered_sample, None);
+    assert_eq!(
+        classic_controller_bounds(&mut disp, &mut cpu, &mut bus, controller),
+        (14, 24, 16, 28)
+    );
+
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, 0x0A, &[0, 0]),
+        0
+    );
+    disp.movie_states.get_mut(&movie).unwrap().rendered_sample = Some(0);
+    let args = position_arguments(movie_rect, bar_rect, 3);
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, 0x24, &args),
+        0
+    );
+    assert_eq!(disp.movie_states[&movie].box_rect, (10, 20, 16, 32));
+    assert_eq!(disp.movie_states[&movie].rendered_sample, None);
+    assert_eq!(
+        classic_controller_bounds(&mut disp, &mut cpu, &mut bus, controller),
+        (40, -2, 56, 80)
+    );
+}
+
+#[test]
+fn classic_controller_position_rejects_bad_pointers_before_moving_the_movie() {
+    let (mut disp, mut cpu, mut bus, movie, _, _) = classic_controller_fixture();
+    let controller =
+        classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 0);
+    let rect = 0x300700;
+    super::write_movie_box(&mut bus, rect, (10, 20, 12, 24));
+    let args = position_arguments(rect, rect, 0);
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, 0, 0x24, &args),
+        -3000
+    );
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, 0x0A, &[0, 0]),
+        0
+    );
+    disp.movie_states.get_mut(&movie).unwrap().rendered_sample = Some(0);
+    for bad in [0, bus.ram_size() - 6, u32::MAX] {
+        for (movie_rect, bar_rect) in [(bad, rect), (rect, bad)] {
+            let args = position_arguments(movie_rect, bar_rect, 0);
+            assert_eq!(
+                classic_controller_component(
+                    &mut disp, &mut cpu, &mut bus, controller, 0x24, &args,
+                ),
+                -50
+            );
+        }
+    }
+    assert_eq!(disp.movie_states[&movie].box_rect, (0, 0, 2, 4));
+    assert_eq!(disp.movie_states[&movie].rendered_sample, Some(0));
+    assert_eq!(disp.movie_controllers[&controller].bounds, (2, 0, 18, 4));
+}
+
+#[test]
+fn classic_controller_rejects_wrong_selector_sizes() {
+    let (mut disp, mut cpu, mut bus, movie, _, _) = classic_controller_fixture();
+    let controller =
+        classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 0);
+    for (selector, size) in [
+        (0x0A, 0),
+        (0x0B, 2),
+        (0x0E, 0),
+        (0x0F, 2),
+        (0x10, 2),
+        (0x24, 8),
+    ] {
+        let args = &[0; 8][..size];
+        assert_eq!(
+            classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, selector, args),
+            -50,
+            "selector {selector:#x} with {size} bytes"
+        );
+    }
 }
 
 #[test]
@@ -1034,4 +1231,472 @@ fn classic_controller_draw_reaches_the_action_filter() {
     assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 12);
     assert_eq!(cpu.read_reg(Register::D0), 1);
     assert_eq!(bus.read_long(pixels), 0x1234_5678);
+}
+
+#[test]
+fn classic_controller_position_keeps_the_natural_aspect_after_shrinking() {
+    let (mut disp, mut cpu, mut bus, movie, _, _) = classic_controller_fixture();
+    let controller =
+        classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 0);
+    let rect = 0x300700;
+    super::write_movie_box(&mut bus, rect, (0, 0, 2, 3));
+    let args = position_arguments(rect, 0, 0);
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, 0x24, &args),
+        0
+    );
+    assert_eq!(disp.movie_states[&movie].box_rect, (0, 0, 1, 3));
+    super::write_movie_box(&mut bus, rect, (0, 0, 12, 12));
+    let args = position_arguments(rect, 0, 3);
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, 0x24, &args),
+        0
+    );
+    assert_eq!(disp.movie_states[&movie].box_rect, (0, 0, 6, 12));
+}
+
+#[test]
+fn classic_controller_position_uses_the_display_size_not_the_frame_size() {
+    let (mut disp, mut cpu, mut bus, movie, _, _) = classic_controller_fixture();
+    let controller =
+        classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 0);
+    // The track displays its 4x2 frames at 4x6.
+    disp.movie_states.get_mut(&movie).unwrap().natural_box = (0, 0, 6, 4);
+    let rect = 0x300700;
+    super::write_movie_box(&mut bus, rect, (0, 0, 12, 12));
+    let args = position_arguments(rect, 0, 3);
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, 0x24, &args),
+        0
+    );
+    assert_eq!(disp.movie_states[&movie].box_rect, (0, 0, 12, 8));
+}
+
+#[test]
+fn classic_controller_treats_a_movie_without_a_picture_as_its_default_box() {
+    let (mut disp, mut cpu, mut bus, movie, port, _) = classic_controller_fixture();
+    // A sound track's header gives no display dimensions.
+    let atom = |kind: &[u8; 4], payload: &[u8]| {
+        let mut bytes = ((payload.len() + 8) as u32).to_be_bytes().to_vec();
+        bytes.extend_from_slice(kind);
+        bytes.extend_from_slice(payload);
+        bytes
+    };
+    let moov = atom(b"moov", &atom(b"trak", &atom(b"tkhd", &[0; 84])));
+    let (bounds, duration, time_scale) = super::quicktime_movie_metadata(&moov);
+    assert_eq!(bounds, (0, 0, 120, 160));
+    let mut sound_only = super::MovieState::new(0, -1, 1, bounds, duration, time_scale);
+    sound_only.gworld_port = port;
+    disp.movie_states.insert(movie, sound_only);
+    let controller =
+        classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 120, 160), 0);
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, 0x0A, &[0, 0]),
+        0
+    );
+    assert_eq!(
+        classic_controller_bounds(&mut disp, &mut cpu, &mut bus, controller),
+        (120, 0, 136, 160)
+    );
+    let (movie_rect, bar_rect) = (0x300700, 0x300800);
+    super::write_movie_box(&mut bus, movie_rect, (10, 20, 70, 100));
+    super::write_movie_box(&mut bus, bar_rect, (70, 20, 86, 100));
+    let args = position_arguments(movie_rect, bar_rect, 1);
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, 0x24, &args),
+        0
+    );
+    assert_eq!(disp.movie_states[&movie].box_rect, (10, 20, 70, 100));
+    assert_eq!(
+        classic_controller_bounds(&mut disp, &mut cpu, &mut bus, controller),
+        (70, 20, 86, 100)
+    );
+}
+
+#[test]
+fn classic_controller_position_moves_every_attached_controller_of_the_movie() {
+    let (mut disp, mut cpu, mut bus, movie, _, _) = classic_controller_fixture();
+    let create = |disp: &mut TrapDispatcher, cpu: &mut MockCpu, bus: &mut MacMemoryBus| {
+        classic_controller_create(disp, cpu, bus, movie, (0, 0, 2, 4), 0)
+    };
+    let first = create(&mut disp, &mut cpu, &mut bus);
+    let second = create(&mut disp, &mut cpu, &mut bus);
+    let detached = create(&mut disp, &mut cpu, &mut bus);
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, detached, 0x0A, &[0, 0]),
+        0
+    );
+    let rect = 0x300700;
+    super::write_movie_box(&mut bus, rect, (10, 20, 20, 32));
+    let args = position_arguments(rect, 0, 0);
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, first, 0x24, &args),
+        0
+    );
+    assert_eq!(disp.movie_states[&movie].box_rect, (14, 24, 16, 28));
+    for controller in [first, second] {
+        assert_eq!(
+            classic_controller_bounds(&mut disp, &mut cpu, &mut bus, controller),
+            (14, 24, 16, 28)
+        );
+    }
+    assert_eq!(
+        classic_controller_bounds(&mut disp, &mut cpu, &mut bus, detached),
+        (2, 0, 18, 4)
+    );
+}
+
+#[test]
+fn classic_controller_new_attached_controller_moves_attached_siblings() {
+    let (mut disp, mut cpu, mut bus, movie, port, _) = classic_controller_fixture();
+    let create = |disp: &mut TrapDispatcher, cpu: &mut MockCpu, bus: &mut MacMemoryBus| {
+        classic_controller_create(disp, cpu, bus, movie, (0, 0, 2, 4), 0)
+    };
+    let first = create(&mut disp, &mut cpu, &mut bus);
+    let second = create(&mut disp, &mut cpu, &mut bus);
+    let detached = create(&mut disp, &mut cpu, &mut bus);
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, detached, 0x0A, &[0, 0]),
+        0
+    );
+    let point = 0x0007_0005u32;
+    let args = [point.to_be_bytes(), port.to_be_bytes(), movie.to_be_bytes()].concat();
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, second, 0x17, &args),
+        0
+    );
+    for controller in [first, second] {
+        assert_eq!(
+            classic_controller_bounds(&mut disp, &mut cpu, &mut bus, controller),
+            (7, 5, 9, 9)
+        );
+    }
+    assert_eq!(
+        classic_controller_bounds(&mut disp, &mut cpu, &mut bus, detached),
+        (2, 0, 18, 4)
+    );
+}
+
+#[test]
+fn classic_controller_movie_changed_follows_a_new_movie_box() {
+    let (mut disp, mut cpu, mut bus, movie, _, _) = classic_controller_fixture();
+    let attached = classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 0);
+    let detached = classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 0);
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, detached, 0x0A, &[0, 0]),
+        0
+    );
+    // SetMovieBox moves the movie behind the controllers' backs.
+    disp.movie_states.get_mut(&movie).unwrap().box_rect = (20, 30, 22, 34);
+    assert_eq!(
+        classic_controller_component(
+            &mut disp,
+            &mut cpu,
+            &mut bus,
+            attached,
+            0x14,
+            &movie.to_be_bytes()
+        ),
+        0
+    );
+    assert_eq!(
+        classic_controller_bounds(&mut disp, &mut cpu, &mut bus, attached),
+        (20, 30, 22, 34)
+    );
+    assert_eq!(
+        classic_controller_bounds(&mut disp, &mut cpu, &mut bus, detached),
+        (2, 0, 18, 4)
+    );
+}
+
+#[test]
+fn classic_controller_position_rejects_an_empty_detached_bar_before_moving_anything() {
+    let (mut disp, mut cpu, mut bus, movie, _, _) = classic_controller_fixture();
+    let controller =
+        classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 0);
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, 0x0A, &[0, 0]),
+        0
+    );
+    disp.movie_states.get_mut(&movie).unwrap().rendered_sample = Some(0);
+    let (movie_rect, bar_rect) = (0x300700, 0x300800);
+    super::write_movie_box(&mut bus, movie_rect, (10, 20, 20, 32));
+    for bar in [(40, 20, 40, 80), (56, 20, 40, 80), (40, 80, 56, 20)] {
+        super::write_movie_box(&mut bus, bar_rect, bar);
+        let args = position_arguments(movie_rect, bar_rect, 0);
+        assert_eq!(
+            classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, 0x24, &args),
+            -50
+        );
+    }
+    assert_eq!(disp.movie_states[&movie].box_rect, (0, 0, 2, 4));
+    assert_eq!(disp.movie_states[&movie].rendered_sample, Some(0));
+    assert_eq!(
+        classic_controller_bounds(&mut disp, &mut cpu, &mut bus, controller),
+        (2, 0, 18, 4)
+    );
+}
+
+#[test]
+fn classic_controller_attached_bounds_are_the_fitted_movie_from_creation() {
+    let (mut disp, mut cpu, mut bus, movie, _, _) = classic_controller_fixture();
+    let controller =
+        classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (2, 3, 6, 11), 0);
+    assert_eq!(disp.movie_states[&movie].box_rect, (3, 5, 5, 9));
+    assert_eq!(
+        classic_controller_bounds(&mut disp, &mut cpu, &mut bus, controller),
+        (3, 5, 5, 9)
+    );
+    let sibling = classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (2, 3, 6, 11), 0);
+    for attach in [0u8, 1] {
+        assert_eq!(
+            classic_controller_component(
+                &mut disp,
+                &mut cpu,
+                &mut bus,
+                controller,
+                0x0A,
+                &[attach, 0]
+            ),
+            0
+        );
+    }
+    for instance in [controller, sibling] {
+        assert_eq!(
+            classic_controller_bounds(&mut disp, &mut cpu, &mut bus, instance),
+            (3, 5, 5, 9)
+        );
+    }
+}
+
+#[test]
+fn classic_controller_attached_siblings_follow_the_movie_to_another_window() {
+    let (mut disp, mut cpu, mut bus, movie, port, _) = classic_controller_fixture();
+    let other_port = 0x301000;
+    bus.write_word(other_port + 6, 0xC000);
+    bus.write_long(other_port + 2, bus.read_long(port + 2));
+    let create = |disp: &mut TrapDispatcher, cpu: &mut MockCpu, bus: &mut MacMemoryBus| {
+        classic_controller_create(disp, cpu, bus, movie, (0, 0, 2, 4), 0)
+    };
+    let first = create(&mut disp, &mut cpu, &mut bus);
+    let second = create(&mut disp, &mut cpu, &mut bus);
+    let detached = create(&mut disp, &mut cpu, &mut bus);
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, detached, 0x0A, &[0, 0]),
+        0
+    );
+    let args = [
+        0u32.to_be_bytes(),
+        other_port.to_be_bytes(),
+        movie.to_be_bytes(),
+    ]
+    .concat();
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, second, 0x17, &args),
+        0
+    );
+    let mut controller_port = |disp: &mut TrapDispatcher, instance| {
+        classic_controller_component(disp, &mut cpu, &mut bus, instance, 0x0D, &[]) as u32
+    };
+    assert_eq!(controller_port(&mut disp, first), other_port);
+    assert_eq!(controller_port(&mut disp, second), other_port);
+    assert_eq!(controller_port(&mut disp, detached), port);
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, detached, 0x0A, &[1, 0]),
+        0
+    );
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, detached, 0x0D, &[]) as u32,
+        other_port
+    );
+}
+
+#[test]
+fn classic_controller_attached_sibling_palettes_follow_the_movie_to_another_window() {
+    let (mut disp, mut cpu, mut bus, movie, port, _) = classic_controller_fixture();
+    classic_controller_indexed_window(&mut disp, &mut bus, port);
+    let prior = disp.create_palette_from_ctab(&mut bus, 4, 0, 2, 0);
+    disp.set_window_palette_association(port, prior, -0x4000);
+    let first = classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 11);
+    let second = classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 11);
+    let other_window = 0x301000;
+    bus.write_word(other_window + 6, 0xC000);
+    bus.write_long(other_window + 2, bus.read_long(port + 2));
+    classic_controller_indexed_window(&mut disp, &mut bus, other_window);
+    let args = [
+        0u32.to_be_bytes(),
+        other_window.to_be_bytes(),
+        movie.to_be_bytes(),
+    ]
+    .concat();
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, second, 0x17, &args),
+        0
+    );
+    assert_eq!(disp.window_palettes[&port], (prior, -0x4000));
+    for controller in [first, second] {
+        assert_eq!(
+            disp.movie_controllers[&controller]
+                .palette
+                .map(|p| p.window),
+            Some(other_window)
+        );
+    }
+}
+
+#[test]
+fn classic_controller_reattached_palette_follows_a_movie_moved_while_detached() {
+    let (mut disp, mut cpu, mut bus, movie, port, _) = classic_controller_fixture();
+    classic_controller_indexed_window(&mut disp, &mut bus, port);
+    let prior = disp.create_palette_from_ctab(&mut bus, 4, 0, 2, 0);
+    disp.set_window_palette_association(port, prior, -0x4000);
+    let first = classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 11);
+    let second = classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 11);
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, first, 0x0A, &[0, 0]),
+        0
+    );
+    let other_window = 0x301000;
+    bus.write_word(other_window + 6, 0xC000);
+    bus.write_long(other_window + 2, bus.read_long(port + 2));
+    classic_controller_indexed_window(&mut disp, &mut bus, other_window);
+    let args = [
+        0u32.to_be_bytes(),
+        other_window.to_be_bytes(),
+        movie.to_be_bytes(),
+    ]
+    .concat();
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, second, 0x17, &args),
+        0
+    );
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, first, 0x0A, &[1, 0]),
+        0
+    );
+    assert_eq!(disp.window_palettes[&port], (prior, -0x4000));
+    for controller in [first, second] {
+        assert_eq!(
+            disp.movie_controllers[&controller]
+                .palette
+                .map(|p| p.window),
+            Some(other_window)
+        );
+    }
+}
+
+#[test]
+fn classic_controller_movie_changed_moves_palettes_to_the_movies_new_window() {
+    let (mut disp, mut cpu, mut bus, movie, port, _) = classic_controller_fixture();
+    classic_controller_indexed_window(&mut disp, &mut bus, port);
+    let prior = disp.create_palette_from_ctab(&mut bus, 4, 0, 2, 0);
+    disp.set_window_palette_association(port, prior, -0x4000);
+    let first = classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 11);
+    let second = classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 11);
+    let other_window = 0x301000;
+    bus.write_word(other_window + 6, 0xC000);
+    bus.write_long(other_window + 2, bus.read_long(port + 2));
+    classic_controller_indexed_window(&mut disp, &mut bus, other_window);
+    disp.movie_states.get_mut(&movie).unwrap().gworld_port = other_window;
+    assert_eq!(
+        classic_controller_component(
+            &mut disp,
+            &mut cpu,
+            &mut bus,
+            first,
+            0x14,
+            &movie.to_be_bytes()
+        ),
+        0
+    );
+    assert_eq!(disp.window_palettes[&port], (prior, -0x4000));
+    for controller in [first, second] {
+        assert_eq!(disp.movie_controllers[&controller].port, other_window);
+        assert_eq!(
+            disp.movie_controllers[&controller]
+                .palette
+                .map(|p| p.window),
+            Some(other_window)
+        );
+    }
+}
+
+#[test]
+fn classic_controller_detached_palette_follows_the_movie_but_its_bar_stays() {
+    let (mut disp, mut cpu, mut bus, movie, port, _) = classic_controller_fixture();
+    classic_controller_indexed_window(&mut disp, &mut bus, port);
+    let prior = disp.create_palette_from_ctab(&mut bus, 4, 0, 2, 0);
+    disp.set_window_palette_association(port, prior, -0x4000);
+    let first = classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 11);
+    let second = classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 11);
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, first, 0x0A, &[0, 0]),
+        0
+    );
+    let bar = classic_controller_bounds(&mut disp, &mut cpu, &mut bus, first);
+    let other_window = 0x301000;
+    bus.write_word(other_window + 6, 0xC000);
+    bus.write_long(other_window + 2, bus.read_long(port + 2));
+    classic_controller_indexed_window(&mut disp, &mut bus, other_window);
+    let args = [
+        0u32.to_be_bytes(),
+        other_window.to_be_bytes(),
+        movie.to_be_bytes(),
+    ]
+    .concat();
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, second, 0x17, &args),
+        0
+    );
+    assert_eq!(disp.window_palettes[&port], (prior, -0x4000));
+    assert_eq!(disp.movie_controllers[&first].port, port);
+    assert_eq!(
+        classic_controller_bounds(&mut disp, &mut cpu, &mut bus, first),
+        bar
+    );
+    for controller in [first, second] {
+        assert_eq!(
+            disp.movie_controllers[&controller]
+                .palette
+                .map(|p| p.window),
+            Some(other_window)
+        );
+    }
+}
+
+#[test]
+fn classic_controller_detached_gains_a_palette_when_its_movie_enters_an_indexed_window() {
+    let (mut disp, mut cpu, mut bus, movie, port, _) = classic_controller_fixture();
+    let controller =
+        classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 11);
+    assert!(disp.movie_controllers[&controller].palette.is_none());
+    assert_eq!(
+        classic_controller_component(&mut disp, &mut cpu, &mut bus, controller, 0x0A, &[0, 0]),
+        0
+    );
+    let bar = classic_controller_bounds(&mut disp, &mut cpu, &mut bus, controller);
+    let other_window = 0x301000;
+    bus.write_word(other_window + 6, 0xC000);
+    bus.write_long(other_window + 2, bus.read_long(port + 2));
+    classic_controller_indexed_window(&mut disp, &mut bus, other_window);
+    disp.movie_states.get_mut(&movie).unwrap().gworld_port = other_window;
+    assert_eq!(
+        classic_controller_component(
+            &mut disp,
+            &mut cpu,
+            &mut bus,
+            controller,
+            0x14,
+            &movie.to_be_bytes()
+        ),
+        0
+    );
+    let palette = disp.movie_controllers[&controller].palette.unwrap();
+    assert_eq!(palette.window, other_window);
+    assert_eq!(disp.window_palettes[&other_window].0, palette.handle);
+    assert_eq!(disp.movie_controllers[&controller].port, port);
+    assert_eq!(
+        classic_controller_bounds(&mut disp, &mut cpu, &mut bus, controller),
+        bar
+    );
 }
