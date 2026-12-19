@@ -2368,6 +2368,18 @@ fn ppc_te_word_bounds_join_words_across_embedded_nonbreaking_spaces() {
 }
 
 #[test]
+fn ppc_te_word_bounds_join_runs_of_embedded_nonbreaking_spaces() {
+    for text in [b"a\xCA\xCAb".as_slice(), b"1\xCA\xCA\xCA2", b"1%\xCA\xCA$2"] {
+        for offset in 0..text.len() {
+            assert_eq!(ppc_te_word_bounds(text, offset), (0, text.len()));
+        }
+    }
+    for offset in 1..3 {
+        assert_eq!(ppc_te_word_bounds(b"a  b", offset), (1, 3));
+    }
+}
+
+#[test]
 fn ppc_te_word_bounds_join_numeric_suffixes_across_nonbreaking_spaces() {
     for suffix in [b'%', 0xA2, 0xE4] {
         let amount = [b'1', suffix, 0xCA, b'2'];
