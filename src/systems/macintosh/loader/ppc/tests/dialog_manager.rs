@@ -2391,6 +2391,12 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
         (0x0863, 0x0100, 1, 2, 4),
         // An ignored Command-S leaves the left edge active for Shift-Right.
         (0x0173, 0x0100, 1, 2, 4),
+        // Command-arrows preserve the range and its active left edge.
+        (left, 0x0100, 1, 2, 4),
+        (right, 0x0100, 1, 2, 4),
+        (0x7e1e, 0x0100, 1, 2, 4),
+        (0x7d1f, 0x0100, 1, 2, 4),
+        (right, 0x0100 | shift, 1, 2, 4),
         (right, shift, 1, 3, 4),
         (right, shift, 1, 4, 4),
         (right, shift, 1, 4, 5),

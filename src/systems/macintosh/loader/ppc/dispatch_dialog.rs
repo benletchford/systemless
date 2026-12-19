@@ -7001,8 +7001,9 @@ fn ppc_modal_dialog(
                         let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET, length);
                         handled_edit_event = true;
                     }
-                } else if matches!(character, 0x1e | 0x1f)
-                    || (shift && matches!(character, 0x1c | 0x1d))
+                } else if !command
+                    && (matches!(character, 0x1e | 0x1f)
+                        || (shift && matches!(character, 0x1c | 0x1d)))
                 {
                     // TEKey only gets a character byte. Handle Shift here, while
                     // the event modifiers and direction of selection are available.
@@ -7059,9 +7060,9 @@ fn ppc_modal_dialog(
                         // Copy leaves the selection and its moving edge intact.
                         handled_edit_event = cut && *last_mem_error == PPC_NO_ERR;
                     }
-                } else if !command || matches!(character, 0x1c | 0x1d) {
-                    // TEKey only sees the byte. Keep horizontal navigation, but
-                    // don't turn unhandled shortcuts into typing or deletion.
+                } else if !command {
+                    // TEKey only sees the byte. An unhandled Command shortcut
+                    // must not move the caret or change the text.
                     let mut allocator = PpcProcessAllocatorView {
                         memory_manager: process_memory_manager,
                     };
