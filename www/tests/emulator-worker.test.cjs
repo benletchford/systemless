@@ -532,6 +532,31 @@ test('m68k wasm JIT cancels a valid module without a run export before installat
   assert.deepEqual(calls, [['cancel', 17]]);
 });
 
+test('m68k wasm JIT cancels a valid module with an incompatible run signature before installation', async () => {
+  const w = worker(() => 1, 6, false, { globals: { WebAssembly } });
+  // Same arity, but the first pointer is i64 instead of i32.
+  const wrongType = MINIMAL_RUN_42_WASM.slice();
+  wrongType[13] = 0x7e;
+  assert.equal(WebAssembly.validate(wrongType), true);
+  let queued = [{ id: 17, wasmBytes: wrongType }];
+  const calls = [];
+  w.override({
+    setM68kWasmJitEnabled: () => true,
+    takeM68kWasmJitCompiles: () => queued.splice(0),
+    takeM68kWasmJitRetired: () => [],
+    completeM68kWasmJitCompile: id => { calls.push(['complete', id]); return true; },
+    cancelM68kWasmJitCompile: id => { calls.push(['cancel', id]); return true; },
+  });
+  w.context.__exports = fakeM68kJitExports();
+  vm.runInContext('startM68kWasmJit(__exports, true)', w.context);
+  await w.send('frame');
+  const deadline = Date.now() + 2000;
+  while (!calls.length && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.deepEqual(calls, [['cancel', 17]]);
+});
+
 test('m68k wasm JIT cancels pending job when module compilation fails', async () => {
   const w = worker(() => 1, 6, false, { globals: { WebAssembly } });
   let queued = [{ id: 13, wasmBytes: new Uint8Array([0xde, 0xad, 0xbe, 0xef]) }];
