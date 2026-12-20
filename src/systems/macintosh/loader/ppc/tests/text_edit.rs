@@ -2408,6 +2408,20 @@ fn ppc_te_word_bounds_include_a_percent_after_a_nonbreaking_space() {
 }
 
 #[test]
+fn ppc_te_word_bounds_include_spaced_numeric_signs() {
+    for sign in [b'%', 0xA2, 0xE4] {
+        let text = [b'1', 0xCA, sign, b'b'];
+        for offset in 0..3 {
+            assert_eq!(ppc_te_word_bounds(&text, offset), (0, 3));
+        }
+        assert_eq!(ppc_te_word_bounds(&text, 3), (3, 4));
+        assert_eq!(ppc_te_word_bounds(&[b'1', b' ', sign], 0), (0, 1));
+        assert_eq!(ppc_te_word_bounds(&[b'a', 0xCA, sign, b'b'], 0), (0, 3));
+        assert_eq!(ppc_te_word_bounds(&[b'a', sign, b'b'], 0), (0, 1));
+    }
+}
+
+#[test]
 fn ppc_te_word_bounds_join_numeric_suffixes_across_nonbreaking_spaces() {
     for suffix in [b'%', 0xA2, 0xE4] {
         let amount = [b'1', suffix, 0xCA, b'2'];

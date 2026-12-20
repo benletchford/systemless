@@ -1697,8 +1697,9 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
         matches!(text.get(i), Some(b'.' | b'$' | 0xA3 | 0xB4 | 0xDB))
             && text.get(i + 1).is_some_and(u8::is_ascii_digit)
     };
+    let numeric_sign = |b: u8| matches!(b, b'%' | 0xA2 | 0xE4);
     let suffix = |i: usize| {
-        i > 0 && matches!(text.get(i), Some(b'%' | 0xA2 | 0xE4)) && text[i - 1].is_ascii_digit()
+        i > 0 && text.get(i).copied().is_some_and(numeric_sign) && text[i - 1].is_ascii_digit()
     };
     // A nonbreaking space can bind punctuation to the word on its left.
     // The gap classifier checks the character before the run of spaces.
@@ -1706,7 +1707,7 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
         i > 0
             && text[i - 1] == 0xCA
             && match text.get(i) {
-                Some(b'%') => true,
+                Some(&b) if numeric_sign(b) => true,
                 Some(b'-' | b'.') => text.get(i + 1).copied().is_some_and(letter),
                 _ => false,
             }
@@ -1734,8 +1735,8 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
             }
             let binds_mark = start > 0
                 && trailing_mark(end)
-                && if text[end] == b'%' {
-                    text[start - 1].is_ascii_digit()
+                && if numeric_sign(text[end]) {
+                    word_char(text[start - 1])
                 } else {
                     letter(text[start - 1])
                 };
