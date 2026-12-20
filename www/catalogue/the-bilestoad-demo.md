@@ -1,36 +1,48 @@
 ---
 id: the-bilestoad-demo
 kind: game
-title: The Bilestoad Demo
+title: The Bilestoad Demo 0.9e
 summary: >-
-  Classic 256-color Macintosh remake of Marc Goodman's 1982 Apple II strategic
-  arcade hand-to-hand combat game. Duel opponents across island arenas with axes,
-  scythes, and shields while tracking the battle on three tactical minimaps.
+  Classic Macintosh remake of Marc Goodman's cult top-down axe-fighting arena
+  game, featuring 256-color gladiator duels, shields, limbs, and multi-panel
+  island minimaps on both 68K and PowerPC.
 developer: Marc Goodman
 publisher: Marc Goodman
 year: 1995
 architectures:
-- ppc
 - 68k
+- ppc
 default_architecture: ppc
-category: Arcade
+category: Action
 launch_enabled: true
 compatibility:
   status: playable
   verified:
-  - date: "2026-12-14"
+  - date: "2026-12-21"
     tester: Catalogue maintainer
-    systemless_version: 57e62a653
+    systemless_version: f542d30a1
     architecture: ppc
     environment: >-
-      Native headless ci-test replay of the unchanged Bilestoad pre-release demo
-      v0.9e BinHex archive (Bilestoad Pre-demo/Bilestoad v0.9e) on PowerPC in 8-bit color.
-      Advances through the Welcome, player registration, and level objective dialogs
-      into active island arena hand-to-hand combat with skeleton and Meatling fighters,
-      axe/scythe combat, and three tactical minimaps, responding to keyboard input
-      across 556 frontend ticks (556 guest ticks) with zero budget-exhausted frames.
+      Native headless ci-test replay of the unchanged bilestoad-09e-demo.hqx
+      archive on PowerPC (Bilestoad Pre-demo/Bilestoad v0.9e, 8-bit color).
+      Verifies dismissing the welcome, registration, and objective dialogs,
+      entering the top-down arena, live gladiator combat and minimap tracking,
+      and human keyboard input across 675 frontend ticks with zero
+      budget-exhausted frames.
     status: playable
-    evidence: https://github.com/benletchford/systemless/issues/7519
+    evidence: https://github.com/benletchford/systemless/issues/8524
+  - date: "2026-12-21"
+    tester: Catalogue maintainer
+    systemless_version: f542d30a1
+    architecture: 68k
+    environment: >-
+      Native headless ci-test replay of the unchanged bilestoad-09e-demo.hqx
+      archive on classic 68K (Bilestoad Pre-demo/Bilestoad v0.9e, 8-bit color).
+      Verifies dismissing the welcome, registration, and objective dialogs and
+      entering live top-down gladiator combat across 675 frontend ticks with
+      zero budget-exhausted frames.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/8524
 runtime:
   executable_path: Bilestoad Pre-demo/Bilestoad v0.9e
   screen_depth: 8
@@ -39,63 +51,47 @@ artifacts:
   role: archive
   format: hqx
   source:
-    type: sha256
-    sha256: 309b93590ca583b20ec36494c07ef3a430690c6f1c6870ffb00fe39af9c1a98e
-    size_bytes: 3393293
+    type: url
+    url: https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/arc/bilestoad-09e-demo.hqx
+    expected_sha256: 309b93590ca583b20ec36494c07ef3a430690c6f1c6870ffb00fe39af9c1a98e
+    expected_size: 3393293
   provenance:
     redistribution: permitted
     original: true
     sources:
-    - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/bilestoad-09e-demo.hqx
-    - https://github.com/benletchford/systemless/issues/7519
-    license: Demo
+    - >-
+      https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/arc/bilestoad-09e-demo.hqx
+    - https://github.com/benletchford/systemless/issues/8524
+    license: Commercial Demo (freely redistributable)
     rights_holder: Marc Goodman
     permission: >-
-      Freely redistributable pre-release demo submitted directly to the Info-Mac
-      Stanford archives by the original author Marc Goodman.
+      Official pre-release demonstration version of The Bilestoad submitted to
+      the Info-Mac archive for public redistribution.
     notes: >-
-      Original BinHex archive containing Bilestoad Pre-demo/Bilestoad v0.9e
-      (3,393,293 bytes, SHA-256
+      Original BinHex archive bilestoad-09e-demo.hqx (3,393,293 bytes, SHA-256
       309b93590ca583b20ec36494c07ef3a430690c6f1c6870ffb00fe39af9c1a98e).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: sha256
-    sha256: 352c6b9c3c2358be99ae4496d67446159f200a27d33d0b61366efe4f41f499d3
-    size_bytes: 158458
+    type: incoming
+    path: catalogue/incoming/the-bilestoad-demo/gameplay.png
   provenance:
     redistribution: permitted
     original: true
     content_only: true
     sources:
-    - https://github.com/benletchford/systemless/issues/7519
+    - https://github.com/benletchford/systemless/issues/8524
+    license: Commercial Demo (freely redistributable)
     rights_holder: Marc Goodman
     permission: >-
-      Fresh Systemless capture from the freely redistributable The Bilestoad
-      pre-release demo v0.9e Macintosh application.
-    notes: >-
-      800-by-580 content-only gameplay capture of The Bilestoad Demo (v0.9e) on
-      PowerPC showing a skeleton fighter with a scythe engaging a Meatling opponent with an
-      axe in the island arena alongside the three tactical minimaps, with no Classic
-      Mac menu bar, window title bar, or host UI.
-references:
-- https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/bilestoad-09e-demo.hqx
-- https://github.com/benletchford/systemless/issues/7519
+      Captured from the unchanged bilestoad-09e-demo.hqx archive running in
+      Systemless.
 ---
 
-![The Bilestoad Demo gameplay](https://assets.systemless.org/catalogue/media/sha256/35/352c6b9c3c2358be99ae4496d67446159f200a27d33d0b61366efe4f41f499d3.png)
+![The Bilestoad Demo 0.9e gameplay](incoming/the-bilestoad-demo/gameplay.png)
 
-Play **The Bilestoad Demo** (v0.9e, 1995), **Marc Goodman**'s modernized
-256-color Macintosh remake of his cult-classic 1982 Apple II strategic arcade
-hand-to-hand combat game. Register one or two players (or watch `City Control`
-AI fighters duel) and battle across island arenas with axes, scythes, and
-shields while tracking both combatants on three tactical minimaps.
-
-## Getting Started
-
-- Press **Return** on the Welcome dialog to open player registration.
-- Type a player name for **Player 1** (leave `City Control` for AI control) and
-  press **Return**, then press **Return** on the level objective dialog to enter
-  the arena.
-- Use the **Game** menu to start a new match or configure options.
+**The Bilestoad Demo 0.9e** is Marc Goodman's 1995 Macintosh remake of his cult
+1982 Apple II top-down axe-fighting game. Two gladiators ("meatlings") duel
+across island arenas with axes and shields, tracked live on a three-panel
+minimap sidebar, running natively on both PowerPC and classic 68K Macs.
