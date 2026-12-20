@@ -17747,15 +17747,16 @@
             .contains(&(dialog_ptr, 1)));
 
         enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
-        for (key_code, char_code) in [
-            (0u8, b'a'),
-            (11, b'B'),
-            (14, 0x8E),
-            (0x33, 0x08),
-            (0x7B, 0x1C),
-            (0x7C, 0x1D),
-            (0x7E, 0x1E),
-            (0x7D, 0x1F),
+        for (key_code, char_code, modifiers) in [
+            (0u8, b'a', 0x0100),
+            (11, b'B', 0x0100),
+            (14, 0x8E, 0x0100),
+            (0x33, 0x08, 0x0100),
+            (0x7B, 0x1C, 0x0100),
+            (0x7C, 0x1D, 0x0100),
+            (0x7E, 0x1E, 0x0100),
+            (0x7D, 0x1F, 0x0100),
+            (0x02, 0x04, 0x1000), // Control-D shares the End character code.
         ] {
             disp.event_queue
                 .push_back(crate::trap::dispatch::QueuedEvent {
@@ -17764,7 +17765,7 @@
                     when: 0,
                     where_v: 0,
                     where_h: 0,
-                    modifiers: 0x0100,
+                    modifiers,
                 });
             disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)
                 .unwrap()
@@ -17791,6 +17792,8 @@
         for (key, ch, expected, caret) in [
             (0x7B, 0x1C, "du", 1),
             (0x73, 0x01, "d\x01u", 2), // Home inserts a literal byte on Mac OS 8.1.
+            (0x33, 0x08, "du", 1),
+            (0x77, 0x04, "d\x04u", 2),
             (0x33, 0x08, "du", 1),
             (0x75, 0x7F, "d\x7Fu", 2),
             (0x33, 0x08, "du", 1),
