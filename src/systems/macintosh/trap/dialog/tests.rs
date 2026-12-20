@@ -17587,6 +17587,36 @@
             .collect();
         assert_eq!(ink, [117]);
 
+        // Drag from the visible tail past the left edge, then reverse
+        // from the newly exposed start past the right edge.
+        let mut tracking = dialog_tracking_state_for_test(dialog);
+        tracking.bounds = (100, 200, 200, 360);
+        tracking.items = vec![item.clone()];
+        tracking.edit_item = 1;
+        tracking.edit_text = item.text.clone();
+        tracking.edit_text_modified = true;
+        tracking.rendered_pixels_final = false;
+        disp.dialog_tracking = Some(tracking);
+        for (anchor, h, edge, offset) in [(20, 220, 25, 0), (0, 320, 117, 20)] {
+            disp.modal_edit_drag = Some(crate::trap::dispatch::ModalEditDrag {
+                dialog,
+                item: 1,
+                anchor,
+                word_end: None,
+                last: (130, 270),
+                release: Some((130, h)),
+            });
+            disp.track_modal_edit_drag(&mut bus);
+            let field = &disp.dialog_tracking.as_ref().unwrap().items[0];
+            assert_eq!((field.sel_start, field.sel_end), (0, 20));
+            assert_eq!(bus.read_word(ptr + TrapDispatcher::TE_SEL_START_OFFSET), 0);
+            assert_eq!(bus.read_word(ptr + TrapDispatcher::TE_SEL_END_OFFSET), 20);
+            // A second press rebinds the shared TextEdit record.
+            let selected = field.clone();
+            disp.bind_dialog_edit_text(&mut bus, dialog, 1, &selected);
+            assert_eq!(disp.te_hit_test(&bus, te, (30, edge), super::TextHit::DialogCaret), offset);
+        }
+
         item.sel_start = 0;
         item.sel_end = 0;
         disp.bind_dialog_edit_text(&mut bus, dialog, 1, &item);
