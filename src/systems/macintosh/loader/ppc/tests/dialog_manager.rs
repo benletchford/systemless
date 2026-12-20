@@ -2849,6 +2849,21 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
             what: 3, message: u32::from(byte), ..pointer(3, 86)
         });
     }
+    // Roman dialog edits keep the leading caret through the midpoint of P.
+    // Cross it by one pixel, then retract to the midpoint on release.
+    let text_left = field.1 + 1; // Left-aligned TextEdit inset.
+    let middle = text_left + ppc_text_byte_advance_for_font(b'P', 3, 9) / 2;
+    for (when, button, what, h, expected) in [
+        (10, true, 1, middle, (0, 0)),
+        (12, true, 0, middle + 1, (0, 1)),
+        (14, false, 2, middle, (0, 0)),
+    ] {
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_button: button, mouse_v: 62, mouse_h: h, ..PpcInputSnapshot::default()
+        });
+        modal(&mut loaded, PpcQueuedEvent { when, ..pointer(what, h) });
+        assert_eq!(selection(&mut loaded), expected, "h={h}");
+    }
     // Returning to the drag origin is a fresh click, even within DoubleTime.
     for (when, button, what, h, expected) in [
         (40, true, 1, 81, (0, 0)),
@@ -2940,7 +2955,7 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
         assert_eq!(selection(&mut loaded), (start, 12));
     }
     // A second Shift-click inside the range retracts the moving edge.
-    for (when, h, start) in [(6230, 90, 2), (6240, 81, 0)] {
+    for (when, h, start) in [(6230, 90, 1), (6235, 91, 2), (6240, 81, 0)] {
         modal(&mut loaded, PpcQueuedEvent {
             when, modifiers: 0x0200, ..pointer(1, h)
         });
