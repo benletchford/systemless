@@ -2392,6 +2392,19 @@ fn ppc_te_word_bounds_include_a_fraction_slash_after_a_nonbreaking_space() {
 }
 
 #[test]
+fn ppc_te_word_bounds_include_a_hyphen_after_a_nonbreaking_space() {
+    for text in [b"a\xCA-1", b"1\xCA-b", b"1\xCA-2"] {
+        for offset in 0..3 {
+            assert_eq!(ppc_te_word_bounds(text, offset), (0, 3));
+        }
+        assert_eq!(ppc_te_word_bounds(text, 3), (3, 4));
+    }
+    assert_eq!(ppc_te_word_bounds(b"1\xCA-", 0), (0, 3));
+    assert_eq!(ppc_te_word_bounds(b"a -1", 0), (0, 1));
+    assert_eq!(ppc_te_word_bounds(b"1-2", 0), (0, 1));
+}
+
+#[test]
 fn ppc_te_word_bounds_include_a_connector_after_a_nonbreaking_space() {
     for mark in [b'-', b'.'] {
         let text = [b'a', 0xCA, mark, b'b'];
