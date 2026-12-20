@@ -1672,6 +1672,11 @@ pub(super) fn ppc_te_hit_test(
             ppc_text_byte_advance_for_font(byte, font, size)
         };
         let next = advance.saturating_add(char_width);
+        // At a shared edge the Roman dialog caret follows the character,
+        // but a double-click still targets that character.
+        if matches!(mode, PpcCaretMode::Dialog) && target_x == next && char_width > 0 {
+            return Some((start + index + 1, start + index));
+        }
         if target_x < next {
             let glyph = start + index;
             let midpoint = advance.saturating_add(char_width / 2);
