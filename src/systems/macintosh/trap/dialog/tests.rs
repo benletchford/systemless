@@ -5967,7 +5967,8 @@
         let items_handle = bus.alloc(4);
         let ditl_ptr = bus.alloc(30);
         let item1_text_handle = bus.alloc(4);
-        let item1_text_ptr = bus.alloc(5);
+        let first = "abcdefghijklmnopqrst";
+        let item1_text_ptr = bus.alloc(first.len() as u32);
         let item2_text_handle = bus.alloc(4);
         let item2_text_ptr = bus.alloc(6);
         let text_h = TrapDispatcher::allocate_te_handle(&mut bus);
@@ -6000,11 +6001,11 @@
         bus.write_byte(ditl_ptr + 29, 0);
 
         bus.write_long(item1_text_handle, item1_text_ptr);
-        bus.write_bytes(item1_text_ptr, b"First");
+        bus.write_bytes(item1_text_ptr, first.as_bytes());
         bus.write_long(item2_text_handle, item2_text_ptr);
         let second = if second_click.is_some() { "ab cde" } else { "Second" };
         bus.write_bytes(item2_text_ptr, second.as_bytes());
-        disp.te_set_text_contents(&mut bus, text_h, b"First");
+        disp.te_set_text_contents(&mut bus, text_h, first.as_bytes());
         let te_ptr = bus.read_long(text_h);
         bus.write_word(te_ptr + TrapDispatcher::TE_SEL_START_OFFSET, 1);
         bus.write_word(te_ptr + TrapDispatcher::TE_SEL_END_OFFSET, 1);
@@ -6013,11 +6014,11 @@
             DialogItem {
                 item_type: 16,
                 rect: (20, 20, 38, 120),
-                text: "First".to_string(),
+                text: first.to_string(),
                 resource_id: 0,
                 proc_ptr: 0,
-                sel_start: 1,
-                sel_end: 1,
+                sel_start: first.len() as i16,
+                sel_end: first.len() as i16,
             },
             DialogItem {
                 item_type: 16,
@@ -6065,6 +6066,13 @@
             active_button: None,
             active_user_item: None,
         });
+        if active == 1 {
+            // Model a typed name with the caret at the scrolled right edge.
+            let name = disp.dialog_items[&dialog_ptr][0].clone();
+            disp.dialog_edit_text_modified_items.insert((dialog_ptr, 1));
+            disp.bind_dialog_edit_text(&mut bus, dialog_ptr, 1, &name);
+            assert!(disp.dialog_edit_scroll[&(dialog_ptr, 1)] > 0);
+        }
         if tab_first {
             cpu.write_reg(Register::A7, TEST_SP);
             disp.event_queue.push_back(crate::trap::dispatch::QueuedEvent {
@@ -6079,6 +6087,7 @@
                 .unwrap()
                 .unwrap();
             assert_eq!(disp.dialog_tracking.as_ref().unwrap().edit_item, 2);
+            assert_eq!(disp.dialog_edit_scroll.get(&(dialog_ptr, 1)), Some(&0));
         }
         bus.write_long(crate::memory::globals::addr::DOUBLE_TIME, 20);
         for (when, click_h, modifiers) in [
@@ -6115,6 +6124,12 @@
             disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)
                 .unwrap()
                 .unwrap();
+        }
+        if active == 1 {
+            assert_eq!(disp.dialog_edit_scroll.get(&(dialog_ptr, 1)), Some(&0));
+            let name = &disp.dialog_items[&dialog_ptr][0];
+            assert_eq!(name.text, first);
+            assert_eq!((name.sel_start, name.sel_end), (0, 0));
         }
         if let Some((held, release, expected_start)) = drag {
             // The enabled item returned on mouseDown. Resume with the saved
