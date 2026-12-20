@@ -5145,6 +5145,16 @@ impl super::TrapDispatcher {
         (fallback, edit_item, default_item)
     }
 
+    // Mac OS shows the prefix when a one-line field loses focus. Keep
+    // the entry for one-line layout, but retire the offscreen caret so
+    // rebinding TextEdit for the next click won't scroll back to it.
+    fn reset_modal_field_scroll(tracking: &mut DialogTrackingState, offset: &mut i16) {
+        *offset = 0;
+        let item = &mut tracking.items[(tracking.edit_item - 1) as usize];
+        item.sel_start = 0;
+        item.sel_end = 0;
+    }
+
     fn sync_tracking_active_edit_item(tracking: &mut DialogTrackingState) {
         let edit_item = tracking.edit_item;
         if edit_item <= 0 {
@@ -14275,9 +14285,19 @@ impl super::TrapDispatcher {
                                             }
                                             // EditText click: set as active
                                             16 => {
+                                                let tracking = self.dialog_tracking.as_mut().unwrap();
+                                                let previous = tracking.edit_item;
+                                                let extend = previous == hit && e.modifiers & 0x0200 != 0;
+                                                Self::sync_tracking_active_edit_item(tracking);
+                                                if previous != hit {
+                                                    if let Some(offset) = self.dialog_edit_scroll.get_mut(&(dialog_ptr, previous)) {
+                                                        Self::reset_modal_field_scroll(tracking, offset);
+                                                        // MouseDown returns the item, so reentry restores
+                                                        // the retained image without redrawing this field.
+                                                        self.refresh_dialog_tracking_snapshot(bus, Some(previous));
+                                                    }
+                                                }
                                                 let mut saved = self.dialog_tracking.take().unwrap();
-                                                let extend = saved.edit_item == hit && e.modifiers & 0x0200 != 0;
-                                                Self::sync_tracking_active_edit_item(&mut saved);
                                                 saved.edit_item = hit;
                                                 saved.edit_text = saved.items[(hit - 1) as usize].text.clone();
                                                 let point = global_to_dialog_local_point(bounds, e.where_v, e.where_h);
@@ -14480,6 +14500,9 @@ impl super::TrapDispatcher {
                                                 )
                                             {
                                                 let idx = next - 1;
+                                                if let Some(offset) = self.dialog_edit_scroll.get_mut(&(dialog_ptr, tracking.edit_item)) {
+                                                    Self::reset_modal_field_scroll(tracking, offset);
+                                                }
                                                 tracking.edit_item = next as i16;
                                                 // Tab selects the entire field. A later Shift-click
                                                 // binds the shared TERecord from these item offsets.
