@@ -2368,6 +2368,19 @@ fn ppc_te_word_bounds_join_words_across_embedded_nonbreaking_spaces() {
 }
 
 #[test]
+fn ppc_te_word_bounds_include_a_connector_after_a_nonbreaking_space() {
+    for mark in [b'-', b'.'] {
+        let text = [b'a', 0xCA, mark, b'b'];
+        for offset in 0..3 {
+            assert_eq!(ppc_te_word_bounds(&text, offset), (0, 3));
+        }
+        assert_eq!(ppc_te_word_bounds(&text, 3), (3, 4));
+        assert_eq!(ppc_te_word_bounds(&[b'a', b' ', mark, b'b'], 0), (0, 1));
+    }
+    assert_eq!(ppc_te_word_bounds(b"a\xCA.2", 0), (0, 4));
+}
+
+#[test]
 fn ppc_te_word_bounds_join_runs_of_embedded_nonbreaking_spaces() {
     for text in [b"a\xCA\xCAb".as_slice(), b"1\xCA\xCA\xCA2", b"1%\xCA\xCA$2"] {
         for offset in 0..text.len() {
