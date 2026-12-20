@@ -140,6 +140,9 @@ function pumpM68kWasmJit() {
       })
       .then((instance) => {
         if (!instance || state.cancelled || m68kWasmJit !== state || !machine || stopping || failed) return;
+        if (typeof instance.exports.run !== "function") {
+          throw new Error("Compiled region has no callable run export");
+        }
         if (state.table) {
           const slot = allocM68kWasmJitSlot(state.table);
           let installed = false;

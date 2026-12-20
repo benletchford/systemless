@@ -509,6 +509,29 @@ test('m68k wasm JIT discards stale compile results without installing dispatch h
   assert.equal(w.context.self.systemlessM68kJitRun(1, 0, 0), 0);
 });
 
+test('m68k wasm JIT cancels a valid module without a run export before installation', async () => {
+  const w = worker(() => 1, 6, false, { globals: { WebAssembly } });
+  // An empty module compiles and instantiates successfully.
+  const empty = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+  let queued = [{ id: 17, wasmBytes: empty }];
+  const calls = [];
+  w.override({
+    setM68kWasmJitEnabled: () => true,
+    takeM68kWasmJitCompiles: () => queued.splice(0),
+    takeM68kWasmJitRetired: () => [],
+    completeM68kWasmJitCompile: id => { calls.push(['complete', id]); return true; },
+    cancelM68kWasmJitCompile: id => { calls.push(['cancel', id]); return true; },
+  });
+  w.context.__exports = fakeM68kJitExports();
+  vm.runInContext('startM68kWasmJit(__exports, true)', w.context);
+  await w.send('frame');
+  const deadline = Date.now() + 2000;
+  while (!calls.length && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.deepEqual(calls, [['cancel', 17]]);
+});
+
 test('m68k wasm JIT cancels pending job when module compilation fails', async () => {
   const w = worker(() => 1, 6, false, { globals: { WebAssembly } });
   let queued = [{ id: 13, wasmBytes: new Uint8Array([0xde, 0xad, 0xbe, 0xef]) }];
