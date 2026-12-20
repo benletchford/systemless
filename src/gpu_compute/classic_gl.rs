@@ -364,7 +364,11 @@ impl ClassicGlCompute {
 
         let min_align = device.limits().min_uniform_buffer_offset_alignment.max(256) as usize;
         let uniform_stride = DRAW_UNIFORM_BYTES.div_ceil(min_align) * min_align;
-        eprintln!("[GPU] Classic GL wgpu pipeline: {}", device.adapter_info().name);
+        #[cfg(not(target_arch = "wasm32"))]
+        eprintln!(
+            "[GPU] Classic GL wgpu pipeline: {}",
+            device.adapter_info().name
+        );
 
         Ok(Self {
             health,
@@ -1232,6 +1236,22 @@ impl ClassicGlCompute {
             seeded_depth: seed_depth,
             readback_depth,
         })
+    }
+
+    pub fn max_texture_dimension_2d(&self) -> u32 {
+        self.device.limits().max_texture_dimension_2d
+    }
+
+    /// Return the currently resident `(fb_id, depth_revision, width, height)`
+    /// depth texture key, if any and while the device is healthy.
+    pub fn resident_depth(&self) -> Option<(u64, u64, u32, u32)> {
+        if self.health.check().is_err() {
+            return None;
+        }
+        let st = self.state.try_borrow().ok()?;
+        let (fb_id, depth_revision) = st.resident_depth?;
+        let targets = st.targets.as_ref()?;
+        Some((fb_id, depth_revision, targets.width, targets.height))
     }
 
     pub fn has_resident_depth(

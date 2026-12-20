@@ -166,6 +166,54 @@ pub struct ClassicGlGpuBatch {
 }
 
 impl ClassicGlGpuBatch {
+    /// Reconstruct a batch from serialized wire fields.
+    ///
+    /// Every field is listed explicitly so adding a new field to
+    /// [`ClassicGlGpuBatch`] requires updating the browser wire codec too.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_wire_parts(
+        target_buffer: Option<ClassicGlColorBuffer>,
+        width: u32,
+        height: u32,
+        fb_id: u64,
+        color_plane_id: u64,
+        color_revision: u64,
+        next_color_revision: u64,
+        depth_revision: u64,
+        next_depth_revision: u64,
+        skip_depth_readback: bool,
+        needs_color_upload: bool,
+        needs_depth_upload: bool,
+        writes_color: bool,
+        writes_depth: bool,
+        commands: Vec<ClassicGlGpuCommand>,
+        vertices: Vec<ClassicGlGpuVertex>,
+        textures: Vec<ClassicGlGpuTextureSnapshot>,
+    ) -> Self {
+        Self {
+            target_buffer,
+            width,
+            height,
+            fb_id,
+            color_plane_id,
+            color_revision,
+            next_color_revision,
+            depth_revision,
+            next_depth_revision,
+            skip_depth_readback,
+            needs_color_upload,
+            needs_depth_upload,
+            writes_color,
+            writes_depth,
+            color_initialized: !commands.is_empty(),
+            depth_initialized: !commands.is_empty(),
+            commands,
+            vertices,
+            textures,
+            texture_map: HashMap::new(),
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.commands.is_empty()
     }
@@ -293,7 +341,7 @@ impl ClassicGlGpuBatch {
 }
 
 /// Timing and upload counters returned by [`ClassicGlGpuRenderer::execute_batch`].
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ClassicGlGpuFlushStats {
     pub encode_submit_ns: u64,
     pub readback_ns: u64,
