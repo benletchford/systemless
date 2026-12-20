@@ -2478,6 +2478,11 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
         (0x7301, 0x0100, 0, 1, 1),
         (0x7301, 0, 0, 2, 2),
         (0x3308, 0, 0, 1, 1),
+        // Control-D and Command-End must not insert the End byte.
+        (0x0204, 0x1000, 0, 1, 1),
+        (0x7704, 0x0100, 0, 1, 1),
+        (0x7704, 0, 0, 2, 2),
+        (0x3308, 0, 0, 1, 1),
     ] {
         loaded.cpu.pc = loaded.entry_pc;
         loaded.cpu.lr = PPC_HALT_PC;
@@ -2513,10 +2518,21 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
         );
         if matches!(
             message,
-            0x0863 | 0x0758 | 0x0976 | 0x0843 | 0x0778 | 0x3308 | 0x757f | 0x7301 | 0x0001
+            0x0863
+                | 0x0758
+                | 0x0976
+                | 0x0843
+                | 0x0778
+                | 0x3308
+                | 0x757f
+                | 0x7301
+                | 0x0001
+                | 0x0204
+                | 0x7704
         ) {
             let expected = match message {
                 0x7301 if modifiers == 0 => &b"i\x01ailot"[..],
+                0x7704 if modifiers == 0 => &b"i\x04ailot"[..],
                 0x0863 => {
                     assert_eq!(ppc_te_scrap_bytes(&mut loaded.memory), b"ia");
                     &b"Alias"[..]
