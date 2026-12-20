@@ -2704,6 +2704,8 @@ pub struct TrapDispatcher {
     /// Dialogs whose application CDEF controls have completed at least one
     /// visible whole-control draw pass.
     pub(crate) dialog_cdefs_initially_drawn: FastHashSet<u32>,
+    /// Horizontal scroll of overflowing one-line modal fields across item returns.
+    pub(crate) dialog_edit_scroll: HashMap<(u32, i16), i16>,
     /// Editable dialog items whose initial all-selected text state has already
     /// been replaced by typed input. Keyed by (dialog_ptr, 1-based item number)
     /// so ModalDialog re-entry keeps appending instead of replacing again.
@@ -4750,6 +4752,7 @@ impl TrapDispatcher {
             dialog_modal_entered: std::collections::HashSet::default(),
             dialog_cdef_draw_pending_snapshot: HashSet::default(),
             dialog_cdefs_initially_drawn: HashSet::default(),
+            dialog_edit_scroll: HashMap::default(),
             dialog_edit_text_modified_items: HashSet::default(),
             dialog_replaced_pictures: HashMap::default(),
             dialog_initial_draw_deferred: HashSet::default(),
