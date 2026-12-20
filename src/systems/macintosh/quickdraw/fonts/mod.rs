@@ -40,7 +40,7 @@ pub struct Glyph {
 }
 
 /// Fallback for control bytes drawn by the Chicago 12 strike in #1753.
-/// Generate a dotted arrow and a hollow box from their measured ink bounds.
+/// Generate control symbols from their measured ink bounds.
 pub(crate) fn system_control_glyph(
     family: i16,
     size: i16,
@@ -52,6 +52,23 @@ pub(crate) fn system_control_glyph(
     const ARROW: Glyph = Glyph {
         width: 5, height: 10, origin_x: 1, origin_y: -9, advance: 9, data_offset: 0,
     };
+    // Page Up and Page Down in Mac OS 8.1 ModalDialog are mirrored bent arrows.
+    const PAGE: Glyph = Glyph {
+        width: 12, height: 9, origin_x: 1, origin_y: -9, advance: 14, data_offset: 0,
+    };
+    static PAGE_UP: LazyLock<[u8; 108]> = LazyLock::new(|| {
+        std::array::from_fn(|pixel| {
+            let (x, y) = (pixel % 12, pixel / 12);
+            let head = x <= 2 && (5 - x..=6 + x).contains(&y);
+            let shaft = (5..=6).contains(&y) && x + y <= 16;
+            let stem = x >= 10 && (1..=5).contains(&y);
+            let cap = y <= 1 && (7..=10).contains(&x);
+            if head || shaft || stem || cap { 255 } else { 0 }
+        })
+    });
+    static PAGE_DOWN: LazyLock<[u8; 108]> = LazyLock::new(|| {
+        std::array::from_fn(|pixel| PAGE_UP[pixel / 12 * 12 + (11 - pixel % 12)])
+    });
     const MISSING: Glyph = Glyph {
         width: 4, height: 9, origin_x: 0, origin_y: -9, advance: 6, data_offset: 0,
     };
@@ -69,6 +86,8 @@ pub(crate) fn system_control_glyph(
         })
     });
     match ch {
+        '\u{b}' => Some((&PAGE, &PAGE_UP[..])),
+        '\u{c}' => Some((&PAGE, &PAGE_DOWN[..])),
         '\u{10}' => Some((&ARROW, &ARROW_INK[..])),
         '\u{1}' | '\u{4}' | '\u{7f}' => Some((&MISSING, &MISSING_INK[..])),
         _ => None,
@@ -647,6 +666,17 @@ mod tests {
         assert_eq!(stem, [255, 255, 0, 255, 255, 0, 255]);
         let (missing, _) = crate::quickdraw::text::get_glyph(0, 12, '\u{4}').unwrap();
         assert_eq!((missing.width, missing.height, missing.origin_x, missing.advance), (4, 9, 0, 6));
+    }
+
+    #[test]
+    fn chicago_page_keys_have_mirrored_arrows_and_equal_advance() {
+        let (up, left) = crate::quickdraw::text::get_glyph(0, 12, '\u{b}').unwrap();
+        let (down, right) = crate::quickdraw::text::get_glyph(0, 12, '\u{c}').unwrap();
+        assert_eq!((up.advance, down.advance), (14, 14));
+        assert_eq!((left[60], left[0], left[34]), (255, 0, 255));
+        for (a, b) in left.chunks_exact(12).zip(right.chunks_exact(12)) {
+            assert!(a.iter().eq(b.iter().rev()));
+        }
     }
 
     #[test]

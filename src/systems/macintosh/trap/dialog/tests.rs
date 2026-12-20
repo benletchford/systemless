@@ -17757,6 +17757,8 @@
             (0x7E, 0x1E, 0x0100),
             (0x7D, 0x1F, 0x0100),
             (0x02, 0x04, 0x1000), // Control-D shares the End character code.
+            (0x28, 0x0B, 0x1000), // Control-K and Control-L share Page Up and Page Down bytes.
+            (0x25, 0x0C, 0x1000),
         ] {
             disp.event_queue
                 .push_back(crate::trap::dispatch::QueuedEvent {
@@ -17794,6 +17796,10 @@
             (0x73, 0x01, "d\x01u", 2), // Home inserts a literal byte on Mac OS 8.1.
             (0x33, 0x08, "du", 1),
             (0x77, 0x04, "d\x04u", 2),
+            (0x74, 0x0B, "d\x04\x0Bu", 3),
+            (0x79, 0x0C, "d\x04\x0B\x0Cu", 4),
+            (0x33, 0x08, "d\x04\x0Bu", 3),
+            (0x33, 0x08, "d\x04u", 2),
             (0x33, 0x08, "du", 1),
             (0x75, 0x7F, "d\x7Fu", 2),
             (0x33, 0x08, "du", 1),
