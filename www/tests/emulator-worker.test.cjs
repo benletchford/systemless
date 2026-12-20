@@ -532,6 +532,31 @@ test('PPC wasm JIT cancels a valid module without a run export before installati
   assert.deepEqual(calls, [['cancel', 17]]);
 });
 
+test('PPC wasm JIT cancels a valid module with an incompatible run signature before installation', async () => {
+  const w = worker(() => 1, 6, false, { globals: { WebAssembly } });
+  // Same arity, but the first pointer is i64 instead of i32.
+  const wrongType = MINIMAL_RUN_42_WASM.slice();
+  wrongType[13] = 0x7e;
+  assert.equal(WebAssembly.validate(wrongType), true);
+  let queued = [{ id: 17, wasmBytes: wrongType }];
+  const calls = [];
+  w.override({
+    setPpcWasmJitEnabled: () => true,
+    takePpcWasmJitCompiles: () => queued.splice(0),
+    takePpcWasmJitRetired: () => [],
+    completePpcWasmJitCompile: id => { calls.push(['complete', id]); return true; },
+    cancelPpcWasmJitCompile: id => { calls.push(['cancel', id]); return true; },
+  });
+  w.context.__exports = fakePpcJitExports();
+  vm.runInContext('startPpcWasmJit(__exports, true)', w.context);
+  await w.send('frame');
+  const deadline = Date.now() + 2000;
+  while (!calls.length && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.deepEqual(calls, [['cancel', 17]]);
+});
+
 test('PPC wasm JIT cancels pending compiles and clears handles on shutdown', async () => {
   let resolveCompile;
   const fakeWasm = {

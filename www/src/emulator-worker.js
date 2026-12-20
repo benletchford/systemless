@@ -142,9 +142,15 @@ function pumpPpcWasmJit() {
       })
       .then((instance) => {
         if (!instance || state.cancelled || ppcWasmJit !== state || !machine || stopping || failed) return;
-        if (typeof instance.exports.run !== "function") {
-          throw new Error("Compiled region has no callable run export");
-        }
+        // Link against the exact call_indirect ABI before publishing a handle.
+        // A funcref table accepts any signature, and JS arity misses i64 vs i32.
+        // This module imports env.run(i32, i32) -> i32 and never executes it.
+        state.runValidator ??= new WebAssembly.Module(new Uint8Array([
+          0, 97, 115, 109, 1, 0, 0, 0,
+          1, 7, 1, 96, 2, 127, 127, 1, 127,
+          2, 11, 1, 3, 101, 110, 118, 3, 114, 117, 110, 0, 0,
+        ]));
+        new WebAssembly.Instance(state.runValidator, { env: instance.exports });
         if (state.table) {
           const slot = allocPpcWasmJitSlot(state.table);
           let installed = false;
