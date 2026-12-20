@@ -2393,6 +2393,21 @@ fn ppc_te_word_bounds_join_runs_of_embedded_nonbreaking_spaces() {
 }
 
 #[test]
+fn ppc_te_word_bounds_include_a_percent_after_a_nonbreaking_space() {
+    for text in [b"1\xCA%b".as_slice(), b"1\xCA%", b"12\xCA\xCA%3"] {
+        let end = text.iter().position(|&b| b == b'%').unwrap() + 1;
+        for offset in 0..end {
+            assert_eq!(ppc_te_word_bounds(text, offset), (0, end));
+        }
+        if end < text.len() {
+            assert_eq!(ppc_te_word_bounds(text, end), (end, text.len()));
+        }
+    }
+    assert_eq!(ppc_te_word_bounds(b"1 %b", 0), (0, 1));
+    assert_eq!(ppc_te_word_bounds(b"1 %b", 2), (2, 3));
+}
+
+#[test]
 fn ppc_te_word_bounds_join_numeric_suffixes_across_nonbreaking_spaces() {
     for suffix in [b'%', 0xA2, 0xE4] {
         let amount = [b'1', suffix, 0xCA, b'2'];
