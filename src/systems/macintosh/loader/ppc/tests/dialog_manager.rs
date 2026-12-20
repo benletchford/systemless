@@ -2912,6 +2912,18 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
         assert_eq!(edge_probe(&mut loaded) != white, expected.1 == 11);
     }
 
+    // At the right edge of Pilot, a single click places the caret after
+    // the word. A double-click still selects it until the next pixel.
+    let edge = text_left + b"Pilot".iter()
+        .map(|&byte| ppc_text_byte_advance_for_font(byte, 3, 9))
+        .sum::<i16>();
+    for (when, h, expected) in [(200, edge, (0, 5)), (300, edge + 1, (5, 6))] {
+        modal(&mut loaded, PpcQueuedEvent { when, ..pointer(1, h) });
+        assert_eq!(selection(&mut loaded), (5, 5));
+        modal(&mut loaded, PpcQueuedEvent { when: when + 5, ..pointer(1, h) });
+        assert_eq!(selection(&mut loaded), expected);
+    }
+
     // Find the trailing half of the space using single clicks. The caret
     // belongs before the second Pilot, but a double-click hits the space.
     for h in 81..160 {
