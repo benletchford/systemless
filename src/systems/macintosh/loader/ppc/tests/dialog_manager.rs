@@ -2307,8 +2307,7 @@ fn set_dialog_item_text_updates_the_layout_of_the_dialog_text_record() {
     assert!(loaded.memory.read_u16_be(te_ptr + PPC_TE_N_LINES_OFFSET).unwrap() > 1);
 }
 
-#[test]
-fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
+fn modal_edit_fixture() -> (PpcLoadedApp, u32, u32, [u32; 2]) {
     let pef = synthetic_pef_with_import(b"GetNewDialog");
     let mut loaded = load_pef_application(&pef).unwrap();
     let mut dlog = vec![0; 22];
@@ -2369,6 +2368,42 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
     loaded
         .current_gworld
         .with_mut(|current_gworld| *current_gworld = dialog);
+    (loaded, dialog, item_hit_ptr, item_text_handles)
+}
+
+#[test]
+fn modal_dialog_scrolls_single_line_text_with_the_caret() {
+    let (mut loaded, dialog, hit, _) = modal_edit_fixture();
+    let handle = loaded.memory.read_u32_be(dialog + PPC_DIALOG_TEXT_HANDLE_OFFSET).unwrap();
+    let mut press = |message| {
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = PPC_HALT_PC;
+        loaded.cpu.gpr[3] = 0;
+        loaded.cpu.gpr[4] = hit;
+        loaded.set_event_queue([PpcQueuedEvent {
+            what: 3, message, when: 0, where_v: 0, where_h: 0, modifiers: 0,
+        }]);
+        let probe = loaded.run_with_hle_imports(64);
+        assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+        let ptr = loaded.memory.read_u32_be(handle).unwrap();
+        assert_eq!(loaded.memory.read_u16_be(ptr + PPC_TE_N_LINES_OFFSET), Some(1));
+        assert_eq!(ppc_read_rect(&mut loaded.memory, ptr + PPC_TE_VIEW_RECT_OFFSET), Some((12, 20, 32, 220)));
+        ppc_read_rect(&mut loaded.memory, ptr + PPC_TE_DEST_RECT_OFFSET).unwrap().1
+    };
+    for _ in 0..24 {
+        press(0x0d77); // w
+    }
+    let tail = press(0x067a); // z
+    assert!(tail < 20);
+    assert_eq!(press(0x7b1c), tail); // Left within view
+    assert_eq!(press(0x7e1e), 20); // Up to start
+    assert_eq!(press(0x7d1f), tail); // Down to end
+    assert!(press(0x3308) > tail); // Backspace
+}
+
+#[test]
+fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
+    let (mut loaded, dialog, item_hit_ptr, item_text_handles) = modal_edit_fixture();
     // Macintosh Toolbox Essentials (1992), p. 6-88: Tab selects the whole
     // text of the next editText item, wrapping after the last one.
     // Right collapses the selection to its end. Left and Right then
