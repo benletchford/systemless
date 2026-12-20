@@ -204,11 +204,7 @@ async fn execute_classic_gl_batch(
     depth: Option<Vec<f32>>,
 ) -> Result<Response, String> {
     let max_dim = classic_gl.max_texture_dimension_2d();
-    if batch.width == 0
-        || batch.height == 0
-        || batch.width > max_dim
-        || batch.height > max_dim
-    {
+    if batch.width == 0 || batch.height == 0 || batch.width > max_dim || batch.height > max_dim {
         return Err(format!(
             "Classic GL framebuffer {}x{} exceeds max texture dimension {max_dim}",
             batch.width, batch.height

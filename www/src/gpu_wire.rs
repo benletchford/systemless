@@ -14,8 +14,8 @@ use systemless::systems::macintosh::loader::ppc::classic_gl::state::TexEnv;
 use systemless::systems::macintosh::loader::ppc::classic_gl::texture::{BaseFormat, TexImage};
 use systemless::systems::macintosh::loader::ppc::{
     ClassicGlColorBuffer, PpcQ3FogStyleData, PpcQ3GpuTexture, PpcQ3LightData, PpcQ3LightKind,
-    PpcQ3LightRecord, PpcQ3RasterDraw, PpcQ3RasterFrame, PpcQ3RasterLighting,
-    PpcQ3RasterPrimitive, PpcQ3RasterShading, PpcQ3RasterVertex,
+    PpcQ3LightRecord, PpcQ3RasterDraw, PpcQ3RasterFrame, PpcQ3RasterLighting, PpcQ3RasterPrimitive,
+    PpcQ3RasterShading, PpcQ3RasterVertex,
 };
 use systemless::systems::macintosh::quickdraw::gpu::{
     QuickDrawGpuArithmetic, QuickDrawGpuBlit, QuickDrawGpuBlitClip, QuickDrawGpuCommand,
@@ -1012,8 +1012,12 @@ impl<'a> RequestRef<'a> {
                     .saturating_add(batch.commands.len().saturating_mul(256))
                     .saturating_add(batch.vertices.len().saturating_mul(80))
                     .saturating_add(textures)
-                    .saturating_add(color.map_or(0, |c| 8usize.saturating_add(c.len().saturating_mul(4))))
-                    .saturating_add(depth.map_or(0, |d| 8usize.saturating_add(d.len().saturating_mul(4))))
+                    .saturating_add(
+                        color.map_or(0, |c| 8usize.saturating_add(c.len().saturating_mul(4))),
+                    )
+                    .saturating_add(
+                        depth.map_or(0, |d| 8usize.saturating_add(d.len().saturating_mul(4))),
+                    )
             }
             Self::ClassicGlReadbackDepth { .. } => 32,
         }
@@ -1286,7 +1290,8 @@ pub fn encode_response(result: &Result<Response, Failure>) -> Vec<u8> {
             out
         }
         Ok(Response::ClassicGlDepth(depth)) => {
-            let cap = 8usize.saturating_add(depth.as_ref().map_or(0, |d| d.len().saturating_mul(4)));
+            let cap =
+                8usize.saturating_add(depth.as_ref().map_or(0, |d| d.len().saturating_mul(4)));
             let mut out = Vec::with_capacity(cap);
             out.extend_from_slice(&[WIRE_VERSION, 7]);
             depth.put(&mut out);

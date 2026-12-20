@@ -347,13 +347,7 @@ impl ClassicGlGpuRenderer for GpuProxy {
         self.is_available()
     }
 
-    fn has_resident_depth(
-        &self,
-        fb_id: u64,
-        depth_revision: u64,
-        width: u32,
-        height: u32,
-    ) -> bool {
+    fn has_resident_depth(&self, fb_id: u64, depth_revision: u64, width: u32, height: u32) -> bool {
         fb_id != 0
             && self.is_available()
             && self.0.resident_depth.get() == Some((fb_id, depth_revision, width, height))
@@ -378,12 +372,8 @@ impl ClassicGlGpuRenderer for GpuProxy {
         {
             return Err("Classic GL GPU batch dimensions mismatch framebuffer".into());
         }
-        let depth_resident = self.has_resident_depth(
-            batch.fb_id,
-            batch.depth_revision,
-            batch.width,
-            batch.height,
-        );
+        let depth_resident =
+            self.has_resident_depth(batch.fb_id, batch.depth_revision, batch.width, batch.height);
         let color_len = color.len();
         let depth_len = depth.len();
         let writes_color = batch.writes_color;
@@ -580,9 +570,13 @@ mod tests {
                         depth: readback_depth.then(|| vec![0.25; pixels]),
                     })
                 }
-                Request::ClassicGlReadbackDepth { width, height, .. } => Ok(
-                    Response::ClassicGlDepth(Some(vec![0.5; (width as usize) * (height as usize)])),
-                ),
+                Request::ClassicGlReadbackDepth { width, height, .. } => {
+                    Ok(Response::ClassicGlDepth(Some(vec![
+                        0.5;
+                        (width as usize)
+                            * (height as usize)
+                    ])))
+                }
             };
             let bytes = encode_response(&reply);
             assert!(bytes.len() <= capacity);
@@ -839,8 +833,7 @@ mod tests {
                             }
                             replay_batch_on_cpu(&batch, &mut st.fb);
                             let readback_depth = batch.writes_depth && !batch.skip_depth_readback;
-                            if batch.fb_id != 0
-                                && (batch.writes_depth || batch.needs_depth_upload)
+                            if batch.fb_id != 0 && (batch.writes_depth || batch.needs_depth_upload)
                             {
                                 st.resident_depth = Some((
                                     batch.fb_id,
@@ -871,8 +864,7 @@ mod tests {
                         height,
                     } => {
                         st.depth_readback_calls += 1;
-                        let hit =
-                            st.resident_depth == Some((fb_id, depth_revision, width, height));
+                        let hit = st.resident_depth == Some((fb_id, depth_revision, width, height));
                         let out = hit.then(|| {
                             st.fb
                                 .raster_target(ClassicGlColorBuffer::Back)
@@ -901,12 +893,13 @@ mod tests {
             if let Some(proxy) = proxy {
                 ctx.set_gpu_renderer(Box::new(proxy));
             }
-            let submit_all = |ctx: &mut GlContext, fb: &mut ClassicGlFramebuffer, calls: Vec<GlCall>| {
-                for call in calls {
-                    let mut opt = Some(&mut *fb);
-                    ctx.submit(call, &mut opt);
-                }
-            };
+            let submit_all =
+                |ctx: &mut GlContext, fb: &mut ClassicGlFramebuffer, calls: Vec<GlCall>| {
+                    for call in calls {
+                        let mut opt = Some(&mut *fb);
+                        ctx.submit(call, &mut opt);
+                    }
+                };
 
             // Frame 1: supported clear + depth-tested red triangle, followed by
             // an unsupported CPU-only GL_LINES draw, followed by a supported
@@ -1008,11 +1001,21 @@ mod tests {
             Dispatch::Adaptive,
         );
         let (gpu_front, gpu_back, gpu_depth) = run_sequence(Some(proxy.clone()));
-        assert_eq!(gpu_front, sw_front, "front buffer + QuickDraw overlay mismatch");
-        assert_eq!(gpu_back, sw_back, "back buffer glReadPixels parity mismatch");
+        assert_eq!(
+            gpu_front, sw_front,
+            "front buffer + QuickDraw overlay mismatch"
+        );
+        assert_eq!(
+            gpu_back, sw_back,
+            "back buffer glReadPixels parity mismatch"
+        );
         assert_eq!(gpu_depth, sw_depth, "depth readback parity mismatch");
         let st = worker_state.borrow();
-        assert!(st.batch_calls >= 3, "expected multiple GPU batches, got {}", st.batch_calls);
+        assert!(
+            st.batch_calls >= 3,
+            "expected multiple GPU batches, got {}",
+            st.batch_calls
+        );
         assert!(
             st.omitted_depth_uploads >= 1,
             "expected Frame 2 to reuse resident GPU depth without re-uploading"
@@ -1039,7 +1042,10 @@ mod tests {
             Dispatch::Adaptive,
         );
         let (fb_front, fb_back, fb_depth) = run_sequence(Some(failing_proxy.clone()));
-        assert_eq!(fb_front, sw_front, "fallback front + overlay parity mismatch");
+        assert_eq!(
+            fb_front, sw_front,
+            "fallback front + overlay parity mismatch"
+        );
         assert_eq!(fb_back, sw_back, "fallback back buffer parity mismatch");
         assert_eq!(fb_depth, sw_depth, "fallback depth parity mismatch");
         assert!(!failing_proxy.is_available());
