@@ -2392,6 +2392,22 @@ fn ppc_te_word_bounds_include_a_fraction_slash_after_a_nonbreaking_space() {
 }
 
 #[test]
+fn ppc_te_word_bounds_attach_apostrophes_after_nonbreaking_spaces() {
+    for quote in [b'\'', 0xD5] {
+        for (left, right) in [(b'a', b'1'), (b'1', b'b'), (b'1', b'2'), (b'a', b'b')] {
+            let text = [left, 0xCA, quote, right];
+            for offset in 0..3 {
+                assert_eq!(ppc_te_word_bounds(&text, offset), (0, 3));
+            }
+            assert_eq!(ppc_te_word_bounds(&text, 3), (3, 4));
+        }
+        assert_eq!(ppc_te_word_bounds(&[b'a', 0xCA, quote], 2), (0, 3));
+        assert_eq!(ppc_te_word_bounds(&[b'a', b' ', quote, b'b'], 0), (0, 1));
+        assert_eq!(ppc_te_word_bounds(&[b'a', quote, b'b'], 1), (0, 3));
+    }
+}
+
+#[test]
 fn ppc_te_word_bounds_include_a_hyphen_after_a_nonbreaking_space() {
     for text in [b"a\xCA-1", b"1\xCA-b", b"1\xCA-2"] {
         for offset in 0..3 {
