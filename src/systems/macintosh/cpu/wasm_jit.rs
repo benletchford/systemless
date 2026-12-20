@@ -36,6 +36,8 @@ pub type M68kWasmJitDispatchFn = fn(u32, u32, u32) -> u32;
 #[derive(Clone, Copy)]
 struct ActiveWasmJitSession {
     bus: *mut MacMemoryBus,
+    #[cfg(test)]
+    state: *mut WasmCpuState,
     ctx: *mut WasmExecCtx,
 }
 
@@ -206,6 +208,8 @@ impl M68kWasmJitState {
                 let ctx_ptr = ctx as *mut WasmExecCtx as usize as u32;
                 let _guard = SessionGuard::enter(ActiveWasmJitSession {
                     bus: bus as *mut MacMemoryBus,
+                    #[cfg(test)]
+                    state: state as *mut WasmCpuState,
                     ctx: ctx as *mut WasmExecCtx,
                 });
                 dispatch(handle.0, state_ptr, ctx_ptr)
@@ -452,5 +456,92 @@ mod tests {
         // Disabling cleanly clears state.
         cpu.set_m68k_wasm_jit_enabled(false);
         assert!(!cpu.m68k_wasm_jit_enabled());
+    }
+
+    fn retiring_loop_dispatch(_handle: u32, _state_ptr: u32, _ctx_ptr: u32) -> u32 {
+        // Execute the installed hot loop (`ADDQ.L #1, D0; DBRA D1, LOOP_PC`)
+        // directly against the live `WasmCpuState` and retire the loop's
+        // instructions, exercising the full `M68kCpu::run_batch` -> installed
+        // region execution -> stats accounting path on native test hosts.
+        with_active_session(0, |session| {
+            // SAFETY: `session.state` and `session.ctx` are live for the
+            // synchronous `dispatch(...)` call inside `M68kWasmJitState::run_batch`.
+            let state = unsafe { &mut *session.state };
+            let ctx = unsafe { &*session.ctx };
+            let budget_off = WasmExecCtx::OFF_BUDGET as usize;
+            let budget =
+                u32::from_le_bytes(ctx.as_bytes()[budget_off..budget_off + 4].try_into().unwrap());
+            let mut d0 = u32::from_le_bytes(state.as_bytes()[0..4].try_into().unwrap());
+            let mut d1 = u32::from_le_bytes(state.as_bytes()[4..8].try_into().unwrap());
+            let mut retired = 0u32;
+            let mut pc = LOOP_PC;
+            while retired + 2 <= budget {
+                d0 = d0.wrapping_add(1);
+                let low = (d1 as u16).wrapping_sub(1);
+                d1 = (d1 & 0xFFFF_0000) | u32::from(low);
+                retired += 2;
+                if low == 0xFFFF {
+                    pc = LOOP_PC + 6;
+                    break;
+                }
+            }
+            state.as_bytes_mut()[0..4].copy_from_slice(&d0.to_le_bytes());
+            state.as_bytes_mut()[4..8].copy_from_slice(&d1.to_le_bytes());
+            let pc_off = WasmCpuState::OFF_PC as usize;
+            state.as_bytes_mut()[pc_off..pc_off + 4].copy_from_slice(&pc.to_le_bytes());
+            retired
+        })
+    }
+
+    #[test]
+    fn cpu_run_batch_executes_installed_hot_loop_region_with_parity() {
+        let setup = |enable_jit: bool| {
+            let mut cpu = M68kCpu::new();
+            let mut bus = MacMemoryBus::new(0x0040_0000);
+            let _ = bus.watch_legacy_sound();
+            // 0x0010_0000: ADDQ.L #1, D0; DBRA D1, 0x0010_0000; RTS
+            bus.write_word(LOOP_PC, 0x5280);
+            bus.write_word(LOOP_PC + 2, 0x51C9);
+            bus.write_word(LOOP_PC + 4, 0xFFFC);
+            bus.write_word(LOOP_PC + 6, 0x4E75);
+            cpu.write_reg(Register::PC, LOOP_PC);
+            cpu.write_reg(Register::D0, 0);
+            cpu.write_reg(Register::D1, 3_000);
+            cpu.set_m68k_wasm_jit_enabled(enable_jit);
+            (cpu, bus)
+        };
+
+        let (mut ref_cpu, mut ref_bus) = setup(false);
+        let ref_warm = ref_cpu.run_batch(&mut ref_bus, 4_096, &[]);
+        let ref_hot = ref_cpu.run_batch(&mut ref_bus, 1_000, &[]);
+
+        let (mut jit_cpu, mut jit_bus) = setup(true);
+        let jit_warm = jit_cpu.run_batch(&mut jit_bus, 4_096, &[]);
+        assert_eq!(jit_warm.instructions, ref_warm.instructions);
+        let jobs = jit_cpu.take_m68k_wasm_jit_compiles();
+        assert_eq!(jobs.len(), 1);
+        assert!(matches!(
+            jit_cpu.complete_m68k_wasm_jit_compile(jobs[0].id, 11, &mut jit_bus),
+            WasmInstallOutcome::Installed { .. }
+        ));
+
+        set_m68k_wasm_jit_dispatch_fn(Some(retiring_loop_dispatch));
+        let jit_hot = jit_cpu.run_batch(&mut jit_bus, 1_000, &[]);
+        set_m68k_wasm_jit_dispatch_fn(None);
+
+        let stats = jit_cpu.m68k_wasm_jit_stats();
+        assert_eq!(stats.regions_installed, 1);
+        assert!(
+            stats.region_runs >= 1,
+            "hot loop must execute installed region (stats={stats:?})"
+        );
+        assert!(
+            stats.region_instructions > 0,
+            "installed region must retire guest instructions (stats={stats:?})"
+        );
+        assert_eq!(jit_hot.instructions, ref_hot.instructions);
+        assert_eq!(jit_cpu.read_reg(Register::D0), ref_cpu.read_reg(Register::D0));
+        assert_eq!(jit_cpu.read_reg(Register::D1), ref_cpu.read_reg(Register::D1));
+        assert_eq!(jit_cpu.read_reg(Register::PC), ref_cpu.read_reg(Register::PC));
     }
 }

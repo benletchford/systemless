@@ -1,5 +1,38 @@
 //! Browser WebAssembly exports and worker bridge for `m68k`'s `jit-wasm` backend.
 
+fn parse_bool_flag(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "on"
+    )
+}
+
+/// Parse the explicit, default-off browser opt-in for the 68K WebAssembly JIT
+/// from `window.location.search`.
+///
+/// Recognized query parameters:
+/// - `m68k_wasm_jit=1|true|on` enables the 68K Wasm JIT; any other explicit
+///   value (such as `0`, `false`, `off`, or an unrecognized string) keeps it
+///   disabled and overrides `wasm_jit`.
+/// - `wasm_jit=1|true|on` enables the 68K Wasm JIT unless `m68k_wasm_jit` is
+///   explicitly present.
+pub fn m68k_wasm_jit_from_query(search: &str) -> bool {
+    let mut specific: Option<bool> = None;
+    let mut shared: Option<bool> = None;
+    for part in search.trim_start_matches('?').split('&') {
+        if part.is_empty() {
+            continue;
+        }
+        let (key, value) = part.split_once('=').unwrap_or((part, ""));
+        match key {
+            "m68k_wasm_jit" => specific = Some(parse_bool_flag(value)),
+            "wasm_jit" => shared = Some(parse_bool_flag(value)),
+            _ => {}
+        }
+    }
+    specific.or(shared).unwrap_or(false)
+}
+
 #[cfg(all(feature = "m68k-jit-wasm", target_arch = "wasm32"))]
 mod imp {
     use std::cell::Cell;
@@ -244,3 +277,33 @@ mod imp {
 
 #[cfg(all(feature = "m68k-jit-wasm", target_arch = "wasm32"))]
 pub use imp::*;
+
+#[cfg(test)]
+mod tests {
+    use super::m68k_wasm_jit_from_query;
+
+    #[test]
+    fn query_opt_in_is_default_off() {
+        assert!(!m68k_wasm_jit_from_query(""));
+        assert!(!m68k_wasm_jit_from_query("?"));
+        assert!(!m68k_wasm_jit_from_query("?renderer=wgpu&gpu_compute=on"));
+        assert!(!m68k_wasm_jit_from_query("?m68k_wasm_jit"));
+        assert!(!m68k_wasm_jit_from_query("?m68k_wasm_jit=0"));
+        assert!(!m68k_wasm_jit_from_query("?m68k_wasm_jit=false"));
+        assert!(!m68k_wasm_jit_from_query("?m68k_wasm_jit=off"));
+        assert!(!m68k_wasm_jit_from_query("?m68k_wasm_jit=bogus"));
+    }
+
+    #[test]
+    fn query_opt_in_accepts_specific_and_shared_flags_with_specific_override() {
+        assert!(m68k_wasm_jit_from_query("?m68k_wasm_jit=1"));
+        assert!(m68k_wasm_jit_from_query("?m68k_wasm_jit=true"));
+        assert!(m68k_wasm_jit_from_query("?foo=bar&m68k_wasm_jit=ON"));
+        assert!(m68k_wasm_jit_from_query("?wasm_jit=1"));
+        assert!(m68k_wasm_jit_from_query("?wasm_jit=true"));
+        assert!(!m68k_wasm_jit_from_query("?wasm_jit=1&m68k_wasm_jit=0"));
+        assert!(!m68k_wasm_jit_from_query("?wasm_jit=1&m68k_wasm_jit=off"));
+        assert!(!m68k_wasm_jit_from_query("?wasm_jit=1&m68k_wasm_jit=bogus"));
+        assert!(m68k_wasm_jit_from_query("?wasm_jit=0&m68k_wasm_jit=1"));
+    }
+}

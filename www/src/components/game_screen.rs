@@ -2604,6 +2604,11 @@ async fn boot_catalogue_worker(
         }
         set_js_property(&message, "gpuCompute", compute.as_ref());
     }
+    set_js_property(
+        &message,
+        "m68kWasmJit",
+        &JsValue::from_bool(crate::m68k_wasm_jit::m68k_wasm_jit_from_query(&search)),
+    );
     let on_progress = Closure::wrap(Box::new(move |value: JsValue| {
         if let Some(progress) = value
             .as_string()

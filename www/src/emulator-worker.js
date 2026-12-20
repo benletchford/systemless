@@ -58,7 +58,11 @@ function stopM68kWasmJit() {
 
 function startM68kWasmJit(wasmExports, enabled) {
   stopM68kWasmJit();
-  if (!enabled || !machine || typeof machine.setM68kWasmJitEnabled !== "function") return;
+  if (!machine || typeof machine.setM68kWasmJitEnabled !== "function") return;
+  if (!enabled) {
+    machine.setM68kWasmJitEnabled(false);
+    return;
+  }
   if (!wasmExports?.memory || typeof wasmExports.m68k_wasm_jit_read_u8 !== "function") return;
   const rawTable = typeof machine.m68kWasmJitFunctionTable === "function"
     ? machine.m68kWasmJitFunctionTable()
