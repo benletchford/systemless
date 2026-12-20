@@ -17882,6 +17882,31 @@
             disp.dialog_tracking.as_mut().unwrap().edit_text = text.to_owned();
             assert!(!disp.modal_edit_is_single_line());
         }
+
+        // Mac OS 8.1 scrolls back with each Left even while the new
+        // insertion point would still fit inside the old viewport.
+        let name = "abcdefghijklmnopqrstuvwxyz0123456789";
+        let tracking = disp.dialog_tracking.as_mut().unwrap();
+        tracking.edit_text.clear();
+        tracking.items[0].sel_start = 0;
+        tracking.items[0].sel_end = 0;
+        TrapDispatcher::te_set_scrap_bytes(&mut bus, name.as_bytes());
+        key_down(&mut disp, &mut cpu, &mut bus, item_hit_addr, 0x09, b'v', 0x0100);
+        let end_scroll = disp.dialog_edit_scroll[&(dialog_ptr, 1)];
+        assert!(end_scroll > 0);
+        for (key, ch, caret) in [(0x7B, 0x1C, 35), (0x7C, 0x1D, 36)] {
+            enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
+            key_down(&mut disp, &mut cpu, &mut bus, item_hit_addr, key, ch, 0);
+            let item = &disp.dialog_items[&dialog_ptr][0];
+            assert_eq!(item.text, name);
+            assert_eq!((item.sel_start, item.sel_end), (caret, caret));
+            let scroll = disp.dialog_edit_scroll[&(dialog_ptr, 1)];
+            if ch == 0x1C {
+                assert!(scroll < end_scroll);
+            } else {
+                assert_eq!(scroll, end_scroll);
+            }
+        }
     }
 
     #[test]
