@@ -69,30 +69,6 @@ pub(super) fn dispatch_q3_submit_import_fast(
     memory: &mut PpcSectionMem,
     q3: &mut PpcQd3dDispatchState<'_>,
 ) -> Option<PpcImportAction> {
-    let PpcQd3dDispatchState {
-        objects: q3_objects,
-        group_memberships: q3_group_memberships,
-        views: q3_views,
-        view_transforms: q3_view_transforms,
-        submissions: q3_submissions,
-        submission_transforms: q3_submission_transforms,
-        view_materials: q3_view_materials,
-        submission_materials: q3_submission_materials,
-        submission_lights: q3_submission_lights,
-        view_state_stack: q3_view_state_stack,
-        attributes: q3_attributes,
-        styles: q3_styles,
-        shader_boundaries: q3_shader_boundaries,
-        shader_uv_transforms: q3_shader_uv_transforms,
-        texture_shaders: q3_texture_shaders,
-        mipmap_textures: q3_mipmap_textures,
-        trimeshes: q3_trimeshes,
-        fog_styles: q3_fog_styles,
-        lights: q3_lights,
-        immediate_trimeshes: q3_immediate_trimeshes,
-        error_state: q3_error_state,
-        ..
-    } = q3;
     let kind = match target {
         PpcImportDispatcherTarget::Q3ShaderSubmit => PpcQ3SubmissionKind::Shader,
         PpcImportDispatcherTarget::Q3StyleSubmit => PpcQ3SubmissionKind::Style,
@@ -102,150 +78,39 @@ pub(super) fn dispatch_q3_submit_import_fast(
         PpcImportDispatcherTarget::Q3ResetTransformSubmit => PpcQ3SubmissionKind::ResetTransform,
         PpcImportDispatcherTarget::Q3PushSubmit => PpcQ3SubmissionKind::Push,
         PpcImportDispatcherTarget::Q3PopSubmit => PpcQ3SubmissionKind::Pop,
-        PpcImportDispatcherTarget::Q3BackfacingStyleSubmit => {
-            return Some(PpcImportAction::Return(u32::from(
-                ppc_q3_direct_style_submit(
-                    cpu,
-                    q3_group_memberships,
-                    q3_views,
-                    q3_view_transforms,
-                    q3_submissions,
-                    q3_submission_transforms,
-                    q3_view_materials,
-                    q3_submission_materials,
-                    q3_submission_lights,
-                    q3_shader_boundaries,
-                    q3_shader_uv_transforms,
-                    q3_texture_shaders,
-                    q3_mipmap_textures,
-                    q3_lights,
-                    q3_objects,
-                    q3_error_state,
-                    PpcQ3StyleKind::Backfacing,
-                    PPC_Q3_STYLE_TYPE_BACKFACING,
-                ),
-            )));
-        }
-        PpcImportDispatcherTarget::Q3InterpolationStyleSubmit => {
-            return Some(PpcImportAction::Return(u32::from(
-                ppc_q3_direct_style_submit(
-                    cpu,
-                    q3_group_memberships,
-                    q3_views,
-                    q3_view_transforms,
-                    q3_submissions,
-                    q3_submission_transforms,
-                    q3_view_materials,
-                    q3_submission_materials,
-                    q3_submission_lights,
-                    q3_shader_boundaries,
-                    q3_shader_uv_transforms,
-                    q3_texture_shaders,
-                    q3_mipmap_textures,
-                    q3_lights,
-                    q3_objects,
-                    q3_error_state,
+        PpcImportDispatcherTarget::Q3BackfacingStyleSubmit
+        | PpcImportDispatcherTarget::Q3InterpolationStyleSubmit
+        | PpcImportDispatcherTarget::Q3FillStyleSubmit
+        | PpcImportDispatcherTarget::Q3OrientationStyleSubmit => {
+            let (style_kind, style_type) = match target {
+                PpcImportDispatcherTarget::Q3BackfacingStyleSubmit => {
+                    (PpcQ3StyleKind::Backfacing, PPC_Q3_STYLE_TYPE_BACKFACING)
+                }
+                PpcImportDispatcherTarget::Q3InterpolationStyleSubmit => (
                     PpcQ3StyleKind::Interpolation,
                     PPC_Q3_STYLE_TYPE_INTERPOLATION,
                 ),
-            )));
-        }
-        PpcImportDispatcherTarget::Q3FillStyleSubmit => {
+                PpcImportDispatcherTarget::Q3FillStyleSubmit => {
+                    (PpcQ3StyleKind::Fill, PPC_Q3_STYLE_TYPE_FILL)
+                }
+                PpcImportDispatcherTarget::Q3OrientationStyleSubmit => {
+                    (PpcQ3StyleKind::Orientation, PPC_Q3_STYLE_TYPE_ORIENTATION)
+                }
+                _ => unreachable!(),
+            };
             return Some(PpcImportAction::Return(u32::from(
-                ppc_q3_direct_style_submit(
-                    cpu,
-                    q3_group_memberships,
-                    q3_views,
-                    q3_view_transforms,
-                    q3_submissions,
-                    q3_submission_transforms,
-                    q3_view_materials,
-                    q3_submission_materials,
-                    q3_submission_lights,
-                    q3_shader_boundaries,
-                    q3_shader_uv_transforms,
-                    q3_texture_shaders,
-                    q3_mipmap_textures,
-                    q3_lights,
-                    q3_objects,
-                    q3_error_state,
-                    PpcQ3StyleKind::Fill,
-                    PPC_Q3_STYLE_TYPE_FILL,
-                ),
-            )));
-        }
-        PpcImportDispatcherTarget::Q3OrientationStyleSubmit => {
-            return Some(PpcImportAction::Return(u32::from(
-                ppc_q3_direct_style_submit(
-                    cpu,
-                    q3_group_memberships,
-                    q3_views,
-                    q3_view_transforms,
-                    q3_submissions,
-                    q3_submission_transforms,
-                    q3_view_materials,
-                    q3_submission_materials,
-                    q3_submission_lights,
-                    q3_shader_boundaries,
-                    q3_shader_uv_transforms,
-                    q3_texture_shaders,
-                    q3_mipmap_textures,
-                    q3_lights,
-                    q3_objects,
-                    q3_error_state,
-                    PpcQ3StyleKind::Orientation,
-                    PPC_Q3_STYLE_TYPE_ORIENTATION,
-                ),
+                ppc_q3_direct_style_submit(cpu, q3, style_kind, style_type),
             )));
         }
         PpcImportDispatcherTarget::Q3FogStyleSubmit => {
             return Some(PpcImportAction::Return(u32::from(ppc_q3_fog_style_submit(
-                cpu,
-                memory,
-                q3_group_memberships,
-                q3_views,
-                q3_view_transforms,
-                q3_submissions,
-                q3_submission_transforms,
-                q3_view_materials,
-                q3_submission_materials,
-                q3_fog_styles,
-                q3_submission_lights,
-                q3_shader_boundaries,
-                q3_shader_uv_transforms,
-                q3_texture_shaders,
-                q3_mipmap_textures,
-                q3_lights,
-                q3_objects,
-                q3_error_state,
+                cpu, memory, q3,
             ))));
         }
         _ => return None,
     };
     Some(PpcImportAction::Return(u32::from(ppc_q3_submit(
-        cpu,
-        memory,
-        q3_objects,
-        q3_group_memberships,
-        q3_views,
-        q3_view_transforms,
-        q3_submissions,
-        q3_submission_transforms,
-        q3_view_materials,
-        q3_submission_materials,
-        q3_submission_lights,
-        q3_view_state_stack,
-        q3_attributes,
-        q3_styles,
-        q3_shader_boundaries,
-        q3_shader_uv_transforms,
-        q3_texture_shaders,
-        q3_mipmap_textures,
-        q3_trimeshes,
-        q3_lights,
-        q3_immediate_trimeshes,
-        q3_error_state,
-        kind,
+        cpu, memory, q3, kind,
     ))))
 }
 
@@ -955,7 +820,7 @@ pub(super) fn dispatch_q3_storage_file_import(
         vfs_directories,
         vfs_files,
     } = context;
-    let (stores, next_q3_object, q3_error_state, _, _) = q3.split_stores_mut();
+    let (mut stores, next_q3_object, q3_error_state, _, _) = q3.split_stores_mut();
     match target {
         PpcImportDispatcherTarget::Q3MemoryStorageNew => {
             Some(PpcImportAction::Return(ppc_q3_memory_storage_new(
@@ -1085,40 +950,9 @@ pub(super) fn dispatch_q3_storage_file_import(
                 last_mem_error,
             ))))
         }
-        PpcImportDispatcherTarget::Q3FileSetStorage => {
-            Some(PpcImportAction::Return(u32::from(ppc_q3_file_set_storage(
-                cpu,
-                stores.q3_files,
-                stores.q3_objects,
-                q3_error_state,
-                stores.q3_object_refs,
-                stores.q3_renderer_preferences,
-                stores.q3_group_memberships,
-                stores.q3_file_groups,
-                stores.q3_views,
-                stores.q3_submissions,
-                stores.q3_view_transforms,
-                stores.q3_submission_transforms,
-                stores.q3_view_materials,
-                stores.q3_submission_materials,
-                stores.q3_submission_lights,
-                stores.q3_view_state_stack,
-                stores.q3_completed_frames,
-                stores.q3_retained_frames,
-                stores.q3_fog_styles,
-                stores.q3_memory_storages,
-                stores.q3_attributes,
-                stores.q3_shader_uv_transforms,
-                stores.q3_shader_boundaries,
-                stores.q3_mipmap_textures,
-                stores.q3_texture_shaders,
-                stores.q3_draw_contexts,
-                stores.q3_trimeshes,
-                stores.q3_styles,
-                stores.q3_cameras,
-                stores.q3_lights,
-            ))))
-        }
+        PpcImportDispatcherTarget::Q3FileSetStorage => Some(PpcImportAction::Return(u32::from(
+            ppc_q3_file_set_storage(cpu, &mut stores, q3_error_state),
+        ))),
         PpcImportDispatcherTarget::Q3FileOpenRead => {
             Some(PpcImportAction::Return(u32::from(ppc_q3_file_open_read(
                 cpu,
@@ -1133,22 +967,12 @@ pub(super) fn dispatch_q3_storage_file_import(
                 cpu,
                 process_memory_manager,
                 memory,
-                stores.q3_objects,
-                stores.q3_object_refs,
+                &mut stores,
                 next_q3_object,
                 heap_cursor,
                 heap_limit,
                 last_mem_error,
                 q3_error_state,
-                stores.q3_files,
-                stores.q3_memory_storages,
-                stores.q3_group_memberships,
-                stores.q3_file_groups,
-                stores.q3_attributes,
-                stores.q3_trimeshes,
-                stores.q3_mipmap_textures,
-                stores.q3_texture_shaders,
-                stores.q3_styles,
             )))
         }
         PpcImportDispatcherTarget::Q3FileIsEndOfFile => {
@@ -1191,7 +1015,7 @@ pub(super) fn dispatch_q3_geometry_import(
         last_mem_error,
         gworlds,
     } = context;
-    let (stores, next_q3_object, q3_error_state, _, _) = q3.split_stores_mut();
+    let (mut stores, next_q3_object, q3_error_state, _, _) = q3.split_stores_mut();
     match target {
         PpcImportDispatcherTarget::Q3TriMeshNew => {
             Some(PpcImportAction::Return(ppc_q3_trimesh_new(
@@ -1221,41 +1045,9 @@ pub(super) fn dispatch_q3_geometry_import(
                 stores.q3_trimeshes,
             ))))
         }
-        PpcImportDispatcherTarget::Q3TriMeshSetData => {
-            Some(PpcImportAction::Return(u32::from(ppc_q3_trimesh_set_data(
-                cpu,
-                memory,
-                stores.q3_objects,
-                stores.q3_object_refs,
-                stores.q3_renderer_preferences,
-                q3_error_state,
-                stores.q3_files,
-                stores.q3_group_memberships,
-                stores.q3_file_groups,
-                stores.q3_views,
-                stores.q3_submissions,
-                stores.q3_view_transforms,
-                stores.q3_submission_transforms,
-                stores.q3_view_materials,
-                stores.q3_submission_materials,
-                stores.q3_submission_lights,
-                stores.q3_view_state_stack,
-                stores.q3_completed_frames,
-                stores.q3_retained_frames,
-                stores.q3_fog_styles,
-                stores.q3_memory_storages,
-                stores.q3_attributes,
-                stores.q3_shader_uv_transforms,
-                stores.q3_shader_boundaries,
-                stores.q3_mipmap_textures,
-                stores.q3_texture_shaders,
-                stores.q3_draw_contexts,
-                stores.q3_trimeshes,
-                stores.q3_styles,
-                stores.q3_cameras,
-                stores.q3_lights,
-            ))))
-        }
+        PpcImportDispatcherTarget::Q3TriMeshSetData => Some(PpcImportAction::Return(u32::from(
+            ppc_q3_trimesh_set_data(cpu, memory, &mut stores, q3_error_state),
+        ))),
         PpcImportDispatcherTarget::Q3TriMeshEmptyData => Some(PpcImportAction::Return(u32::from(
             ppc_q3_trimesh_empty_data(cpu, memory),
         ))),
@@ -1271,39 +1063,7 @@ pub(super) fn dispatch_q3_geometry_import(
             Some(PpcImportAction::Return(attribute_set))
         }
         PpcImportDispatcherTarget::Q3AttributeSetAdd => Some(PpcImportAction::Return(u32::from(
-            ppc_q3_attribute_set_add(
-                cpu,
-                memory,
-                stores.q3_objects,
-                stores.q3_object_refs,
-                stores.q3_renderer_preferences,
-                q3_error_state,
-                stores.q3_attributes,
-                stores.q3_files,
-                stores.q3_group_memberships,
-                stores.q3_file_groups,
-                stores.q3_views,
-                stores.q3_submissions,
-                stores.q3_view_transforms,
-                stores.q3_submission_transforms,
-                stores.q3_view_materials,
-                stores.q3_submission_materials,
-                stores.q3_submission_lights,
-                stores.q3_view_state_stack,
-                stores.q3_completed_frames,
-                stores.q3_retained_frames,
-                stores.q3_fog_styles,
-                stores.q3_memory_storages,
-                stores.q3_shader_uv_transforms,
-                stores.q3_shader_boundaries,
-                stores.q3_mipmap_textures,
-                stores.q3_texture_shaders,
-                stores.q3_draw_contexts,
-                stores.q3_trimeshes,
-                stores.q3_styles,
-                stores.q3_cameras,
-                stores.q3_lights,
-            ),
+            ppc_q3_attribute_set_add(cpu, memory, &mut stores, q3_error_state),
         ))),
         PpcImportDispatcherTarget::Q3AttributeSetGet => Some(PpcImportAction::Return(u32::from(
             ppc_q3_attribute_set_get(
@@ -1316,38 +1076,7 @@ pub(super) fn dispatch_q3_geometry_import(
             ),
         ))),
         PpcImportDispatcherTarget::Q3AttributeSetClear => Some(PpcImportAction::Return(u32::from(
-            ppc_q3_attribute_set_clear(
-                cpu,
-                stores.q3_objects,
-                stores.q3_object_refs,
-                stores.q3_renderer_preferences,
-                q3_error_state,
-                stores.q3_attributes,
-                stores.q3_files,
-                stores.q3_group_memberships,
-                stores.q3_file_groups,
-                stores.q3_views,
-                stores.q3_submissions,
-                stores.q3_view_transforms,
-                stores.q3_submission_transforms,
-                stores.q3_view_materials,
-                stores.q3_submission_materials,
-                stores.q3_submission_lights,
-                stores.q3_view_state_stack,
-                stores.q3_completed_frames,
-                stores.q3_retained_frames,
-                stores.q3_fog_styles,
-                stores.q3_memory_storages,
-                stores.q3_shader_uv_transforms,
-                stores.q3_shader_boundaries,
-                stores.q3_mipmap_textures,
-                stores.q3_texture_shaders,
-                stores.q3_draw_contexts,
-                stores.q3_trimeshes,
-                stores.q3_styles,
-                stores.q3_cameras,
-                stores.q3_lights,
-            ),
+            ppc_q3_attribute_set_clear(cpu, &mut stores, q3_error_state),
         ))),
         PpcImportDispatcherTarget::Q3AttributeSetContains => Some(PpcImportAction::Return(
             u32::from(ppc_q3_attribute_set_contains(
@@ -1435,44 +1164,6 @@ pub(super) fn dispatch_q3_group_view_import(
     ) = q3.split_stores_mut();
     let q3_present_pacing = q3_present_clock.map(|clock| clock.with_state(q3_present_pacing_state));
 
-    macro_rules! set_owned_view_slot {
-        ($slot:expr) => {
-            ppc_q3_view_set_owned_slot(
-                cpu,
-                stores.q3_views,
-                stores.q3_objects,
-                stores.q3_object_refs,
-                stores.q3_renderer_preferences,
-                stores.q3_files,
-                stores.q3_group_memberships,
-                stores.q3_file_groups,
-                stores.q3_submissions,
-                stores.q3_view_transforms,
-                stores.q3_submission_transforms,
-                stores.q3_view_materials,
-                stores.q3_submission_materials,
-                stores.q3_submission_lights,
-                stores.q3_view_state_stack,
-                stores.q3_completed_frames,
-                stores.q3_retained_frames,
-                stores.q3_fog_styles,
-                stores.q3_memory_storages,
-                stores.q3_attributes,
-                stores.q3_shader_uv_transforms,
-                stores.q3_shader_boundaries,
-                stores.q3_mipmap_textures,
-                stores.q3_texture_shaders,
-                stores.q3_draw_contexts,
-                stores.q3_trimeshes,
-                stores.q3_styles,
-                stores.q3_cameras,
-                stores.q3_lights,
-                $slot,
-                q3_error_state,
-            )
-        };
-    }
-
     match target {
         PpcImportDispatcherTarget::Q3DisplayGroupNew => Some(PpcImportAction::Return(
             ppc_q3_display_group_new(stores.q3_objects, next_q3_object),
@@ -1534,49 +1225,21 @@ pub(super) fn dispatch_q3_group_view_import(
             }
             Some(PpcImportAction::Return(u32::from(removed_object.is_some())))
         }
-        PpcImportDispatcherTarget::Q3ViewSetRenderer => Some(PpcImportAction::Return(u32::from(
-            set_owned_view_slot!(PpcQ3ViewSlot::Renderer),
-        ))),
-        PpcImportDispatcherTarget::Q3ViewSetDrawContext => Some(PpcImportAction::Return(
-            u32::from(set_owned_view_slot!(PpcQ3ViewSlot::DrawContext)),
-        )),
-        PpcImportDispatcherTarget::Q3ViewSetCamera => Some(PpcImportAction::Return(u32::from(
-            set_owned_view_slot!(PpcQ3ViewSlot::Camera),
-        ))),
-        PpcImportDispatcherTarget::Q3ViewSetLightGroup => Some(PpcImportAction::Return(u32::from(
-            ppc_q3_view_set_light_group(
-                cpu,
-                stores.q3_views,
-                stores.q3_objects,
-                stores.q3_object_refs,
-                stores.q3_renderer_preferences,
-                stores.q3_files,
-                stores.q3_group_memberships,
-                stores.q3_file_groups,
-                stores.q3_submissions,
-                stores.q3_view_transforms,
-                stores.q3_submission_transforms,
-                stores.q3_view_materials,
-                stores.q3_submission_materials,
-                stores.q3_submission_lights,
-                stores.q3_view_state_stack,
-                stores.q3_completed_frames,
-                stores.q3_retained_frames,
-                stores.q3_fog_styles,
-                stores.q3_memory_storages,
-                stores.q3_attributes,
-                stores.q3_shader_uv_transforms,
-                stores.q3_shader_boundaries,
-                stores.q3_mipmap_textures,
-                stores.q3_texture_shaders,
-                stores.q3_draw_contexts,
-                stores.q3_trimeshes,
-                stores.q3_styles,
-                stores.q3_cameras,
-                stores.q3_lights,
-                q3_error_state,
-            ),
-        ))),
+        PpcImportDispatcherTarget::Q3ViewSetRenderer
+        | PpcImportDispatcherTarget::Q3ViewSetDrawContext
+        | PpcImportDispatcherTarget::Q3ViewSetCamera
+        | PpcImportDispatcherTarget::Q3ViewSetLightGroup => {
+            let slot = match target {
+                PpcImportDispatcherTarget::Q3ViewSetRenderer => PpcQ3ViewSlot::Renderer,
+                PpcImportDispatcherTarget::Q3ViewSetDrawContext => PpcQ3ViewSlot::DrawContext,
+                PpcImportDispatcherTarget::Q3ViewSetCamera => PpcQ3ViewSlot::Camera,
+                PpcImportDispatcherTarget::Q3ViewSetLightGroup => PpcQ3ViewSlot::LightGroup,
+                _ => unreachable!(),
+            };
+            Some(PpcImportAction::Return(u32::from(
+                ppc_q3_view_set_owned_slot(cpu, &mut stores, slot, q3_error_state),
+            )))
+        }
         PpcImportDispatcherTarget::Q3ViewGetRenderer
         | PpcImportDispatcherTarget::Q3ViewGetLightGroup
         | PpcImportDispatcherTarget::Q3ViewGetDrawContext
