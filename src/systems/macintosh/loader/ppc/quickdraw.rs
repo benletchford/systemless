@@ -2494,8 +2494,11 @@ pub(crate) fn ppc_begin_outline_text_glyph(
     } else {
         color.to_be_bytes()
     };
-    let mut backgrounds = Vec::new();
-    let mut stored = Vec::new();
+    const STACK_PIXELS: usize = 64;
+    let mut backgrounds_stack = [0u8; STACK_PIXELS * 2];
+    let stored_stack = [255u8; STACK_PIXELS];
+    let mut backgrounds_heap = Vec::new();
+    let mut stored_heap = Vec::new();
     let left = left.max(0);
     let right = right.min(fb.width as i32);
     for y in top.max(0)..bottom.min(fb.height as i32) {
@@ -2513,21 +2516,32 @@ pub(crate) fn ppc_begin_outline_text_glyph(
                 x += 1;
             }
             let count = (x - start) as usize;
+            let byte_len = count * lanes as usize;
             let address = fb.base_addr + y as u32 * fb.row_bytes + start as u32 * lanes;
-            backgrounds.resize(count * lanes as usize, 0);
-            if memory.read_bytes_into(address, &mut backgrounds).is_some() {
+            let backgrounds: &mut [u8] = if byte_len <= backgrounds_stack.len() {
+                &mut backgrounds_stack[..byte_len]
+            } else {
+                backgrounds_heap.resize(byte_len, 0);
+                &mut backgrounds_heap
+            };
+            if memory.read_bytes_into(address, backgrounds).is_some() {
                 // Keep blank cells too: the later bitmap stores may hit any
                 // byte in this interval. The span API preserves the scalar
                 // coverage and repeated-ink rules while grouping offscreen work.
-                stored.resize(count, 255);
+                let stored: &[u8] = if count <= stored_stack.len() {
+                    &stored_stack[..count]
+                } else {
+                    stored_heap.resize(count, 255);
+                    &stored_heap
+                };
                 if let Some(mut p) = slot.as_mut() {
                     p.glyph_span(
                         address,
                         (start as i16, y as i16),
                         lanes as usize,
                         &foreground[..lanes as usize],
-                        &backgrounds,
-                        &stored,
+                        backgrounds,
+                        stored,
                     );
                 }
                 continue;

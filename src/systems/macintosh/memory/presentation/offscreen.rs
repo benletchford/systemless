@@ -96,21 +96,193 @@ impl Chunk {
         self.rewritten[slot] == run
     }
 
-    /// Give an empty `slot` a cell of `len` samples of `background` with no
-    /// ink, reporting whether it was empty.
+    /// Give an empty `slot` a cell of `len` samples with stored byte `value`,
+    /// initializing sample indices to `background` when `fill_indices` is set.
+    /// Does not bump `generation`; callers batching a chunk must bump it once.
     #[inline]
-    fn insert_blank(&mut self, slot: usize, background: u8, len: usize) -> bool {
+    fn insert_blank_in_batch(
+        &mut self,
+        slot: usize,
+        value: u8,
+        background: u8,
+        len: usize,
+        fill_indices: bool,
+    ) -> bool {
         if self.has(slot) {
             return false;
         }
         assert!(len <= TILE_SAMPLES, "cell samples exceed a tile");
         self.present[slot / 64] |= 1 << (slot % 64);
         self.count += 1;
-        self.values[slot] = background;
+        self.values[slot] = value;
         self.lens[slot] = len as u8;
-        self.indices[slot * TILE_SAMPLES..slot * TILE_SAMPLES + len].fill(background);
-        self.forget_shared(slot);
+        if fill_indices {
+            let base = slot * TILE_SAMPLES;
+            if len == TILE_SAMPLES {
+                self.indices[base..base + TILE_SAMPLES].fill(background);
+            } else {
+                self.indices[base..base + len].fill(background);
+            }
+        }
+        self.forget_shared_in_batch(slot);
         true
+    }
+
+    /// Give an empty `slot` a cell of `len` samples of `background` with no
+    /// ink, reporting whether it was empty.
+    #[inline]
+    fn insert_blank(&mut self, slot: usize, background: u8, len: usize) -> bool {
+        if !self.insert_blank_in_batch(slot, background, background, len, true) {
+            return false;
+        }
+        self.generation = next_generation();
+        true
+    }
+
+    /// Insert and immediately paint a brand-new cell at an empty `slot`
+    /// without bumping `generation`. Avoids redundant ink/shared checks and
+    /// reads `background` directly from a register for partial ink.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn insert_and_paint_new_in_batch(
+        &mut self,
+        slot: usize,
+        value: u8,
+        background: u8,
+        len: usize,
+        full_mask: u16,
+        full: u16,
+        partial: u16,
+        alphas: &[u8; TILE_SAMPLES],
+        foreground: u8,
+    ) {
+        debug_assert!(!self.has(slot));
+        assert!(len <= TILE_SAMPLES, "cell samples exceed a tile");
+        assert!((full | partial) & !full_mask == 0);
+        self.present[slot / 64] |= 1 << (slot % 64);
+        self.count += 1;
+        self.values[slot] = value;
+        self.lens[slot] = len as u8;
+        self.forget_shared_in_batch(slot);
+        let base = slot * TILE_SAMPLES;
+        if full == full_mask {
+            if len == TILE_SAMPLES {
+                self.indices[base..base + TILE_SAMPLES].fill(foreground);
+            } else {
+                self.indices[base..base + len].fill(foreground);
+            }
+            return;
+        }
+        if len == TILE_SAMPLES {
+            self.indices[base..base + TILE_SAMPLES].fill(background);
+        } else {
+            self.indices[base..base + len].fill(background);
+        }
+        let mut bits = full;
+        while bits != 0 {
+            let i = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            self.indices[base + i] = foreground;
+        }
+        if partial != 0 {
+            let at = match self.free_inks.pop() {
+                Some(at) => at,
+                None => {
+                    self.inks.push(CellInk::default());
+                    (self.inks.len() - 1) as u8
+                }
+            };
+            self.ink_at[slot] = at;
+            self.inked[slot / 64] |= 1 << (slot % 64);
+            self.inks[usize::from(at)].paint_fresh_solid(partial, foreground, alphas, background);
+        }
+    }
+
+    /// Paint pre-classified glyph coverage `(full, partial, alphas)` into
+    /// `slot` without bumping `generation`; callers batching a chunk must bump
+    /// it once.
+    #[inline(always)]
+    fn paint_glyph_classified_in_batch(
+        &mut self,
+        slot: usize,
+        full: u16,
+        partial: u16,
+        alphas: &[u8],
+        foreground: u8,
+    ) {
+        if full | partial == 0 {
+            return;
+        }
+        let len = usize::from(self.lens[slot]);
+        let full_mask = if len == TILE_SAMPLES {
+            u16::MAX
+        } else {
+            (1u16 << len) - 1
+        };
+        assert!((full | partial) & !full_mask == 0);
+        self.forget_shared_in_batch(slot);
+        let base = slot * TILE_SAMPLES;
+        if full == full_mask {
+            debug_assert_eq!(partial, 0);
+            if len == TILE_SAMPLES {
+                self.indices[base..base + TILE_SAMPLES].fill(foreground);
+            } else {
+                self.indices[base..base + len].fill(foreground);
+            }
+            if self.may_have_ink(slot) {
+                self.release_ink(slot);
+            }
+            return;
+        }
+        let mut bits = full;
+        while bits != 0 {
+            let i = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            self.indices[base + i] = foreground;
+        }
+        if !self.may_have_ink(slot) {
+            if partial != 0 {
+                let at = match self.free_inks.pop() {
+                    Some(at) => at,
+                    None => {
+                        self.inks.push(CellInk::default());
+                        (self.inks.len() - 1) as u8
+                    }
+                };
+                self.ink_at[slot] = at;
+                self.inked[slot / 64] |= 1 << (slot % 64);
+                let indices = &self.indices[base..base + TILE_SAMPLES];
+                self.inks[usize::from(at)].paint_fresh(partial, foreground, alphas, indices);
+            }
+            return;
+        }
+        let at = usize::from(self.ink_at[slot]);
+        let held_mask = self.inks[at].mask();
+        if partial == 0 {
+            if full & held_mask == 0 {
+                return;
+            }
+            if held_mask & !full == 0 {
+                self.release_ink(slot);
+                return;
+            }
+        }
+        let mut held = InkViewMut::new(&mut self.inks[at], &mut self.complex, slot as u32);
+        let mut bits = full & held_mask;
+        while bits != 0 {
+            let i = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            held.remove(i);
+        }
+        if partial != 0 {
+            let indices = &self.indices[base..base + TILE_SAMPLES];
+            let mut bits = partial;
+            while bits != 0 {
+                let i = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                held.paint_partial_sample(i, foreground, alphas[i], indices[i]);
+            }
+        }
     }
 
     /// Whether `slot`'s cell shows only its own byte: no sample or ink of
@@ -212,11 +384,17 @@ impl Chunk {
         self.inked[slot / 64] &= !(1 << (slot % 64));
     }
 
+    #[inline]
+    fn forget_shared_in_batch(&mut self, slot: usize) {
+        let shared = self.shared.get_mut();
+        if !shared.is_empty() {
+            shared[slot] = None;
+        }
+    }
+
     fn forget_shared(&mut self, slot: usize) {
         self.generation = next_generation();
-        if let Some(cached) = self.shared.get_mut().get_mut(slot) {
-            *cached = None;
-        }
+        self.forget_shared_in_batch(slot);
     }
 
     fn cell(&self, slot: usize) -> Arc<DetailCell> {
@@ -285,14 +463,20 @@ impl Chunk {
         }
     }
 
-    fn clear(&mut self, slot: usize) {
+    #[inline]
+    fn clear_in_batch(&mut self, slot: usize) {
         self.present[slot / 64] &= !(1 << (slot % 64));
         self.rewritten[slot] = 0;
         self.count -= 1;
         if self.may_have_ink(slot) {
             self.release_ink(slot);
         }
-        self.forget_shared(slot);
+        self.forget_shared_in_batch(slot);
+    }
+
+    fn clear(&mut self, slot: usize) {
+        self.clear_in_batch(slot);
+        self.generation = next_generation();
     }
 
     /// Whether any slot in `[first, end)` holds a cell.
@@ -413,11 +597,28 @@ impl OffscreenCellMut<'_> {
         self.chunk.indices[self.slot * TILE_SAMPLES + sample] = index;
     }
 
+    /// Paint pre-classified glyph coverage `(full, partial, alphas)` into this
+    /// cell.
+    pub(super) fn paint_glyph_classified(
+        &mut self,
+        full: u16,
+        partial: u16,
+        alphas: &[u8],
+        foreground: u8,
+    ) {
+        if full | partial == 0 {
+            return;
+        }
+        self.chunk
+            .paint_glyph_classified_in_batch(self.slot, full, partial, alphas, foreground);
+        self.chunk.generation = next_generation();
+    }
+
     /// Paint glyph coverage `alphas` (one per sample; 0 leaves a sample,
     /// 255 sets it to `foreground`, anything else inks it) exactly as one
     /// `set_index`/`remove_ink` or `update_ink` per covered sample would.
+    #[cfg(test)]
     pub(super) fn paint_glyph(&mut self, alphas: &[u8], foreground: u8) {
-        let base = self.slot * TILE_SAMPLES;
         let (mut full, mut partial) = (0u16, 0u16);
         for (i, &alpha) in alphas.iter().enumerate() {
             match alpha {
@@ -430,48 +631,7 @@ impl OffscreenCellMut<'_> {
             return;
         }
         assert!(alphas.len() <= self.len());
-        self.chunk.forget_shared(self.slot);
-        let mut bits = full;
-        while bits != 0 {
-            let i = bits.trailing_zeros() as usize;
-            bits &= bits - 1;
-            self.chunk.indices[base + i] = foreground;
-        }
-        if !self.chunk.may_have_ink(self.slot) {
-            // A cell without ink (text drawn onto an erased buffer): each
-            // partly covered sample's ink is the foreground at its coverage
-            // over the sample's current index, exactly what `update` would
-            // build from nothing.
-            if partial != 0 {
-                let indices = &self.chunk.indices[base..base + TILE_SAMPLES];
-                let block = CellInk::painted(partial, foreground, alphas, indices);
-                self.chunk.slot_ink_mut(self.slot).assign(&block);
-            }
-            return;
-        }
-        let ink_to_clear = self.chunk.may_have_ink(self.slot) && full != 0;
-        if !ink_to_clear && partial == 0 {
-            return;
-        }
-        let indices = &self.chunk.indices[base..base + TILE_SAMPLES];
-        let backgrounds: [u8; TILE_SAMPLES] = std::array::from_fn(|i| indices[i]);
-        let mut held = if partial != 0 || self.chunk.may_have_ink(self.slot) {
-            self.chunk.slot_ink_mut(self.slot)
-        } else {
-            return;
-        };
-        let mut bits = full & held.mask();
-        while bits != 0 {
-            let i = bits.trailing_zeros() as usize;
-            bits &= bits - 1;
-            held.remove(i);
-        }
-        let mut bits = partial;
-        while bits != 0 {
-            let i = bits.trailing_zeros() as usize;
-            bits &= bits - 1;
-            held.paint_partial_sample(i, foreground, alphas[i], backgrounds[i]);
-        }
+        self.paint_glyph_classified(full, partial, alphas, foreground);
     }
 
     pub(super) fn remove_ink(&mut self, sample: usize) {
@@ -691,20 +851,35 @@ impl OffscreenDetail {
             return 0;
         };
         let mut removed = 0;
-        for (_, chunk) in self.chunks.range_mut(from >> CHUNK_SHIFT..=last >> CHUNK_SHIFT) {
+        for (&key, chunk) in self.chunks.range_mut(from >> CHUNK_SHIFT..=last >> CHUNK_SHIFT) {
             if chunk.count == 0 {
                 continue;
             }
-            for word in 0..MASK_WORDS {
-                let mut bits = chunk.present[word];
+            let base = key << CHUNK_SHIFT;
+            let first = from.saturating_sub(base).min(CHUNK_BYTES as u32) as usize;
+            let end = (u64::from(last) - u64::from(base) + 1).min(CHUNK_BYTES as u64) as usize;
+            let mut chunk_removed = 0;
+            for word in first / 64..end.div_ceil(64) {
+                let low = if word == first / 64 { first % 64 } else { 0 };
+                let high = if word == (end - 1) / 64 {
+                    (end - 1) % 64 + 1
+                } else {
+                    64
+                };
+                let mask = (u64::MAX >> (64 - (high - low))) << low;
+                let mut bits = chunk.present[word] & mask;
                 while bits != 0 {
                     let slot = word * 64 + bits.trailing_zeros() as usize;
                     bits &= bits - 1;
                     if chunk.runs[slot] == run && chunk.is_blank(slot) {
-                        chunk.clear(slot);
-                        removed += 1;
+                        chunk.clear_in_batch(slot);
+                        chunk_removed += 1;
                     }
                 }
+            }
+            if chunk_removed > 0 {
+                chunk.generation = next_generation();
+                removed += chunk_removed;
             }
         }
         self.count -= removed;
@@ -1351,6 +1526,7 @@ impl OffscreenDetail {
             let base = key << CHUNK_SHIFT;
             let first = from.saturating_sub(base).min(CHUNK_BYTES as u32) as usize;
             let end = (u64::from(last) - u64::from(base) + 1).min(CHUNK_BYTES as u64) as usize;
+            let mut chunk_touched = false;
             for word in first / 64..end.div_ceil(64) {
                 let low = if word == first / 64 { first % 64 } else { 0 };
                 let high = if word == (end - 1) / 64 {
@@ -1364,15 +1540,19 @@ impl OffscreenDetail {
                     let slot = word * 64 + bits.trailing_zeros() as usize;
                     bits &= bits - 1;
                     let address = base + slot as u32;
-                    chunk.forget_shared(slot);
+                    chunk.forget_shared_in_batch(slot);
                     chunk.values[slot] = bytes[(address - from) as usize];
                     if run != 0 {
                         chunk.runs[slot] = run;
                     }
+                    chunk_touched = true;
                     hit_bounds = Some(hit_bounds.map_or((address, address), |(lo, hi)| {
                         (lo.min(address), hi.max(address))
                     }));
                 }
+            }
+            if chunk_touched {
+                chunk.generation = next_generation();
             }
         };
         if first_chunk == last_chunk {
@@ -1414,62 +1594,265 @@ impl OffscreenDetail {
         OffscreenCellMut { chunk, slot }
     }
 
-    /// `cell_mut_or_insert` for each of the consecutive addresses from
-    /// `address`, one per byte of `backgrounds`, that `select` picks: a cell
-    /// for which `select` returns `None` is neither inserted nor visited; the
-    /// others are inserted when absent and visited with their offset and what
-    /// `select` returned. Each chunk is looked up once. The span must not wrap.
-    pub(super) fn selected_cells_mut_or_insert<T>(
+    /// Paint a contiguous offscreen glyph span in chunk batches (one BTreeMap
+    /// lookup and one `generation` bump per touched chunk), reading pre-classified
+    /// `(full, partial)` into one reusable stack buffer with zero `sret` copies.
+    ///
+    /// When `written_values` is `Some((values, threshold))` (8bpp `lanes == 1`
+    /// only), pixels with `stored[i] >= threshold` also update their cell's
+    /// stored guest byte to `values[i]` in the same pass, matching a subsequent
+    /// per-byte `write_offscreen` for each written pixel.
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn paint_glyph_span(
         &mut self,
         address: u32,
+        x0: i16,
+        rows: &super::GlyphRowSamples<'_>,
+        covered: std::ops::Range<usize>,
         backgrounds: &[u8],
-        len: usize,
-        mut select: impl FnMut(usize) -> Option<T>,
-        mut visit: impl FnMut(usize, T, &mut OffscreenCellMut<'_>),
+        samples: usize,
+        lanes: usize,
+        foreground: &[u8],
+        stored: &[u8],
+        written_values: Option<(&[u8], u8)>,
+        in_text_run: bool,
+        run_ink: &mut super::OffscreenRunInk,
     ) {
         assert!(
             u64::from(address) + backgrounds.len() as u64 <= 1 << 32,
             "offscreen span wraps"
         );
+        let full_mask = if samples == TILE_SAMPLES {
+            u16::MAX
+        } else {
+            (1u16 << samples) - 1
+        };
         let run = self.run;
-        let mut reached: Option<(usize, usize)> = None;
-        let mut offset = 0;
-        while offset < backgrounds.len() {
-            let (key, first) = split(address + offset as u32);
-            let span = (CHUNK_BYTES - first).min(backgrounds.len() - offset);
-            // The chunk is found (or made) at the span's first selected cell.
-            let mut pending =
-                (0..span).find_map(|i| select(offset + i).map(|selected| (i, selected)));
-            if let Some((skipped, _)) = pending {
-                self.mark_page(key);
-                let chunk = self
-                    .chunks
-                    .entry(key)
-                    .or_insert_with(|| Box::new(Chunk::new()));
-                for i in skipped..span {
-                    let selected = match pending.take() {
-                        Some((_, selected)) => selected,
-                        None => match select(offset + i) {
-                            Some(selected) => selected,
-                            None => continue,
-                        },
+        let mut first_reached: Option<usize> = None;
+        let mut last_reached = 0usize;
+        let mut offset = 0usize;
+        let mut alphas = [0u8; TILE_SAMPLES];
+        let cov_start = covered.start;
+        let cov_end = covered.end;
+
+        if lanes == 1 {
+            let fg = foreground[0];
+            while offset < backgrounds.len() {
+                let (key, first) = split(address + offset as u32);
+                let span = (CHUNK_BYTES - first).min(backgrounds.len() - offset);
+                let mut start_i = 0usize;
+                let mut first_full = 0u16;
+                let mut first_partial = 0u16;
+                let mut first_stored = 0u8;
+                while start_i < span {
+                    let at = offset + start_i;
+                    let (f, p) = if at >= cov_start && at < cov_end {
+                        rows.read_cell_into(x0.wrapping_add(at as i16), &mut alphas)
+                    } else {
+                        (0, 0)
                     };
-                    let slot = first + i;
-                    if chunk.insert_blank(slot, backgrounds[offset + i], len) {
-                        self.count += 1;
-                        chunk.runs[slot] = run;
-                    } else if run != 0 {
-                        chunk.runs[slot] = run;
+                    let st = stored[at];
+                    if (f | p) != 0 || st != 0 {
+                        first_full = f;
+                        first_partial = p;
+                        first_stored = st;
+                        break;
                     }
-                    let at = offset + i;
-                    reached = Some(reached.map_or((at, at), |(lo, hi)| (lo.min(at), hi.max(at))));
-                    visit(at, selected, &mut OffscreenCellMut { chunk, slot });
+                    start_i += 1;
                 }
+                if start_i < span {
+                    self.mark_page(key);
+                    let chunk = self
+                        .chunks
+                        .entry(key)
+                        .or_insert_with(|| Box::new(Chunk::new()));
+                    let mut i = start_i;
+                    let (mut full, mut partial, mut stored_alpha) =
+                        (first_full, first_partial, first_stored);
+                    loop {
+                        let at = offset + i;
+                        let slot = first + i;
+                        let bg = backgrounds[at];
+                        let written = written_values.and_then(|(vals, thresh)| {
+                            (stored_alpha >= thresh).then_some(vals[at])
+                        });
+                        if !chunk.has(slot) {
+                            chunk.insert_and_paint_new_in_batch(
+                                slot,
+                                written.unwrap_or(bg),
+                                bg,
+                                samples,
+                                full_mask,
+                                full,
+                                partial,
+                                &alphas,
+                                fg,
+                            );
+                            self.count += 1;
+                            chunk.runs[slot] = run;
+                        } else {
+                            if run != 0 {
+                                chunk.runs[slot] = run;
+                            }
+                            if let Some(new_val) = written {
+                                chunk.forget_shared_in_batch(slot);
+                                chunk.values[slot] = new_val;
+                            }
+                            if (full | partial) != 0 {
+                                chunk.paint_glyph_classified_in_batch(
+                                    slot, full, partial, &alphas, fg,
+                                );
+                            }
+                        }
+                        if in_text_run {
+                            let mask = full | partial;
+                            if mask != 0 {
+                                *run_ink.entry(address + at as u32).or_insert(0) |= mask;
+                            }
+                        }
+                        if first_reached.is_none() {
+                            first_reached = Some(at);
+                        }
+                        last_reached = at;
+                        i += 1;
+                        let mut found = false;
+                        while i < span {
+                            let next_at = offset + i;
+                            let (f, p) = if next_at >= cov_start && next_at < cov_end {
+                                rows.read_cell_into(x0.wrapping_add(next_at as i16), &mut alphas)
+                            } else {
+                                (0, 0)
+                            };
+                            let st = stored[next_at];
+                            if (f | p) != 0 || st != 0 {
+                                full = f;
+                                partial = p;
+                                stored_alpha = st;
+                                found = true;
+                                break;
+                            }
+                            i += 1;
+                        }
+                        if !found {
+                            break;
+                        }
+                    }
+                    chunk.generation = next_generation();
+                }
+                offset += span;
             }
-            offset += span;
+        } else {
+            debug_assert!(written_values.is_none());
+            let mut pixel = 0usize;
+            let mut lane = 0usize;
+            let mut cached_pixel = usize::MAX;
+            let mut cached_full = 0u16;
+            let mut cached_partial = 0u16;
+            while offset < backgrounds.len() {
+                let (key, first) = split(address + offset as u32);
+                let span = (CHUNK_BYTES - first).min(backgrounds.len() - offset);
+                let mut start_i = 0usize;
+                let mut first_fg = 0u8;
+                while start_i < span {
+                    if pixel != cached_pixel {
+                        cached_pixel = pixel;
+                        (cached_full, cached_partial) = if pixel >= cov_start && pixel < cov_end {
+                            rows.read_cell_into(x0.wrapping_add(pixel as i16), &mut alphas)
+                        } else {
+                            (0, 0)
+                        };
+                    }
+                    let fg = foreground[lane];
+                    lane += 1;
+                    if lane == lanes {
+                        lane = 0;
+                        pixel += 1;
+                    }
+                    if (cached_full | cached_partial) != 0 || stored[cached_pixel] != 0 {
+                        first_fg = fg;
+                        break;
+                    }
+                    start_i += 1;
+                }
+                if start_i < span {
+                    self.mark_page(key);
+                    let chunk = self
+                        .chunks
+                        .entry(key)
+                        .or_insert_with(|| Box::new(Chunk::new()));
+                    let mut i = start_i;
+                    let mut fg = first_fg;
+                    loop {
+                        let at = offset + i;
+                        let slot = first + i;
+                        let bg = backgrounds[at];
+                        let (full, partial) = (cached_full, cached_partial);
+                        if !chunk.has(slot) {
+                            chunk.insert_and_paint_new_in_batch(
+                                slot, bg, bg, samples, full_mask, full, partial, &alphas, fg,
+                            );
+                            self.count += 1;
+                            chunk.runs[slot] = run;
+                        } else {
+                            if run != 0 {
+                                chunk.runs[slot] = run;
+                            }
+                            if (full | partial) != 0 {
+                                chunk.paint_glyph_classified_in_batch(
+                                    slot, full, partial, &alphas, fg,
+                                );
+                            }
+                        }
+                        if in_text_run {
+                            let mask = full | partial;
+                            if mask != 0 {
+                                *run_ink.entry(address + at as u32).or_insert(0) |= mask;
+                            }
+                        }
+                        if first_reached.is_none() {
+                            first_reached = Some(at);
+                        }
+                        last_reached = at;
+                        i += 1;
+                        let mut found = false;
+                        while i < span {
+                            if pixel != cached_pixel {
+                                cached_pixel = pixel;
+                                (cached_full, cached_partial) =
+                                    if pixel >= cov_start && pixel < cov_end {
+                                        rows.read_cell_into(
+                                            x0.wrapping_add(pixel as i16),
+                                            &mut alphas,
+                                        )
+                                    } else {
+                                        (0, 0)
+                                    };
+                            }
+                            let next_fg = foreground[lane];
+                            lane += 1;
+                            if lane == lanes {
+                                lane = 0;
+                                pixel += 1;
+                            }
+                            if (cached_full | cached_partial) != 0 || stored[cached_pixel] != 0 {
+                                fg = next_fg;
+                                found = true;
+                                break;
+                            }
+                            i += 1;
+                        }
+                        if !found {
+                            break;
+                        }
+                    }
+                    chunk.generation = next_generation();
+                }
+                offset += span;
+            }
         }
-        if let Some((lo, hi)) = reached {
-            self.note_run(address + lo as u32, address + hi as u32);
+        if let Some(lo) = first_reached {
+            self.note_run(address + lo as u32, address + last_reached as u32);
         }
     }
 }

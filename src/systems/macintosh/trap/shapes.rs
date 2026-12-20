@@ -2544,12 +2544,123 @@ impl super::TrapDispatcher {
         } else {
             &mut run_cov_heap[..shape_width]
         };
+        // Pre-resolve 8bpp glyph transfer semantics once outside the row loop
+        // (source_is_black is always `true` for ShapeOp::Glyph).
+        let glyph_8bpp_transfer: Option<(Option<u8>, bool)> =
+            if glyph_detail && pixel_size == 8 && installed_raw_pixpat.is_none() {
+                match op {
+                    ShapeOp::Glyph(mode) => {
+                        let norm = normalize_boolean_transfer_mode(mode);
+                        let src_black = (norm & 4) == 0;
+                        let transfer = match norm & 3 {
+                            0 => (Some(if src_black { fg_idx } else { bg_idx }), false),
+                            1 => (src_black.then_some(fg_idx), false),
+                            2 => (None, src_black),
+                            3 => (src_black.then_some(bg_idx), false),
+                            _ => (None, false),
+                        };
+                        Some(transfer)
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+        let simple_8bpp_glyph_run: Option<(i16, usize)> = if glyph_8bpp_transfer.is_some()
+            && !vis_region_complex
+            && !clip_region_complex
+        {
+            let run_left = i32::from(r.left).max(i32::from(clip_left)).max(i32::from(bounds_left));
+            let row_end = i64::from(bounds_left) + i64::from(pix_row_bytes);
+            let run_right = i64::from(r.right)
+                .min(i64::from(clip_right))
+                .min(row_end)
+                .min(i64::from(i16::MAX) + 1) as i32;
+            if run_left < run_right {
+                Some((run_left as i16, (run_right - run_left) as usize))
+            } else {
+                Some((r.left, 0))
+            }
+        } else {
+            None
+        };
         for y in r.top..r.bottom {
             if y < clip_top || y >= clip_bottom {
                 continue;
             }
             let dy = (y - bounds_top) as u32;
-            if glyph_detail {
+            if let (Some((constant_write, invert_write)), Some((run_left, count))) =
+                (glyph_8bpp_transfer, simple_8bpp_glyph_run)
+            {
+                if count == 0 {
+                    continue;
+                }
+                for i in 0..count {
+                    run_coverage[i] = coverage_at(y, run_left.wrapping_add(i as i16));
+                }
+                let dx = (run_left - bounds_left) as u32;
+                let row_addr = pix_base + dy * pix_row_bytes + dx;
+                if bus.try_outline_glyph_span_and_write_8bpp(
+                    row_addr,
+                    (run_left, y),
+                    glyph_foreground as u8,
+                    &run_coverage[..count],
+                    MONO_COVERAGE_THRESHOLD,
+                    constant_write,
+                    invert_write,
+                ) {
+                    continue;
+                }
+                // Fallback (on-screen, observed, or non-identity route): feed
+                // `outline_glyph_span` and let the pixel loop below run.
+                bus.outline_glyph_span(
+                    row_addr,
+                    (run_left, y),
+                    count,
+                    1,
+                    glyph_foreground,
+                    &run_coverage[..count],
+                );
+                row_coverage.fill(None);
+                let base = (i32::from(run_left) - i32::from(r.left)) as usize;
+                for i in 0..count {
+                    row_coverage[base + i] = Some(run_coverage[i]);
+                }
+            } else if glyph_detail {
+                let mut row_needs_pixel_loop = glyph_8bpp_transfer.is_none();
+                let mut flush_glyph_run = |bus: &mut MacMemoryBus,
+                                           row_coverage: &mut [Option<u8>],
+                                           run_coverage: &mut [u8],
+                                           start: i16,
+                                           count: usize| {
+                    Self::glyph_run_coverage(row_coverage, r.left, start, count, run_coverage);
+                    let dx = (start - bounds_left) as u32;
+                    let row_addr = pix_base + dy * pix_row_bytes + dx * glyph_lanes;
+                    if let Some((constant_write, invert_write)) = glyph_8bpp_transfer {
+                        if bus.try_outline_glyph_span_and_write_8bpp(
+                            row_addr,
+                            (start, y),
+                            glyph_foreground as u8,
+                            &run_coverage[..count],
+                            MONO_COVERAGE_THRESHOLD,
+                            constant_write,
+                            invert_write,
+                        ) {
+                            let base = (i32::from(start) - i32::from(r.left)) as usize;
+                            row_coverage[base..base + count].fill(None);
+                            return;
+                        }
+                        row_needs_pixel_loop = true;
+                    }
+                    bus.outline_glyph_span(
+                        row_addr,
+                        (start, y),
+                        count,
+                        glyph_lanes as usize,
+                        glyph_foreground,
+                        &run_coverage[..count],
+                    );
+                };
                 let mut run: Option<(i16, usize)> = None;
                 for x in r.left..r.right {
                     let clipped_in = x >= clip_left
@@ -2578,44 +2689,17 @@ impl super::TrapDispatcher {
                         (true, Some((start, count))) => Some((start, count + 1)),
                         (true, None) => Some((x, 1)),
                         (false, Some((start, count))) => {
-                            Self::glyph_run_coverage(
-                                row_coverage,
-                                r.left,
-                                start,
-                                count,
-                                run_coverage,
-                            );
-                            let dx = (start - bounds_left) as u32;
-                            bus.outline_glyph_span(
-                                pix_base + dy * pix_row_bytes + dx * glyph_lanes,
-                                (start, y),
-                                count,
-                                glyph_lanes as usize,
-                                glyph_foreground,
-                                &run_coverage[..count],
-                            );
+                            flush_glyph_run(bus, row_coverage, run_coverage, start, count);
                             None
                         }
                         (false, None) => None,
                     };
                 }
                 if let Some((start, count)) = run {
-                    Self::glyph_run_coverage(
-                        row_coverage,
-                        r.left,
-                        start,
-                        count,
-                        run_coverage,
-                    );
-                    let dx = (start - bounds_left) as u32;
-                    bus.outline_glyph_span(
-                        pix_base + dy * pix_row_bytes + dx * glyph_lanes,
-                        (start, y),
-                        count,
-                        glyph_lanes as usize,
-                        glyph_foreground,
-                        &run_coverage[..count],
-                    );
+                    flush_glyph_run(bus, row_coverage, run_coverage, start, count);
+                }
+                if !row_needs_pixel_loop {
+                    continue;
                 }
             }
             // `hollow` has no coverage, so its columns are skipped before any
@@ -3692,6 +3776,109 @@ mod tests {
                     "screen-port pixel ({x}, {y}) should match screen_port_matching_clut()"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn offscreen_8bpp_glyph_fused_path_matches_observed_fallback_across_modes() {
+        use crate::memory::presentation::OutlineGlyph;
+        use crate::trap::test_helpers::{on_8bpp_68k_port, IndexedPortFixture};
+        use crate::trap::types::{Rect, ShapeOp};
+
+        let width = 16usize;
+        let height = 8usize;
+        let initial: Vec<u8> = (0..width * height).map(|i| ((i * 7 + 3) & 0xFF) as u8).collect();
+        let palette = std::array::from_fn(|i| [i as u8; 3]);
+        let fixture = IndexedPortFixture {
+            bounds: (0, 0, height as i16, width as i16),
+            row_bytes: width as u16,
+            pixels: &initial,
+            fg_index: 0xC3,
+            bg_index: 0x22,
+            vis: ((0, 0, height as i16, width as i16), &[]),
+            clip: ((1, 2, 6, 13), &[]),
+        };
+        let glyph = OutlineGlyph {
+            pixels: (0..24 * 12)
+                .map(|i| match i % 5 {
+                    0 => 0,
+                    1 | 2 => 255,
+                    3 => 140,
+                    _ => 45,
+                })
+                .collect::<Vec<_>>()
+                .into(),
+            width: 24,
+            height: 12,
+            left: 0,
+            top: 0,
+        };
+        let r = Rect {
+            top: 1,
+            left: 1,
+            bottom: 6,
+            right: 14,
+        };
+
+        for mode in 0..=7i16 {
+            let mut fast_cells = Vec::new();
+            let mut slow_cells = Vec::new();
+            let mut probe_hits = 0usize;
+
+            let fast_pixels = on_8bpp_68k_port(&fixture, |disp, cpu, bus| {
+                let port = *disp.current_port;
+                let pm_ptr = bus.read_long(bus.read_long(port + 2));
+                let pix_base = bus.read_long(pm_ptr);
+                // Place screen far away from the offscreen port PixMap.
+                bus.enable_outline_presentation((0x0008_0000, 64, 64, 8, 8), palette, 4);
+                bus.presentation.begin_presentation_text_run(true);
+                bus.presentation.set_test_outline_glyph(Some((glyph.clone(), 2, 1)));
+                disp.draw_generic_shape(cpu, bus, &r, ShapeOp::Glyph(mode), true, |y, x| {
+                    if (x + y) % 3 == 0 {
+                        255
+                    } else if (x + y) % 3 == 1 {
+                        64
+                    } else {
+                        0
+                    }
+                });
+                bus.presentation.set_test_outline_glyph(None);
+                bus.presentation.end_presentation_text_run();
+                for off in 0..(width * height) as u32 {
+                    fast_cells.push(bus.test_detail_signature(pix_base + off));
+                }
+            });
+
+            let slow_pixels = on_8bpp_68k_port(&fixture, |disp, cpu, bus| {
+                let port = *disp.current_port;
+                let pm_ptr = bus.read_long(bus.read_long(port + 2));
+                let pix_base = bus.read_long(pm_ptr);
+                bus.enable_outline_presentation((0x0008_0000, 64, 64, 8, 8), palette, 4);
+                // Arming an access watch forces the unfused outline_glyph_span +
+                // scalar read_byte/write_byte fallback path.
+                bus.arm_access_watch(pix_base, pix_base + (width * height) as u32);
+                bus.presentation.begin_presentation_text_run(true);
+                bus.presentation.set_test_outline_glyph(Some((glyph.clone(), 2, 1)));
+                disp.draw_generic_shape(cpu, bus, &r, ShapeOp::Glyph(mode), true, |y, x| {
+                    if (x + y) % 3 == 0 {
+                        255
+                    } else if (x + y) % 3 == 1 {
+                        64
+                    } else {
+                        0
+                    }
+                });
+                bus.presentation.set_test_outline_glyph(None);
+                bus.presentation.end_presentation_text_run();
+                probe_hits = bus.take_access_watch().expect("armed watch").len();
+                for off in 0..(width * height) as u32 {
+                    slow_cells.push(bus.test_detail_signature(pix_base + off));
+                }
+            });
+
+            assert_eq!(fast_pixels, slow_pixels, "RAM mismatch for mode {mode}");
+            assert_eq!(fast_cells, slow_cells, "detail cell mismatch for mode {mode}");
+            assert!(probe_hits > 0, "fallback must still trigger access watch for mode {mode}");
         }
     }
 }

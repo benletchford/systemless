@@ -1396,8 +1396,16 @@ impl Presentation {
     }
 
     fn changed(&mut self, visible: bool) {
-        self.revision = self.revision.wrapping_add(1);
-        if self.revision == 0 {
+        self.changed_many(1, visible);
+    }
+
+    fn changed_many(&mut self, count: u64, visible: bool) {
+        if count == 0 {
+            return;
+        }
+        let previous = self.revision;
+        self.revision = previous.wrapping_add(count);
+        if self.revision == 0 || self.revision < previous {
             // Even a wrapping counter cannot alias an older cached image.
             self.visible_image.identity = std::rc::Rc::new(());
         }
@@ -2526,6 +2534,28 @@ impl Presentation {
         }
     }
 
+    /// Update retained offscreen glyph cells' underlying guest bytes over a
+    /// contiguous offscreen span while a glyph is active, matching per-byte
+    /// `write_offscreen`.
+    pub(super) fn write_offscreen_glyph_span(&mut self, address: u32, bytes: &[u8]) -> bool {
+        let end = u64::from(address) + bytes.len() as u64;
+        let screen_end =
+            u64::from(self.base) + u64::from(self.row_bytes) * u64::from(self.height);
+        if bytes.is_empty()
+            || self.glyph.is_none()
+            || self.superseded_write.is_some()
+            || end > u64::from(u32::MAX) + 1
+            || !(end <= u64::from(self.base) || u64::from(address) >= screen_end)
+        {
+            return false;
+        }
+        self.changed_many(bytes.len() as u64, false);
+        if self.may_have_offscreen_detail(address, end) {
+            self.offscreen.set_glyph_values(address, bytes);
+        }
+        true
+    }
+
     /// Invalidate the detail under a plain store of `len` bytes at
     /// `address`, exactly as `len` calls to `write` would, when the span lies
     /// wholly offscreen and no glyph or text erase is in progress, and
@@ -3621,6 +3651,66 @@ impl Presentation {
         }
     }
 
+    /// Whether `[address, address + len)` is a wholly offscreen, non-wrapping
+    /// span with an active glyph and no pending superseded write, so outline
+    /// painting and 8bpp glyph stores can run in one offscreen pass.
+    pub(super) fn can_paint_and_write_offscreen_glyph_span(
+        &self,
+        address: u32,
+        len: usize,
+    ) -> bool {
+        let end = u64::from(address) + len as u64;
+        let screen_end = u64::from(self.base) + u64::from(self.row_bytes) * u64::from(self.height);
+        len > 0
+            && self.glyph.is_some()
+            && self.superseded_write.is_none()
+            && end <= 1 << 32
+            && (end <= u64::from(self.base) || u64::from(address) >= screen_end)
+    }
+
+    /// Fused `glyph_span` + per-written-pixel `write_offscreen` for an 8bpp
+    /// (`lanes == 1`) wholly offscreen glyph row. Callers must first verify
+    /// [`Self::can_paint_and_write_offscreen_glyph_span`].
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn glyph_span_and_write_offscreen_8bpp(
+        &mut self,
+        address: u32,
+        (x0, y): (i16, i16),
+        foreground: u8,
+        backgrounds: &[u8],
+        stored: &[u8],
+        written_values: &[u8],
+        written_threshold: u8,
+        written_count: usize,
+    ) {
+        self.changed_many((backgrounds.len() + written_count) as u64, false);
+        self.include_offscreen_span(address, backgrounds.len());
+        let Some((glyph, h, v)) = &self.glyph else {
+            return;
+        };
+        let scale = self.scale;
+        let samples = (scale * scale) as usize;
+        let in_text_run = self.in_text_run;
+        let run_ink = &mut self.offscreen_run_ink;
+        let rows = GlyphRowSamples::new((glyph, *h, *v), scale, y);
+        let covered = rows.covered_pixel_range(x0, backgrounds.len());
+        let fg = [foreground];
+        self.offscreen.paint_glyph_span(
+            address,
+            x0,
+            &rows,
+            covered,
+            backgrounds,
+            samples,
+            1,
+            &fg,
+            stored,
+            Some((written_values, written_threshold)),
+            in_text_run,
+            run_ink,
+        );
+    }
+
     /// `glyph_pixel` for a run of consecutive guest pixels of `lanes` bytes
     /// each, starting at `address` (pixel `x0`, row `y`): byte `i` is lane
     /// `i % lanes` of pixel `x0 + i / lanes`, with foreground byte
@@ -3646,9 +3736,7 @@ impl Presentation {
             }
             return;
         }
-        for _ in backgrounds {
-            self.changed(false);
-        }
+        self.changed_many(backgrounds.len() as u64, false);
         self.include_offscreen_span(address, backgrounds.len());
         let Some((glyph, h, v)) = &self.glyph else {
             return;
@@ -3662,30 +3750,21 @@ impl Presentation {
         // background the store must not show. Elsewhere a blank cell would
         // show exactly the unchanged byte, so none is made.
         let rows = GlyphRowSamples::new((glyph, *h, *v), scale, y);
-        let mut cached_pixel = usize::MAX;
-        let mut cached_coverage: Option<[u8; TILE_SAMPLES]> = None;
-        self.offscreen.selected_cells_mut_or_insert(
+        let pixel_count = backgrounds.len().div_ceil(lanes);
+        let covered = rows.covered_pixel_range(x0, pixel_count);
+        self.offscreen.paint_glyph_span(
             address,
+            x0,
+            &rows,
+            covered,
             backgrounds,
             samples,
-            |i| {
-                let pixel = i / lanes;
-                if pixel != cached_pixel {
-                    cached_pixel = pixel;
-                    cached_coverage = rows.cell(x0.wrapping_add(pixel as i16));
-                }
-                (cached_coverage.is_some() || stored[pixel] != 0).then_some(cached_coverage)
-            },
-            |i, coverage, cell| {
-                if let Some(alphas) = coverage {
-                    paint_offscreen_glyph_coverage(
-                        cell,
-                        &alphas[..samples],
-                        foreground[i % lanes],
-                        (in_text_run, run_ink, address + i as u32),
-                    );
-                }
-            },
+            lanes,
+            foreground,
+            stored,
+            None,
+            in_text_run,
+            run_ink,
         );
     }
 
@@ -3708,6 +3787,22 @@ impl Presentation {
     }
 }
 
+/// Branchlessly classify 8 little-endian coverage bytes in `val` into
+/// `(full_mask, partial_mask)`: bit `i` of `full_mask` is set iff byte `i`
+/// is 255; bit `i` of `partial_mask` is set iff byte `i` is in `1..=254`.
+#[inline(always)]
+fn classify_u64_le(val: u64) -> (u8, u8) {
+    const LO7: u64 = 0x7F7F_7F7F_7F7F_7F7F;
+    const HI1: u64 = 0x8080_8080_8080_8080;
+    const PACK: u64 = 0x0002_0408_1020_4081;
+    let nz_bits = (((val & LO7).wrapping_add(LO7)) | val) & HI1;
+    let nval = !val;
+    let ff_bits = !(((nval & LO7).wrapping_add(LO7)) | nval) & HI1;
+    let nz = (nz_bits.wrapping_mul(PACK) >> 56) as u8;
+    let ff = (ff_bits.wrapping_mul(PACK) >> 56) as u8;
+    (ff, nz & !ff)
+}
+
 /// Paint the glyph's coverage for guest pixel (`x`, `y`) into one offscreen
 /// cell: the offscreen half of `Presentation::glyph_pixel`, shared with the
 /// span form. Opaque runs record each inked sample in `run_ink`.
@@ -3718,145 +3813,204 @@ fn paint_offscreen_glyph_cell(
     (x, y, foreground): (i16, i16, u8),
     (in_text_run, run_ink, address): (bool, &mut OffscreenRunInk, u32),
 ) {
-    if let Some(alphas) = offscreen_glyph_cell_coverage((glyph, h, v), scale, (x, y)) {
-        paint_offscreen_glyph_coverage(
-            cell,
-            &alphas[..(scale * scale) as usize],
-            foreground,
-            (in_text_run, run_ink, address),
-        );
+    let mut alphas = [0u8; TILE_SAMPLES];
+    let (full, partial) = GlyphRowSamples::new((glyph, h, v), scale, y).read_cell_into(x, &mut alphas);
+    let mask = full | partial;
+    if mask != 0 {
+        if in_text_run {
+            *run_ink.entry(address).or_insert(0) |= mask;
+        }
+        cell.paint_glyph_classified(full, partial, &alphas, foreground);
     }
 }
 
-/// The glyph's coverage of guest pixel (`x`, `y`), one sample per entry, or
-/// `None` when the glyph leaves the pixel uncovered.
-fn offscreen_glyph_cell_coverage(
-    glyph: (&OutlineGlyph, i16, i16),
-    scale: u32,
-    (x, y): (i16, i16),
-) -> Option<[u8; TILE_SAMPLES]> {
-    GlyphRowSamples::new(glyph, scale, y).cell(x)
-}
-
 /// The glyph's sample rows under guest row `y`, found once for a run of
-/// pixels along the row; `cell` reads each pixel's coverage from them.
-struct GlyphRowSamples<'a> {
+/// pixels along the row; `read_cell_into` reads each pixel's coverage from
+/// them.
+pub(super) struct GlyphRowSamples<'a> {
     glyph: &'a OutlineGlyph,
     h: i16,
     scale: usize,
     /// Each sample row's glyph row, empty where the glyph has none.
     rows: [&'a [u8]; 4],
     any_row: bool,
+    all_rows: bool,
 }
 
 impl<'a> GlyphRowSamples<'a> {
+    #[inline]
     fn new((glyph, h, v): (&'a OutlineGlyph, i16, i16), scale: u32, y: i16) -> Self {
         let scale = scale as usize;
         assert!(scale * scale <= TILE_SAMPLES, "cell samples exceed a tile");
         let gy0 = (i32::from(y) - i32::from(v)) * scale as i32 - glyph.top;
         let mut rows: [&[u8]; 4] = [&[]; 4];
+        let mut any_row = false;
+        let mut all_rows = true;
         for (sy, row) in rows[..scale].iter_mut().enumerate() {
             let gy = gy0 + sy as i32;
             if gy >= 0 && gy < glyph.height {
                 *row = &glyph.pixels[(gy * glyph.width) as usize..][..glyph.width as usize];
+                any_row = true;
+            } else {
+                all_rows = false;
             }
         }
-        let any_row = rows.iter().any(|row| !row.is_empty());
         Self {
             glyph,
             h,
             scale,
             rows,
             any_row,
+            all_rows,
         }
     }
 
-    /// The coverage of pixel `x`, one sample per entry, or `None` when the
-    /// glyph leaves it uncovered.
-    fn cell(&self, x: i16) -> Option<[u8; TILE_SAMPLES]> {
+    /// The sub-range of pixel offsets `0..count` (starting at `x0`) whose
+    /// glyph column interval overlaps `[0, glyph.width)` on a non-empty row.
+    /// Pixels outside this range are guaranteed uncovered.
+    #[inline]
+    fn covered_pixel_range(&self, x0: i16, count: usize) -> std::ops::Range<usize> {
+        if !self.any_row || count == 0 || self.glyph.width <= 0 {
+            return 0..0;
+        }
+        if i64::from(x0) + count as i64 > i64::from(i16::MAX) + 1 {
+            return 0..count;
+        }
+        let scale = self.scale as i64;
+        let base_gx = (i64::from(x0) - i64::from(self.h)) * scale - i64::from(self.glyph.left);
+        let width = i64::from(self.glyph.width);
+        if base_gx >= width {
+            return 0..0;
+        }
+        let start = if base_gx < 0 {
+            ((-base_gx) / scale).min(count as i64) as usize
+        } else {
+            0
+        };
+        let end = ((width - base_gx + scale - 1) / scale).clamp(start as i64, count as i64) as usize;
+        start..end
+    }
+
+    /// Read pixel `x`'s coverage into `alphas` (only guaranteed populated for
+    /// lanes set in `partial`) and return `(full_mask, partial_mask)`.
+    #[inline(always)]
+    pub(super) fn read_cell_into(&self, x: i16, alphas: &mut [u8; TILE_SAMPLES]) -> (u16, u16) {
         let scale = self.scale;
         let width = self.glyph.width;
         let gx0 = (i32::from(x) - i32::from(self.h)) * scale as i32 - self.glyph.left;
         if !self.any_row || gx0 + scale as i32 <= 0 || gx0 >= width {
+            return (0, 0);
+        }
+        if gx0 >= 0 && gx0 + scale as i32 <= width {
+            let gx0 = gx0 as usize;
+            if scale == 4 {
+                let (r0, r1, r2, r3) = if self.all_rows {
+                    (
+                        u32::from_le_bytes(self.rows[0][gx0..gx0 + 4].try_into().unwrap()),
+                        u32::from_le_bytes(self.rows[1][gx0..gx0 + 4].try_into().unwrap()),
+                        u32::from_le_bytes(self.rows[2][gx0..gx0 + 4].try_into().unwrap()),
+                        u32::from_le_bytes(self.rows[3][gx0..gx0 + 4].try_into().unwrap()),
+                    )
+                } else {
+                    (
+                        if self.rows[0].is_empty() {
+                            0
+                        } else {
+                            u32::from_le_bytes(self.rows[0][gx0..gx0 + 4].try_into().unwrap())
+                        },
+                        if self.rows[1].is_empty() {
+                            0
+                        } else {
+                            u32::from_le_bytes(self.rows[1][gx0..gx0 + 4].try_into().unwrap())
+                        },
+                        if self.rows[2].is_empty() {
+                            0
+                        } else {
+                            u32::from_le_bytes(self.rows[2][gx0..gx0 + 4].try_into().unwrap())
+                        },
+                        if self.rows[3].is_empty() {
+                            0
+                        } else {
+                            u32::from_le_bytes(self.rows[3][gx0..gx0 + 4].try_into().unwrap())
+                        },
+                    )
+                };
+                let lo = u64::from(r0) | (u64::from(r1) << 32);
+                let hi = u64::from(r2) | (u64::from(r3) << 32);
+                if (lo | hi) == 0 {
+                    return (0, 0);
+                }
+                let (f_lo, p_lo) = classify_u64_le(lo);
+                let (f_hi, p_hi) = classify_u64_le(hi);
+                let full = u16::from(f_lo) | (u16::from(f_hi) << 8);
+                let partial = u16::from(p_lo) | (u16::from(p_hi) << 8);
+                if partial != 0 {
+                    alphas[..8].copy_from_slice(&lo.to_le_bytes());
+                    alphas[8..16].copy_from_slice(&hi.to_le_bytes());
+                }
+                return (full, partial);
+            }
+            let mut full = 0u16;
+            let mut partial = 0u16;
+            for (sy, row) in self.rows[..scale].iter().enumerate() {
+                if row.is_empty() {
+                    continue;
+                }
+                let base = sy * scale;
+                for sx in 0..scale {
+                    let a = row[gx0 + sx];
+                    if a == 255 {
+                        full |= 1u16 << (base + sx);
+                    } else if a != 0 {
+                        partial |= 1u16 << (base + sx);
+                        alphas[base + sx] = a;
+                    }
+                }
+            }
+            return (full, partial);
+        }
+        let mut full = 0u16;
+        let mut partial = 0u16;
+        for (sy, row) in self.rows[..scale].iter().enumerate() {
+            if row.is_empty() {
+                continue;
+            }
+            let base = sy * scale;
+            for sx in 0..scale {
+                let gx = gx0 + sx as i32;
+                if gx >= 0 && gx < width {
+                    let a = row[gx as usize];
+                    if a == 255 {
+                        full |= 1u16 << (base + sx);
+                    } else if a != 0 {
+                        partial |= 1u16 << (base + sx);
+                        alphas[base + sx] = a;
+                    }
+                }
+            }
+        }
+        (full, partial)
+    }
+
+    /// The coverage of pixel `x`, one sample per entry, or `None` when the
+    /// glyph leaves it uncovered.
+    #[cfg(test)]
+    fn cell(&self, x: i16) -> Option<[u8; TILE_SAMPLES]> {
+        let mut raw = [0u8; TILE_SAMPLES];
+        let (full, partial) = self.read_cell_into(x, &mut raw);
+        if (full | partial) == 0 {
             return None;
         }
         let mut alphas = [0u8; TILE_SAMPLES];
-        let mut any = 0u8;
-        let rows = self.rows[..scale].iter().enumerate();
-        if gx0 >= 0 && gx0 + scale as i32 <= width {
-            // Wholly inside the glyph's columns: copy small 1..=4 sample rows inline
-            // without calling libc memmove.
-            let gx0 = gx0 as usize;
-            match scale {
-                2 => {
-                    for (sy, row) in rows.filter(|(_, row)| !row.is_empty()) {
-                        let a0 = row[gx0];
-                        let a1 = row[gx0 + 1];
-                        let dst = sy * 2;
-                        alphas[dst] = a0;
-                        alphas[dst + 1] = a1;
-                        any |= a0 | a1;
-                    }
-                }
-                4 => {
-                    for (sy, row) in rows.filter(|(_, row)| !row.is_empty()) {
-                        let a0 = row[gx0];
-                        let a1 = row[gx0 + 1];
-                        let a2 = row[gx0 + 2];
-                        let a3 = row[gx0 + 3];
-                        let dst = sy * 4;
-                        alphas[dst] = a0;
-                        alphas[dst + 1] = a1;
-                        alphas[dst + 2] = a2;
-                        alphas[dst + 3] = a3;
-                        any |= a0 | a1 | a2 | a3;
-                    }
-                }
-                _ => {
-                    for (sy, row) in rows.filter(|(_, row)| !row.is_empty()) {
-                        let dst = sy * scale;
-                        for sx in 0..scale {
-                            let a = row[gx0 + sx];
-                            alphas[dst + sx] = a;
-                            any |= a;
-                        }
-                    }
-                }
-            }
-        } else {
-            for (sy, row) in rows.filter(|(_, row)| !row.is_empty()) {
-                for sx in 0..scale {
-                    let gx = gx0 + sx as i32;
-                    if gx >= 0 && gx < width {
-                        alphas[sy * scale + sx] = row[gx as usize];
-                        any |= row[gx as usize];
-                    }
-                }
+        for i in 0..self.scale * self.scale {
+            if full & (1u16 << i) != 0 {
+                alphas[i] = 255;
+            } else if partial & (1u16 << i) != 0 {
+                alphas[i] = raw[i];
             }
         }
-        (any != 0).then_some(alphas)
+        Some(alphas)
     }
-}
-
-/// Paint `alphas`, a covered pixel's samples, into its offscreen cell.
-fn paint_offscreen_glyph_coverage(
-    cell: &mut offscreen::OffscreenCellMut<'_>,
-    alphas: &[u8],
-    foreground: u8,
-    (in_text_run, run_ink, address): (bool, &mut OffscreenRunInk, u32),
-) {
-    if in_text_run {
-        let mut mask = 0u16;
-        for (i, &alpha) in alphas.iter().enumerate() {
-            if alpha != 0 {
-                mask |= 1u16 << i;
-            }
-        }
-        if mask != 0 {
-            *run_ink.entry(address).or_insert(0) |= mask;
-        }
-    }
-    cell.paint_glyph(alphas, foreground);
 }
 
 impl MacMemoryBus {
@@ -4245,6 +4399,19 @@ impl MacMemoryBus {
         self.presentation
             .as_ref()
             .is_some_and(|p| p.detail(address).is_some())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_detail_signature(&self, address: u32) -> Option<(u8, Vec<u8>, Vec<(usize, String)>)> {
+        self.presentation.as_ref()?.detail(address).map(|cell| {
+            let mut ink: Vec<(usize, String)> = cell
+                .ink
+                .iter()
+                .map(|(&sample, ink)| (sample, format!("{ink:?}")))
+                .collect();
+            ink.sort_by_key(|&(sample, _)| sample);
+            (cell.value, cell.indices.clone(), ink)
+        })
     }
 
     /// Whether any ink of the cell at `address` lies over a blend.
@@ -5168,6 +5335,13 @@ impl MacMemoryBus {
     }
 }
 impl PresentationSlot {
+    #[cfg(test)]
+    pub(crate) fn set_test_outline_glyph(&mut self, glyph: Option<(OutlineGlyph, i16, i16)>) {
+        if let Some(mut p) = self.as_mut() {
+            p.glyph = glyph;
+        }
+    }
+
     pub(crate) fn begin_presentation_text_run(&mut self, opaque: bool) {
         if let Some(mut p) = self.as_mut() {
             p.run_ink.clear();
@@ -9727,5 +9901,220 @@ mod tests {
         assert_eq!(pf.guest_values, pr.guest_values);
         assert_eq!(pf.revision, pr.revision);
         assert_eq!(pf.screen_epoch, pr.screen_epoch);
+    }
+
+    #[test]
+    fn glyph_row_samples_covered_pixel_range_matches_per_pixel() {
+        for scale in 1..=4u32 {
+            for (width, height, left, top) in [(9, 7, -3, 2), (13, 11, 1, -5), (4, 4, 0, 0), (1, 1, 5, 0)] {
+                let glyph = OutlineGlyph {
+                    pixels: vec![255u8; (width * height) as usize].into(),
+                    width,
+                    height,
+                    left,
+                    top,
+                };
+                for h in [-4i16, 0, 7] {
+                    for y in -6..8i16 {
+                        let rows = GlyphRowSamples::new((&glyph, h, -1), scale, y);
+                        for x0 in [-10i16, -2, 0, 5, i16::MAX - 3] {
+                            let count = 24usize;
+                            let range = rows.covered_pixel_range(x0, count);
+                            assert!(range.start <= range.end && range.end <= count);
+                            for pixel in 0..count {
+                                let x = x0.wrapping_add(pixel as i16);
+                                if rows.cell(x).is_some() {
+                                    assert!(
+                                        range.contains(&pixel),
+                                        "covered pixel {pixel} (x={x}) missed by range {range:?} at scale={scale}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn write_offscreen_glyph_span_via_bus_write_bytes_matches_per_byte() {
+        let palette = std::array::from_fn(|i| [i as u8; 3]);
+        let setup = || {
+            let mut bus = MacMemoryBus::new(1024 * 1024);
+            bus.enable_outline_presentation((0x1000, 64, 64, 8, 8), palette, 4);
+            let addr = 0x2_0000u32;
+            for i in 0..12u32 {
+                bus.write_byte(addr + i, 0x10 + i as u8);
+            }
+            let glyph = OutlineGlyph {
+                pixels: (0..16 * 4)
+                    .map(|i| match i % 5 {
+                        0 => 0,
+                        1 => 255,
+                        2 => 120,
+                        3 => 255,
+                        _ => 40,
+                    })
+                    .collect::<Vec<_>>()
+                    .into(),
+                width: 16,
+                height: 4,
+                left: 0,
+                top: 0,
+            };
+            bus.presentation.begin_presentation_text_run(true);
+            bus.presentation.as_mut().unwrap().glyph = Some((glyph, 0, 0));
+            bus.outline_glyph_span(addr, (0, 0), 8, 1, 0xCC, &[255, 0, 255, 255, 0, 255, 255, 0]);
+            (bus, addr)
+        };
+
+        let (mut fast, addr) = setup();
+        let (mut slow, _) = setup();
+        let payload = [0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6];
+        fast.write_bytes(addr + 1, &payload);
+        for (i, &b) in payload.iter().enumerate() {
+            slow.write_byte(addr + 1 + i as u32, b);
+        }
+        assert_eq!(fast.read_bytes(addr, 12), slow.read_bytes(addr, 12));
+        for i in 0..12u32 {
+            assert_eq!(
+                fast.presentation.as_ref().unwrap().offscreen.get(addr + i),
+                slow.presentation.as_ref().unwrap().offscreen.get(addr + i),
+                "offscreen cell mismatch at +{i}"
+            );
+        }
+        assert_eq!(
+            fast.presentation.as_ref().unwrap().revision,
+            slow.presentation.as_ref().unwrap().revision
+        );
+
+        // Superseded write must force fallback and skip only the superseded byte.
+        let (mut sup_fast, addr) = setup();
+        let (mut sup_slow, _) = setup();
+        sup_fast.set_idle_test_superseded_store(Some(addr + 2));
+        sup_slow.set_idle_test_superseded_store(Some(addr + 2));
+        sup_fast.write_bytes(addr + 1, &payload);
+        for (i, &b) in payload.iter().enumerate() {
+            sup_slow.write_byte(addr + 1 + i as u32, b);
+        }
+        for i in 0..12u32 {
+            assert_eq!(
+                sup_fast.presentation.as_ref().unwrap().offscreen.get(addr + i),
+                sup_slow.presentation.as_ref().unwrap().offscreen.get(addr + i),
+                "superseded offscreen cell mismatch at +{i}"
+            );
+        }
+    }
+
+    #[test]
+    fn fused_offscreen_glyph_span_matches_separate_span_and_writes() {
+        let palette = std::array::from_fn(|i| [i as u8; 3]);
+        let make_glyph = |pattern: &[u8]| OutlineGlyph {
+            pixels: pattern.to_vec().into(),
+            width: 16,
+            height: 4,
+            left: 0,
+            top: 0,
+        };
+        // Mix of fully opaque 4x4 cell, partial antialiased cell, empty cell, and mixed cell.
+        let mut g1_px = vec![0u8; 64];
+        let mut g2_px = vec![0u8; 64];
+        for r in 0..4 {
+            for c in 0..4 {
+                g1_px[r * 16 + c] = 255; // pixel 0: full=0xFFFF
+                g1_px[r * 16 + 4 + c] = if c < 2 { 100 } else { 0 }; // pixel 1: partial
+                g1_px[r * 16 + 8 + c] = 0; // pixel 2: uncovered
+                g1_px[r * 16 + 12 + c] = if r == 0 { 255 } else { 64 }; // pixel 3: full + partial
+                // Second overlapping glyph: pixel 1 becomes full=0xFFFF (must clear prior ink!),
+                // pixel 3 gets overlapping partial ink.
+                g2_px[r * 16 + 4 + c] = 255;
+                g2_px[r * 16 + 12 + c] = if c == 3 { 180 } else { 0 };
+            }
+        }
+        let g1 = make_glyph(&g1_px);
+        let g2 = make_glyph(&g2_px);
+        let stored = [255u8, 60, 255, 255, 0, 255];
+
+        for &(constant_write, invert_write) in &[(Some(0xCC), false), (None, true), (None, false)] {
+            let mut fast = MacMemoryBus::new(1024 * 1024);
+            let mut slow = MacMemoryBus::new(1024 * 1024);
+            fast.enable_outline_presentation((0x1000, 64, 64, 8, 8), palette, 4);
+            slow.enable_outline_presentation((0x1000, 64, 64, 8, 8), palette, 4);
+            let addr = 0x2_0000u32;
+            for i in 0..8u32 {
+                fast.write_byte(addr + i, 0x20 + i as u8);
+                slow.write_byte(addr + i, 0x20 + i as u8);
+            }
+            fast.presentation.begin_presentation_text_run(true);
+            slow.presentation.begin_presentation_text_run(true);
+
+            for (glyph, fg) in [(&g1, 0xAAu8), (&g2, 0xBBu8)] {
+                fast.presentation.as_mut().unwrap().glyph = Some((glyph.clone(), 0, 0));
+                slow.presentation.as_mut().unwrap().glyph = Some((glyph.clone(), 0, 0));
+
+                assert!(fast.try_outline_glyph_span_and_write_8bpp(
+                    addr,
+                    (0, 0),
+                    fg,
+                    &stored,
+                    128,
+                    constant_write,
+                    invert_write,
+                ));
+
+                slow.outline_glyph_span(addr, (0, 0), stored.len(), 1, u32::from(fg), &stored);
+                for (i, &s) in stored.iter().enumerate() {
+                    if s >= 128 {
+                        let old = slow.read_byte(addr + i as u32);
+                        let next = if let Some(px) = constant_write {
+                            px
+                        } else if invert_write {
+                            !old
+                        } else {
+                            old
+                        };
+                        slow.write_byte(addr + i as u32, next);
+                    }
+                }
+            }
+
+            fast.presentation.as_mut().unwrap().glyph = None;
+            slow.presentation.as_mut().unwrap().glyph = None;
+            fast.presentation.end_presentation_text_run();
+            slow.presentation.end_presentation_text_run();
+
+            assert_eq!(fast.read_bytes(addr, 8), slow.read_bytes(addr, 8));
+            for i in 0..8u32 {
+                assert_eq!(
+                    fast.presentation.as_ref().unwrap().offscreen.get(addr + i),
+                    slow.presentation.as_ref().unwrap().offscreen.get(addr + i),
+                    "fused vs separate mismatch at +{i} (const={constant_write:?}, inv={invert_write})"
+                );
+            }
+            assert_eq!(
+                fast.presentation.as_ref().unwrap().revision,
+                slow.presentation.as_ref().unwrap().revision
+            );
+        }
+
+        // Write probe or access watch must decline the fused path without mutating RAM.
+        let mut bus = MacMemoryBus::new(1024 * 1024);
+        bus.enable_outline_presentation((0x1000, 64, 64, 8, 8), palette, 4);
+        let addr = 0x2_0000u32;
+        bus.write_byte(addr, 0x42);
+        bus.presentation.as_mut().unwrap().glyph = Some((g1, 0, 0));
+        bus.arm_access_watch(addr, addr + 8);
+        assert!(!bus.try_outline_glyph_span_and_write_8bpp(
+            addr,
+            (0, 0),
+            0xAA,
+            &stored,
+            128,
+            Some(0xCC),
+            false,
+        ));
+        assert_eq!(bus.read_byte(addr), 0x42);
+        let _ = bus.take_access_watch();
     }
 }
