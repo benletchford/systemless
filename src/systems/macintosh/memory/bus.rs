@@ -3315,7 +3315,9 @@ impl MacMemoryBus {
         let Some(mut p) = self.presentation.as_mut() else {
             return false;
         };
-        if p.write_offscreen_span(address, data.len()) {
+        if p.write_offscreen_span(address, data.len())
+            || p.write_offscreen_glyph_span(address, data)
+        {
             drop(p);
             self.ram.write_bytes_in_bounds(address as usize, data);
         } else if p.can_sync_plain_screen_row(address, data.len()) {
@@ -3329,6 +3331,95 @@ impl MacMemoryBus {
         } else {
             return false;
         }
+        self.refresh_store_filter();
+        true
+    }
+
+    /// How an 8bpp bitmap glyph writes a covered pixel byte: either a constant
+    /// palette index (`srcCopy`/`srcOr`/`notSrcCopy`/`srcBic`), an indexed
+    /// invert (`srcXor`), or unchanged (`notSrcOr`/`notSrcXor`/`notSrcBic`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn try_outline_glyph_span_and_write_8bpp(
+        &mut self,
+        address: u32,
+        (x0, y): (i16, i16),
+        foreground: u8,
+        stored: &[u8],
+        written_threshold: u8,
+        constant_write: Option<u8>,
+        invert_write: bool,
+    ) -> bool {
+        let count = stored.len();
+        if count == 0
+            || written_threshold == 0
+            || self.foreign_address_space.is_some()
+            || self.legacy_sound_watch.is_some()
+            || !self.presented_bytes_gates_open()
+            || self.observes_individual_reads()
+        {
+            return false;
+        }
+        let Some(translated) = self.range_translates_contiguously(address, count) else {
+            return false;
+        };
+        if translated != address {
+            return false;
+        }
+        let end = u64::from(translated) + count as u64;
+        if end > u64::from(self.ram_size)
+            || self.readonly_code_overlaps(translated, count as u32)
+        {
+            return false;
+        }
+        let mut p = match self.presentation.as_mut() {
+            Some(p) if p.can_paint_and_write_offscreen_glyph_span(translated, count) => p,
+            _ => return false,
+        };
+        let mut bg_stack = [0u8; 64];
+        let mut bg_heap;
+        let backgrounds: &mut [u8] = if count <= bg_stack.len() {
+            &mut bg_stack[..count]
+        } else {
+            bg_heap = vec![0u8; count];
+            &mut bg_heap
+        };
+        let Some(ram_slice) = self.ram.slice_at_mut(translated as usize, count) else {
+            return false;
+        };
+        backgrounds.copy_from_slice(ram_slice);
+        let mut written_count = 0usize;
+        if let Some(pixel) = constant_write {
+            for i in 0..count {
+                if stored[i] >= written_threshold {
+                    ram_slice[i] = pixel;
+                    written_count += 1;
+                }
+            }
+        } else if invert_write {
+            for i in 0..count {
+                if stored[i] >= written_threshold {
+                    ram_slice[i] = !backgrounds[i];
+                    written_count += 1;
+                }
+            }
+        } else {
+            for &s in stored {
+                if s >= written_threshold {
+                    written_count += 1;
+                }
+            }
+        }
+        p.glyph_span_and_write_offscreen_8bpp(
+            translated,
+            (x0, y),
+            foreground,
+            backgrounds,
+            stored,
+            ram_slice,
+            written_threshold,
+            written_count,
+        );
+        drop(p);
         self.refresh_store_filter();
         true
     }

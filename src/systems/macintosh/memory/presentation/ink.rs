@@ -93,19 +93,45 @@ impl CellInk {
         out
     }
 
-    /// A block inking each sample set in `mask` with `foreground` at
-    /// `alphas[sample]` over the solid background `backgrounds[sample]`.
-    pub(super) fn painted(mask: u16, foreground: u8, alphas: &[u8], backgrounds: &[u8]) -> Self {
-        let mut block = Self::EMPTY;
-        block.present = mask;
+    /// Populate an empty block in-place, inking each sample set in `mask` with
+    /// `foreground` at `alphas[sample]` over solid `backgrounds[sample]`.
+    #[inline(always)]
+    pub(super) fn paint_fresh(
+        &mut self,
+        mask: u16,
+        foreground: u8,
+        alphas: &[u8],
+        backgrounds: &[u8],
+    ) {
+        debug_assert_eq!(self.present, 0);
+        debug_assert_eq!(self.complex, 0);
+        self.present = mask;
         for sample in Bits(mask) {
-            block.packed[sample] = Packed(
+            self.packed[sample] = Packed(
                 u32::from(foreground)
                     | u32::from(alphas[sample]) << 8
                     | u32::from(backgrounds[sample]) << 16,
             );
         }
-        block
+    }
+
+    /// Populate an empty block in-place for a newly inserted cell whose
+    /// underlying samples all hold the same `background` index.
+    #[inline(always)]
+    pub(super) fn paint_fresh_solid(
+        &mut self,
+        mask: u16,
+        foreground: u8,
+        alphas: &[u8],
+        background: u8,
+    ) {
+        debug_assert_eq!(self.present, 0);
+        debug_assert_eq!(self.complex, 0);
+        self.present = mask;
+        let fg_bg = u32::from(foreground) | (u32::from(background) << 16);
+        for sample in Bits(mask) {
+            self.packed[sample] = Packed(fg_bg | (u32::from(alphas[sample]) << 8));
+        }
     }
 
     /// This block with ink only on samples below `len`.
