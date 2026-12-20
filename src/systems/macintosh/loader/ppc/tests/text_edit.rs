@@ -2380,6 +2380,18 @@ fn ppc_te_word_bounds_include_a_comma_after_a_nonbreaking_space() {
 }
 
 #[test]
+fn ppc_te_word_bounds_include_a_fraction_slash_after_a_nonbreaking_space() {
+    for first in [b'a', b'1'] {
+        let text = [first, 0xCA, 0xDA, b'b'];
+        for offset in 0..3 {
+            assert_eq!(ppc_te_word_bounds(&text, offset), (0, 3));
+        }
+        assert_eq!(ppc_te_word_bounds(&text, 3), (3, 4));
+        assert_eq!(ppc_te_word_bounds(&[first, b' ', 0xDA, b'b'], 0), (0, 1));
+    }
+}
+
+#[test]
 fn ppc_te_word_bounds_include_a_connector_after_a_nonbreaking_space() {
     for mark in [b'-', b'.'] {
         let text = [b'a', 0xCA, mark, b'b'];
