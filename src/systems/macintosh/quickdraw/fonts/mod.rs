@@ -70,7 +70,7 @@ pub(crate) fn system_control_glyph(
     });
     match ch {
         '\u{10}' => Some((&ARROW, &ARROW_INK[..])),
-        '\u{4}' | '\u{7f}' => Some((&MISSING, &MISSING_INK[..])),
+        '\u{1}' | '\u{4}' | '\u{7f}' => Some((&MISSING, &MISSING_INK[..])),
         _ => None,
     }
 }

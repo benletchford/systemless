@@ -11434,16 +11434,18 @@
     }
 
     #[test]
-    fn modal_forward_delete_draws_the_chicago_missing_character_box() {
+    fn modal_home_and_forward_delete_draw_the_chicago_missing_character_box() {
         let (mut disp, _, mut bus) = setup();
         let base = 0x300000;
         disp.set_screen_mode_for_test(base, 64, 512, 342, 1);
         disp.draw_edit_text_with_cursor(
-            &mut bus, 20, 20, 40, 100, "\x7F", None, None, None, true,
+            &mut bus, 20, 20, 40, 100, "\x01\x7F", None, None, None, true,
         );
         // The Mac OS 8.1 Chicago box has a one-pixel border and hollow centre.
         let ink = |x| (20..40).filter(|&y| screen_pixel_is_set(&bus, base, 64, x, y)).count();
-        assert_eq!([ink(21), ink(22), ink(23), ink(24), ink(25)], [9, 2, 2, 9, 0]);
+        for x in [21, 27] {
+            assert_eq!([ink(x), ink(x + 1), ink(x + 2), ink(x + 3), ink(x + 4)], [9, 2, 2, 9, 0]);
+        }
     }
 
     #[test]
@@ -17788,6 +17790,8 @@
 
         for (key, ch, expected, caret) in [
             (0x7B, 0x1C, "du", 1),
+            (0x73, 0x01, "d\x01u", 2), // Home inserts a literal byte on Mac OS 8.1.
+            (0x33, 0x08, "du", 1),
             (0x75, 0x7F, "d\x7Fu", 2),
             (0x33, 0x08, "du", 1),
             (0x0E, 0x8E, "déu", 2), // MacRoman é occupies one byte.

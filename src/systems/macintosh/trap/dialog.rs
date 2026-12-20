@@ -14526,7 +14526,10 @@ impl super::TrapDispatcher {
                                     crate::dialog_manager::DialogFilterDecision::Unhandled => {
                                         let char_code = (e.message & 0xFF) as u8;
                                         let key_code = ((e.message >> 8) & 0xFF) as u8;
-                                        if matches!(char_code, 0x08 | 0x1C | 0x1D)
+                                        // Mac OS 8.1 ModalDialog inserts Home as a literal byte.
+                                        // Check the physical key to distinguish Control-A.
+                                        if (key_code, char_code) == (0x73, 0x01)
+                                            || matches!(char_code, 0x08 | 0x1C | 0x1D)
                                             || (matches!(char_code, 0x1E | 0x1F)
                                                 && self.modal_edit_is_single_line())
                                             || char_code >= 0x20
