@@ -1594,7 +1594,14 @@ pub(super) fn ppc_te_point_to_offset(
     v: i16,
     h: i16,
 ) -> Option<usize> {
-    ppc_te_hit_test(memory, handles, te_handle, v, h).map(|(caret, _)| caret)
+    ppc_te_hit_test(memory, handles, te_handle, v, h, PpcCaretMode::TextEdit)
+        .map(|(caret, _)| caret)
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum PpcCaretMode {
+    TextEdit,
+    Dialog,
 }
 
 // The caret snaps to the nearest edge, but a double-click anywhere
@@ -1605,6 +1612,7 @@ pub(super) fn ppc_te_hit_test(
     te_handle: u32,
     v: i16,
     h: i16,
+    mode: PpcCaretMode,
 ) -> Option<(usize, usize)> {
     let te_ptr = ppc_te_record_ptr(memory, te_handle)?;
     let text = ppc_te_text_bytes(memory, handles, te_handle)?;
@@ -1666,7 +1674,13 @@ pub(super) fn ppc_te_hit_test(
         let next = advance.saturating_add(char_width);
         if target_x < next {
             let glyph = start + index;
-            let trailing = target_x >= advance.saturating_add(char_width / 2);
+            let midpoint = advance.saturating_add(char_width / 2);
+            // Roman dialog fields retain the leading caret through the
+            // midpoint on both mouse-down and drag tracking.
+            let trailing = match mode {
+                PpcCaretMode::TextEdit => target_x >= midpoint,
+                PpcCaretMode::Dialog => target_x > midpoint,
+            };
             return Some((glyph + usize::from(trailing), glyph));
         }
         advance = next;
@@ -1822,6 +1836,7 @@ pub(super) fn ppc_te_click(
     handles: &[PpcHandleRecord],
     te_handle: u32,
     (v, h): (i16, i16),
+    mode: PpcCaretMode,
     extend: bool,
     tick_count: u32,
     direction: Option<&mut Option<(u32, u16, u16)>>,
@@ -1829,7 +1844,7 @@ pub(super) fn ppc_te_click(
     let previous = direction.as_deref().copied().flatten();
     let te_ptr = ppc_te_record_ptr(memory, te_handle)?;
     let text = ppc_te_text_bytes(memory, handles, te_handle)?;
-    let (offset, glyph) = ppc_te_hit_test(memory, handles, te_handle, v, h)?;
+    let (offset, glyph) = ppc_te_hit_test(memory, handles, te_handle, v, h, mode)?;
 
     let previous_time = memory
         .read_u32_be(te_ptr + PPC_TE_CLICK_TIME_OFFSET)

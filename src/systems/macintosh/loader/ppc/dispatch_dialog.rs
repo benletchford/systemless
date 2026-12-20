@@ -1986,6 +1986,7 @@ fn ppc_dispatch_dialog_compatibility(
                                 event.where_v.saturating_sub(bounds.0),
                                 event.where_h.saturating_sub(bounds.1),
                             ),
+                            PpcCaretMode::Dialog,
                             event.modifiers & 0x0200 != 0,
                             event.when,
                             None,
@@ -6559,6 +6560,7 @@ fn ppc_modal_dialog(
                             memory, handles, handle,
                             tracking.mouse_v.saturating_sub(bounds.0),
                             tracking.mouse_h.saturating_sub(bounds.1),
+                            PpcCaretMode::Dialog,
                         )?;
                         let ptr = ppc_te_record_ptr(memory, handle)?;
                         // Extend a double-click by whole words, keeping the
@@ -6781,6 +6783,7 @@ fn ppc_modal_dialog(
                                 event.where_v.saturating_sub(bounds.0),
                                 event.where_h.saturating_sub(bounds.1),
                             ),
+                            PpcCaretMode::Dialog,
                             event.modifiers & 0x0200 != 0,
                             event.when,
                             Some(&mut startup.modal_shift_selection),
