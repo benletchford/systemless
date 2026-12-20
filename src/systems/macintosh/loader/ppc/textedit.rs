@@ -1700,13 +1700,16 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
     let suffix = |i: usize| {
         i > 0 && matches!(text.get(i), Some(b'%' | 0xA2 | 0xE4)) && text[i - 1].is_ascii_digit()
     };
-    // After a nonbreaking space, Roman TextEdit includes the hyphen or
-    // period up to (but excluding) the following letter in the left word.
+    // A nonbreaking space can bind punctuation to the word on its left.
+    // The gap classifier checks the character before the run of spaces.
     let trailing_mark = |i: usize| {
         i > 0
             && text[i - 1] == 0xCA
-            && matches!(text.get(i), Some(b'-' | b'.'))
-            && text.get(i + 1).copied().is_some_and(letter)
+            && match text.get(i) {
+                Some(b'%') => true,
+                Some(b'-' | b'.') => text.get(i + 1).copied().is_some_and(letter),
+                _ => false,
+            }
     };
     // Roman TextEdit keeps an embedded nonbreaking space inside a word.
     // Use the same boundary for clicks on the gap and scans from either side.
@@ -1729,11 +1732,18 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
             while text.get(end) == Some(&0xCA) {
                 end += 1;
             }
+            let binds_mark = start > 0
+                && trailing_mark(end)
+                && if text[end] == b'%' {
+                    text[start - 1].is_ascii_digit()
+                } else {
+                    letter(text[start - 1])
+                };
             let breaks = start == 0
                 || !(word_char(text[start - 1]) || suffix(start - 1))
                 || !(text.get(end).copied().is_some_and(word_char)
                     || prefix(end)
-                    || (letter(text[start - 1]) && trailing_mark(end)));
+                    || binds_mark);
             last_gap = (start, end, breaks);
             breaks
         }
