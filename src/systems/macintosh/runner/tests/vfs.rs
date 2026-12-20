@@ -569,3 +569,92 @@ fn finder_layout_restores_from_disk_and_legacy_imports_preserve_guest_coordinate
     assert_eq!(restored.vfs_file_layout("Pilots/A").unwrap().folder, Some(77));
     assert_eq!(restored.vfs_file_layout("Pilots/A").unwrap().icon_location, Some([0, 0]));
 }
+
+#[test]
+fn boot_and_startup_vfs_scans_skip_fork_content_hashing() {
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let data_path = "Nova/Nova Data 1";
+    let sys_path = "Disk/System Folder/System";
+    let cdev_path = "Disk/System Folder/Control Panels/Sound";
+    for (path, data, rsrc, file_type, creator) in [
+        (data_path, vec![0xAB; 4096], vec![0xCD; 2048], *b"DATA", *b"NOVA"),
+        (sys_path, vec![0x11; 1024], vec![0x22; 1024], *b"zsys", *b"MACS"),
+        (cdev_path, vec![0x33; 512], vec![0x44; 512], *b"cdev", *b"sdev"),
+    ] {
+        runner.dispatcher.vfs.insert(path.into(), data);
+        runner.dispatcher.vfs_rsrc.insert(path.into(), rsrc);
+        runner
+            .dispatcher
+            .set_vfs_entry_metadata(path, file_type, creator, 0);
+    }
+
+    let assert_no_fork_hashed = |runner: &FixtureRunner, stage: &str| {
+        for path in [data_path, sys_path, cdev_path] {
+            assert!(
+                !runner
+                    .dispatcher
+                    .vfs
+                    .get_shared(path)
+                    .unwrap()
+                    .has_cached_content_hash(),
+                "{stage} unexpectedly hashed data fork of {path}"
+            );
+            assert!(
+                !runner
+                    .dispatcher
+                    .vfs_rsrc
+                    .get_shared(path)
+                    .unwrap()
+                    .has_cached_content_hash(),
+                "{stage} unexpectedly hashed resource fork of {path}"
+            );
+        }
+    };
+
+    runner.record_launch_media_files();
+    assert_eq!(
+        runner.launch_media_files.as_ref().map(std::collections::BTreeSet::len),
+        Some(3)
+    );
+    assert_no_fork_hashed(&runner, "record_launch_media_files");
+
+    runner.arm_installer_handoff();
+    assert_eq!(
+        runner
+            .installer_handoff_baseline
+            .as_ref()
+            .map(std::collections::BTreeSet::len),
+        Some(3)
+    );
+    assert_no_fork_hashed(&runner, "arm_installer_handoff");
+
+    let baseline = runner.launch_media_files.clone().unwrap();
+    assert_eq!(
+        crate::game::launch::select_installed_application(&mut runner, &baseline),
+        None
+    );
+    assert_no_fork_hashed(&runner, "select_installed_application");
+
+    assert_eq!(
+        crate::game::launch::select_restored_application(&mut runner, &baseline, true),
+        None
+    );
+    assert_no_fork_hashed(&runner, "select_restored_application");
+
+    assert_eq!(runner.start_system_extensions(), 0);
+    assert_no_fork_hashed(&runner, "start_system_extensions");
+
+    assert!(!runner.start_control_panel("Sound"));
+    assert_no_fork_hashed(&runner, "start_control_panel");
+
+    // Sanity check that `vfs_file_summary` does populate the hash cache.
+    let _ = runner.vfs_file_summary(data_path).unwrap();
+    assert!(
+        runner
+            .dispatcher
+            .vfs
+            .get_shared(data_path)
+            .unwrap()
+            .has_cached_content_hash()
+    );
+}
