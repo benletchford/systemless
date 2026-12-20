@@ -208,6 +208,12 @@ enum EditSelection {
     Click(u32),
 }
 
+enum TextHit {
+    Caret,
+    DialogCaret,
+    Glyph,
+}
+
 impl super::TrapDispatcher {
     fn dialog_cancel_item_configuration(&self, bus: &mut MacMemoryBus, dialog: u32) -> Option<i16> {
         let private = self.window_list.has_caller_dialog_private_storage(dialog);
@@ -1347,7 +1353,7 @@ impl super::TrapDispatcher {
     /// glyph cell contains `point` (vertical, horizontal). Used by
     /// TEGetOffset ($A83C) per Inside Macintosh Volume V, V-172.
     fn te_point_to_char(&self, bus: &MacMemoryBus, te_handle: u32, point: (i16, i16)) -> i16 {
-        self.te_hit_test(bus, te_handle, point, false)
+        self.te_hit_test(bus, te_handle, point, TextHit::Caret)
     }
 
     fn te_hit_test(
@@ -1355,7 +1361,7 @@ impl super::TrapDispatcher {
         bus: &MacMemoryBus,
         te_handle: u32,
         point: (i16, i16),
-        hit_glyph: bool,
+        hit: TextHit,
     ) -> i16 {
         let te_ptr = Self::te_record_ptr(bus, te_handle);
         if te_ptr == 0 {
@@ -1449,7 +1455,13 @@ impl super::TrapDispatcher {
             };
             // A caret snaps to the nearer edge. A word selection needs the
             // character under the pointer, including its right half.
-            let threshold = if hit_glyph { advance } else { advance / 2 };
+            let threshold = match hit {
+                TextHit::Caret => advance / 2,
+                // Roman Dialog Manager keeps the leading insertion point
+                // through the midpoint on both mouse-down and drag.
+                TextHit::DialogCaret => (advance / 2 + 1).min(advance),
+                TextHit::Glyph => advance,
+            };
             if point_h < x_cursor.saturating_add(threshold) {
                 return index.min(i16::MAX as usize) as i16;
             }
@@ -5495,7 +5507,7 @@ impl super::TrapDispatcher {
             // Hit-test after binding the shared TERecord to the clicked field.
             // TextEdit compares insertion offsets, so clicks on opposite sides
             // of a caret can match even when several pixels apart.
-            let caret = self.te_point_to_char(bus, text_handle, point);
+            let caret = self.te_hit_test(bus, text_handle, point, TextHit::DialogCaret);
             // Shift changes how this press selects text, but its offset and
             // time still count toward the next ordinary double-click.
             let (when, extend, allow_word) = match selection {
@@ -5522,7 +5534,7 @@ impl super::TrapDispatcher {
                 caret
             };
             if word {
-                let glyph = self.te_hit_test(bus, text_handle, point, true);
+                let glyph = self.te_hit_test(bus, text_handle, point, TextHit::Glyph);
                 let (start, end) = self.modal_word_bounds(bus, text_handle, glyph as usize);
                 item.sel_start = start as i16;
                 item.sel_end = end as i16;
@@ -11676,7 +11688,7 @@ impl super::TrapDispatcher {
                 return;
             }
             let point = global_to_dialog_local_point(tracking.bounds, pos.0, pos.1);
-            let end = self.te_point_to_char(bus, handle, point);
+            let end = self.te_hit_test(bus, handle, point, TextHit::DialogCaret);
             // Keep the original word selected even when reversing direction.
             let (start, end) = if let Some(word_end) = drag.word_end {
                 // The moving caret is exclusive on the right. Expand the

@@ -8598,7 +8598,7 @@
     #[test]
     fn modal_plain_click_after_shift_click_matches_the_press_offset_and_time() {
         // Mac OS 8.1 selects the word when Shift is released between presses.
-        for (when, x, expected) in [(107, 228, (0, 2)), (121, 228, (1, 1)), (107, 233, (2, 2))] {
+        for (when, x, expected) in [(107, 228, (0, 2)), (121, 228, (1, 1)), (107, 233, (0, 2)), (107, 234, (2, 2))] {
             let result = modal_dialog_edit_text_mouse_results_for_theme(
                 UiThemeId::ClassicSystem7, 228, 2, 0x0200, None, Some((when, x)),
             );
@@ -8609,10 +8609,34 @@
     }
 
     #[test]
+    fn modal_click_keeps_the_leading_caret_at_the_glyph_midpoint() {
+        // The first Chicago 'a' in "ab cde" starts at x=221 and advances 8.
+        for (h, offset) in [(224, 0), (225, 0), (226, 1)] {
+            let result = modal_dialog_edit_text_mouse_results_for_theme(
+                UiThemeId::ClassicSystem7, 290, 1, 0, None, Some((200, h)),
+            );
+            assert_eq!(result.item_selection, (offset, offset), "h={h}");
+            assert_eq!(result.te_selection, (offset as u16, offset as u16));
+        }
+    }
+
+    #[test]
+    fn modal_drag_release_uses_the_same_midpoint_as_mouse_down() {
+        // Drag past the text, then retract to the first letter on mouse-up.
+        for (release, end) in [(225, 0), (226, 1)] {
+            let result = modal_dialog_edit_text_mouse_results_for_theme(
+                UiThemeId::ClassicSystem7, 290, 1, 0, Some((310, release, 0)), Some((200, 220)),
+            );
+            assert_eq!(result.item_selection, (0, end), "release={release}");
+            assert_eq!(result.te_selection, (0, end as u16));
+        }
+    }
+
+    #[test]
     fn modal_double_click_matches_insertion_offsets_across_pointer_motion() {
         // In "ab cde", distant clicks beyond the last glyph share the end
         // caret. Nearby clicks on opposite sides of a midpoint do not.
-        for (first, second, expected) in [(290, 310, (3, 6)), (230, 233, (2, 2))] {
+        for (first, second, expected) in [(290, 310, (3, 6)), (230, 233, (0, 2)), (230, 234, (2, 2))] {
             let result = modal_dialog_edit_text_mouse_results_for_theme(
                 UiThemeId::ClassicSystem7, first, 1, 0, None, Some((107, second)),
             );
