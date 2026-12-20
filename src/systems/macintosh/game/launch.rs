@@ -6146,25 +6146,29 @@ mod tests {
     }
 
     #[test]
-    fn live_insertion_rejects_reused_hfsplus_directory_ids() {
-        let mut builder = hfsplus::testutil::HfsPlusImageBuilder::new();
-        builder.add_file("First", b"", 0o100644);
-        builder.add_file("Other", b"", 0o100644);
-        let mut bytes = builder.build();
-        // Replace both file records with empty folders sharing one catalog ID.
-        for name in ["First", "Other"] {
-            let key: Vec<_> = name.encode_utf16().flat_map(u16::to_be_bytes).collect();
-            let start = bytes.windows(key.len()).position(|w| w == key).unwrap() + key.len();
-            assert_eq!(&bytes[start..start + 2], &[0, 2]);
-            bytes[start..start + 2].copy_from_slice(&1u16.to_be_bytes());
-            bytes[start + 8..start + 12].copy_from_slice(&42u32.to_be_bytes());
+    fn live_insertion_rejects_reused_hfsplus_catalog_ids() {
+        for kinds in [[2u16, 2], [1, 2], [2, 1], [1, 1]] {
+            let mut builder = hfsplus::testutil::HfsPlusImageBuilder::new();
+            builder.add_file("First", b"", 0o100644);
+            builder.add_file("Other", b"", 0o100644);
+            let mut bytes = builder.build();
+            // Turn selected records into folders and give both entries the same ID.
+            for (name, kind) in ["First", "Other"].into_iter().zip(kinds) {
+                let key: Vec<_> = name.encode_utf16().flat_map(u16::to_be_bytes).collect();
+                let start = bytes.windows(key.len()).position(|w| w == key).unwrap() + key.len();
+                assert_eq!(&bytes[start..start + 2], &[0, 2]);
+                bytes[start..start + 2].copy_from_slice(&kind.to_be_bytes());
+                bytes[start + 8..start + 12].copy_from_slice(&42u32.to_be_bytes());
+            }
+            let mut runner = new_runner();
+            let before = runner.event_manager_snapshot().queue_len;
+            let error = insert_locked_volume_image(&mut runner, &bytes).unwrap_err();
+            assert!(error.contains("repeated HFS+ catalog ID"), "{error}");
+            let error = insert_owned_volume_image(&mut runner, bytes).unwrap_err();
+            assert!(error.contains("repeated HFS+ catalog ID"), "{error}");
+            assert_eq!(runner.event_manager_snapshot().queue_len, before);
+            assert!(mounted_volume_summary(&runner).is_empty());
         }
-        let mut runner = new_runner();
-        let before = runner.event_manager_snapshot().queue_len;
-        let error = insert_owned_volume_image(&mut runner, bytes).unwrap_err();
-        assert!(error.contains("repeated HFS+ directory ID"), "{error}");
-        assert_eq!(runner.event_manager_snapshot().queue_len, before);
-        assert!(mounted_volume_summary(&runner).is_empty());
     }
 
     #[test]

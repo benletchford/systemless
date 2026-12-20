@@ -481,7 +481,8 @@ fn collect_hfsplus_directory<R: Read + Seek>(
     files: &mut Vec<DiskImageFile>,
 ) -> Result<(), String> {
     // Preserve depth-first file order without using one call frame per
-    // directory. A catalog ID identifies a single folder, including the root.
+    // directory. Files and folders share one catalog ID namespace, including
+    // the root. File IDs also identify overflow extents for both forks.
     let root = hfsplus::catalog::CNID_ROOT_FOLDER;
     let mut seen = std::collections::HashSet::from([root]);
     let entries = hfsplus::catalog::list_directory(reader, volume, catalog, root)
@@ -499,11 +500,11 @@ fn collect_hfsplus_directory<R: Read + Seek>(
         let raw_path = join_path(raw_dir, &entry.name);
         let vfs_path = join_path(vfs_dir, &cleaned_name);
 
+        if !seen.insert(entry.cnid) {
+            return Err(format!("repeated HFS+ catalog ID {}", entry.cnid));
+        }
         match entry.kind {
             hfsplus::EntryKind::Directory => {
-                if !seen.insert(entry.cnid) {
-                    return Err(format!("repeated HFS+ directory ID {}", entry.cnid));
-                }
                 let children = hfsplus::catalog::list_directory(reader, volume, catalog, entry.cnid)
                     .map_err(|e| format!("failed to list HFS+ directory {vfs_path}: {e}"))?;
                 dirs.push(prefixed_path(volume_name, &vfs_path));
