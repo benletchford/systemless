@@ -448,6 +448,7 @@ fn gpu_compute_object(stats: &crate::gpu_proxy::ProxyStats) -> Object {
         ("raster", stats.raster),
         ("blit", stats.blit),
         ("qd3d", stats.qd3d),
+        ("classicGl", stats.classic_gl),
     ] {
         let pair = Array::of2(
             &JsValue::from_f64(kind.completed as f64),

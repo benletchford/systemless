@@ -591,12 +591,15 @@ impl Machine {
     }
 
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    /// Route guest-visible QuickDraw and QD3D work through `proxy`. Results are
-    /// committed to guest memory before execution resumes, as on the CPU.
+    /// Route guest-visible QuickDraw, QD3D, and Classic OpenGL work through
+    /// `proxy`. Results are committed to guest memory before execution resumes,
+    /// as on the CPU.
     pub fn install_gpu_proxy(&mut self, proxy: &crate::gpu_proxy::GpuProxy) {
         self.runner
             .set_quickdraw_gpu_renderer(Box::new(proxy.clone()));
         self.runner.set_q3_gpu_renderer(Box::new(proxy.clone()));
+        self.runner
+            .set_classic_gl_gpu_renderer(Box::new(proxy.clone()));
     }
 
     pub fn screen_size(&self) -> (u32, u32) {

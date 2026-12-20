@@ -4,9 +4,17 @@
 //! never observes guest memory. Struct encodings destructure every field
 //! without `..`: adding a field to a request type fails to compile here
 //! instead of silently dropping data at the worker boundary.
+use std::sync::Arc;
+use systemless::systems::macintosh::loader::ppc::classic_gl::gpu::{
+    ClassicGlGpuBatch, ClassicGlGpuClearCmd, ClassicGlGpuCommand, ClassicGlGpuDrawState,
+    ClassicGlGpuFlushStats, ClassicGlGpuSamplerState, ClassicGlGpuTextureKey,
+    ClassicGlGpuTextureSnapshot, ClassicGlGpuUnitState, ClassicGlGpuVertex,
+};
+use systemless::systems::macintosh::loader::ppc::classic_gl::state::TexEnv;
+use systemless::systems::macintosh::loader::ppc::classic_gl::texture::{BaseFormat, TexImage};
 use systemless::systems::macintosh::loader::ppc::{
-    PpcQ3FogStyleData, PpcQ3GpuTexture, PpcQ3LightData, PpcQ3LightKind, PpcQ3LightRecord,
-    PpcQ3RasterDraw, PpcQ3RasterFrame, PpcQ3RasterLighting, PpcQ3RasterPrimitive,
+    ClassicGlColorBuffer, PpcQ3FogStyleData, PpcQ3GpuTexture, PpcQ3LightData, PpcQ3LightKind,
+    PpcQ3LightRecord, PpcQ3RasterDraw, PpcQ3RasterFrame, PpcQ3RasterLighting, PpcQ3RasterPrimitive,
     PpcQ3RasterShading, PpcQ3RasterVertex,
 };
 use systemless::systems::macintosh::quickdraw::gpu::{
@@ -17,7 +25,7 @@ use systemless::systems::macintosh::quickdraw::gpu::{
 
 /// Bumped whenever an encoding changes; both workers load the same bundle,
 /// but a stale cached worker script must not misinterpret requests.
-pub const WIRE_VERSION: u8 = 1;
+pub const WIRE_VERSION: u8 = 2;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct WireError(pub &'static str);
@@ -563,6 +571,287 @@ impl Wire for PpcQ3LightKind {
     }
 }
 
+fn put_rgba_slice(pixels: &[[u8; 4]], out: &mut Vec<u8>) {
+    u32::try_from(pixels.len())
+        .expect("GPU compute RGBA sequence exceeds u32")
+        .put(out);
+    out.extend_from_slice(pixels.as_flattened());
+}
+
+fn get_rgba_vec(input: &mut Reader<'_>) -> Result<Vec<[u8; 4]>, WireError> {
+    let len = u32::get(input)? as usize;
+    let byte_len = len
+        .checked_mul(4)
+        .ok_or(WireError("sequence exceeds message"))?;
+    let bytes = input.take(byte_len)?;
+    Ok(bytes
+        .chunks_exact(4)
+        .map(|chunk| [chunk[0], chunk[1], chunk[2], chunk[3]])
+        .collect())
+}
+
+impl Wire for ClassicGlColorBuffer {
+    const MIN_BYTES: usize = 1;
+    fn put(&self, out: &mut Vec<u8>) {
+        out.push(match self {
+            Self::Front => 0,
+            Self::Back => 1,
+        });
+    }
+    fn get(input: &mut Reader<'_>) -> Result<Self, WireError> {
+        match u8::get(input)? {
+            0 => Ok(Self::Front),
+            1 => Ok(Self::Back),
+            _ => Err(WireError("invalid Classic GL color buffer")),
+        }
+    }
+}
+
+impl Wire for BaseFormat {
+    const MIN_BYTES: usize = 1;
+    fn put(&self, out: &mut Vec<u8>) {
+        out.push(match self {
+            Self::Alpha => 0,
+            Self::Luminance => 1,
+            Self::LuminanceAlpha => 2,
+            Self::Intensity => 3,
+            Self::Rgb => 4,
+            Self::Rgba => 5,
+        });
+    }
+    fn get(input: &mut Reader<'_>) -> Result<Self, WireError> {
+        match u8::get(input)? {
+            0 => Ok(Self::Alpha),
+            1 => Ok(Self::Luminance),
+            2 => Ok(Self::LuminanceAlpha),
+            3 => Ok(Self::Intensity),
+            4 => Ok(Self::Rgb),
+            5 => Ok(Self::Rgba),
+            _ => Err(WireError("invalid Classic GL base format")),
+        }
+    }
+}
+
+impl Wire for TexImage {
+    const MIN_BYTES: usize = 12;
+    fn put(&self, out: &mut Vec<u8>) {
+        let Self {
+            width,
+            height,
+            texels,
+        } = self;
+        width.put(out);
+        height.put(out);
+        put_rgba_slice(texels, out);
+    }
+    fn get(input: &mut Reader<'_>) -> Result<Self, WireError> {
+        Ok(Self {
+            width: Wire::get(input)?,
+            height: Wire::get(input)?,
+            texels: get_rgba_vec(input)?,
+        })
+    }
+}
+
+impl<T: Wire> Wire for Arc<T> {
+    const MIN_BYTES: usize = T::MIN_BYTES;
+    fn put(&self, out: &mut Vec<u8>) {
+        (**self).put(out);
+    }
+    fn get(input: &mut Reader<'_>) -> Result<Self, WireError> {
+        T::get(input).map(Arc::new)
+    }
+}
+
+wire_struct!(ClassicGlGpuTextureKey {
+    texture_id,
+    image_revision,
+    base_level,
+    max_level,
+    mipmapped,
+});
+wire_struct!(ClassicGlGpuTextureSnapshot {
+    key,
+    base_format,
+    levels,
+});
+wire_struct!(ClassicGlGpuSamplerState {
+    min_filter,
+    mag_filter,
+    wrap_s,
+    wrap_t,
+    min_lod_bits,
+    max_lod_bits,
+});
+wire_struct!(TexEnv {
+    mode,
+    color,
+    combine_rgb,
+    combine_alpha,
+    source_rgb,
+    source_alpha,
+    operand_rgb,
+    operand_alpha,
+    rgb_scale,
+    alpha_scale,
+});
+wire_struct!(ClassicGlGpuUnitState {
+    texture_index,
+    base_format,
+    sampler,
+    env,
+});
+wire_struct!(ClassicGlGpuDrawState {
+    viewport,
+    depth_range,
+    scissor,
+    color_mask,
+    depth_test,
+    depth_func,
+    depth_mask,
+    cull_face,
+    cull_face_mode,
+    front_face,
+    polygon_offset_fill,
+    polygon_offset,
+    blend,
+    blend_src,
+    blend_dst,
+    blend_color,
+    alpha_test,
+    alpha_func,
+    alpha_ref,
+    fog,
+    fog_mode,
+    fog_density,
+    fog_start,
+    fog_end,
+    fog_color,
+    separate_specular,
+    units,
+});
+wire_struct!(ClassicGlGpuClearCmd {
+    color,
+    color_u8,
+    color_mask,
+    depth,
+    depth_mask,
+    scissor,
+});
+wire_struct!(ClassicGlGpuFlushStats {
+    encode_submit_ns,
+    readback_ns,
+    texture_uploads,
+    texture_upload_bytes,
+    seeded_color,
+    seeded_depth,
+    readback_depth,
+});
+
+impl Wire for ClassicGlGpuCommand {
+    const MIN_BYTES: usize = 1;
+    fn put(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Clear(clear) => {
+                out.push(0);
+                clear.put(out);
+            }
+            Self::Draw {
+                state,
+                first_vertex,
+                vertex_count,
+            } => {
+                out.push(1);
+                state.put(out);
+                first_vertex.put(out);
+                vertex_count.put(out);
+            }
+        }
+    }
+    fn get(input: &mut Reader<'_>) -> Result<Self, WireError> {
+        match u8::get(input)? {
+            0 => Ok(Self::Clear(Wire::get(input)?)),
+            1 => Ok(Self::Draw {
+                state: Wire::get(input)?,
+                first_vertex: Wire::get(input)?,
+                vertex_count: Wire::get(input)?,
+            }),
+            _ => Err(WireError("invalid Classic GL command")),
+        }
+    }
+}
+
+impl Wire for ClassicGlGpuVertex {
+    const MIN_BYTES: usize = 80;
+    fn put(&self, out: &mut Vec<u8>) {
+        let Self {
+            clip,
+            color,
+            tex0,
+            tex1,
+            specular_fog,
+        } = self;
+        clip.put(out);
+        color.put(out);
+        tex0.put(out);
+        tex1.put(out);
+        specular_fog.put(out);
+    }
+    fn get(input: &mut Reader<'_>) -> Result<Self, WireError> {
+        Ok(Self {
+            clip: Wire::get(input)?,
+            color: Wire::get(input)?,
+            tex0: Wire::get(input)?,
+            tex1: Wire::get(input)?,
+            specular_fog: Wire::get(input)?,
+        })
+    }
+}
+
+impl Wire for ClassicGlGpuBatch {
+    const MIN_BYTES: usize = 70;
+    fn put(&self, out: &mut Vec<u8>) {
+        self.target_buffer.put(out);
+        self.width.put(out);
+        self.height.put(out);
+        self.fb_id.put(out);
+        self.color_plane_id.put(out);
+        self.color_revision.put(out);
+        self.next_color_revision.put(out);
+        self.depth_revision.put(out);
+        self.next_depth_revision.put(out);
+        self.skip_depth_readback.put(out);
+        self.needs_color_upload.put(out);
+        self.needs_depth_upload.put(out);
+        self.writes_color.put(out);
+        self.writes_depth.put(out);
+        self.commands.put(out);
+        self.vertices.put(out);
+        self.textures.put(out);
+    }
+    fn get(input: &mut Reader<'_>) -> Result<Self, WireError> {
+        Ok(Self::from_wire_parts(
+            Wire::get(input)?,
+            Wire::get(input)?,
+            Wire::get(input)?,
+            Wire::get(input)?,
+            Wire::get(input)?,
+            Wire::get(input)?,
+            Wire::get(input)?,
+            Wire::get(input)?,
+            Wire::get(input)?,
+            Wire::get(input)?,
+            Wire::get(input)?,
+            Wire::get(input)?,
+            Wire::get(input)?,
+            Wire::get(input)?,
+            Wire::get(input)?,
+            Wire::get(input)?,
+            Wire::get(input)?,
+        ))
+    }
+}
+
 /// One synchronous operation. Each variant mirrors a renderer trait method.
 #[derive(Debug, Clone)]
 pub enum Request {
@@ -577,6 +866,17 @@ pub enum Request {
         frame: PpcQ3RasterFrame,
         background: Vec<u16>,
         clut: Option<Box<[[u16; 3]; 256]>>,
+    },
+    ClassicGlBatch {
+        batch: ClassicGlGpuBatch,
+        color: Option<Vec<[u8; 4]>>,
+        depth: Option<Vec<f32>>,
+    },
+    ClassicGlReadbackDepth {
+        fb_id: u64,
+        depth_revision: u64,
+        width: u32,
+        height: u32,
     },
 }
 
@@ -595,6 +895,13 @@ pub enum Response {
     Words(Vec<u32>),
     Bytes(Vec<u8>),
     Halfwords(Vec<u16>),
+    ClassicGlBatch {
+        stats: ClassicGlGpuFlushStats,
+        resident_depth: Option<(u64, u64, u32, u32)>,
+        color: Option<Vec<[u8; 4]>>,
+        depth: Option<Vec<f32>>,
+    },
+    ClassicGlDepth(Option<Vec<f32>>),
 }
 
 /// Borrowed view of [`Request`] so the emulation worker can encode guest
@@ -613,6 +920,17 @@ pub enum RequestRef<'a> {
         background: &'a [u16],
         clut: Option<&'a [[u16; 3]; 256]>,
     },
+    ClassicGlBatch {
+        batch: &'a ClassicGlGpuBatch,
+        color: Option<&'a [[u8; 4]]>,
+        depth: Option<&'a [f32]>,
+    },
+    ClassicGlReadbackDepth {
+        fb_id: u64,
+        depth_revision: u64,
+        width: u32,
+        height: u32,
+    },
 }
 
 impl<'a> RequestRef<'a> {
@@ -621,6 +939,9 @@ impl<'a> RequestRef<'a> {
             Self::Raster { .. } => RequestKind::Raster,
             Self::BlitCells(_) | Self::Blit(_) | Self::PackedBlit(_) => RequestKind::Blit,
             Self::Qd3d { .. } => RequestKind::Qd3d,
+            Self::ClassicGlBatch { .. } | Self::ClassicGlReadbackDepth { .. } => {
+                RequestKind::ClassicGl
+            }
         }
     }
 
@@ -675,6 +996,30 @@ impl<'a> RequestRef<'a> {
                     .saturating_add(background.len().saturating_mul(2))
                     .saturating_add(usize::from(clut.is_some()) * (256 * 6))
             }
+            Self::ClassicGlBatch {
+                batch,
+                color,
+                depth,
+            } => {
+                let textures = batch.textures.iter().fold(0usize, |acc, tex| {
+                    let level_bytes = tex.levels.iter().fold(0usize, |lacc, img| {
+                        lacc.saturating_add(12)
+                            .saturating_add(img.texels.len().saturating_mul(4))
+                    });
+                    acc.saturating_add(36).saturating_add(level_bytes)
+                });
+                128usize
+                    .saturating_add(batch.commands.len().saturating_mul(256))
+                    .saturating_add(batch.vertices.len().saturating_mul(80))
+                    .saturating_add(textures)
+                    .saturating_add(
+                        color.map_or(0, |c| 8usize.saturating_add(c.len().saturating_mul(4))),
+                    )
+                    .saturating_add(
+                        depth.map_or(0, |d| 8usize.saturating_add(d.len().saturating_mul(4))),
+                    )
+            }
+            Self::ClassicGlReadbackDepth { .. } => 32,
         }
     }
 
@@ -715,6 +1060,34 @@ impl<'a> RequestRef<'a> {
                     clut.put(&mut out);
                 }
             }
+            Self::ClassicGlBatch {
+                batch,
+                color,
+                depth,
+            } => {
+                out.push(6);
+                batch.put(&mut out);
+                color.is_some().put(&mut out);
+                if let Some(color) = color {
+                    put_rgba_slice(color, &mut out);
+                }
+                depth.is_some().put(&mut out);
+                if let Some(depth) = depth {
+                    put_sequence(depth, &mut out);
+                }
+            }
+            Self::ClassicGlReadbackDepth {
+                fb_id,
+                depth_revision,
+                width,
+                height,
+            } => {
+                out.push(7);
+                fb_id.put(&mut out);
+                depth_revision.put(&mut out);
+                width.put(&mut out);
+                height.put(&mut out);
+            }
         }
         out
     }
@@ -734,6 +1107,27 @@ impl<'a> RequestRef<'a> {
             Self::Qd3d { frame, .. } => (frame.width as usize)
                 .saturating_mul(frame.height as usize)
                 .saturating_mul(2),
+            Self::ClassicGlBatch { batch, .. } => {
+                let pixels = (batch.width as usize).saturating_mul(batch.height as usize);
+                let color_bytes = if batch.writes_color {
+                    pixels.saturating_mul(4)
+                } else {
+                    0
+                };
+                let depth_bytes = if batch.writes_depth && !batch.skip_depth_readback {
+                    pixels.saturating_mul(4)
+                } else {
+                    0
+                };
+                128usize
+                    .saturating_add(color_bytes)
+                    .saturating_add(depth_bytes)
+            }
+            Self::ClassicGlReadbackDepth { width, height, .. } => 16usize.saturating_add(
+                (width as usize)
+                    .saturating_mul(height as usize)
+                    .saturating_mul(4),
+            ),
         };
         payload.max(ERROR_TEXT).saturating_add(HEADER)
     }
@@ -762,6 +1156,26 @@ impl Request {
                 background,
                 clut: clut.as_deref(),
             },
+            Self::ClassicGlBatch {
+                batch,
+                color,
+                depth,
+            } => RequestRef::ClassicGlBatch {
+                batch,
+                color: color.as_deref(),
+                depth: depth.as_deref(),
+            },
+            Self::ClassicGlReadbackDepth {
+                fb_id,
+                depth_revision,
+                width,
+                height,
+            } => RequestRef::ClassicGlReadbackDepth {
+                fb_id: *fb_id,
+                depth_revision: *depth_revision,
+                width: *width,
+                height: *height,
+            },
         }
     }
 
@@ -788,6 +1202,21 @@ impl Request {
                 background: Wire::get(&mut input)?,
                 clut: Wire::get(&mut input)?,
             },
+            6 => Self::ClassicGlBatch {
+                batch: Wire::get(&mut input)?,
+                color: if bool::get(&mut input)? {
+                    Some(get_rgba_vec(&mut input)?)
+                } else {
+                    None
+                },
+                depth: Wire::get(&mut input)?,
+            },
+            7 => Self::ClassicGlReadbackDepth {
+                fb_id: Wire::get(&mut input)?,
+                depth_revision: Wire::get(&mut input)?,
+                width: Wire::get(&mut input)?,
+                height: Wire::get(&mut input)?,
+            },
             _ => return Err(WireError("unknown request")),
         };
         input.finish()?;
@@ -811,6 +1240,7 @@ pub enum RequestKind {
     Raster,
     Blit,
     Qd3d,
+    ClassicGl,
 }
 
 pub fn encode_response(result: &Result<Response, Failure>) -> Vec<u8> {
@@ -837,6 +1267,34 @@ pub fn encode_response(result: &Result<Response, Failure>) -> Vec<u8> {
             let mut out = Vec::with_capacity(6usize.saturating_add(values.len().saturating_mul(2)));
             out.extend_from_slice(&[WIRE_VERSION, 4]);
             values.put(&mut out);
+            out
+        }
+        Ok(Response::ClassicGlBatch {
+            stats,
+            resident_depth,
+            color,
+            depth,
+        }) => {
+            let cap = 72usize
+                .saturating_add(color.as_ref().map_or(0, |c| c.len().saturating_mul(4)))
+                .saturating_add(depth.as_ref().map_or(0, |d| d.len().saturating_mul(4)));
+            let mut out = Vec::with_capacity(cap);
+            out.extend_from_slice(&[WIRE_VERSION, 6]);
+            stats.put(&mut out);
+            resident_depth.put(&mut out);
+            color.is_some().put(&mut out);
+            if let Some(color) = color {
+                put_rgba_slice(color, &mut out);
+            }
+            depth.put(&mut out);
+            out
+        }
+        Ok(Response::ClassicGlDepth(depth)) => {
+            let cap =
+                8usize.saturating_add(depth.as_ref().map_or(0, |d| d.len().saturating_mul(4)));
+            let mut out = Vec::with_capacity(cap);
+            out.extend_from_slice(&[WIRE_VERSION, 7]);
+            depth.put(&mut out);
             out
         }
         Err(failure) => {
@@ -869,6 +1327,17 @@ pub fn decode_response(bytes: &[u8]) -> Result<Response, Failure> {
             2 => Ok(Response::Words(Wire::get(&mut input)?)),
             3 => Ok(Response::Bytes(Wire::get(&mut input)?)),
             4 => Ok(Response::Halfwords(Wire::get(&mut input)?)),
+            6 => Ok(Response::ClassicGlBatch {
+                stats: Wire::get(&mut input)?,
+                resident_depth: Wire::get(&mut input)?,
+                color: if bool::get(&mut input)? {
+                    Some(get_rgba_vec(&mut input)?)
+                } else {
+                    None
+                },
+                depth: Wire::get(&mut input)?,
+            }),
+            7 => Ok(Response::ClassicGlDepth(Wire::get(&mut input)?)),
             _ => return Err(WireError("unknown response")),
         })
     })();
@@ -1073,6 +1542,124 @@ mod tests {
             background: vec![0x8000; 64 * 48],
             clut: Some(Box::new(std::array::from_fn(|i| [i as u16; 3]))),
         });
+        assert_round_trip(Request::ClassicGlBatch {
+            batch: classic_gl_batch(),
+            color: Some(vec![[1, 2, 3, 255]; 4 * 2]),
+            depth: Some(vec![0.5; 4 * 2]),
+        });
+        assert_round_trip(Request::ClassicGlBatch {
+            batch: classic_gl_batch(),
+            color: None,
+            depth: None,
+        });
+        assert_round_trip(Request::ClassicGlReadbackDepth {
+            fb_id: 9,
+            depth_revision: 4,
+            width: 4,
+            height: 2,
+        });
+    }
+
+    fn classic_gl_batch() -> ClassicGlGpuBatch {
+        ClassicGlGpuBatch::from_wire_parts(
+            Some(ClassicGlColorBuffer::Back),
+            4,
+            2,
+            9,
+            11,
+            2,
+            3,
+            4,
+            5,
+            false,
+            true,
+            true,
+            true,
+            true,
+            vec![
+                ClassicGlGpuCommand::Clear(ClassicGlGpuClearCmd {
+                    color: Some([0.25, 0.5, 0.75, 1.0]),
+                    color_u8: Some([64, 128, 191, 255]),
+                    color_mask: [true, true, true, true],
+                    depth: Some(1.0),
+                    depth_mask: true,
+                    scissor: Some([0, 0, 4, 2]),
+                }),
+                ClassicGlGpuCommand::Draw {
+                    state: ClassicGlGpuDrawState {
+                        viewport: [0, 0, 4, 2],
+                        depth_range: [0.0, 1.0],
+                        scissor: None,
+                        color_mask: [true; 4],
+                        depth_test: true,
+                        depth_func: 0x0203,
+                        depth_mask: true,
+                        cull_face: false,
+                        cull_face_mode: 0x0405,
+                        front_face: 0x0901,
+                        polygon_offset_fill: false,
+                        polygon_offset: [0.0, 0.0],
+                        blend: true,
+                        blend_src: 0x0302,
+                        blend_dst: 0x0303,
+                        blend_color: [0.0, 0.0, 0.0, 1.0],
+                        alpha_test: false,
+                        alpha_func: 0x0207,
+                        alpha_ref: 0.0,
+                        fog: false,
+                        fog_mode: 0x0800,
+                        fog_density: 1.0,
+                        fog_start: 0.0,
+                        fog_end: 1.0,
+                        fog_color: [0.0; 4],
+                        separate_specular: false,
+                        units: [
+                            Some(ClassicGlGpuUnitState {
+                                texture_index: 0,
+                                base_format: BaseFormat::Rgba,
+                                sampler: ClassicGlGpuSamplerState {
+                                    min_filter: 0x2600,
+                                    mag_filter: 0x2601,
+                                    wrap_s: 0x2901,
+                                    wrap_t: 0x812F,
+                                    min_lod_bits: 0,
+                                    max_lod_bits: 1000.0f32.to_bits(),
+                                },
+                                env: TexEnv::default(),
+                            }),
+                            None,
+                        ],
+                    },
+                    first_vertex: 0,
+                    vertex_count: 3,
+                },
+            ],
+            vec![
+                ClassicGlGpuVertex {
+                    clip: [-1.0, -1.0, 0.0, 1.0],
+                    color: [1.0, 0.0, 0.0, 1.0],
+                    tex0: [0.0, 0.0, 0.0, 1.0],
+                    tex1: [0.0; 4],
+                    specular_fog: [0.0; 4],
+                };
+                3
+            ],
+            vec![ClassicGlGpuTextureSnapshot {
+                key: ClassicGlGpuTextureKey {
+                    texture_id: 7,
+                    image_revision: 3,
+                    base_level: 0,
+                    max_level: 0,
+                    mipmapped: false,
+                },
+                base_format: BaseFormat::Rgba,
+                levels: vec![Arc::new(TexImage {
+                    width: 1,
+                    height: 1,
+                    texels: vec![[255, 128, 64, 255]],
+                })],
+            }],
+        )
     }
 
     #[test]
@@ -1091,6 +1678,22 @@ mod tests {
             Response::Words(vec![1, u32::MAX]),
             Response::Bytes(vec![0, 255]),
             Response::Halfwords(vec![0x8000, 0x7fff]),
+            Response::ClassicGlBatch {
+                stats: ClassicGlGpuFlushStats {
+                    encode_submit_ns: 12,
+                    readback_ns: 34,
+                    texture_uploads: 2,
+                    texture_upload_bytes: 64,
+                    seeded_color: true,
+                    seeded_depth: false,
+                    readback_depth: true,
+                },
+                resident_depth: Some((9, 5, 4, 2)),
+                color: Some(vec![[1, 2, 3, 4]; 8]),
+                depth: Some(vec![0.5; 8]),
+            },
+            Response::ClassicGlDepth(Some(vec![0.25; 8])),
+            Response::ClassicGlDepth(None),
         ] {
             let bytes = encode_response(&Ok(response.clone()));
             assert_eq!(decode_response(&bytes), Ok(response));
@@ -1156,6 +1759,30 @@ mod tests {
             };
             2
         ])));
+        assert!(reply.len() <= request.response_capacity());
+        let gl_batch = classic_gl_batch();
+        let request = Request::ClassicGlBatch {
+            batch: gl_batch,
+            color: None,
+            depth: None,
+        };
+        let reply = encode_response(&Ok(Response::ClassicGlBatch {
+            stats: ClassicGlGpuFlushStats {
+                readback_depth: true,
+                ..Default::default()
+            },
+            resident_depth: Some((9, 5, 4, 2)),
+            color: Some(vec![[0; 4]; 8]),
+            depth: Some(vec![1.0; 8]),
+        }));
+        assert!(reply.len() <= request.response_capacity());
+        let request = Request::ClassicGlReadbackDepth {
+            fb_id: 9,
+            depth_revision: 5,
+            width: 4,
+            height: 2,
+        };
+        let reply = encode_response(&Ok(Response::ClassicGlDepth(Some(vec![1.0; 8]))));
         assert!(reply.len() <= request.response_capacity());
     }
 
