@@ -2402,6 +2402,19 @@ fn modal_dialog_scrolls_single_line_text_with_the_caret() {
 }
 
 #[test]
+fn modal_home_uses_the_chicago_missing_character_box() {
+    let (glyph, data) =
+        crate::quickdraw::text::get_glyph(PPC_QD_TEXT_FONT_DEFAULT, 12, '\x01').unwrap();
+    assert_eq!((glyph.width, glyph.height, glyph.advance), (4, 9, 6));
+    for y in 0..9 {
+        for x in 0..4 {
+            let ink = data[glyph.data_offset + y * 4 + x] != 0;
+            assert_eq!(ink, x == 0 || x == 3 || y == 0 || y == 8);
+        }
+    }
+}
+
+#[test]
 fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
     let (mut loaded, dialog, item_hit_ptr, item_text_handles) = modal_edit_fixture();
     // Macintosh Toolbox Essentials (1992), p. 6-88: Tab selects the whole
@@ -2460,6 +2473,11 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
         // neighbors of the insertion point intact.
         (0x3308, 0x0100, 0, 1, 1),
         (0x757f, 0x0100, 0, 1, 1),
+        // Control-A and Command-Home leave the caret alone. Home inserts byte 1.
+        (0x0001, 0x1000, 0, 1, 1),
+        (0x7301, 0x0100, 0, 1, 1),
+        (0x7301, 0, 0, 2, 2),
+        (0x3308, 0, 0, 1, 1),
     ] {
         loaded.cpu.pc = loaded.entry_pc;
         loaded.cpu.lr = PPC_HALT_PC;
@@ -2493,8 +2511,12 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
             loaded.memory.read_u32_be(te_ptr + PPC_TE_HTEXT_OFFSET),
             Some(item_text_handles[expected_field])
         );
-        if matches!(message, 0x0863 | 0x0758 | 0x0976 | 0x0843 | 0x0778 | 0x3308 | 0x757f) {
+        if matches!(
+            message,
+            0x0863 | 0x0758 | 0x0976 | 0x0843 | 0x0778 | 0x3308 | 0x757f | 0x7301 | 0x0001
+        ) {
             let expected = match message {
+                0x7301 if modifiers == 0 => &b"i\x01ailot"[..],
                 0x0863 => {
                     assert_eq!(ppc_te_scrap_bytes(&mut loaded.memory), b"ia");
                     &b"Alias"[..]
