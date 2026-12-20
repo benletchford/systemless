@@ -4941,6 +4941,7 @@ impl super::TrapDispatcher {
             .retain(|(dlg, _), _| *dlg != dialog_ptr);
         self.dialog_control_values
             .retain(|(dlg, _), _| *dlg != dialog_ptr);
+        self.dialog_edit_scroll.retain(|(dlg, _), _| *dlg != dialog_ptr);
         self.dialog_edit_text_modified_items
             .retain(|(dlg, _)| *dlg != dialog_ptr);
         self.hidden_dialog_item_rects
@@ -5168,8 +5169,9 @@ impl super::TrapDispatcher {
         let text = encode_mac_roman_lossy(&tracking.edit_text);
         let (font, _, size) = self.item_text_state();
         let width = item.rect.3.saturating_sub(item.rect.1);
-        !text.contains(&b'\r')
-            && self.te_wrap_lines(font, self.tx_face as u8, size, &text, width).len() <= 1
+        self.dialog_edit_scroll.contains_key(&(tracking.dialog_ptr, tracking.edit_item))
+            || (!text.contains(&b'\r')
+                && self.te_wrap_lines(font, self.tx_face as u8, size, &text, width).len() <= 1)
     }
 
     // Only a change to the field should trigger an editText item hit.
@@ -5313,6 +5315,37 @@ impl super::TrapDispatcher {
         true
     }
 
+    // Mac OS 8.1 scrolls a one-line name field horizontally as the user
+    // types. Keep the origin stable while the caret remains in view.
+    fn update_modal_edit_scroll(
+        &mut self,
+        key: (u32, i16),
+        rect: (i16, i16, i16, i16),
+        end: i16,
+        text: &[u8],
+    ) {
+        let previous = self.dialog_edit_scroll.remove(&key).unwrap_or(0);
+        let (font, face, size) = self.item_text_state();
+        let metrics = get_font_metrics(font, Self::font_lookup_size(size));
+        let height = metrics.ascent + metrics.descent + metrics.leading;
+        let width = rect.3.saturating_sub(rect.1);
+        if width < 2 || rect.2.saturating_sub(rect.0) >= height.saturating_mul(2)
+            || text.iter().any(|b| matches!(b, b'\r' | b'\n'))
+        {
+            return;
+        }
+        let measure = |end: usize| text[..end].iter().fold(0i16, |width, &byte| {
+            width.saturating_add(self.te_char_width(font, face, size, byte))
+        });
+        let total = measure(text.len());
+        if total >= width {
+            let caret = measure((end.max(0) as usize).min(text.len()));
+            let limit = total - width + 1;
+            let scroll = previous.min(limit).clamp((caret - width + 1).max(0), caret);
+            self.dialog_edit_scroll.insert(key, scroll);
+        }
+    }
+
     // Dialog Manager shares the selected item's text handle with TextEdit,
     // including disabled editText items used by applications for layout.
     fn bind_dialog_edit_text(
@@ -5336,10 +5369,19 @@ impl super::TrapDispatcher {
             }
             bus.write_long(te_ptr + Self::TE_HTEXT_OFFSET, item_handle);
         }
-        Self::te_write_rect_words(bus, te_ptr + Self::TE_DEST_RECT_OFFSET, item.rect);
         Self::te_write_rect_words(bus, te_ptr + Self::TE_VIEW_RECT_OFFSET, item.rect);
         let text = Self::text_item_bytes_from_handle_if_present(bus, item_handle)
             .unwrap_or_else(|| encode_mac_roman_lossy(&item.text));
+        let key = (dialog_ptr, item_no);
+        let mut dest = item.rect;
+        if self.dialog_edit_text_modified_items.contains(&key) {
+            self.update_modal_edit_scroll(key, item.rect, item.sel_end, &text);
+            if let Some(&scroll) = self.dialog_edit_scroll.get(&key) {
+                dest.1 = dest.1.saturating_sub(scroll);
+                dest.3 = dest.1.saturating_add(i16::MAX);
+            }
+        }
+        Self::te_write_rect_words(bus, te_ptr + Self::TE_DEST_RECT_OFFSET, dest);
         self.te_set_text_contents(bus, te_handle, &text);
         let len = text.len().min(i16::MAX as usize) as i16;
         bus.write_word(
@@ -5598,6 +5640,7 @@ impl super::TrapDispatcher {
             self.dialog_item_handles.get(&eval.item_handle).copied()
         {
             let item_no = (idx + 1) as i16;
+            self.dialog_edit_scroll.remove(&(dlg_ptr, item_no));
             if trace_dialog_items_enabled() {
                 eprintln!(
                     "[DIALOG-ITEM] SetDialogItemText pc=${:08X} dialog=${:08X} item={} handle=${:08X} text={:?}",
@@ -7601,6 +7644,7 @@ impl super::TrapDispatcher {
                         abs_bottom,
                         abs_right,
                         display_text,
+                        self.dialog_edit_scroll.get(&(dialog_ptr, item_num)).copied(),
                         selection_range,
                         None,
                         enabled,
@@ -7955,6 +7999,7 @@ impl super::TrapDispatcher {
                         abs_bottom,
                         abs_right,
                         display_text,
+                        self.dialog_edit_scroll.get(&(dialog_ptr, item_num)).copied(),
                         selection_range,
                         None,
                         enabled,
@@ -10234,6 +10279,7 @@ impl super::TrapDispatcher {
         bottom: i16,
         right: i16,
         text: &str,
+        scroll: Option<i16>,
         selection_range: Option<(usize, usize)>,
         cursor: Option<usize>,
         enabled: bool,
@@ -10287,9 +10333,13 @@ impl super::TrapDispatcher {
         let text_bytes = encode_mac_roman_lossy(text);
         let clip = (top, left, bottom, right);
         let mut text_y = top + metrics.ascent;
-        for (start, end) in
+        let origin = left.saturating_sub(scroll.unwrap_or(0));
+        let lines = if scroll.is_some() {
+            vec![(0, text_bytes.len())]
+        } else {
             self.te_wrap_lines(font_id, self.tx_face as u8, raw_font_size, &text_bytes, right.saturating_sub(left))
-        {
+        };
+        for (start, end) in lines {
             if text_y - metrics.ascent >= bottom {
                 break;
             }
@@ -10301,7 +10351,7 @@ impl super::TrapDispatcher {
                 pixel_size,
                 screen_width,
                 screen_height,
-                left + 1,
+                origin + 1,
                 text_y,
                 line.trim_end_matches(['\r', '\n']),
                 font_id,
@@ -10336,12 +10386,12 @@ impl super::TrapDispatcher {
                     let selection_left = if start == 0 {
                         left
                     } else {
-                        (left + Self::TE_LINE_LEFT_INSET + width(start)).min(right)
+                        origin.saturating_add(Self::TE_LINE_LEFT_INSET).saturating_add(width(start)).max(left).min(right)
                     };
                     let selection_right = if end >= text_bytes.len() {
                         right
                     } else {
-                        (left + Self::TE_LINE_LEFT_INSET + width(end)).min(right)
+                        origin.saturating_add(Self::TE_LINE_LEFT_INSET).saturating_add(width(end)).min(right)
                     };
                     if selection_left < selection_right && selection_top < line_bottom {
                         if self.ui_theme_id() == UiThemeId::ClassicSystem7 {
@@ -10372,14 +10422,14 @@ impl super::TrapDispatcher {
             let offset = cursor.min(text_bytes.len());
             let prefix = decode_mac_roman(&text_bytes[..offset]);
             let text_width = Self::fb_measure_string(&prefix, font_id, font_size);
-            let mut cursor_x = left.saturating_add(text_width);
+            let mut cursor_x = origin.saturating_add(text_width);
             if self.ui_theme_id() != UiThemeId::ClassicSystem7 && offset == text_bytes.len() {
                 let padded = cursor_x.saturating_add(3);
                 if padded < right.saturating_sub(1) {
                     cursor_x = padded;
                 }
             }
-            if cursor_x < right
+            if cursor_x >= left && cursor_x < right
                 && !self.draw_theme_caret(bus, top + 2, cursor_x, bottom - 1, cursor_x + 1)
             {
                 // Classic TextEdit uses the same clipped line height for
@@ -14441,8 +14491,10 @@ impl super::TrapDispatcher {
                                                     e.modifiers & 0x0100 != 0,
                                                 )
                                             {
-                                                modified_key_to_set =
-                                                    Some((tracking.dialog_ptr, tracking.edit_item));
+                                                modified_key_to_set = Some((
+                                                    (tracking.dialog_ptr, tracking.edit_item),
+                                                    tracking.edit_text != text_before,
+                                                ));
 
                                                 let edit_item = tracking.edit_item;
                                                 let item_type = tracking
@@ -14466,8 +14518,17 @@ impl super::TrapDispatcher {
                                                 ));
                                             }
                                         }
-                                        if let Some(key) = modified_key_to_set {
+                                        if let Some((key, changed)) = modified_key_to_set {
+                                            // Mac OS repositions edited text from the left edge.
+                                            // Mouse selection alone keeps the current viewport.
+                                            if changed {
+                                                self.dialog_edit_scroll.remove(&key);
+                                            }
                                             self.dialog_edit_text_modified_items.insert(key);
+                                            let item = &self.dialog_tracking.as_ref().unwrap().items[(key.1 - 1) as usize];
+                                            self.update_modal_edit_scroll(
+                                                key, item.rect, item.sel_end, &encode_mac_roman_lossy(&item.text),
+                                            );
                                         }
                                         if let Some((
                                             edit_item,

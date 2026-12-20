@@ -11389,7 +11389,7 @@
         let (mut disp, _cpu, mut bus) = setup();
         disp.set_screen_mode_for_test(screen_base, row_bytes, 512, 342, 1);
 
-        disp.draw_edit_text_with_cursor(&mut bus, 81, 55, 97, 130, "Your name here", None, Some(14), true);
+        disp.draw_edit_text_with_cursor(&mut bus, 81, 55, 97, 130, "Your name here", None, None, Some(14), true);
 
         assert!(
             (81..97).any(|y| {
@@ -11424,7 +11424,7 @@
         let base = 0x300000;
         disp.set_screen_mode_for_test(base, 64, 512, 342, 1);
         disp.draw_edit_text_with_cursor(
-            &mut bus, 20, 20, 40, 100, "\x7F", None, None, true,
+            &mut bus, 20, 20, 40, 100, "\x7F", None, None, None, true,
         );
         // The Mac OS 8.1 Chicago box has a one-pixel border and hollow centre.
         let ink = |x| (20..40).filter(|&y| screen_pixel_is_set(&bus, base, 64, x, y)).count();
@@ -11440,7 +11440,7 @@
         let name = "aaaaaaaaaaai";
         for right in [114, 113, 120] {
             disp.draw_edit_text_with_cursor(
-                &mut bus, 20, 20, 36, right, name, None, Some(name.len()), true,
+                &mut bus, 20, 20, 36, right, name, None, None, Some(name.len()), true,
             );
             let ink: Vec<_> = (20..right)
                 .filter(|&x| screen_pixel_is_set(&bus, base, 64, x, 34))
@@ -11456,7 +11456,7 @@
         disp.set_screen_mode_for_test(base, 64, 512, 342, 1);
         for (text, expected) in [("i", 24), ("", 20)] {
             disp.draw_edit_text_with_cursor(
-                &mut bus, 20, 20, 36, 114, text, None, Some(text.len()), true,
+                &mut bus, 20, 20, 36, 114, text, None, None, Some(text.len()), true,
             );
             let ink: Vec<_> = (20..114)
                 .filter(|&x| screen_pixel_is_set(&bus, base, 64, x, 34))
@@ -11474,7 +11474,7 @@
         // clear rows between the caret and each horizontal frame edge.
         for (bottom, expected_end) in [(36, 36), (40, 37), (30, 30)] {
             disp.draw_edit_text_with_cursor(
-                &mut bus, 20, 20, bottom, 114, "i", None, Some(1), true,
+                &mut bus, 20, 20, bottom, 114, "i", None, None, Some(1), true,
             );
             let rows: Vec<_> = (18..bottom + 2)
                 .filter(|&y| screen_pixel_is_set(&bus, base, 64, 24, y))
@@ -11491,11 +11491,11 @@
         let (font, _, size) = disp.item_text_state();
         let width = TrapDispatcher::fb_measure_string("é", font, TrapDispatcher::font_lookup_size(size));
         disp.draw_edit_text_with_cursor(
-            &mut bus, 20, 20, 40, 100, "éb", None, Some(1), true,
+            &mut bus, 20, 20, 40, 100, "éb", None, None, Some(1), true,
         );
         assert!(screen_pixel_is_set(&bus, base, 64, 20 + width, 35));
         disp.draw_edit_text_with_cursor(
-            &mut bus, 20, 20, 40, 100, "éb", None, Some(0), true,
+            &mut bus, 20, 20, 40, 100, "éb", None, None, Some(0), true,
         );
         assert!(!screen_pixel_is_set(&bus, base, 64, 20 + width, 35));
         assert!(screen_pixel_is_set(&bus, base, 64, 20, 35));
@@ -11508,12 +11508,12 @@
 
         let (mut classic, _classic_cpu, mut classic_bus) = setup();
         classic.set_screen_mode_for_test(screen_base, row_bytes, 512, 342, 1);
-        classic.draw_edit_text_with_cursor(&mut classic_bus, 20, 20, 40, 100, "", None, Some(0), true);
+        classic.draw_edit_text_with_cursor(&mut classic_bus, 20, 20, 40, 100, "", None, None, Some(0), true);
 
         let (mut themed, _themed_cpu, mut themed_bus) = setup();
         themed.set_ui_theme_id(UiThemeId::SystemlessDefault);
         themed.set_screen_mode_for_test(screen_base, row_bytes, 512, 342, 1);
-        themed.draw_edit_text_with_cursor(&mut themed_bus, 20, 20, 40, 100, "", None, Some(0), true);
+        themed.draw_edit_text_with_cursor(&mut themed_bus, 20, 20, 40, 100, "", None, None, Some(0), true);
 
         assert!(
             !screen_pixel_is_set(&classic_bus, screen_base, row_bytes, 22, 22),
@@ -11532,12 +11532,12 @@
 
         let (mut classic, _classic_cpu, mut classic_bus) = setup();
         classic.set_screen_mode_for_test(screen_base, row_bytes, 512, 342, 1);
-        classic.draw_edit_text_with_cursor(&mut classic_bus, 20, 20, 40, 100, "", None, Some(0), true);
+        classic.draw_edit_text_with_cursor(&mut classic_bus, 20, 20, 40, 100, "", None, None, Some(0), true);
 
         let (mut themed, _themed_cpu, mut themed_bus) = setup();
         themed.set_ui_theme_id(UiThemeId::SystemlessDefault);
         themed.set_screen_mode_for_test(screen_base, row_bytes, 512, 342, 1);
-        themed.draw_edit_text_with_cursor(&mut themed_bus, 20, 20, 40, 100, "", None, Some(0), true);
+        themed.draw_edit_text_with_cursor(&mut themed_bus, 20, 20, 40, 100, "", None, None, Some(0), true);
 
         assert!(
             !screen_pixel_is_set(&classic_bus, screen_base, row_bytes, 19, 22),
@@ -17547,6 +17547,56 @@
         assert!(result.unwrap().is_ok());
         assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 8);
         assert_eq!(bus.read_word(item_hit_addr), 1);
+    }
+
+    #[test]
+    fn modal_name_field_keeps_the_typed_tail_visible_and_clickable() {
+        let (mut disp, _, mut bus) = setup();
+        let dialog = bus.alloc(256);
+        let rect = (24, 24, 40, 118);
+        let te = TrapDispatcher::allocate_te_handle(&mut bus);
+        disp.initialize_te_record(&mut bus, te, rect, rect);
+        bus.write_long(dialog + crate::dialog_manager::DIALOG_TEXT_HANDLE_OFFSET, te);
+        let ptr = bus.read_long(te);
+        let mut item = DialogItem {
+            item_type: 16,
+            rect,
+            text: "abcdefghijklmnopqrst".into(),
+            resource_id: 0,
+            proc_ptr: 0,
+            sel_start: 20,
+            sel_end: 20,
+        };
+        disp.initialize_dialog_item_handles(&mut bus, dialog, &[item.clone()]);
+        disp.dialog_edit_text_modified_items.insert((dialog, 1));
+        disp.bind_dialog_edit_text(&mut bus, dialog, 1, &item);
+        assert_eq!(TrapDispatcher::te_read_rect(&bus, ptr + TrapDispatcher::TE_VIEW_RECT_OFFSET), rect);
+        assert_eq!(bus.read_word(ptr + TrapDispatcher::TE_N_LINES_OFFSET), 1);
+        assert_eq!(disp.te_hit_test(&bus, te, (30, 117), super::TextHit::DialogCaret), 20);
+        assert!(disp.te_hit_test(&bus, te, (30, 25), super::TextHit::DialogCaret) > 0);
+
+        let base = 0x300000;
+        disp.set_screen_mode_for_test(base, 64, 512, 342, 1);
+        disp.draw_edit_text_with_cursor(
+            &mut bus, 24, 24, 40, 118, &item.text,
+            disp.dialog_edit_scroll.get(&(dialog, 1)).copied(), None, Some(20), true,
+        );
+        // Above the glyphs only the caret should reach the last visible column.
+        let ink: Vec<_> = (22..120)
+            .filter(|&x| screen_pixel_is_set(&bus, base, 64, x, 24))
+            .collect();
+        assert_eq!(ink, [117]);
+
+        item.sel_start = 0;
+        item.sel_end = 0;
+        disp.bind_dialog_edit_text(&mut bus, dialog, 1, &item);
+        assert_eq!(disp.te_hit_test(&bus, te, (30, 25), super::TextHit::DialogCaret), 0);
+
+        // A taller field must still wrap, even after reusing the TERecord.
+        item.rect.2 = 70;
+        disp.bind_dialog_edit_text(&mut bus, dialog, 1, &item);
+        assert!(bus.read_word(ptr + TrapDispatcher::TE_N_LINES_OFFSET) > 1);
+        assert!(!disp.dialog_edit_scroll.contains_key(&(dialog, 1)));
     }
 
     #[test]

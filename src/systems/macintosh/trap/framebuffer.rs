@@ -6744,6 +6744,7 @@ impl super::TrapDispatcher {
                             abs_bottom,
                             abs_right,
                             &tracking.edit_text,
+                            self.dialog_edit_scroll.get(&(tracking.dialog_ptr, tracking.edit_item)).copied(),
                             selection,
                             selection.is_none().then_some(item.sel_end.max(0) as usize),
                             true,
