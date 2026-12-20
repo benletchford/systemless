@@ -4361,10 +4361,7 @@ pub(crate) fn select_installed_application(
 ) -> Option<String> {
     let prefer_powerpc = runner.prefers_powerpc_executables() || prefer_powerpc();
     let mut selected = None;
-    for file in runner.vfs_file_summaries() {
-        if baseline.contains(&file.path) {
-            continue;
-        }
+    for file in runner.vfs_file_stats_where(|path| !baseline.contains(path)) {
         let Some(snapshot) = runner.vfs_file_snapshot(&file.path) else {
             continue;
         };
@@ -4422,10 +4419,7 @@ fn select_restored_application_with_override(
     });
     let prefer_powerpc = runner.prefers_powerpc_executables() || prefer_powerpc();
     let mut selected = None;
-    for file in runner.vfs_file_summaries() {
-        if baseline.contains(&file.path) {
-            continue;
-        }
+    for file in runner.vfs_file_stats_where(|path| !baseline.contains(path)) {
         let Some(snapshot) = runner.vfs_file_snapshot(&file.path) else {
             continue;
         };

@@ -2376,7 +2376,7 @@ impl FixtureRunner {
     /// apart from it.
     pub(crate) fn record_launch_media_files(&mut self) {
         self.launch_media_files = Some(
-            self.vfs_file_summaries()
+            self.vfs_file_stats_where(|_| true)
                 .into_iter()
                 .map(|file| file.path)
                 .collect(),
@@ -2385,7 +2385,7 @@ impl FixtureRunner {
 
     pub(crate) fn arm_installer_handoff(&mut self) {
         self.installer_handoff_baseline = Some(
-            self.vfs_file_summaries()
+            self.vfs_file_stats_where(|_| true)
                 .into_iter()
                 .map(|file| file.path)
                 .collect(),
@@ -5080,9 +5080,13 @@ impl FixtureRunner {
         // A booted Finder provides the standard Desktop Folder on its
         // volume. Startup extensions can query it with FindFolder using
         // kDontCreateFolder. IM:VI (1991), pp. 9-42 to 9-44.
-        if let Some(system_file) = self.vfs_file_summaries_where(|path| {
-            path.to_ascii_lowercase().ends_with("/system folder/system")
-        }).into_iter().next() {
+        if let Some(system_file) = self
+            .vfs_file_stats_where(|path| {
+                path.to_ascii_lowercase().ends_with("/system folder/system")
+            })
+            .into_iter()
+            .next()
+        {
             let volume_root = system_file.path.rsplit_once("/System Folder/")
                 .map(|(root, _)| root)
                 .unwrap_or("");
@@ -5097,10 +5101,14 @@ impl FixtureRunner {
         // application. Startup INITs and application code can then find its
         // resources through GetResource. Inside Macintosh Volume I (1985),
         // pp. I-125–I-126.
-        if let Some(system_file) = self.vfs_file_summaries_where(|path| {
-            let path = path.to_ascii_lowercase();
-            path.ends_with("/system folder/system")
-        }).into_iter().next() {
+        if let Some(system_file) = self
+            .vfs_file_stats_where(|path| {
+                let path = path.to_ascii_lowercase();
+                path.ends_with("/system folder/system")
+            })
+            .into_iter()
+            .next()
+        {
             if self.dispatcher.vfs_rsrc.contains_key(&system_file.path) {
                 let refnum = self.dispatcher.open_resource_file_from_vfs_key(
                     &mut self.bus,
@@ -5113,7 +5121,7 @@ impl FixtureRunner {
                 }
             }
         }
-        let mut files = self.vfs_file_summaries_where(|path| {
+        let mut files = self.vfs_file_stats_where(|path| {
             let path = path.to_ascii_lowercase();
             path.contains("/system folder/control panels/")
                 || path.contains("/system folder/extensions/")
@@ -5229,11 +5237,18 @@ impl FixtureRunner {
         name: &str,
         hit: Option<(u16, i16, i16)>,
     ) -> bool {
-        let Some(file) = self.vfs_file_summaries_where(|path| {
-            path.to_ascii_lowercase()
-                .contains("/system folder/control panels/")
-                && path.rsplit('/').next().is_some_and(|part| part.eq_ignore_ascii_case(name))
-        }).into_iter().find(|file| file.file_type == u32::from_be_bytes(*b"cdev")) else {
+        let Some(file) = self
+            .vfs_file_stats_where(|path| {
+                path.to_ascii_lowercase()
+                    .contains("/system folder/control panels/")
+                    && path
+                        .rsplit('/')
+                        .next()
+                        .is_some_and(|part| part.eq_ignore_ascii_case(name))
+            })
+            .into_iter()
+            .find(|file| file.file_type == u32::from_be_bytes(*b"cdev"))
+        else {
             return false;
         };
         let Some(fork) = self.dispatcher.vfs_rsrc.get(&file.path).and_then(|bytes| ResourceFork::parse(bytes)) else {

@@ -234,6 +234,11 @@ impl ProcessForkBytes {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_cached_content_hash(&self) -> bool {
+        self.1.get().is_some()
+    }
+
     /// Hash unchanged forks once, including across attached native/classic views.
     /// Detached snapshots retain their own cache when either view is edited.
     pub(crate) fn content_hash(&self) -> u64 {
