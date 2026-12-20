@@ -477,8 +477,15 @@ test('PPC wasm JIT compiles queued regions asynchronously and dispatches install
 
   // Retiring the handle on the next frame releases its dispatch slot.
   retired = [1];
+  queued = [{ id: 8, wasmBytes: MINIMAL_RUN_42_WASM }];
   await w.send('frame');
   assert.equal(w.context.self.systemlessPpcJitRun(1, 0, 0), 0);
+  const retryDeadline = Date.now() + 2000;
+  while (installed.length < 2 && Date.now() < retryDeadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.deepEqual(installed, [[7, 1], [8, 2]]);
+  assert.equal(vm.runInContext('Object.keys(ppcWasmJit.runs).filter(key => key !== \'0\').length', w.context), 1);
 });
 
 test('PPC wasm JIT discards stale compile results without installing dispatch handles', async () => {
