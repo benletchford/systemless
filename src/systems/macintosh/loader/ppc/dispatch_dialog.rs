@@ -6966,9 +6966,9 @@ fn ppc_modal_dialog(
             let previous_selection = startup.modal_shift_selection.take();
             let shift = event.modifiers & 0x0200 != 0;
             let character = event.message as u8;
-            // Mac OS 8.1 ModalDialog inserts Home literally. Control-A has
-            // the same character byte but a different virtual key code.
-            let home = event.message as u16 == 0x7301;
+            // Mac OS 8.1 inserts Home and End literally. Check the virtual key
+            // too, since Control-A and Control-D share their character bytes.
+            let home_or_end = matches!(event.message as u16, 0x7301 | 0x7704);
             let command = event.modifiers & crate::dialog_manager::MODIFIER_CMD_KEY != 0;
             let decision = crate::dialog_manager::evaluate_modal_dialog_key(
                 event.what,
@@ -7043,7 +7043,7 @@ fn ppc_modal_dialog(
                     );
                 }
                 None
-            } else if home || matches!(character, 0x08 | 0x1c..=0xff) {
+            } else if home_or_end || matches!(character, 0x08 | 0x1c..=0xff) {
                 let te_handle = memory
                     .read_u32_be(dialog + DIALOG_TEXT_HANDLE_OFFSET)
                     .unwrap_or(0);
