@@ -1698,6 +1698,7 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
             && text.get(i + 1).is_some_and(u8::is_ascii_digit)
     };
     let numeric_sign = |b: u8| matches!(b, b'%' | 0xA2 | 0xE4);
+    let spaced_mark = |b: u8| numeric_sign(b) || b == b',';
     let suffix = |i: usize| {
         i > 0 && text.get(i).copied().is_some_and(numeric_sign) && text[i - 1].is_ascii_digit()
     };
@@ -1707,7 +1708,7 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
         i > 0
             && text[i - 1] == 0xCA
             && match text.get(i) {
-                Some(&b) if numeric_sign(b) => true,
+                Some(&b) if spaced_mark(b) => true,
                 Some(b'-' | b'.') => text.get(i + 1).copied().is_some_and(letter),
                 _ => false,
             }
@@ -1735,7 +1736,7 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
             }
             let binds_mark = start > 0
                 && trailing_mark(end)
-                && if numeric_sign(text[end]) {
+                && if spaced_mark(text[end]) {
                     word_char(text[start - 1])
                 } else {
                     letter(text[start - 1])
