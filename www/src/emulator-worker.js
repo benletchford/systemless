@@ -142,6 +142,9 @@ function pumpPpcWasmJit() {
       })
       .then((instance) => {
         if (!instance || state.cancelled || ppcWasmJit !== state || !machine || stopping || failed) return;
+        if (typeof instance.exports.run !== "function") {
+          throw new Error("Compiled region has no callable run export");
+        }
         if (state.table) {
           const slot = allocPpcWasmJitSlot(state.table);
           let installed = false;

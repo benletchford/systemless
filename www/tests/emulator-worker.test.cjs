@@ -509,6 +509,29 @@ test('PPC wasm JIT discards stale compile results without installing dispatch ha
   assert.equal(w.context.self.systemlessPpcJitRun(1, 0, 0), 0);
 });
 
+test('PPC wasm JIT cancels a valid module without a run export before installation', async () => {
+  const w = worker(() => 1, 6, false, { globals: { WebAssembly } });
+  // An empty module compiles and instantiates successfully.
+  const empty = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+  let queued = [{ id: 17, wasmBytes: empty }];
+  const calls = [];
+  w.override({
+    setPpcWasmJitEnabled: () => true,
+    takePpcWasmJitCompiles: () => queued.splice(0),
+    takePpcWasmJitRetired: () => [],
+    completePpcWasmJitCompile: id => { calls.push(['complete', id]); return true; },
+    cancelPpcWasmJitCompile: id => { calls.push(['cancel', id]); return true; },
+  });
+  w.context.__exports = fakePpcJitExports();
+  vm.runInContext('startPpcWasmJit(__exports, true)', w.context);
+  await w.send('frame');
+  const deadline = Date.now() + 2000;
+  while (!calls.length && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.deepEqual(calls, [['cancel', 17]]);
+});
+
 test('PPC wasm JIT cancels pending compiles and clears handles on shutdown', async () => {
   let resolveCompile;
   const fakeWasm = {
