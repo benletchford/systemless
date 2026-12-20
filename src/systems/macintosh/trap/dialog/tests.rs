@@ -11401,6 +11401,24 @@
     }
 
     #[test]
+    fn modal_edit_caret_stays_visible_when_trailing_padding_does_not_fit() {
+        let (mut disp, _, mut bus) = setup();
+        let base = 0x300000;
+        disp.set_screen_mode_for_test(base, 64, 512, 342, 1);
+        // Backgammon's 94-pixel player field, with 92 pixels of Chicago text.
+        let name = "aaaaaaaaaaai";
+        for (right, expected) in [(114, 112), (113, 112), (120, 115)] {
+            disp.draw_edit_text_with_cursor(
+                &mut bus, 20, 20, 36, right, name, None, Some(name.len()), true,
+            );
+            let ink: Vec<_> = (20..right)
+                .filter(|&x| screen_pixel_is_set(&bus, base, 64, x, 34))
+                .collect();
+            assert_eq!(ink, [expected]);
+        }
+    }
+
+    #[test]
     fn modal_edit_caret_tracks_the_mac_roman_prefix() {
         let (mut disp, _cpu, mut bus) = setup();
         let base = 0x300000;

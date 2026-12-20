@@ -10358,9 +10358,16 @@ impl super::TrapDispatcher {
             let offset = cursor.min(text_bytes.len());
             let prefix = decode_mac_roman(&text_bytes[..offset]);
             let text_width = Self::fb_measure_string(&prefix, font_id, font_size);
-            let padding = if offset == text_bytes.len() { 3 } else { 0 };
-            let cursor_x = left + padding + text_width;
-            if cursor_x < right - 1
+            let insertion = left.saturating_add(text_width);
+            // Mac OS 8.1 keeps the caret at the insertion point when the
+            // usual trailing gap would push it out of the field.
+            let padded = insertion.saturating_add(3);
+            let cursor_x = if offset == text_bytes.len() && padded < right.saturating_sub(1) {
+                padded
+            } else {
+                insertion
+            };
+            if cursor_x < right
                 && !self.draw_theme_caret(bus, top + 2, cursor_x, bottom - 1, cursor_x + 1)
             {
                 for y in (top + 2)..=(bottom - 2) {
