@@ -10353,20 +10353,19 @@ impl super::TrapDispatcher {
                 }
             }
         } else if let Some(cursor) = cursor {
-            // TextEdit offsets count Mac Roman bytes. Keep the trailing
-            // padding at the end, but stay between glyphs inside a word.
+            // Classic TextEdit places the caret at the measured Mac Roman
+            // prefix width, including at the end of the field. Only the
+            // themed caret needs extra space for its cap.
             let offset = cursor.min(text_bytes.len());
             let prefix = decode_mac_roman(&text_bytes[..offset]);
             let text_width = Self::fb_measure_string(&prefix, font_id, font_size);
-            let insertion = left.saturating_add(text_width);
-            // Mac OS 8.1 keeps the caret at the insertion point when the
-            // usual trailing gap would push it out of the field.
-            let padded = insertion.saturating_add(3);
-            let cursor_x = if offset == text_bytes.len() && padded < right.saturating_sub(1) {
-                padded
-            } else {
-                insertion
-            };
+            let mut cursor_x = left.saturating_add(text_width);
+            if self.ui_theme_id() != UiThemeId::ClassicSystem7 && offset == text_bytes.len() {
+                let padded = cursor_x.saturating_add(3);
+                if padded < right.saturating_sub(1) {
+                    cursor_x = padded;
+                }
+            }
             if cursor_x < right
                 && !self.draw_theme_caret(bus, top + 2, cursor_x, bottom - 1, cursor_x + 1)
             {
