@@ -35,8 +35,8 @@ pub fn m68k_wasm_jit_from_query(search: &str) -> bool {
 
 #[cfg(all(feature = "m68k-jit-wasm", target_arch = "wasm32"))]
 mod imp {
-    use std::cell::Cell;
     use js_sys::{Array, Object, Reflect, Uint8Array};
+    use std::cell::Cell;
     use systemless::systems::macintosh::cpu::wasm_jit::{
         self, WasmCompileJob, WasmInstallOutcome, WasmJitStats,
     };

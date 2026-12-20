@@ -51,8 +51,8 @@ function stopM68kWasmJit() {
       }
       m68kWasmJit.allocatedSlots.clear();
     }
-    m68kWasmJit.runs.length = 0;
   }
+  if (m68kWasmJit) m68kWasmJit.runs = Object.create(null);
   m68kWasmJit = null;
 }
 
@@ -98,7 +98,7 @@ function startM68kWasmJit(wasmExports, enabled) {
     table,
     allocatedSlots: new Set(),
     nextHandle: 1,
-    runs: [null],
+    runs: Object.create(null),
     imports: {
       env: {
         memory: wasmExports.memory,
@@ -124,7 +124,7 @@ function pumpM68kWasmJit() {
       if (state.table) {
         releaseM68kWasmJitSlot(state, handle);
       } else {
-        state.runs[handle] = null;
+        delete state.runs[handle];
       }
     }
   }
