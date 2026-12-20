@@ -10296,6 +10296,7 @@ impl super::TrapDispatcher {
             );
             text_y = text_y.saturating_add(line_height);
         }
+        let line_bottom = top.saturating_add(line_height).min(bottom);
         if let Some((selection_start, selection_end)) = selection_range {
             // IM:I I-422 and MTE 1992 p. 6-131: SelIText /
             // SelectDialogItemText displays the selected range by inverting
@@ -10307,9 +10308,7 @@ impl super::TrapDispatcher {
                 let start = selection_start.min(text_bytes.len());
                 let end = selection_end.min(text_bytes.len());
                 if start < end {
-                    let line_height = metrics.ascent + metrics.descent + metrics.leading;
                     let selection_top = top;
-                    let selection_bottom = top.saturating_add(line_height).min(bottom);
                     // Measured as the text above is drawn (its font and
                     // size, plain), not in the current port's txSize and
                     // txFace; and kept inside the field.
@@ -10330,13 +10329,13 @@ impl super::TrapDispatcher {
                     } else {
                         (left + Self::TE_LINE_LEFT_INSET + width(end)).min(right)
                     };
-                    if selection_left < selection_right && selection_top < selection_bottom {
+                    if selection_left < selection_right && selection_top < line_bottom {
                         if self.ui_theme_id() == UiThemeId::ClassicSystem7 {
                             self.invert_rect_exact(
                                 bus,
                                 selection_top,
                                 selection_left,
-                                selection_bottom,
+                                line_bottom,
                                 selection_right,
                             );
                         } else {
@@ -10344,7 +10343,7 @@ impl super::TrapDispatcher {
                                 bus,
                                 selection_top,
                                 selection_left,
-                                selection_bottom,
+                                line_bottom,
                                 selection_right,
                                 true,
                             );
@@ -10369,7 +10368,9 @@ impl super::TrapDispatcher {
             if cursor_x < right
                 && !self.draw_theme_caret(bus, top + 2, cursor_x, bottom - 1, cursor_x + 1)
             {
-                for y in (top + 2)..=(bottom - 2) {
+                // Classic TextEdit uses the same clipped line height for
+                // the insertion bar and the selection it replaces.
+                for y in top..line_bottom {
                     Self::fb_set_pixel(
                         bus,
                         screen_base,

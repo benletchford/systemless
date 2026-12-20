@@ -11435,6 +11435,24 @@
     }
 
     #[test]
+    fn classic_modal_caret_spans_one_line_clipped_to_the_field() {
+        let (mut disp, _, mut bus) = setup();
+        let base = 0x300000;
+        disp.set_screen_mode_for_test(base, 64, 512, 342, 1);
+        // Backgammon clips the 17-row Chicago line to 16 rows, with two
+        // clear rows between the caret and each horizontal frame edge.
+        for (bottom, expected_end) in [(36, 36), (40, 37), (30, 30)] {
+            disp.draw_edit_text_with_cursor(
+                &mut bus, 20, 20, bottom, 114, "i", None, Some(1), true,
+            );
+            let rows: Vec<_> = (18..bottom + 2)
+                .filter(|&y| screen_pixel_is_set(&bus, base, 64, 24, y))
+                .collect();
+            assert_eq!(rows, (20..expected_end).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
     fn modal_edit_caret_tracks_the_mac_roman_prefix() {
         let (mut disp, _cpu, mut bus) = setup();
         let base = 0x300000;
@@ -11444,12 +11462,12 @@
         disp.draw_edit_text_with_cursor(
             &mut bus, 20, 20, 40, 100, "éb", None, Some(1), true,
         );
-        assert!(screen_pixel_is_set(&bus, base, 64, 20 + width, 38));
+        assert!(screen_pixel_is_set(&bus, base, 64, 20 + width, 35));
         disp.draw_edit_text_with_cursor(
             &mut bus, 20, 20, 40, 100, "éb", None, Some(0), true,
         );
-        assert!(!screen_pixel_is_set(&bus, base, 64, 20 + width, 38));
-        assert!(screen_pixel_is_set(&bus, base, 64, 20, 38));
+        assert!(!screen_pixel_is_set(&bus, base, 64, 20 + width, 35));
+        assert!(screen_pixel_is_set(&bus, base, 64, 20, 35));
     }
 
     #[test]
