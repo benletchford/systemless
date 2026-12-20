@@ -8664,8 +8664,15 @@
 
     #[test]
     fn modal_double_click_hits_the_character_under_the_pointer() {
-        // Right half of b, then the space before c in "ab cde".
-        for (h, expected) in [(233, (0, 2)), (238, (2, 3)), (239, (2, 3))] {
+        // On Mac OS 8.1, double-clicking exactly at the end of "ab"
+        // (field left + 17) selects "ab". One pixel farther selects the space.
+        for (h, expected) in [
+            (233, (0, 2)),
+            (236, (0, 2)),
+            (237, (0, 2)),
+            (238, (2, 3)),
+            (239, (2, 3)),
+        ] {
             let result = modal_dialog_edit_text_mouse_results_for_theme(
                 UiThemeId::ClassicSystem7, h, 1, 0, None, Some((107, h)),
             );

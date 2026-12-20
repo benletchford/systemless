@@ -1460,7 +1460,9 @@ impl super::TrapDispatcher {
                 // Roman Dialog Manager keeps the leading insertion point
                 // through the midpoint on both mouse-down and drag.
                 TextHit::DialogCaret => (advance / 2 + 1).min(advance),
-                TextHit::Glyph => advance,
+                // Roman Dialog Manager assigns the exact right edge to
+                // the preceding glyph when targeting a double-click.
+                TextHit::Glyph => advance.saturating_add(1),
             };
             if point_h < x_cursor.saturating_add(threshold) {
                 return index.min(i16::MAX as usize) as i16;
