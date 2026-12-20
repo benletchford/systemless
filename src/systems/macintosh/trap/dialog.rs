@@ -14541,10 +14541,7 @@ impl super::TrapDispatcher {
                                                     e.modifiers & 0x0100 != 0,
                                                 )
                                             {
-                                                modified_key_to_set = Some((
-                                                    (tracking.dialog_ptr, tracking.edit_item),
-                                                    tracking.edit_text != text_before,
-                                                ));
+                                                modified_key_to_set = Some((tracking.dialog_ptr, tracking.edit_item));
 
                                                 let edit_item = tracking.edit_item;
                                                 let item_type = tracking
@@ -14568,12 +14565,11 @@ impl super::TrapDispatcher {
                                                 ));
                                             }
                                         }
-                                        if let Some((key, changed)) = modified_key_to_set {
-                                            // Mac OS repositions edited text from the left edge.
-                                            // Mouse selection alone keeps the current viewport.
-                                            if changed {
-                                                self.dialog_edit_scroll.remove(&key);
-                                            }
+                                        if let Some(key) = modified_key_to_set {
+                                            // Mac OS 8.1 lays out the field from the left after
+                                            // keyboard navigation too. Mouse selection alone
+                                            // preserves the current viewport.
+                                            self.dialog_edit_scroll.remove(&key);
                                             self.dialog_edit_text_modified_items.insert(key);
                                             let item = &self.dialog_tracking.as_ref().unwrap().items[(key.1 - 1) as usize];
                                             self.update_modal_edit_scroll(
