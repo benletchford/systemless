@@ -5315,13 +5315,18 @@ impl super::TrapDispatcher {
         true
     }
 
+    fn modal_scrolled_dest(view: (i16, i16, i16, i16), scroll: i16) -> (i16, i16, i16, i16) {
+        let left = view.1.saturating_sub(scroll);
+        (view.0, left, view.2, left.saturating_add(i16::MAX))
+    }
+
     // Mac OS 8.1 scrolls a one-line name field horizontally as the user
     // types. Keep the origin stable while the caret remains in view.
     fn update_modal_edit_scroll(
         &mut self,
         key: (u32, i16),
         rect: (i16, i16, i16, i16),
-        end: i16,
+        caret: Option<i16>,
         text: &[u8],
     ) {
         let previous = self.dialog_edit_scroll.remove(&key).unwrap_or(0);
@@ -5339,9 +5344,12 @@ impl super::TrapDispatcher {
         });
         let total = measure(text.len());
         if total >= width {
-            let caret = measure((end.max(0) as usize).min(text.len()));
             let limit = total - width + 1;
-            let scroll = previous.min(limit).clamp((caret - width + 1).max(0), caret);
+            let mut scroll = previous.min(limit);
+            if let Some(end) = caret {
+                let x = measure((end.max(0) as usize).min(text.len()));
+                scroll = scroll.clamp((x - width + 1).max(0), x);
+            }
             self.dialog_edit_scroll.insert(key, scroll);
         }
     }
@@ -5375,10 +5383,12 @@ impl super::TrapDispatcher {
         let key = (dialog_ptr, item_no);
         let mut dest = item.rect;
         if self.dialog_edit_text_modified_items.contains(&key) {
-            self.update_modal_edit_scroll(key, item.rect, item.sel_end, &text);
+            // A selection may have been dragged left. Its sorted end
+            // does not tell us which side of the text is visible.
+            let caret = (item.sel_start == item.sel_end).then_some(item.sel_end);
+            self.update_modal_edit_scroll(key, item.rect, caret, &text);
             if let Some(&scroll) = self.dialog_edit_scroll.get(&key) {
-                dest.1 = dest.1.saturating_sub(scroll);
-                dest.3 = dest.1.saturating_add(i16::MAX);
+                dest = Self::modal_scrolled_dest(item.rect, scroll);
             }
         }
         Self::te_write_rect_words(bus, te_ptr + Self::TE_DEST_RECT_OFFSET, dest);
@@ -11740,6 +11750,23 @@ impl super::TrapDispatcher {
                 return;
             }
             let point = global_to_dialog_local_point(tracking.bounds, pos.0, pos.1);
+            // A held drag can leave a one-line field without another
+            // mouseMove. Reveal the hidden end before hit-testing so the
+            // selection and subsequent drags use the same TextEdit origin.
+            let key = (drag.dialog, drag.item);
+            if self.dialog_edit_scroll.contains_key(&key) {
+                let view = Self::te_read_rect(bus, te + Self::TE_VIEW_RECT_OFFSET);
+                if point.1 < view.1 || point.1 >= view.3 {
+                    let text = Self::te_text_bytes(bus, handle);
+                    let edge = if point.1 < view.1 { 0 } else { i16::MAX };
+                    self.update_modal_edit_scroll(key, view, Some(edge), &text);
+                    if let Some(&scroll) = self.dialog_edit_scroll.get(&key) {
+                        Self::te_write_rect_words(
+                            bus, te + Self::TE_DEST_RECT_OFFSET, Self::modal_scrolled_dest(view, scroll),
+                        );
+                    }
+                }
+            }
             let end = self.te_hit_test(bus, handle, point, TextHit::DialogCaret);
             // Keep the original word selected even when reversing direction.
             let (start, end) = if let Some(word_end) = drag.word_end {
@@ -14527,7 +14554,7 @@ impl super::TrapDispatcher {
                                             self.dialog_edit_text_modified_items.insert(key);
                                             let item = &self.dialog_tracking.as_ref().unwrap().items[(key.1 - 1) as usize];
                                             self.update_modal_edit_scroll(
-                                                key, item.rect, item.sel_end, &encode_mac_roman_lossy(&item.text),
+                                                key, item.rect, Some(item.sel_end), &encode_mac_roman_lossy(&item.text),
                                             );
                                         }
                                         if let Some((
