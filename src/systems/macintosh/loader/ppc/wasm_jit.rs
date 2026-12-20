@@ -54,11 +54,20 @@ pub fn set_ppc_wasm_jit_dispatch_fn(dispatch: Option<PpcWasmJitDispatchFn>) {
     DISPATCH_FN.with(|slot| slot.set(dispatch));
 }
 
-struct SessionGuard;
+struct SessionGuard {
+    previous: Option<ActiveWasmJitSession>,
+}
+
+impl SessionGuard {
+    fn enter(session: ActiveWasmJitSession) -> Self {
+        let previous = ACTIVE_SESSION.with(|slot| slot.replace(Some(session)));
+        Self { previous }
+    }
+}
 
 impl Drop for SessionGuard {
     fn drop(&mut self) {
-        ACTIVE_SESSION.with(|slot| slot.set(None));
+        ACTIVE_SESSION.with(|slot| slot.set(self.previous));
     }
 }
 
@@ -239,15 +248,13 @@ impl PpcWasmJitState {
                 ctx.set_tlb_ptr(tlb.linear_ptr());
                 let state_ptr = state as *mut WasmCpuState as usize as u32;
                 let ctx_ptr = ctx as *mut WasmExecCtx as usize as u32;
-                let session = ActiveWasmJitSession {
+                let _guard = SessionGuard::enter(ActiveWasmJitSession {
                     cpu: cpu as *mut PpcCpu,
                     mem: mem as *mut GuestAddressSpace,
                     state: state as *mut WasmCpuState,
                     ctx: ctx as *mut WasmExecCtx,
                     tlb: tlb as *mut WasmDirectTlbCache,
-                };
-                ACTIVE_SESSION.with(|slot| slot.set(Some(session)));
-                let _guard = SessionGuard;
+                });
                 dispatch(handle.0, state_ptr, ctx_ptr)
             },
         )
@@ -449,16 +456,13 @@ mod tests {
         // lswi rt=2, ra=3, nb=8: opcd=31, xo=597
         let lswi_word: u32 = (31 << 26) | (2 << 21) | (3 << 16) | (8 << 11) | (597 << 1);
 
-        ACTIVE_SESSION.with(|slot| {
-            slot.set(Some(ActiveWasmJitSession {
-                cpu: &mut cpu,
-                mem: &mut mem,
-                state: &mut state,
-                ctx: &mut ctx,
-                tlb: &mut tlb,
-            }));
+        let _guard = SessionGuard::enter(ActiveWasmJitSession {
+            cpu: &mut cpu,
+            mem: &mut mem,
+            state: &mut state,
+            ctx: &mut ctx,
+            tlb: &mut tlb,
         });
-        let _guard = SessionGuard;
         let ret = helper_step(0, lswi_word, 0x1000);
         drop(_guard);
 
@@ -484,16 +488,13 @@ mod tests {
         let mut tlb = WasmDirectTlbCache::new();
 
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            ACTIVE_SESSION.with(|slot| {
-                slot.set(Some(ActiveWasmJitSession {
-                    cpu: &mut cpu,
-                    mem: &mut mem,
-                    state: &mut state,
-                    ctx: &mut ctx,
-                    tlb: &mut tlb,
-                }));
+            let _guard = SessionGuard::enter(ActiveWasmJitSession {
+                cpu: &mut cpu,
+                mem: &mut mem,
+                state: &mut state,
+                ctx: &mut ctx,
+                tlb: &mut tlb,
             });
-            let _guard = SessionGuard;
             assert!(ACTIVE_SESSION.with(|slot| slot.get().is_some()));
             panic!("simulated host dispatch unwind");
         }));
@@ -518,5 +519,116 @@ mod tests {
         assert!(tlb.tlb.as_bytes().iter().all(|&b| b == 0));
         assert_eq!(tlb.refused[0], 0);
         assert_eq!(tlb.write_refused[0], 0);
+    }
+
+    fn retiring_ppc_loop_dispatch(_handle: u32, _state_ptr: u32, _ctx_ptr: u32) -> u32 {
+        with_active_session(0, |s| unsafe {
+            let state = &mut *s.state;
+            let ctx = &*s.ctx;
+            let budget_off = WasmExecCtx::OFF_BUDGET as usize;
+            let budget =
+                u64::from_le_bytes(ctx.as_bytes()[budget_off..budget_off + 8].try_into().unwrap())
+                    as u32;
+            let mut r3 = u32::from_le_bytes(state.as_bytes()[12..16].try_into().unwrap());
+            let ctr_off = WasmCpuState::OFF_CTR as usize;
+            let pc_off = WasmCpuState::OFF_PC as usize;
+            let mut ctr =
+                u32::from_le_bytes(state.as_bytes()[ctr_off..ctr_off + 4].try_into().unwrap());
+            let mut pc =
+                u32::from_le_bytes(state.as_bytes()[pc_off..pc_off + 4].try_into().unwrap());
+            let mut retired = 0u32;
+            while retired + 2 <= budget && pc == 0x1000_0000 {
+                r3 = r3.wrapping_add(1);
+                ctr = ctr.wrapping_sub(1);
+                retired += 2;
+                if ctr == 0 {
+                    pc = 0x1000_0008;
+                    break;
+                }
+            }
+            state.as_bytes_mut()[12..16].copy_from_slice(&r3.to_le_bytes());
+            state.as_bytes_mut()[ctr_off..ctr_off + 4].copy_from_slice(&ctr.to_le_bytes());
+            state.as_bytes_mut()[pc_off..pc_off + 4].copy_from_slice(&pc.to_le_bytes());
+            retired
+        })
+    }
+
+    #[test]
+    fn trace_hook_profiles_installs_and_executes_hot_loop_region_with_parity() {
+        let loop_pc = 0x1000_0000u32;
+        let halt_pc = 0x1000_0008u32;
+        let setup = || {
+            let mut mem = GuestAddressSpace::new();
+            let mut code = vec![0u8; 0x1000];
+            // 0x1000_0000: addi r3, r3, 1; bdnz 0x1000_0000; blr
+            code[0..4].copy_from_slice(&0x3863_0001u32.to_be_bytes());
+            code[4..8].copy_from_slice(&0x4200_FFFCu32.to_be_bytes());
+            code[8..12].copy_from_slice(&0x4E80_0020u32.to_be_bytes());
+            mem.add_region(loop_pc, code);
+            let mut cpu = PpcCpu::new();
+            cpu.pc = loop_pc;
+            cpu.gpr[3] = 0;
+            cpu.ctr = 2_000;
+            (cpu, mem)
+        };
+
+        // Reference run with interpreter only.
+        let (mut ref_cpu, mut ref_mem) = setup();
+        let mut no_import = |_: u64, _: u32, _: &mut PpcCpu, _: &mut GuestAddressSpace| -> ppc::PpcImportAction {
+            unreachable!("hot loop does not invoke imports")
+        };
+        let _ = ref_cpu.run_with_imports_and_cycle_handler(
+            &mut ref_mem,
+            1_000,
+            halt_pc,
+            0xFFFF_0000,
+            0,
+            &mut no_import,
+        );
+
+        // Enabled Wasm JIT run: warm loop via the real PPC run loop to queue a
+        // compile job, install the handle, then execute the installed region.
+        let (mut jit_cpu, mut jit_mem) = setup();
+        let mut jit = PpcWasmJitState::default();
+        jit.set_enabled(true);
+        let _ = jit_cpu.run_with_imports_and_cycle_handler_and_trace(
+            &mut jit_mem,
+            500,
+            halt_pc,
+            0xFFFF_0000,
+            0,
+            &mut no_import,
+            |cpu, mem, rem, halt, trap, imp| jit.trace_hook(cpu, mem, rem, halt, trap, imp),
+        );
+        let queued = jit.take_pending_compiles();
+        assert_eq!(queued.len(), 1, "hot PPC loop must queue one WasmCompileJob");
+        assert!(queued[0].wasm_bytes.starts_with(b"\0asm\x01\0\0\0"));
+        assert!(matches!(
+            jit.complete_compile(queued[0].id, 17, &mut jit_mem, false),
+            WasmInstallOutcome::Installed { .. }
+        ));
+
+        set_ppc_wasm_jit_dispatch_fn(Some(retiring_ppc_loop_dispatch));
+        let _ = jit_cpu.run_with_imports_and_cycle_handler_and_trace(
+            &mut jit_mem,
+            500,
+            halt_pc,
+            0xFFFF_0000,
+            0,
+            &mut no_import,
+            |cpu, mem, rem, halt, trap, imp| jit.trace_hook(cpu, mem, rem, halt, trap, imp),
+        );
+        set_ppc_wasm_jit_dispatch_fn(None);
+
+        let stats = jit.stats();
+        assert_eq!(stats.regions_installed, 1);
+        assert!(stats.region_runs >= 1, "expected installed region run (stats={stats:?})");
+        assert!(
+            stats.region_instructions > 0,
+            "expected retired region instructions (stats={stats:?})"
+        );
+        assert_eq!(jit_cpu.gpr[3], ref_cpu.gpr[3]);
+        assert_eq!(jit_cpu.ctr, ref_cpu.ctr);
+        assert_eq!(jit_cpu.pc, ref_cpu.pc);
     }
 }

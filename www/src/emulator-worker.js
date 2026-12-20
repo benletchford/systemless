@@ -58,7 +58,11 @@ function stopPpcWasmJit() {
 
 function startPpcWasmJit(wasmExports, enabled) {
   stopPpcWasmJit();
-  if (!enabled || !machine || typeof machine.setPpcWasmJitEnabled !== "function") return;
+  if (!machine || typeof machine.setPpcWasmJitEnabled !== "function") return;
+  if (!enabled) {
+    machine.setPpcWasmJitEnabled(false);
+    return;
+  }
   if (!wasmExports?.memory || typeof wasmExports.ppc_wasm_jit_lwz !== "function") return;
   const rawTable = typeof machine.ppcWasmJitFunctionTable === "function"
     ? machine.ppcWasmJitFunctionTable()
