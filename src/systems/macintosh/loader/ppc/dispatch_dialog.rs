@@ -6966,12 +6966,6 @@ fn ppc_modal_dialog(
             let previous_selection = startup.modal_shift_selection.take();
             let shift = event.modifiers & 0x0200 != 0;
             let character = event.message as u8;
-            // Mac OS 8.1 inserts Help and navigation keys literally. Match the
-            // virtual key too because Control-A/D/E/K/L share their bytes.
-            let literal_key = matches!(
-                event.message as u16,
-                0x7205 | 0x7301 | 0x7704 | 0x740b | 0x790c
-            );
             let command = event.modifiers & crate::dialog_manager::MODIFIER_CMD_KEY != 0;
             let decision = crate::dialog_manager::evaluate_modal_dialog_key(
                 event.what,
@@ -7046,7 +7040,9 @@ fn ppc_modal_dialog(
                     );
                 }
                 None
-            } else if literal_key || matches!(character, 0x08 | 0x1c..=0xff) {
+            } else if matches!(character, 0x01 | 0x04 | 0x05 | 0x08 | 0x0b | 0x0c | 0x1c..=0xff) {
+                // Mac OS 8.1 inserts Home, End, Help and page-key bytes
+                // even when a Control-letter chord produced them.
                 let te_handle = memory
                     .read_u32_be(dialog + DIALOG_TEXT_HANDLE_OFFSET)
                     .unwrap_or(0);
