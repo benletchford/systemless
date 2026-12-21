@@ -2512,7 +2512,14 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
         (0x790c, 0, 0, 3, 3),
         (0x3308, 0, 0, 2, 2),
         (0x3308, 0, 0, 1, 1),
-    ] {
+    ]
+    .into_iter()
+    // Control-Q through Control-Z insert one byte each. Delete it to
+    // restore the same caret and neighbors for the next chord.
+    .chain([0x0c11, 0x0f12, 0x0113, 0x1114, 0x2015, 0x0916, 0x0d17, 0x0718, 0x1019, 0x061a]
+        .into_iter()
+        .flat_map(|key| [(key, 0x1000, 0, 2, 2), (0x3308, 0, 0, 1, 1)]))
+    {
         loaded.cpu.pc = loaded.entry_pc;
         loaded.cpu.lr = PPC_HALT_PC;
         loaded.cpu.gpr[3] = 0; // no filter proc
@@ -2545,7 +2552,14 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
             loaded.memory.read_u32_be(te_ptr + PPC_TE_HTEXT_OFFSET),
             Some(item_text_handles[expected_field])
         );
-        if matches!(
+        if modifiers == 0x1000 && matches!(message as u8, 0x11..=0x1a) {
+            let mut expected = b"iailot".to_vec();
+            expected.insert(1, message as u8);
+            assert_eq!(
+                ppc_te_text_bytes(&mut loaded.memory, &test_handle_records!(loaded), te_handle),
+                Some(expected)
+            );
+        } else if matches!(
             message,
             0x0863
                 | 0x0758
