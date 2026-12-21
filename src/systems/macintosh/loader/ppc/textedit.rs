@@ -797,6 +797,28 @@ pub(super) fn ppc_te_primary_font_and_size(memory: &mut PpcSectionMem, te_ptr: u
     )
 }
 
+fn is_break(byte: u8, literal_lf: bool) -> bool {
+    byte == b'\r' || (byte == b'\n' && !literal_lf)
+}
+
+// Chicago displays Control-J as a forward-delete symbol in a single-line
+// dialog field. Ordinary TextEdit records still interpret LF as a break.
+fn ppc_te_literal_lf(memory: &mut PpcSectionMem, te_handle: u32, te_ptr: u32, text: &[u8]) -> bool {
+    if !text.contains(&b'\n') || text.contains(&b'\r') {
+        return false;
+    }
+    let port = memory.read_u32_be(te_ptr + PPC_TE_IN_PORT_OFFSET).unwrap_or(0);
+    let field = port.wrapping_add(crate::dialog_manager::DIALOG_TEXT_HANDLE_OFFSET);
+    if port == 0 || memory.read_u32_be(field) != Some(te_handle)
+        || memory.read_u16_be(te_ptr + PPC_TE_TX_SIZE_OFFSET) == Some(0xffff)
+    {
+        return false;
+    }
+    let (_, _, height, _) = ppc_te_metrics(memory, te_ptr);
+    ppc_read_rect(memory, te_ptr + PPC_TE_VIEW_RECT_OFFSET)
+        .is_some_and(|(top, _, bottom, _)| bottom.saturating_sub(top) < height.saturating_mul(2))
+}
+
 pub(super) fn ppc_te_recalculate_layout(
     mut allocator: Option<&mut PpcProcessAllocatorView<'_>>,
     memory: &mut PpcSectionMem,
@@ -822,14 +844,22 @@ pub(super) fn ppc_te_recalculate_layout(
         Vec::new()
     };
     let (font, size) = ppc_te_primary_font_and_size(memory, te_ptr);
-    let lines = crate::quickdraw::text::wrap_classic_text(&text, max_width, |index, byte| {
-        if styled {
-            let style = ppc_te_style_at_offset(&style_runs, index);
-            ppc_text_width_bytes(style.font, style.size, style.face, &[byte])
-        } else {
-            ppc_text_byte_advance_for_font(byte, font, size)
-        }
-    });
+    let lines = if ppc_te_literal_lf(memory, te_handle, te_ptr, &text) {
+        vec![crate::quickdraw::text::WrappedTextLine {
+            start: 0,
+            visible_end: text.len(),
+            next: text.len(),
+        }]
+    } else {
+        crate::quickdraw::text::wrap_classic_text(&text, max_width, |index, byte| {
+            if styled {
+                let style = ppc_te_style_at_offset(&style_runs, index);
+                ppc_text_width_bytes(style.font, style.size, style.face, &[byte])
+            } else {
+                ppc_text_byte_advance_for_font(byte, font, size)
+            }
+        })
+    };
     let starts = lines
         .iter()
         .map(|line| line.start.min(u16::MAX as usize) as u16)
@@ -1651,9 +1681,10 @@ pub(super) fn ppc_te_hit_test(
     }
     let (start, end) =
         ppc_te_line_range(memory, te_ptr, line, text.len()).unwrap_or((text.len(), text.len()));
+    let literal_lf = ppc_te_literal_lf(memory, te_handle, te_ptr, &text);
     let visible_end = (start..end)
         .rev()
-        .find(|index| !matches!(text[*index], b'\r' | b'\n'))
+        .find(|index| !is_break(text[*index], literal_lf))
         .map_or(start, |index| index + 1);
     let width = if styled {
         ppc_te_measure_text_width_styled(&style_runs, &text, start, visible_end)
@@ -2077,9 +2108,10 @@ pub(super) fn ppc_te_get_point(
             .map(|range| range.1)
             .unwrap_or(text.len())
     };
+    let literal_lf = ppc_te_literal_lf(memory, te_handle, te_ptr, &text);
     let visible_end = (start..line_end)
         .rev()
-        .find(|index| !matches!(text[*index], b'\r' | b'\n'))
+        .find(|index| !is_break(text[*index], literal_lf))
         .map_or(start, |index| index + 1);
     let line_width = if styled {
         ppc_te_measure_text_width_styled(&style_runs, &text, start, visible_end)
@@ -2573,9 +2605,11 @@ pub(super) fn ppc_te_draw(
         top,
         fallback_line_height,
     );
+    let literal_lf = ppc_te_literal_lf(memory, te_handle, te_ptr, &text);
+    let trailing = |byte| byte == b' ' || is_break(byte, literal_lf);
     for (line, &(start, end)) in lines.iter().enumerate() {
         let mut visible_end = end;
-        while visible_end > start && matches!(text[visible_end - 1], b' ' | b'\r' | b'\n') {
+        while visible_end > start && trailing(text[visible_end - 1]) {
             visible_end -= 1;
         }
         let width = if styled {
@@ -2699,7 +2733,7 @@ pub(super) fn ppc_te_draw(
             let (start, end) = lines[line];
             'caret: {
                 let mut visible_end = end;
-                while visible_end > start && matches!(text[visible_end - 1], b' ' | b'\r' | b'\n') {
+                while visible_end > start && trailing(text[visible_end - 1]) {
                     visible_end -= 1;
                 }
                 let (line_height, _) = if styled {
@@ -2724,7 +2758,7 @@ pub(super) fn ppc_te_draw(
                 // character before it, including trailing spaces; only a
                 // line's closing break is not measured.
                 let mut break_start = end;
-                while break_start > start && matches!(text[break_start - 1], b'\r' | b'\n') {
+                while break_start > start && is_break(text[break_start - 1], literal_lf) {
                     break_start -= 1;
                 }
                 let caret_offset = sel_start.min(break_start).max(start);

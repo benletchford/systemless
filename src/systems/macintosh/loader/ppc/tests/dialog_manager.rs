@@ -2399,6 +2399,20 @@ fn modal_dialog_scrolls_single_line_text_with_the_caret() {
     assert_eq!(press(0x7e1e), 20); // Up to start
     assert_eq!(press(0x7d1f), tail); // Down to end
     assert!(press(0x3308) > tail); // Backspace
+
+    // A trailing Control-J scrolls by its full Chicago advance and
+    // remains clickable all the way to the right edge of the glyph.
+    let origin = press(0x7d1f);
+    assert_eq!(press(0x260a), origin - 16);
+    let ptr = loaded.memory.read_u32_be(handle).unwrap();
+    let len = loaded.memory.read_u16_be(ptr + PPC_TE_LENGTH_OFFSET).unwrap();
+    let handles = test_handle_records!(loaded);
+    let end = ppc_te_get_point(&mut loaded.memory, &handles, handle, len);
+    assert_eq!(end as i16, 219);
+    assert_eq!(
+        ppc_te_hit_test(&mut loaded.memory, &handles, handle, 18, 218, PpcCaretMode::Dialog),
+        Some((usize::from(len), usize::from(len - 1)))
+    );
 }
 
 #[test]
@@ -2473,6 +2487,9 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
         // neighbors of the insertion point intact.
         (0x3308, 0x0100, 0, 1, 1),
         (0x757f, 0x0100, 0, 1, 1),
+        // Control-J inserts the Chicago forward-delete symbol, not a line break.
+        (0x260a, 0x1000, 0, 2, 2),
+        (0x3308, 0, 0, 1, 1),
         // Control-B/F/G/N/O insert symbols. Control-P is ignored.
         (0x2310, 0x1000, 0, 1, 1),
         (0x0b02, 0x1000, 0, 2, 2),
@@ -2552,7 +2569,8 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
             loaded.memory.read_u32_be(te_ptr + PPC_TE_HTEXT_OFFSET),
             Some(item_text_handles[expected_field])
         );
-        if modifiers == 0x1000 && matches!(message as u8, 0x11..=0x1a) {
+        if modifiers == 0x1000 && matches!(message as u8, 0x0a | 0x11..=0x1a) {
+            assert_eq!(loaded.memory.read_u16_be(te_ptr + PPC_TE_N_LINES_OFFSET), Some(1));
             let mut expected = b"iailot".to_vec();
             expected.insert(1, message as u8);
             assert_eq!(
