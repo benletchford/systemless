@@ -2379,6 +2379,21 @@ fn ppc_te_word_bounds_join_words_across_embedded_nonbreaking_spaces() {
 }
 
 #[test]
+fn ppc_te_word_bounds_include_sentence_punctuation_after_a_nonbreaking_space() {
+    for mark in *b":;!?" {
+        for (left, right) in [(b'a', b'b'), (b'1', b'2')] {
+            let text = [left, 0xCA, mark, right];
+            for offset in 0..3 {
+                assert_eq!(ppc_te_word_bounds(&text, offset), (0, 3));
+            }
+            assert_eq!(ppc_te_word_bounds(&text, 3), (3, 4));
+            assert_eq!(ppc_te_word_bounds(&[left, b' ', mark, right], 0), (0, 1));
+            assert_eq!(ppc_te_word_bounds(&[left, mark, right], 1), (1, 2));
+        }
+    }
+}
+
+#[test]
 fn ppc_te_word_bounds_include_a_comma_after_a_nonbreaking_space() {
     for first in [b'a', b'1'] {
         let text = [first, 0xCA, b',', b'b'];
