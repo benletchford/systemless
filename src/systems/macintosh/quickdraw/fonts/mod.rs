@@ -83,6 +83,19 @@ pub(crate) fn system_control_glyph(
     const MISSING: Glyph = Glyph {
         width: 4, height: 9, origin_x: 0, origin_y: -9, advance: 6, data_offset: 0,
     };
+    // In Chicago 12, Home is inset by one pixel and End has a wider
+    // advance for the chevron under its horizontal bar.
+    const HOME: Glyph = Glyph { origin_x: 1, ..MISSING };
+    const END: Glyph = Glyph {
+        width: 11, height: 7, origin_x: 1, origin_y: -9, advance: 13, data_offset: 0,
+    };
+    static END_INK: LazyLock<[u8; 77]> = LazyLock::new(|| {
+        std::array::from_fn(|pixel| {
+            let (x, y) = (pixel % 11, pixel / 11);
+            let distance = x.abs_diff(5);
+            if y < 2 || (distance + 2..=distance + 3).contains(&y) { 255 } else { 0 }
+        })
+    });
     static ARROW_INK: std::sync::LazyLock<[u8; 50]> = std::sync::LazyLock::new(|| {
         std::array::from_fn(|pixel| {
             let (x, y) = (pixel % 5, pixel / 5);
@@ -101,7 +114,9 @@ pub(crate) fn system_control_glyph(
         '\u{b}' => Some((&WIDE_ARROW, &PAGE_UP[..])),
         '\u{c}' => Some((&WIDE_ARROW, &PAGE_DOWN[..])),
         '\u{10}' => Some((&ARROW, &ARROW_INK[..])),
-        '\u{1}' | '\u{4}' | '\u{7f}' => Some((&MISSING, &MISSING_INK[..])),
+        '\u{1}' => Some((&HOME, &MISSING_INK[..])),
+        '\u{4}' => Some((&END, &END_INK[..])),
+        '\u{7f}' => Some((&MISSING, &MISSING_INK[..])),
         _ => None,
     }
 }
@@ -676,8 +691,18 @@ mod tests {
         assert_eq!((system.width, system.height, system.origin_x, system.advance), (5, 10, 1, 9));
         let stem: Vec<_> = data.chunks_exact(5).take(7).map(|row| row[2]).collect();
         assert_eq!(stem, [255, 255, 0, 255, 255, 0, 255]);
-        let (missing, _) = crate::quickdraw::text::get_glyph(0, 12, '\u{4}').unwrap();
-        assert_eq!((missing.width, missing.height, missing.origin_x, missing.advance), (4, 9, 0, 6));
+    }
+
+    #[test]
+    fn chicago_home_and_end_match_modal_field_spacing() {
+        let (home, _) = crate::quickdraw::text::get_glyph(0, 12, '\u{1}').unwrap();
+        assert_eq!((home.width, home.height, home.origin_x, home.advance), (4, 9, 1, 6));
+        let (end, ink) = crate::quickdraw::text::get_glyph(0, 12, '\u{4}').unwrap();
+        assert_eq!((end.width, end.height, end.origin_x, end.origin_y, end.advance), (11, 7, 1, -9, 13));
+        let rows: Vec<_> = ink.chunks_exact(11)
+            .map(|row| row.iter().fold(0u16, |bits, &p| (bits << 1) | u16::from(p != 0)))
+            .collect();
+        assert_eq!(rows, [0x7ff, 0x7ff, 0x020, 0x070, 0x0d8, 0x18c, 0x306]);
     }
 
     #[test]
