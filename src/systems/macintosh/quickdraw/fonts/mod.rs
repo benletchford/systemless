@@ -483,6 +483,13 @@ pub fn get_macroman_glyph(
             .expect("resource font cache poisoned")
             .contains_key(&(font_id, size))
     {
+        // Shift-Option-K ($F0) and Control-T share Chicago's Apple symbol.
+        // The bundled outline returns a missing-glyph box for U+F8FF.
+        if mac_code == 0xF0 {
+            if let Some(symbol) = system_control_glyph(font_id, size, '\x14') {
+                return Some(symbol);
+            }
+        }
         if let Some((_, face)) = outline::face(font_id, size) {
             return face
                 .glyphs
@@ -811,6 +818,21 @@ mod tests {
             .map(|row| row.iter().fold(0u16, |bits, &p| (bits << 1) | u16::from(p != 0)))
             .collect();
         assert_eq!(rows, [0x7ff, 0x7ff, 0x020, 0x070, 0x0d8, 0x18c, 0x306]);
+    }
+
+    #[test]
+    fn chicago_mac_roman_apple_matches_the_system_symbol() {
+        use crate::quickdraw::text::{get_glyph, get_unicode_glyph};
+
+        let (_, symbol) = get_glyph(0, 12, '\x14').unwrap();
+        for (glyph, ink) in [
+            get_glyph(0, 12, '\u{f0}').unwrap(),
+            get_unicode_glyph(0, 12, '\u{f8ff}').unwrap(),
+        ] {
+            assert_eq!((glyph.width, glyph.height, glyph.advance), (8, 10, 11));
+            assert_eq!((glyph.origin_x, glyph.origin_y), (1, -10));
+            assert_eq!(ink, symbol);
+        }
     }
 
     #[test]
