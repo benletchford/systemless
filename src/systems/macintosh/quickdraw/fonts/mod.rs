@@ -483,6 +483,22 @@ pub fn get_macroman_glyph(
             .expect("resource font cache poisoned")
             .contains_key(&(font_id, size))
     {
+        // Mac OS 8.1 Chicago 12 uses three two-pixel dots in a ten-pixel cell.
+        if font_id == FONT_CHICAGO && size == 12 && mac_code == 0xC9 {
+            const ELLIPSIS: Glyph = Glyph {
+                width: 8,
+                height: 2,
+                origin_x: 1,
+                origin_y: -2,
+                advance: 10,
+                data_offset: 0,
+            };
+            const INK: [u8; 16] = [
+                255, 255, 0, 255, 255, 0, 255, 255,
+                255, 255, 0, 255, 255, 0, 255, 255,
+            ];
+            return Some((&ELLIPSIS, &INK));
+        }
         // Chicago 12 on Mac OS 8.1 centres a five-pixel bullet in a
         // seven-pixel cell. The bundled outline yields a smaller square.
         if font_id == FONT_CHICAGO && size == 12 && mac_code == 0xA5 {
@@ -839,6 +855,23 @@ mod tests {
             .map(|row| row.iter().fold(0u16, |bits, &p| (bits << 1) | u16::from(p != 0)))
             .collect();
         assert_eq!(rows, [0x7ff, 0x7ff, 0x020, 0x070, 0x0d8, 0x18c, 0x306]);
+    }
+
+    #[test]
+    fn chicago_ellipsis_matches_mac_os_81_ink_and_spacing() {
+        use crate::quickdraw::text::{get_glyph, get_unicode_glyph};
+
+        for (glyph, ink) in [
+            get_glyph(0, 12, '\u{c9}').unwrap(),
+            get_unicode_glyph(0, 12, '…').unwrap(),
+        ] {
+            assert_eq!((glyph.width, glyph.height, glyph.advance), (8, 2, 10));
+            assert_eq!((glyph.origin_x, glyph.origin_y), (1, -2));
+            assert_eq!(ink.len(), 16);
+            for row in ink.chunks_exact(8) {
+                assert_eq!(row, [255, 255, 0, 255, 255, 0, 255, 255]);
+            }
+        }
     }
 
     #[test]
