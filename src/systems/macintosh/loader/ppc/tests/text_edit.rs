@@ -2193,6 +2193,17 @@ fn te_cal_text_takes_the_text_length_from_a_replaced_text_handle() {
 }
 
 #[test]
+fn ppc_te_word_bounds_select_an_embedded_control_symbol() {
+    // Mac OS 8.1 Find File selects just the Home or Control-Q glyph.
+    for symbol in [0x01, 0x11] {
+        let text = [b'a', symbol, b'b'];
+        assert_eq!(ppc_te_word_bounds(&text, 1), (1, 2));
+        assert_eq!(ppc_te_word_bounds(&text, 0), (0, 1));
+        assert_eq!(ppc_te_word_bounds(&text, 2), (2, 3));
+    }
+}
+
+#[test]
 fn ppc_te_word_bounds_distinguish_spacing_accents_from_accented_letters() {
     for accent in [0xAB, 0xAC] {
         let text = [b'a', accent, b'b'];

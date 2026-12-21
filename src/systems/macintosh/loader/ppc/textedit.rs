@@ -1783,6 +1783,9 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
         word_start -= 1;
     }
     let mut is_separator = |i: usize| match text[i] {
+        // A direct hit on a control glyph selects that byte, just as
+        // scans from adjacent words stop at it.
+        0x00..=0x1F => true,
         // A numeric prefix following an embedded nonbreaking space
         // belongs to the same word even when scanning from the left.
         _ if i > 0 && text[i - 1] == 0xCA && prefix(i) => space_break(i - 1),
