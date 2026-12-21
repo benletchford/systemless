@@ -483,6 +483,27 @@ pub fn get_macroman_glyph(
             .expect("resource font cache poisoned")
             .contains_key(&(font_id, size))
     {
+        // Chicago 12 on Mac OS 8.1 centres a five-pixel bullet in a
+        // seven-pixel cell. The bundled outline yields a smaller square.
+        if font_id == FONT_CHICAGO && size == 12 && mac_code == 0xA5 {
+            const BULLET: Glyph = Glyph {
+                width: 5,
+                height: 5,
+                origin_x: 1,
+                origin_y: -7,
+                advance: 7,
+                data_offset: 0,
+            };
+            const INK: [u8; 25] = {
+                let mut pixels = [255; 25];
+                pixels[0] = 0;
+                pixels[4] = 0;
+                pixels[20] = 0;
+                pixels[24] = 0;
+                pixels
+            };
+            return Some((&BULLET, &INK));
+        }
         // Shift-Option-K ($F0) and Control-T share Chicago's Apple symbol.
         // The bundled outline returns a missing-glyph box for U+F8FF.
         if mac_code == 0xF0 {
@@ -818,6 +839,24 @@ mod tests {
             .map(|row| row.iter().fold(0u16, |bits, &p| (bits << 1) | u16::from(p != 0)))
             .collect();
         assert_eq!(rows, [0x7ff, 0x7ff, 0x020, 0x070, 0x0d8, 0x18c, 0x306]);
+    }
+
+    #[test]
+    fn chicago_bullet_matches_mac_os_81_ink_and_spacing() {
+        use crate::quickdraw::text::{get_glyph, get_unicode_glyph};
+
+        for (glyph, ink) in [
+            get_glyph(0, 12, '\u{a5}').unwrap(),
+            get_unicode_glyph(0, 12, '•').unwrap(),
+        ] {
+            assert_eq!((glyph.width, glyph.height, glyph.advance), (5, 5, 7));
+            assert_eq!((glyph.origin_x, glyph.origin_y), (1, -7));
+            let rows: Vec<_> = ink
+                .chunks(5)
+                .map(|row| row.iter().fold(0u8, |bits, &p| (bits << 1) | u8::from(p != 0)))
+                .collect();
+            assert_eq!(rows, [14, 31, 31, 31, 14]);
+        }
     }
 
     #[test]
