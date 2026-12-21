@@ -483,6 +483,27 @@ pub fn get_macroman_glyph(
             .expect("resource font cache poisoned")
             .contains_key(&(font_id, size))
     {
+        // Mac OS 8.1 Chicago 12 leaves a pixel on each side of both dashes.
+        if font_id == FONT_CHICAGO && size == 12 && matches!(mac_code, 0xD0 | 0xD1) {
+            const EN_DASH: Glyph = Glyph {
+                width: 4,
+                height: 2,
+                origin_x: 1,
+                origin_y: -5,
+                advance: 6,
+                data_offset: 0,
+            };
+            const EM_DASH: Glyph = Glyph {
+                width: 8,
+                advance: 10,
+                ..EN_DASH
+            };
+            return Some(if mac_code == 0xD0 {
+                (&EN_DASH, &[255; 8])
+            } else {
+                (&EM_DASH, &[255; 16])
+            });
+        }
         // Mac OS 8.1 Chicago 12 uses three two-pixel dots in a ten-pixel cell.
         if font_id == FONT_CHICAGO && size == 12 && mac_code == 0xC9 {
             const ELLIPSIS: Glyph = Glyph {
@@ -855,6 +876,23 @@ mod tests {
             .map(|row| row.iter().fold(0u16, |bits, &p| (bits << 1) | u16::from(p != 0)))
             .collect();
         assert_eq!(rows, [0x7ff, 0x7ff, 0x020, 0x070, 0x0d8, 0x18c, 0x306]);
+    }
+
+    #[test]
+    fn chicago_dashes_match_mac_os_81_ink_and_spacing() {
+        use crate::quickdraw::text::{get_glyph, get_unicode_glyph};
+
+        for (code, ch, width) in [('\u{d0}', '–', 4), ('\u{d1}', '—', 8)] {
+            for (glyph, ink) in [
+                get_glyph(0, 12, code).unwrap(),
+                get_unicode_glyph(0, 12, ch).unwrap(),
+            ] {
+                assert_eq!((glyph.width, glyph.height), (width, 2));
+                assert_eq!((glyph.origin_x, glyph.origin_y), (1, -5));
+                assert_eq!(glyph.advance, width + 2);
+                assert_eq!(ink, vec![255; usize::from(width) * 2]);
+            }
+        }
     }
 
     #[test]
