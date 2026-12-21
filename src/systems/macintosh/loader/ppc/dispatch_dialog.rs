@@ -4190,7 +4190,7 @@ fn ppc_scroll_dialog_line(
     let Some((_, origin, _, old_right)) = ppc_read_rect(memory, dest) else {
         return false;
     };
-    if text.iter().any(|b| matches!(b, b'\r' | b'\n')) {
+    if text.contains(&b'\r') {
         // Pasting a hard break ends horizontal scrolling.
         return old_right == i16::MAX
             && ppc_write_rect(memory, dest, top, left, bottom, right).is_some();
@@ -7042,7 +7042,7 @@ fn ppc_modal_dialog(
                 None
             } else if matches!(
                 character,
-                0x01..=0x02 | 0x04..=0x08 | 0x0b..=0x0c | 0x0e..=0x0f | 0x11..=0x1a | 0x1c..=0xff
+                0x01..=0x02 | 0x04..=0x08 | 0x0a..=0x0c | 0x0e..=0x0f | 0x11..=0x1a | 0x1c..=0xff
             ) {
                 // Mac OS 8.1 inserts these control symbols literally, including
                 // those produced by Control-letter chords.
