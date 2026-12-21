@@ -143,7 +143,7 @@ pub fn get_unicode_glyph(
 }
 
 pub fn get_glyph(font_id: i16, size: i16, ch: char) -> Option<(&'static Glyph, &'static [u8])> {
-    if matches!(ch, '\x01'..='\x02' | '\x04'..='\x07' | '\x0b'..='\x0c' | '\x0e'..='\x10') {
+    if matches!(ch, '\x01'..='\x02' | '\x04'..='\x07' | '\x0b'..='\x0c' | '\x0e'..='\x10' | '\x13' | '\x15'..='\x1a') {
         if let Some(hit) = get_macroman_glyph(font_id, size, ch as u8) {
             return Some(hit);
         }
@@ -193,35 +193,17 @@ pub fn get_glyph(font_id: i16, size: i16, ch: char) -> Option<(&'static Glyph, &
     // (COMMAND KEY) for command-key equivalents and U+2713 (CHECK MARK)
     // for checked items; route them through the classic System font
     // Mac Roman symbol slots. Inside Macintosh Volume I, I-247 and I-358.
-    if ch == '\u{2318}' {
-        if let Some(hit) =
-            override_symbol_glyph(font_id, size, override_format::COMMAND_SYMBOL_GLYPH_INDEX)
-        {
-            return Some(hit);
-        }
-        if let Some(hit) = crate::quickdraw::fonts::outline::unicode_glyph(font_id, size, ch) {
-            return Some(hit);
-        }
-        return get_macroman_glyph(font_id, size, 0x11);
-    }
-    if ch == '\u{2713}' {
-        if let Some(hit) =
-            override_symbol_glyph(font_id, size, override_format::CHECKMARK_SYMBOL_GLYPH_INDEX)
-        {
-            return Some(hit);
-        }
-        if let Some(hit) = crate::quickdraw::fonts::outline::unicode_glyph(font_id, size, ch) {
-            return Some(hit);
-        }
-        return get_macroman_glyph(font_id, size, 0x12);
-    }
-    if ch == '\u{14}' || ch == '\u{F8FF}' {
-        if let Some(hit) =
-            override_symbol_glyph(font_id, size, override_format::APPLE_SYMBOL_GLYPH_INDEX)
-        {
-            return Some(hit);
-        }
-        return get_macroman_glyph(font_id, size, 0x14);
+    let symbol = match ch {
+        '\u{2318}' => Some((0x11, override_format::COMMAND_SYMBOL_GLYPH_INDEX)),
+        '\u{2713}' => Some((0x12, override_format::CHECKMARK_SYMBOL_GLYPH_INDEX)),
+        '\x14' | '\u{F8FF}' => Some((0x14, override_format::APPLE_SYMBOL_GLYPH_INDEX)),
+        _ => None,
+    };
+    if let Some((code, index)) = symbol {
+        return override_symbol_glyph(font_id, size, index)
+            .or_else(|| get_macroman_glyph(font_id, size, code))
+            .or_else(|| crate::quickdraw::fonts::system_control_glyph(font_id, size, code as char))
+            .or_else(|| crate::quickdraw::fonts::outline::unicode_glyph(font_id, size, ch));
     }
 
     // HLE chrome stores text as Unicode for layout and logging. Route every

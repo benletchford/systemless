@@ -111,14 +111,14 @@ pub(crate) fn system_control_glyph(
     });
     // Chicago 12 control symbols measured in a Mac OS 8.1 edit field.
     // Each row uses the low width bits, most significant pixel first.
-    fn rows<const N: usize>(width: usize, bits: [u16; 9]) -> [u8; N] {
+    fn rows<const N: usize>(width: usize, bits: impl AsRef<[u16]>) -> [u8; N] {
         std::array::from_fn(|i| {
             let bit = width - 1 - i % width;
-            if bits[i / width] & (1 << bit) != 0 { 255 } else { 0 }
+            if bits.as_ref()[i / width] & (1 << bit) != 0 { 255 } else { 0 }
         })
     }
-    const TAB_RIGHT: Glyph = Glyph { width: 10, advance: 12, ..WIDE_ARROW };
-    const CIRCULAR_ARROW: Glyph = Glyph { width: 9, advance: 11, ..WIDE_ARROW };
+    const TEN_WIDE: Glyph = Glyph { width: 10, advance: 12, ..WIDE_ARROW };
+    const NINE_WIDE: Glyph = Glyph { width: 9, advance: 11, ..WIDE_ARROW };
     static TAB_INK: LazyLock<[u8; 90]> = LazyLock::new(|| {
         rows(10, [0, 3, 3, 0x13, 0x3fb, 0x3ff, 0x13, 3, 3])
     });
@@ -128,9 +128,51 @@ pub(crate) fn system_control_glyph(
     static OPTION_INK: LazyLock<[u8; 108]> = LazyLock::new(|| {
         rows(12, [0xf1f, 0xf9f, 0xc0, 0xc0, 0x60, 0x60, 0x30, 0x3f, 0x1f])
     });
+    // Chicago 12 control slots observed in the Mac OS 8.1 player-name field.
+    static COMMAND: LazyLock<[u8; 81]> = LazyLock::new(|| {
+        rows(9, [0xc6, 0x129, 0x129, 0xfe, 0x28, 0xfe, 0x129, 0x129, 0xc6])
+    });
+    static CHECK: LazyLock<[u8; 81]> = LazyLock::new(|| {
+        rows(9, [0, 1, 3, 6, 0xc, 0x198, 0x1f0, 0xe0, 0x40])
+    });
+    const DIAMOND: Glyph = Glyph { width: 7, advance: 9, ..WIDE_ARROW };
+    static DIAMOND_INK: LazyLock<[u8; 63]> = LazyLock::new(|| {
+        rows(7, [0, 0, 8, 0x1c, 0x3e, 0x7f, 0x3e, 0x1c, 8])
+    });
+    const APPLE: Glyph = Glyph {
+        width: 8, height: 10, advance: 11, origin_y: -10, ..WIDE_ARROW
+    };
+    static APPLE_INK: LazyLock<[u8; 80]> = LazyLock::new(|| {
+        rows(8, [4, 8, 0x7e, 0xff, 0xfe, 0xfe, 0xfe, 0xff, 0x7f, 0x3e])
+    });
+    const DELETE: Glyph = Glyph { width: 14, advance: 16, ..WIDE_ARROW };
+    static DELETE_INK: LazyLock<[u8; 126]> = LazyLock::new(|| {
+        rows(14, [0x3ff, 0x601, 0xc89, 0x1851, 0x3021, 0x1851, 0xc89, 0x601, 0x3ff])
+    });
+    static LEFT: LazyLock<[u8; 90]> = LazyLock::new(|| {
+        rows(10, [0, 0, 0x80, 0x180, 0x3eb, 0x3eb, 0x180, 0x80, 0])
+    });
+    static RIGHT: LazyLock<[u8; 90]> = LazyLock::new(|| {
+        rows(10, [0, 0, 4, 6, 0x35f, 0x35f, 6, 4, 0])
+    });
+    const UP: Glyph = Glyph {
+        width: 6, height: 11, advance: 9, origin_x: 2, origin_y: -10, data_offset: 0,
+    };
+    static UP_INK: LazyLock<[u8; 66]> = LazyLock::new(|| {
+        rows(6, [12, 30, 63, 12, 12, 0, 12, 12, 0, 12, 12])
+    });
     match ch {
-        '\u{2}' => Some((&TAB_RIGHT, &TAB_INK[..])),
-        '\u{6}' => Some((&CIRCULAR_ARROW, &CIRCULAR_INK[..])),
+        '\x11' => Some((&NINE_WIDE, &COMMAND[..])),
+        '\x12' => Some((&NINE_WIDE, &CHECK[..])),
+        '\x13' => Some((&DIAMOND, &DIAMOND_INK[..])),
+        '\x14' => Some((&APPLE, &APPLE_INK[..])),
+        '\x15' | '\x16' => Some((&HOME, &MISSING_INK[..])),
+        '\x17' => Some((&DELETE, &DELETE_INK[..])),
+        '\x18' => Some((&TEN_WIDE, &LEFT[..])),
+        '\x19' => Some((&UP, &UP_INK[..])),
+        '\x1a' => Some((&TEN_WIDE, &RIGHT[..])),
+        '\u{2}' => Some((&TEN_WIDE, &TAB_INK[..])),
+        '\u{6}' => Some((&NINE_WIDE, &CIRCULAR_INK[..])),
         '\u{7}' => Some((&WIDE_ARROW, &OPTION_INK[..])),
         '\u{e}' | '\u{f}' => Some((&HOME, &MISSING_INK[..])),
         '\u{5}' => Some((&WIDE_ARROW, &HELP[..])),
@@ -732,6 +774,25 @@ mod tests {
             advance += glyph.advance;
         }
         assert_eq!(advance, 49);
+    }
+
+    #[test]
+    fn chicago_modal_control_symbols_match_mac_os_81() {
+        // Backgammon player name after "abc". Rows are relative to the baseline.
+        for (ch, advance, y, expected) in [
+            ('\x11', 11, -9, 0xc6), ('\x12', 11, -4, 0x198),
+            ('\x13', 9, -4, 0x7f), ('\x14', 11, -10, 4),
+            ('\x15', 6, -5, 9), ('\x16', 6, -5, 9),
+            ('\x17', 16, -5, 0x3021), ('\x18', 12, -5, 0x3eb),
+            ('\x19', 9, 0, 12), ('\x1a', 12, -5, 0x35f),
+        ] {
+            let (glyph, ink) = crate::quickdraw::text::get_glyph(0, 12, ch).unwrap();
+            assert_eq!(glyph.advance, advance, "{ch:?}");
+            let row = ink[glyph.data_offset..].chunks_exact(glyph.width as usize)
+                .nth((y - glyph.origin_y) as usize).unwrap();
+            let bits = row.iter().fold(0u16, |bits, &p| (bits << 1) | u16::from(p != 0));
+            assert_eq!(bits, expected, "{ch:?}");
+        }
     }
 
     #[test]

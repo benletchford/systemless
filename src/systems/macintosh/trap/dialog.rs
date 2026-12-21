@@ -14526,9 +14526,9 @@ impl super::TrapDispatcher {
                                     crate::dialog_manager::DialogFilterDecision::Unhandled => {
                                         let char_code = (e.message & 0xFF) as u8;
                                         let key_code = ((e.message >> 8) & 0xFF) as u8;
-                                        // Mac OS 8.1 also inserts Control-B/F/G/N/O literally.
+                                        // Mac OS 8.1 inserts literal control bytes, including Control-Q through Control-Z.
                                         // Keep function-key events (0x10) out of the field.
-                                        if matches!(char_code, 0x01 | 0x02 | 0x04..=0x08 | 0x0B | 0x0C | 0x0E | 0x0F | 0x1C | 0x1D)
+                                        if matches!(char_code, 0x01 | 0x02 | 0x04..=0x08 | 0x0B | 0x0C | 0x0E | 0x0F | 0x11..=0x1A | 0x1C | 0x1D)
                                             || (matches!(char_code, 0x1E | 0x1F)
                                                 && self.modal_edit_is_single_line())
                                             || char_code >= 0x20

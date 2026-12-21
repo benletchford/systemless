@@ -17794,6 +17794,8 @@
         for (key, ch) in [
             (0x00, 1), (0x02, 4), (0x0E, 5), (0x28, 11), (0x25, 12),
             (0x0B, 2), (0x03, 6), (0x05, 7), (0x2D, 14), (0x1F, 15),
+            (0x0C, 17), (0x0F, 18), (0x01, 19), (0x11, 20), (0x20, 21),
+            (0x09, 22), (0x0D, 23), (0x07, 24), (0x10, 25), (0x06, 26),
         ] {
             enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
             key_down(&mut disp, &mut cpu, &mut bus, item_hit_addr, key, ch, 0x1000);
