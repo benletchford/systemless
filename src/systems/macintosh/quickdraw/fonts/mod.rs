@@ -109,7 +109,30 @@ pub(crate) fn system_control_glyph(
             if x == 0 || x == 3 || y == 0 || y == 8 { 255 } else { 0 }
         })
     });
+    // Chicago 12 control symbols measured in a Mac OS 8.1 edit field.
+    // Each row uses the low width bits, most significant pixel first.
+    fn rows<const N: usize>(width: usize, bits: [u16; 9]) -> [u8; N] {
+        std::array::from_fn(|i| {
+            let bit = width - 1 - i % width;
+            if bits[i / width] & (1 << bit) != 0 { 255 } else { 0 }
+        })
+    }
+    const TAB_RIGHT: Glyph = Glyph { width: 10, advance: 12, ..WIDE_ARROW };
+    const CIRCULAR_ARROW: Glyph = Glyph { width: 9, advance: 11, ..WIDE_ARROW };
+    static TAB_INK: LazyLock<[u8; 90]> = LazyLock::new(|| {
+        rows(10, [0, 3, 3, 0x13, 0x3fb, 0x3ff, 0x13, 3, 3])
+    });
+    static CIRCULAR_INK: LazyLock<[u8; 81]> = LazyLock::new(|| {
+        rows(9, [0x1ec, 0x1c2, 0x1e1, 0x171, 0x021, 0x101, 0x101, 0x082, 0x07c])
+    });
+    static OPTION_INK: LazyLock<[u8; 108]> = LazyLock::new(|| {
+        rows(12, [0xf1f, 0xf9f, 0xc0, 0xc0, 0x60, 0x60, 0x30, 0x3f, 0x1f])
+    });
     match ch {
+        '\u{2}' => Some((&TAB_RIGHT, &TAB_INK[..])),
+        '\u{6}' => Some((&CIRCULAR_ARROW, &CIRCULAR_INK[..])),
+        '\u{7}' => Some((&WIDE_ARROW, &OPTION_INK[..])),
+        '\u{e}' | '\u{f}' => Some((&HOME, &MISSING_INK[..])),
         '\u{5}' => Some((&WIDE_ARROW, &HELP[..])),
         '\u{b}' => Some((&WIDE_ARROW, &PAGE_UP[..])),
         '\u{c}' => Some((&WIDE_ARROW, &PAGE_DOWN[..])),
@@ -691,6 +714,24 @@ mod tests {
         assert_eq!((system.width, system.height, system.origin_x, system.advance), (5, 10, 1, 9));
         let stem: Vec<_> = data.chunks_exact(5).take(7).map(|row| row[2]).collect();
         assert_eq!(stem, [255, 255, 0, 255, 255, 0, 255]);
+    }
+
+    #[test]
+    fn chicago_control_letters_preserve_symbol_spacing_and_ink() {
+        // Mac OS 8.1 Backgammon field, Control-B/F/G/N/O after "abc".
+        let mut advance = 0;
+        for (ch, width, middle) in [
+            ('\x02', 10, 0x3fb), ('\x06', 9, 0x021), ('\x07', 12, 0x060),
+            ('\x0e', 4, 0x9), ('\x0f', 4, 0x9),
+        ] {
+            let (glyph, ink) = crate::quickdraw::text::get_glyph(0, 12, ch).unwrap();
+            assert_eq!((glyph.width, glyph.height, glyph.origin_x, glyph.origin_y), (width, 9, 1, -9));
+            assert_eq!(glyph.advance, width + 2);
+            let row = ink.chunks_exact(width as usize).nth(4).unwrap();
+            assert_eq!(row.iter().fold(0u16, |bits, &p| (bits << 1) | u16::from(p != 0)), middle);
+            advance += glyph.advance;
+        }
+        assert_eq!(advance, 49);
     }
 
     #[test]

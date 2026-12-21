@@ -17790,9 +17790,11 @@
         assert_eq!(item.text, "du");
         assert_eq!((item.sel_start, item.sel_end), (2, 2));
 
-        // Mac OS 8.1 inserts the same bytes for Control-letter input as
-        // for Home, End, Help, Page Up and Page Down in a modal field.
-        for (key, ch) in [(0x00, 1), (0x02, 4), (0x0E, 5), (0x28, 11), (0x25, 12)] {
+        // Mac OS 8.1 inserts these Control-letter bytes literally in a modal field.
+        for (key, ch) in [
+            (0x00, 1), (0x02, 4), (0x0E, 5), (0x28, 11), (0x25, 12),
+            (0x0B, 2), (0x03, 6), (0x05, 7), (0x2D, 14), (0x1F, 15),
+        ] {
             enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
             key_down(&mut disp, &mut cpu, &mut bus, item_hit_addr, key, ch, 0x1000);
             let item = &disp.dialog_items[&dialog_ptr][0];
