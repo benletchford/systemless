@@ -438,7 +438,12 @@ self.onmessage = async (event) => {
       publishSaveFiles("saveFiles", message.requestId);
     }
   } catch (error) {
-    const fatal = !["importSave", "deleteSave", "insertDisc", "removeDisc"].includes(message.type);
+    // A rejected image or busy drive is recoverable. A Wasm trap may have
+    // interrupted a mutation before Rust could restore the machine state.
+    const discCommand = message.type === "insertDisc" || message.type === "removeDisc";
+    const fatal = discCommand
+      ? error instanceof WebAssembly.RuntimeError
+      : !["importSave", "deleteSave"].includes(message.type);
     failed ||= fatal;
     if (fatal) { disconnectRenderer(); stopGpuCompute(); stopM68kWasmJit(); }
     reply({

@@ -888,3 +888,17 @@ test('disc commands publish the mounted list and busy removal leaves the guest r
   assert.equal(w.messages[3].completed, undefined);
   assert.equal(w.messages[4].type, 'frame');
 });
+
+test('a Wasm trap during a disc command stops further guest execution', async () => {
+  for (const operation of ['insertDisc', 'removeDisc']) {
+    const w = worker(() => 1, 6, false, { globals: { WebAssembly } });
+    w.override({
+      [operation]() { throw new WebAssembly.RuntimeError('unreachable'); },
+    });
+    await w.send(operation, { bytes: new ArrayBuffer(1), reference: -2 });
+    await w.send('frame');
+    assert.equal(w.messages[0].operation, operation);
+    assert.equal(w.messages[0].fatal, true);
+    assert.equal(w.frames.length, 0);
+  }
+});

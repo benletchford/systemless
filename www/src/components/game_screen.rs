@@ -2771,8 +2771,10 @@ async fn boot_catalogue_worker(
                 js_string_property(&data, "operation").as_deref(),
                 Some("insertDisc" | "removeDisc")
             ) {
-                disc_error(discs, message);
-                return;
+                disc_error(discs, message.clone());
+                if js_bool_property(&data, "fatal") == Some(false) {
+                    return;
+                }
             }
             let _ = status.try_set(format!("Runtime worker: {message}"));
             if js_bool_property(&data, "fatal").unwrap_or(true) {
