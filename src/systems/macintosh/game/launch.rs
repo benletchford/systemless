@@ -684,7 +684,10 @@ fn mount_locked_volume_contents_with_shared_data(
         .chain(files.iter().map(|file| (&file.path, true)))
     {
         let path = TrapDispatcher::normalize_vfs_path(raw);
-        if (!path.contains('/') && (is_file || path != name))
+        // Lock checks and unmount both use the first path component.
+        // An entry outside this root would survive removal of the disc.
+        if path.split('/').next() != Some(name.as_str())
+            || (is_file && path == name)
             || targets.insert(path.to_ascii_lowercase(), is_file).is_some()
         {
             return Err(format!("ambiguous guest path on mounted volume: {path:?}"));
@@ -9660,6 +9663,21 @@ mod tests {
             read_exported_resource_sidecar_for_rel(root, rel).as_deref(),
             Some(&b"correct"[..])
         );
+    }
+
+    #[test]
+    fn live_insertion_rejects_entries_outside_the_volume_before_publication() {
+        let mut runner = new_runner();
+        let image = crate::disk_image::DiskImageContents {
+            volume_name: "Disc".into(),
+            volume_info: Default::default(),
+            dirs: vec!["Disc".into(), "Disc/Movies".into(), "Disc2/Intro".into()],
+            files: Vec::new(),
+        };
+        assert!(mount_locked_volume_contents(&mut runner, image).is_err());
+        assert!(runner.dispatcher().vfs_volume_by_name("Disc").is_none());
+        assert!(runner.vfs_directory_snapshot("Disc/Movies").is_none());
+        assert!(runner.vfs_directory_snapshot("Disc2/Intro").is_none());
     }
 
     #[cfg(unix)]
