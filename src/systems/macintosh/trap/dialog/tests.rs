@@ -11443,7 +11443,9 @@
         );
         // The Mac OS 8.1 Chicago box has a one-pixel border and hollow centre.
         let ink = |x| (20..40).filter(|&y| screen_pixel_is_set(&bus, base, 64, x, y)).count();
-        for x in [21, 27] {
+        // Home has a one-pixel left bearing. Forward Delete starts flush.
+        assert_eq!(ink(21), 0);
+        for x in [22, 27] {
             assert_eq!([ink(x), ink(x + 1), ink(x + 2), ink(x + 3), ink(x + 4)], [9, 2, 2, 9, 0]);
         }
     }
@@ -17756,10 +17758,6 @@
             (0x7C, 0x1D, 0x0100),
             (0x7E, 0x1E, 0x0100),
             (0x7D, 0x1F, 0x0100),
-            (0x0E, 0x05, 0x1000), // Control-E shares the Help character code.
-            (0x02, 0x04, 0x1000), // Control-D shares the End character code.
-            (0x28, 0x0B, 0x1000), // Control-K and Control-L share Page Up and Page Down bytes.
-            (0x25, 0x0C, 0x1000),
         ] {
             disp.event_queue
                 .push_back(crate::trap::dispatch::QueuedEvent {
@@ -17791,6 +17789,20 @@
         let item = &disp.dialog_items[&dialog_ptr][0];
         assert_eq!(item.text, "du");
         assert_eq!((item.sel_start, item.sel_end), (2, 2));
+
+        // Mac OS 8.1 inserts the same bytes for Control-letter input as
+        // for Home, End, Help, Page Up and Page Down in a modal field.
+        for (key, ch) in [(0x00, 1), (0x02, 4), (0x0E, 5), (0x28, 11), (0x25, 12)] {
+            enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
+            key_down(&mut disp, &mut cpu, &mut bus, item_hit_addr, key, ch, 0x1000);
+            let item = &disp.dialog_items[&dialog_ptr][0];
+            assert_eq!(item.text.as_bytes(), &[b'd', b'u', ch]);
+            assert_eq!((item.sel_start, item.sel_end), (3, 3));
+
+            enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
+            key_down(&mut disp, &mut cpu, &mut bus, item_hit_addr, 0x33, 0x08, 0);
+            assert_eq!(disp.dialog_items[&dialog_ptr][0].text, "du");
+        }
 
         for (key, ch, expected, caret) in [
             (0x7B, 0x1C, "du", 1),
