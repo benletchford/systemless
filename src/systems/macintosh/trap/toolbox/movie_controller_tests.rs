@@ -1700,3 +1700,57 @@ fn classic_controller_detached_gains_a_palette_when_its_movie_enters_an_indexed_
         bar
     );
 }
+
+#[test]
+fn classic_controller_tells_its_filter_when_showing_or_hiding_changes_its_size() {
+    let (mut disp, mut cpu, mut bus, movie, _, _) = classic_controller_fixture();
+    let controller =
+        classic_controller_create(&mut disp, &mut cpu, &mut bus, movie, (0, 0, 2, 4), 11);
+    let filter = 0x0005_0000u32;
+    classic_controller_component(
+        &mut disp,
+        &mut cpu,
+        &mut bus,
+        controller,
+        8,
+        &filter.to_be_bytes(),
+    );
+    // Created hidden (mcNotVisible in its flags): show it, then hide it again.
+    for (visible, handled) in [(1u8, false), (0, true)] {
+        classic_controller_call_into_filter(
+            &mut disp,
+            &mut cpu,
+            &mut bus,
+            controller,
+            0x0E,
+            &[visible, 0],
+            filter,
+        );
+        // mcActionControllerSizeChanged, with no parameters, after the
+        // visibility has changed so the filter can size its window to match.
+        assert_eq!(bus.read_word(TEST_SP - 2), 26);
+        assert_eq!(bus.read_long(TEST_SP - 16), 0);
+        assert_eq!(
+            disp.movie_controllers[&controller].creation_flags & 8 == 0,
+            visible != 0
+        );
+        classic_controller_return_from_filter(&mut disp, &mut cpu, &mut bus, TEST_SP - 4, handled);
+        assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 10);
+        assert_eq!(bus.read_long(TEST_SP + 10), 0);
+        assert_eq!(cpu.read_reg(Register::D0), 0);
+        assert!(disp.movie_controller_filter_frames.is_empty());
+        // Asking for the visibility it already has is not a size change.
+        assert_eq!(
+            classic_controller_component(
+                &mut disp,
+                &mut cpu,
+                &mut bus,
+                controller,
+                0x0E,
+                &[visible, 0],
+            ),
+            0
+        );
+        assert!(disp.movie_controller_filter_frames.is_empty());
+    }
+}
