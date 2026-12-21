@@ -837,6 +837,17 @@ fn quicktime_movie_metadata(data: &[u8]) -> ((i16, i16, i16, i16), i32, i32) {
     )
 }
 
+// Movie controller flags from QuickTime's Movies.h.
+const MC_TOP_LEFT_MOVIE: u32 = 1;
+const MC_SCALE_MOVIE_TO_FIT: u32 = 2;
+const MC_NOT_VISIBLE: u32 = 8;
+/// Height of the standard controller's bar.
+const MC_BAR_HEIGHT: i16 = 16;
+
+fn valid_movie_box_ptr(bus: &MacMemoryBus, ptr: u32) -> bool {
+    ptr != 0 && ptr.checked_add(8).is_some_and(|end| end <= bus.ram_size())
+}
+
 fn write_movie_box(bus: &mut MacMemoryBus, rect_ptr: u32, rect: (i16, i16, i16, i16)) {
     if rect_ptr == 0 {
         return;
@@ -5488,32 +5499,23 @@ impl super::TrapDispatcher {
         }
     }
 
-    fn new_classic_movie_controller(
-        &mut self,
-        bus: &mut MacMemoryBus,
-        movie: u32,
-        rect: u32,
+    fn fit_controller_movie(
+        movie_box: (i16, i16, i16, i16),
+        bounds: (i16, i16, i16, i16),
         flags: u32,
-    ) -> (u32, i16) {
-        if rect == 0 || rect.checked_add(8).is_none_or(|end| end > bus.ram_size()) {
-            return (0, -50);
-        }
-        let Some(state) = self.movie_states.get(&movie) else {
-            return (0, -2010);
-        };
-        let bounds = read_movie_box(bus, rect).unwrap();
+    ) -> Option<(i16, i16, i16, i16)> {
         let (width, height) = (
-            i32::from(state.box_rect.3) - i32::from(state.box_rect.1),
-            i32::from(state.box_rect.2) - i32::from(state.box_rect.0),
+            i32::from(movie_box.3) - i32::from(movie_box.1),
+            i32::from(movie_box.2) - i32::from(movie_box.0),
         );
         let (available_width, available_height) = (
             i32::from(bounds.3) - i32::from(bounds.1),
             i32::from(bounds.2) - i32::from(bounds.0),
         );
         if width <= 0 || height <= 0 || available_width <= 0 || available_height <= 0 {
-            return (0, -50);
+            return None;
         }
-        // Preserve aspect ratio; mcScaleMovieToFit permits enlargement.
+        // Always shrink to fit, but only enlarge when mcScaleMovieToFit is set.
         let (mut numerator, mut denominator) = if i64::from(available_width) * i64::from(height)
             <= i64::from(available_height) * i64::from(width)
         {
@@ -5521,7 +5523,7 @@ impl super::TrapDispatcher {
         } else {
             (i64::from(available_height), i64::from(height))
         };
-        if flags & 2 == 0 && numerator > denominator {
+        if flags & MC_SCALE_MOVIE_TO_FIT == 0 && numerator > denominator {
             numerator = 1;
             denominator = 1;
         }
@@ -5529,18 +5531,32 @@ impl super::TrapDispatcher {
             (i64::from(width) * numerator / denominator).max(1) as i32,
             (i64::from(height) * numerator / denominator).max(1) as i32,
         );
-        let left = i32::from(bounds.1)
-            + if flags & 1 != 0 {
-                0
-            } else {
-                (available_width - w) / 2
-            };
-        let top = i32::from(bounds.0)
-            + if flags & 1 != 0 {
-                0
-            } else {
-                (available_height - h) / 2
-            };
+        let mut left = i32::from(bounds.1);
+        let mut top = i32::from(bounds.0);
+        if flags & MC_TOP_LEFT_MOVIE == 0 {
+            left += (available_width - w) / 2;
+            top += (available_height - h) / 2;
+        }
+        Some((top as i16, left as i16, (top + h) as i16, (left + w) as i16))
+    }
+
+    fn new_classic_movie_controller(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        movie: u32,
+        rect: u32,
+        flags: u32,
+    ) -> (u32, i16) {
+        if !valid_movie_box_ptr(bus, rect) {
+            return (0, -50);
+        }
+        let Some(state) = self.movie_states.get(&movie) else {
+            return (0, -2010);
+        };
+        let bounds = Self::read_rect_ptr(bus, rect);
+        let Some(movie_box) = Self::fit_controller_movie(state.box_rect, bounds, flags) else {
+            return (0, -50);
+        };
         let instance = self.next_synthetic_component_instance;
         let Some(next) = instance.checked_add(1) else {
             return (0, -108);
@@ -5552,7 +5568,7 @@ impl super::TrapDispatcher {
         if state.gworld_port == 0 {
             state.gworld_port = current_port;
         }
-        state.box_rect = (top as i16, left as i16, (top + h) as i16, (left + w) as i16);
+        state.box_rect = movie_box;
         state.rendered_sample = None;
         if super::dispatch::trace_quicktime_enabled() {
             eprintln!(
@@ -5563,6 +5579,7 @@ impl super::TrapDispatcher {
             instance,
             super::dispatch::ClassicMovieController {
                 movie,
+                attached: true,
                 bounds,
                 port: state.gworld_port,
                 creation_flags: flags,
@@ -5573,8 +5590,37 @@ impl super::TrapDispatcher {
                 action_filter_ref_con: None,
             },
         );
-        self.prepare_classic_controller_palette(bus, instance);
+        // The attached controller reports where the movie was fitted.
+        self.sync_attached_classic_controllers(bus, movie);
         (instance, 0)
+    }
+
+    /// Gives every controller attached to `movie` the movie's current box and
+    /// window. A detached controller's bar is left in place. Movie palettes
+    /// follow the movie, attached or not, so every controller of the movie
+    /// reconciles its palette with the movie's current window.
+    fn sync_attached_classic_controllers(&mut self, bus: &mut MacMemoryBus, movie: u32) {
+        let Some((box_rect, port)) = self
+            .movie_states
+            .get(&movie)
+            .map(|state| (state.box_rect, state.gworld_port))
+        else {
+            return;
+        };
+        let mut controllers = Vec::new();
+        for (&instance, controller) in self.movie_controllers.iter_mut() {
+            if controller.movie != movie {
+                continue;
+            }
+            if controller.attached {
+                controller.bounds = box_rect;
+                controller.port = port;
+            }
+            controllers.push(instance);
+        }
+        for instance in controllers {
+            self.prepare_classic_controller_palette(bus, instance);
+        }
     }
 
     fn dispose_classic_movie_controller(&mut self, bus: &mut MacMemoryBus, instance: u32) {
@@ -5977,31 +6023,66 @@ impl super::TrapDispatcher {
                         .is_some_and(|m| m.active && m.gworld_port == window),
                 )
             }
+            // MCSetControllerAttached
+            (0x0A, 2) => {
+                let Some(controller) = self.movie_controllers.get_mut(&instance) else {
+                    return -3000;
+                };
+                let attached = Self::stack_bool_slot(bus, sp + 4);
+                if controller.attached == attached {
+                    return 0;
+                }
+                let Some(movie) = self.movie_states.get(&controller.movie) else {
+                    return -2010;
+                };
+                controller.bounds = if attached {
+                    controller.port = movie.gworld_port;
+                    movie.box_rect
+                } else {
+                    // A detached controller occupies only the bar below the movie.
+                    let (_, left, bottom, right) = movie.box_rect;
+                    let Some(bar_bottom) = bottom.checked_add(MC_BAR_HEIGHT) else {
+                        return -50;
+                    };
+                    (bottom, left, bar_bottom, right)
+                };
+                controller.attached = attached;
+                if attached {
+                    // The movie may have moved while the controller was
+                    // detached; its palette follows it to the current window.
+                    self.prepare_classic_controller_palette(bus, instance);
+                }
+                0
+            }
+            (0x0B, 0) => self
+                .movie_controllers
+                .get(&instance)
+                .map_or(-3000, |c| i32::from(c.attached)),
             (0x0D, 0) => self
                 .movie_controllers
                 .get(&instance)
                 .map_or(-3000, |c| c.port as i32),
-            (0x0E, 0) => self
-                .movie_controllers
-                .get(&instance)
-                .map_or(-3000, |c| i32::from(c.creation_flags & 8 == 0)),
-            (0x0F, 2) => {
+            (0x0E, 2) => {
                 let Some(controller) = self.movie_controllers.get_mut(&instance) else {
                     return -3000;
                 };
-                if bus.read_word(sp + 4) != 0 {
-                    controller.creation_flags &= !8;
+                if Self::stack_bool_slot(bus, sp + 4) {
+                    controller.creation_flags &= !MC_NOT_VISIBLE;
                 } else {
-                    controller.creation_flags |= 8;
+                    controller.creation_flags |= MC_NOT_VISIBLE;
                 }
                 0
             }
+            (0x0F, 0) => self
+                .movie_controllers
+                .get(&instance)
+                .map_or(-3000, |c| i32::from(c.creation_flags & MC_NOT_VISIBLE == 0)),
             (0x10, 4) => {
                 let out = bus.read_long(sp + 4);
                 let Some(controller) = self.movie_controllers.get(&instance) else {
                     return -3000;
                 };
-                if out == 0 || out.checked_add(8).is_none_or(|end| end > bus.ram_size()) {
+                if !valid_movie_box_ptr(bus, out) {
                     return -50;
                 }
                 write_movie_box(bus, out, controller.bounds);
@@ -6014,10 +6095,13 @@ impl super::TrapDispatcher {
                 if bus.read_long(sp + 4) != controller.movie {
                     return -2010;
                 }
-                let Some(movie) = self.movie_states.get_mut(&controller.movie) else {
+                let movie_id = controller.movie;
+                let Some(movie) = self.movie_states.get_mut(&movie_id) else {
                     return -2010;
                 };
                 movie.rendered_sample = None;
+                // The movie's box may have changed (SetMovieBox).
+                self.sync_attached_classic_controllers(bus, movie_id);
                 0
             }
             (0x17, 12) => {
@@ -6056,9 +6140,10 @@ impl super::TrapDispatcher {
                     instance,
                     super::dispatch::ClassicMovieController {
                         movie: movie_id,
+                        attached: true,
                         bounds: movie.box_rect,
                         port,
-                        creation_flags: previous.map_or(0, |c| c.creation_flags & !8),
+                        creation_flags: previous.map_or(0, |c| c.creation_flags & !MC_NOT_VISIBLE),
                         control_flags: previous.map_or(0, |c| c.control_flags),
                         keys_enabled: previous.is_some_and(|c| c.keys_enabled),
                         palette: previous.and_then(|c| c.palette),
@@ -6066,10 +6151,54 @@ impl super::TrapDispatcher {
                         action_filter_ref_con: previous.and_then(|c| c.action_filter_ref_con),
                     },
                 );
-                self.prepare_classic_controller_palette(bus, instance);
+                self.sync_attached_classic_controllers(bus, movie_id);
                 0
             }
-            (9 | 0x1A | 0x18 | 0x10 | 0x14 | 0x17, _) => -50,
+            // MCPositionController (Inside Macintosh: QuickTime Components).
+            (0x24, 12) => {
+                let Some(controller) = self.movie_controllers.get_mut(&instance) else {
+                    return -3000;
+                };
+                let movie_rect = bus.read_long(sp + 12);
+                let controller_rect = bus.read_long(sp + 8);
+                let flags = bus.read_long(sp + 4);
+                if !valid_movie_box_ptr(bus, movie_rect)
+                    || (!controller.attached && !valid_movie_box_ptr(bus, controller_rect))
+                {
+                    return -50;
+                }
+                // A detached controller's bar must be a usable rectangle; it
+                // is checked before anything is changed.
+                let bar = if controller.attached {
+                    None
+                } else {
+                    let bar = Self::read_rect_ptr(bus, controller_rect);
+                    if bar.2 <= bar.0 || bar.3 <= bar.1 {
+                        return -50;
+                    }
+                    Some(bar)
+                };
+                let movie_id = controller.movie;
+                let Some(movie) = self.movie_states.get_mut(&movie_id) else {
+                    return -2010;
+                };
+                let bounds = Self::read_rect_ptr(bus, movie_rect);
+                // Fit from the movie's natural bounds so that repeated
+                // positioning neither accumulates rounding nor follows the
+                // encoded frame size where the track sets a display size.
+                let Some(movie_box) = Self::fit_controller_movie(movie.natural_box, bounds, flags)
+                else {
+                    return -50;
+                };
+                if let Some(bar) = bar {
+                    controller.bounds = bar;
+                }
+                movie.box_rect = movie_box;
+                movie.rendered_sample = None;
+                self.sync_attached_classic_controllers(bus, movie_id);
+                0
+            }
+            (9 | 0x0A | 0x0B | 0x0E | 0x0F | 0x10 | 0x14 | 0x17 | 0x18 | 0x1A | 0x24, _) => -50,
             _ => 0, // Other Component Manager protocols retain their existing dispatch.
         }
     }
