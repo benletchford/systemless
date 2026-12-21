@@ -17756,6 +17756,7 @@
             (0x7C, 0x1D, 0x0100),
             (0x7E, 0x1E, 0x0100),
             (0x7D, 0x1F, 0x0100),
+            (0x0E, 0x05, 0x1000), // Control-E shares the Help character code.
             (0x02, 0x04, 0x1000), // Control-D shares the End character code.
             (0x28, 0x0B, 0x1000), // Control-K and Control-L share Page Up and Page Down bytes.
             (0x25, 0x0C, 0x1000),
@@ -17800,6 +17801,8 @@
             (0x79, 0x0C, "d\x04\x0B\x0Cu", 4),
             (0x33, 0x08, "d\x04\x0Bu", 3),
             (0x33, 0x08, "d\x04u", 2),
+            (0x33, 0x08, "du", 1),
+            (0x72, 0x05, "d\x05u", 2),
             (0x33, 0x08, "du", 1),
             (0x75, 0x7F, "d\x7Fu", 2),
             (0x33, 0x08, "du", 1),

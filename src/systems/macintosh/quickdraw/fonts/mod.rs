@@ -52,10 +52,21 @@ pub(crate) fn system_control_glyph(
     const ARROW: Glyph = Glyph {
         width: 5, height: 10, origin_x: 1, origin_y: -9, advance: 9, data_offset: 0,
     };
-    // Page Up and Page Down in Mac OS 8.1 ModalDialog are mirrored bent arrows.
-    const PAGE: Glyph = Glyph {
+    // Help and the page keys share the same Chicago 12 metrics on Mac OS 8.1.
+    const WIDE_ARROW: Glyph = Glyph {
         width: 12, height: 9, origin_x: 1, origin_y: -9, advance: 14, data_offset: 0,
     };
+    static HELP: LazyLock<[u8; 108]> = LazyLock::new(|| {
+        std::array::from_fn(|pixel| {
+            let (x, y) = (pixel % 12, pixel / 12);
+            let inset = x.min(11 - x);
+            let head = y <= 5 && (5..=6).contains(&(inset + y));
+            let shoulder = y == 5 && inset <= 3;
+            let stem = y >= 6 && inset == 3;
+            let base = y == 8 && inset >= 3;
+            if head || shoulder || stem || base { 255 } else { 0 }
+        })
+    });
     static PAGE_UP: LazyLock<[u8; 108]> = LazyLock::new(|| {
         std::array::from_fn(|pixel| {
             let (x, y) = (pixel % 12, pixel / 12);
@@ -86,8 +97,9 @@ pub(crate) fn system_control_glyph(
         })
     });
     match ch {
-        '\u{b}' => Some((&PAGE, &PAGE_UP[..])),
-        '\u{c}' => Some((&PAGE, &PAGE_DOWN[..])),
+        '\u{5}' => Some((&WIDE_ARROW, &HELP[..])),
+        '\u{b}' => Some((&WIDE_ARROW, &PAGE_UP[..])),
+        '\u{c}' => Some((&WIDE_ARROW, &PAGE_DOWN[..])),
         '\u{10}' => Some((&ARROW, &ARROW_INK[..])),
         '\u{1}' | '\u{4}' | '\u{7f}' => Some((&MISSING, &MISSING_INK[..])),
         _ => None,
@@ -666,6 +678,16 @@ mod tests {
         assert_eq!(stem, [255, 255, 0, 255, 255, 0, 255]);
         let (missing, _) = crate::quickdraw::text::get_glyph(0, 12, '\u{4}').unwrap();
         assert_eq!((missing.width, missing.height, missing.origin_x, missing.advance), (4, 9, 0, 6));
+    }
+
+    #[test]
+    fn chicago_help_key_draws_a_hollow_up_arrow() {
+        let (glyph, ink) = crate::quickdraw::text::get_glyph(0, 12, '\u{5}').unwrap();
+        assert_eq!((glyph.width, glyph.height, glyph.advance), (12, 9, 14));
+        let rows: Vec<_> = ink.chunks_exact(12)
+            .map(|row| row.iter().fold(0u16, |bits, &p| (bits << 1) | u16::from(p != 0)))
+            .collect();
+        assert_eq!(rows, [0x060, 0x0f0, 0x198, 0x30c, 0x606, 0xf0f, 0x108, 0x108, 0x1f8]);
     }
 
     #[test]
