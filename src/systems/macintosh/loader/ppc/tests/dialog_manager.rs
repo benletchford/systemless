@@ -2473,24 +2473,27 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
         // neighbors of the insertion point intact.
         (0x3308, 0x0100, 0, 1, 1),
         (0x757f, 0x0100, 0, 1, 1),
-        // Control-A and Command-Home leave the caret alone. Home inserts byte 1.
-        (0x0001, 0x1000, 0, 1, 1),
+        // Mac OS 8.1 inserts the same bytes for Control-letter chords
+        // and the corresponding special keys. Command suppresses them.
+        (0x0001, 0x1000, 0, 2, 2),
+        (0x3308, 0, 0, 1, 1),
         (0x7301, 0x0100, 0, 1, 1),
         (0x7301, 0, 0, 2, 2),
         (0x3308, 0, 0, 1, 1),
-        // Control-D and Command-End must not insert the End byte.
-        (0x0204, 0x1000, 0, 1, 1),
+        (0x0204, 0x1000, 0, 2, 2),
+        (0x3308, 0, 0, 1, 1),
         (0x7704, 0x0100, 0, 1, 1),
         (0x7704, 0, 0, 2, 2),
         (0x3308, 0, 0, 1, 1),
-        // Help inserts a literal byte. Control-E and Command-Help do not.
-        (0x0e05, 0x1000, 0, 1, 1),
+        (0x0e05, 0x1000, 0, 2, 2),
+        (0x3308, 0, 0, 1, 1),
         (0x7205, 0x0100, 0, 1, 1),
         (0x7205, 0, 0, 2, 2),
         (0x3308, 0, 0, 1, 1),
-        // Control-K/L share character codes with Page Up/Down.
-        (0x280b, 0x1000, 0, 1, 1),
-        (0x250c, 0x1000, 0, 1, 1),
+        (0x280b, 0x1000, 0, 2, 2),
+        (0x3308, 0, 0, 1, 1),
+        (0x250c, 0x1000, 0, 2, 2),
+        (0x3308, 0, 0, 1, 1),
         (0x740b, 0x0100, 0, 1, 1),
         (0x790c, 0x0100, 0, 1, 1),
         (0x740b, 0, 0, 2, 2),
@@ -2551,10 +2554,11 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
                 | 0x790c
         ) {
             let expected = match message {
-                0x7301 if modifiers == 0 => &b"i\x01ailot"[..],
-                0x7704 if modifiers == 0 => &b"i\x04ailot"[..],
-                0x7205 if modifiers == 0 => &b"i\x05ailot"[..],
-                0x740b if modifiers == 0 => &b"i\x0bailot"[..],
+                0x0001 | 0x7301 if modifiers & 0x0100 == 0 => &b"i\x01ailot"[..],
+                0x0204 | 0x7704 if modifiers & 0x0100 == 0 => &b"i\x04ailot"[..],
+                0x0e05 | 0x7205 if modifiers & 0x0100 == 0 => &b"i\x05ailot"[..],
+                0x280b | 0x740b if modifiers & 0x0100 == 0 => &b"i\x0bailot"[..],
+                0x250c => &b"i\x0cailot"[..],
                 0x790c if modifiers == 0 => &b"i\x0b\x0cailot"[..],
                 0x3308 if start == 2 => &b"i\x0bailot"[..],
                 0x0863 => {
