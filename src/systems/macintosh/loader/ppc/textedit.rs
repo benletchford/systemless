@@ -1748,7 +1748,8 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
             && text.get(i + 1).is_some_and(u8::is_ascii_digit)
     };
     let numeric_sign = |b: u8| matches!(b, b'%' | 0xA2 | 0xE4);
-    let spaced_mark = |b: u8| numeric_sign(b) || matches!(b, b',' | b'-' | b'\'' | 0xD5 | 0xDA);
+    let spaced_mark =
+        |b: u8| numeric_sign(b) || matches!(b, b',' | b'/' | b'-' | b'\'' | 0xD5 | 0xDA);
     let suffix = |i: usize| {
         i > 0 && text.get(i).copied().is_some_and(numeric_sign) && text[i - 1].is_ascii_digit()
     };
