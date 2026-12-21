@@ -2473,6 +2473,18 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
         // neighbors of the insertion point intact.
         (0x3308, 0x0100, 0, 1, 1),
         (0x757f, 0x0100, 0, 1, 1),
+        // Control-B/F/G/N/O insert symbols. Control-P is ignored.
+        (0x2310, 0x1000, 0, 1, 1),
+        (0x0b02, 0x1000, 0, 2, 2),
+        (0x3308, 0, 0, 1, 1),
+        (0x0306, 0x1000, 0, 2, 2),
+        (0x3308, 0, 0, 1, 1),
+        (0x0507, 0x1000, 0, 2, 2),
+        (0x3308, 0, 0, 1, 1),
+        (0x2d0e, 0x1000, 0, 2, 2),
+        (0x3308, 0, 0, 1, 1),
+        (0x1f0f, 0x1000, 0, 2, 2),
+        (0x3308, 0, 0, 1, 1),
         // Mac OS 8.1 inserts the same bytes for Control-letter chords
         // and the corresponding special keys. Command suppresses them.
         (0x0001, 0x1000, 0, 2, 2),
@@ -2543,6 +2555,12 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
                 | 0x3308
                 | 0x757f
                 | 0x7301
+                | 0x0b02
+                | 0x0306
+                | 0x0507
+                | 0x2d0e
+                | 0x1f0f
+                | 0x2310
                 | 0x0001
                 | 0x0204
                 | 0x7704
@@ -2554,6 +2572,11 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
                 | 0x790c
         ) {
             let expected = match message {
+                0x0b02 => &b"i\x02ailot"[..],
+                0x0306 => &b"i\x06ailot"[..],
+                0x0507 => &b"i\x07ailot"[..],
+                0x2d0e => &b"i\x0eailot"[..],
+                0x1f0f => &b"i\x0failot"[..],
                 0x0001 | 0x7301 if modifiers & 0x0100 == 0 => &b"i\x01ailot"[..],
                 0x0204 | 0x7704 if modifiers & 0x0100 == 0 => &b"i\x04ailot"[..],
                 0x0e05 | 0x7205 if modifiers & 0x0100 == 0 => &b"i\x05ailot"[..],
