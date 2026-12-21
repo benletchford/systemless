@@ -143,7 +143,7 @@ pub fn get_unicode_glyph(
 }
 
 pub fn get_glyph(font_id: i16, size: i16, ch: char) -> Option<(&'static Glyph, &'static [u8])> {
-    if matches!(ch, '\x01'..='\x02' | '\x04'..='\x07' | '\x0b'..='\x0c' | '\x0e'..='\x10' | '\x13' | '\x15'..='\x1a') {
+    if matches!(ch, '\x01'..='\x02' | '\x04'..='\x07' | '\x0a'..='\x0c' | '\x0e'..='\x10' | '\x13' | '\x15'..='\x1a') {
         if let Some(hit) = get_macroman_glyph(font_id, size, ch as u8) {
             return Some(hit);
         }

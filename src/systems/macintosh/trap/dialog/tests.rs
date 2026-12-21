@@ -17569,6 +17569,37 @@
     }
 
     #[test]
+    fn modal_control_j_keeps_following_text_on_the_same_line() {
+        let (mut disp, _, mut bus) = setup();
+        let dialog = bus.alloc(256);
+        let rect = (24, 24, 40, 118);
+        let te = TrapDispatcher::allocate_te_handle(&mut bus);
+        disp.initialize_te_record(&mut bus, te, rect, rect);
+        bus.write_long(dialog + crate::dialog_manager::DIALOG_TEXT_HANDLE_OFFSET, te);
+        bus.write_word(dialog + crate::dialog_manager::DIALOG_EDIT_FIELD_OFFSET, 0);
+        let item = DialogItem {
+            item_type: 16,
+            rect,
+            text: "abc\nx".into(),
+            resource_id: 0,
+            proc_ptr: 0,
+            sel_start: 5,
+            sel_end: 5,
+        };
+        disp.initialize_dialog_item_handles(&mut bus, dialog, &[item.clone()]);
+        disp.dialog_edit_text_modified_items.insert((dialog, 1));
+        disp.bind_dialog_edit_text(&mut bus, dialog, 1, &item);
+        assert_eq!(disp.dialog_edit_scroll.get(&(dialog, 1)), Some(&0));
+        assert_eq!(TrapDispatcher::te_line_starts(&bus, te), [0, 5]);
+        assert_eq!(disp.te_hit_test(&bus, te, (30, 110), super::TextHit::DialogCaret), 5);
+
+        // Reusing the shared record for a different field restores LF breaks.
+        bus.write_word(dialog + crate::dialog_manager::DIALOG_EDIT_FIELD_OFFSET, 1);
+        disp.te_recalculate_layout(&mut bus, te);
+        assert_eq!(TrapDispatcher::te_line_starts(&bus, te), [0, 4, 5]);
+    }
+
+    #[test]
     fn modal_name_field_keeps_the_typed_tail_visible_and_clickable() {
         let (mut disp, _, mut bus) = setup();
         let dialog = bus.alloc(256);
@@ -17792,7 +17823,7 @@
 
         // Mac OS 8.1 inserts these Control-letter bytes literally in a modal field.
         for (key, ch) in [
-            (0x00, 1), (0x02, 4), (0x0E, 5), (0x28, 11), (0x25, 12),
+            (0x00, 1), (0x02, 4), (0x0E, 5), (0x26, 10), (0x28, 11), (0x25, 12),
             (0x0B, 2), (0x03, 6), (0x05, 7), (0x2D, 14), (0x1F, 15),
             (0x0C, 17), (0x0F, 18), (0x01, 19), (0x11, 20), (0x20, 21),
             (0x09, 22), (0x0D, 23), (0x07, 24), (0x10, 25), (0x06, 26),
