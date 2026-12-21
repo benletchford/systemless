@@ -149,6 +149,10 @@ pub(crate) fn system_control_glyph(
     static DELETE_INK: LazyLock<[u8; 126]> = LazyLock::new(|| {
         rows(14, [0x3ff, 0x601, 0xc89, 0x1851, 0x3021, 0x1851, 0xc89, 0x601, 0x3ff])
     });
+    // Chicago draws Control-J as the horizontal reflection of Control-W.
+    static FORWARD_DELETE_INK: LazyLock<[u8; 126]> = LazyLock::new(|| {
+        std::array::from_fn(|i| DELETE_INK[i / 14 * 14 + (13 - i % 14)])
+    });
     static LEFT: LazyLock<[u8; 90]> = LazyLock::new(|| {
         rows(10, [0, 0, 0x80, 0x180, 0x3eb, 0x3eb, 0x180, 0x80, 0])
     });
@@ -167,6 +171,7 @@ pub(crate) fn system_control_glyph(
         '\x13' => Some((&DIAMOND, &DIAMOND_INK[..])),
         '\x14' => Some((&APPLE, &APPLE_INK[..])),
         '\x15' | '\x16' => Some((&HOME, &MISSING_INK[..])),
+        '\n' => Some((&DELETE, &FORWARD_DELETE_INK[..])),
         '\x17' => Some((&DELETE, &DELETE_INK[..])),
         '\x18' => Some((&TEN_WIDE, &LEFT[..])),
         '\x19' => Some((&UP, &UP_INK[..])),
@@ -780,6 +785,7 @@ mod tests {
     fn chicago_modal_control_symbols_match_mac_os_81() {
         // Backgammon player name after "abc". Rows are relative to the baseline.
         for (ch, advance, y, expected) in [
+            ('\n', 16, -5, 0x2103),
             ('\x11', 11, -9, 0xc6), ('\x12', 11, -4, 0x198),
             ('\x13', 9, -4, 0x7f), ('\x14', 11, -10, 4),
             ('\x15', 6, -5, 9), ('\x16', 6, -5, 9),
