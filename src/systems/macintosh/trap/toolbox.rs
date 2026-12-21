@@ -5722,6 +5722,39 @@ impl super::TrapDispatcher {
         )
     }
 
+    /// Tells the controller's action filter that the controller changed size,
+    /// as the standard controller does when it is shown or hidden, before the
+    /// call returns `result`. Applications resize their windows in response.
+    /// QuickTime Components (1993), pp. 2-13 and 2-24. Returns true when the
+    /// filter is now running.
+    fn notify_classic_controller_size_changed<C: CpuOps>(
+        &mut self,
+        cpu: &mut C,
+        bus: &mut MacMemoryBus,
+        instance: u32,
+        (call_num, param_size): (u16, u32),
+        sp: u32,
+        result: i32,
+    ) -> bool {
+        self.enter_classic_controller_filter(
+            cpu,
+            bus,
+            super::dispatch::ClassicControllerFilterFrame {
+                instance,
+                call_num,
+                param_size,
+                sp,
+                return_pc: self
+                    .current_trap_caller
+                    .unwrap_or_else(|| cpu.read_reg(Register::PC)),
+                action: 26, // mcActionControllerSizeChanged
+                stop_notice_result: Some(result),
+                original_form: true,
+            },
+            0,
+        )
+    }
+
     /// Calls the controller's action filter for `frame.action`, returning to
     /// the Component Manager through the filter return glue.
     fn enter_classic_controller_filter<C: CpuOps>(
@@ -18535,11 +18568,32 @@ impl super::TrapDispatcher {
                     {
                         return Some(Ok(()));
                     }
+                    let visibility = |disp: &Self| {
+                        disp.movie_controllers
+                            .get(&instance)
+                            .map(|c| c.creation_flags & MC_NOT_VISIBLE)
+                    };
+                    let visibility_before = visibility(self);
                     let result = if self.classic_graphics_importers.contains_key(&instance) {
                         self.classic_graphics_importer_call(bus, instance, call_num, param_size, sp)
                     } else {
                         self.classic_movie_controller_call(bus, instance, call_num, param_size, sp)
                     };
+                    // MCSetVisible: a shown or hidden controller changes size.
+                    if (call_num, param_size) == (0x0E, 2)
+                        && result == 0
+                        && visibility(self) != visibility_before
+                        && self.notify_classic_controller_size_changed(
+                            cpu,
+                            bus,
+                            instance,
+                            (call_num, param_size),
+                            sp,
+                            result,
+                        )
+                    {
+                        return Some(Ok(()));
+                    }
                     let result_sp = sp + 8 + param_size;
                     bus.write_long(result_sp, result as u32);
                     cpu.write_reg(Register::A7, result_sp);
