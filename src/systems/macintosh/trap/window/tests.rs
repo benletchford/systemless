@@ -12188,3 +12188,30 @@ fn themed_close_box_centres_in_the_remaining_title_interior() {
         }
     }
 }
+
+#[test]
+fn classic_close_box_stays_inside_a_shortened_title() {
+    let (mut disp, _, mut bus) = setup();
+    disp.set_ui_theme_id(crate::ui_theme::UiThemeId::ClassicSystem7);
+    bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+    disp.window_proc_id = 0;
+    disp.go_away_flag = true;
+    disp.window_bounds = (24, 100, 260, 360);
+    let (base, stride, _, _, _) = disp.screen_mode;
+    for y in 16..28 {
+        for x in 108..119 {
+            bus.write_byte(base + stride * y + x, 42);
+        }
+    }
+    disp.draw_window_chrome(&mut bus, true);
+    for y in (16..20).chain(24..28) {
+        for x in 108..119 {
+            assert_eq!(bus.read_byte(base + stride * y + x), 42, "at ({x}, {y})");
+        }
+    }
+    for y in 21..23 {
+        let pixel = |x| bus.read_byte(base + stride * y + x);
+        assert_ne!(pixel(108), pixel(109));
+        assert_eq!(pixel(108), pixel(117));
+    }
+}
