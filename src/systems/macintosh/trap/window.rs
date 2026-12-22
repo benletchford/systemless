@@ -3810,8 +3810,8 @@ impl super::TrapDispatcher {
             return Some(5);
         }
 
-        let (top, left, bottom, right) = self.window_global_port_rect(bus, window_ptr);
-        if Self::point_in_rect(pt_v, pt_h, (top, left, bottom, right)) {
+        let content = self.window_global_port_rect(bus, window_ptr);
+        if Self::point_in_rect(pt_v, pt_h, content) {
             return Some(3);
         }
 
@@ -3847,7 +3847,9 @@ impl super::TrapDispatcher {
         // titled windows. FindWindow receives a global point and reports
         // a WindowPtr without activating it. Inside Macintosh Volume I,
         // I-287; MTE 1992 p. 4-91.
-        let title_top = top.saturating_sub(20).max(mbar_h);
+        let (top, left, _, right) = content;
+        let structure = crate::window_manager::standard_window_structure_bounds(content);
+        let title_top = structure.0.max(mbar_h);
         if pt_v >= title_top && pt_v < top && pt_h >= left && pt_h <= right {
             return Some(4);
         }

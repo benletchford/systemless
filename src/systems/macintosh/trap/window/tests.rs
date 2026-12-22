@@ -12215,3 +12215,27 @@ fn classic_close_box_stays_inside_a_shortened_title() {
         assert_eq!(pixel(108), pixel(117));
     }
 }
+
+#[test]
+fn find_window_drag_starts_at_the_visible_title_edge() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let window = 0x310000;
+    setup_full_window_with_regions(&mut bus, window, 129, 144, 480, 656);
+    bus.write_byte(window + 110, 0xFF);
+    disp.window_list.replace(vec![window]);
+    disp.front_window = window;
+
+    let output = bus.alloc(4);
+    for (y, part, target) in [(110, 4, window), (109, 0, 0)] {
+        let sp = TEST_SP - 10;
+        cpu.write_reg(Register::A7, sp);
+        bus.write_long(sp, output);
+        bus.write_word(sp + 4, y);
+        bus.write_word(sp + 6, 400);
+        dispatch(&mut disp, 0x12C, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bus.read_word(sp + 8), part, "FindWindow at y={y}");
+        assert_eq!(bus.read_long(output), target);
+    }
+}
