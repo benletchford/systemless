@@ -4150,3 +4150,80 @@ fn pat_or_matches_pat_copy_and_not_pat_xor_leaves_lines_alone() {
     install_port(&mut untouched, &fixture, 8);
     assert_eq!(run(14), read_pixels(&mut untouched, pixels.len()));
 }
+
+/// Runs the FrameRect import on `fixture` with a pen `mode` and size (width,
+/// height), and returns the pixels after each of `times` calls.
+fn frame_rect_ppc(
+    fixture: &IndexedPortFixture<'_>,
+    depth: u32,
+    (top, left, bottom, right): (i16, i16, i16, i16),
+    mode: u16,
+    pen: (u16, u16),
+    times: usize,
+) -> Vec<Vec<u8>> {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"FrameRect")).unwrap();
+    install_port(&mut loaded, fixture, depth);
+    ppc_write_rect(&mut loaded.memory, RECT, top, left, bottom, right).unwrap();
+    for (offset, value) in [
+        (PPC_CGRAF_PORT_PN_SIZE_OFFSET, pen.1),
+        (PPC_CGRAF_PORT_PN_SIZE_OFFSET + 2, pen.0),
+        (PPC_CGRAF_PORT_PN_MODE_OFFSET, mode),
+    ] {
+        loaded.memory.write_u16_be(PORT + offset, value).unwrap();
+    }
+    (0..times)
+        .map(|_| {
+            loaded.cpu.gpr[3] = RECT;
+            run_test_import(&mut loaded, PpcImportDispatcherTarget::FrameRect);
+            read_pixels(&mut loaded, fixture.pixels.len())
+        })
+        .collect()
+}
+
+#[test]
+fn xor_frame_rects_invert_once_and_restore_when_redrawn() {
+    // PageMaker 7 drags a box outline by framing the same rectangle twice in
+    // srcXor mode; the second frame must erase the first, even where a thick
+    // pen makes the edges overlap.
+    let pixels = initial_pixels();
+    for depth in [1, 2, 4, 8, 16] {
+        for (vis, clip) in CLIPS {
+            let fixture = fixture(&pixels, vis, clip);
+            for pen in [(1, 1), (3, 2), (20, 20)] {
+                for mode in [2, 10] {
+                    let drawn = frame_rect_ppc(&fixture, depth, (0, -1, 6, 12), mode, pen, 2);
+                    let case = format!("depth={depth},mode={mode},pen={pen:?}");
+                    assert_ne!(drawn[0], pixels, "{case}");
+                    assert_eq!(drawn[1], pixels, "{case}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn frame_rect_combines_a_solid_pen_with_each_boolean_mode() {
+    let pixels = initial_pixels();
+    let fixture = fixture(&pixels, WHOLE_PORT, WHOLE_PORT);
+    let run = |mode| frame_rect_ppc(&fixture, 8, (0, -1, 6, 12), mode, (1, 1), 1).remove(0);
+    let copy = run(8);
+    assert_ne!(copy, pixels);
+    // patBic and notPatCopy paint the background colour.
+    let background = run(11);
+    assert_ne!(background, copy);
+    assert_ne!(background, pixels);
+    for (mode, expected) in [
+        (9, &copy),
+        (12, &background),
+        (13, &pixels),
+        (14, &pixels),
+        (15, &pixels),
+    ] {
+        assert_eq!(&run(mode), expected, "mode={mode}");
+        assert_eq!(&run(mode - 8), expected, "mode={}", mode - 8);
+    }
+    // The inverted frame covers the same pixels as the copied one.
+    for ((xor, copy), before) in run(10).iter().zip(&copy).zip(&pixels) {
+        assert!(*xor == !before || (xor == before && copy == before));
+    }
+}
