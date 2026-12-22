@@ -483,6 +483,34 @@ pub fn get_macroman_glyph(
             .expect("resource font cache poisoned")
             .contains_key(&(font_id, size))
     {
+        // Mac OS 8.1 Chicago 12 uses the same ring and spacing for ® and ©.
+        if font_id == FONT_CHICAGO && size == 12 && matches!(mac_code, 0xA8 | 0xA9) {
+            const SIGN: Glyph = Glyph {
+                width: 8,
+                height: 8,
+                origin_x: 1,
+                origin_y: -8,
+                advance: 9,
+                data_offset: 0,
+            };
+            const REGISTERED: [u8; 64] = sign_bitmap([0xB9, 0xA5, 0xB9, 0xA5]);
+            const COPYRIGHT: [u8; 64] = sign_bitmap([0x99, 0xA5, 0xA1, 0x99]);
+
+            const fn sign_bitmap(middle: [u8; 4]) -> [u8; 64] {
+                let [a, b, c, d] = middle;
+                let rows = [0x3C, 0x42, a, b, c, d, 0x42, 0x3C];
+                let mut ink = [0; 64];
+                let mut i = 0;
+                while i < ink.len() {
+                    if rows[i / 8] & (0x80 >> (i % 8)) != 0 {
+                        ink[i] = 255;
+                    }
+                    i += 1;
+                }
+                ink
+            }
+            return Some((&SIGN, if mac_code == 0xA8 { &REGISTERED } else { &COPYRIGHT }));
+        }
         // Mac OS 8.1 Chicago 12 gives each guillemet an eight-pixel cell.
         if font_id == FONT_CHICAGO && size == 12 && matches!(mac_code, 0xC7 | 0xC8) {
             const GUILLEMET: Glyph = Glyph {
@@ -942,6 +970,30 @@ mod tests {
             .map(|row| row.iter().fold(0u16, |bits, &p| (bits << 1) | u16::from(p != 0)))
             .collect();
         assert_eq!(rows, [0x7ff, 0x7ff, 0x020, 0x070, 0x0d8, 0x18c, 0x306]);
+    }
+
+    #[test]
+    fn chicago_circled_signs_match_mac_os_81_ink_and_spacing() {
+        use crate::quickdraw::text::{get_glyph, get_unicode_glyph};
+
+        for (code, ch, rows) in [
+            ('\u{a9}', '©', ["..####..", ".#....#.", "#..##..#", "#.#..#.#", "#.#....#", "#..##..#", ".#....#.", "..####.."]),
+            ('\u{a8}', '®', ["..####..", ".#....#.", "#.###..#", "#.#..#.#", "#.###..#", "#.#..#.#", ".#....#.", "..####.."]),
+        ] {
+            for (glyph, ink) in [
+                get_glyph(0, 12, code).unwrap(),
+                get_unicode_glyph(0, 12, ch).unwrap(),
+            ] {
+                assert_eq!((glyph.width, glyph.height), (8, 8));
+                assert_eq!((glyph.origin_x, glyph.origin_y), (1, -8));
+                assert_eq!(glyph.advance, 9);
+                assert_eq!(ink.len(), 64);
+                for (actual, row) in ink.chunks_exact(8).zip(rows) {
+                    let expected = row.bytes().map(|b| if b == b'#' { 255 } else { 0 });
+                    assert!(actual.iter().copied().eq(expected));
+                }
+            }
+        }
     }
 
     #[test]
