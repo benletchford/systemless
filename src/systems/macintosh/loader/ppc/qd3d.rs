@@ -6797,6 +6797,76 @@ pub fn ppc_q3_write_trimesh_get_data(
 pub fn ppc_q3_trimesh_set_data(
     cpu: &PpcCpu,
     memory: &mut PpcSectionMem,
+    q3_objects: &mut Vec<PpcQ3ObjectRecord>,
+    q3_object_refs: &mut Vec<PpcQ3ObjectReferenceRecord>,
+    q3_renderer_preferences: &mut Vec<PpcQ3RendererPreferenceRecord>,
+    q3_error_state: &mut PpcQ3ErrorState,
+    q3_files: &mut Vec<PpcQ3FileRecord>,
+    q3_group_memberships: &mut Vec<PpcQ3GroupMembershipRecord>,
+    q3_file_groups: &mut Vec<PpcQ3FileGroupRecord>,
+    q3_views: &mut Vec<PpcQ3ViewStateRecord>,
+    q3_submissions: &mut Vec<PpcQ3SubmissionRecord>,
+    q3_view_transforms: &mut Vec<PpcQ3ViewTransformRecord>,
+    q3_submission_transforms: &mut Vec<PpcQ3SubmissionTransformRecord>,
+    q3_view_materials: &mut Vec<PpcQ3ViewMaterialRecord>,
+    q3_submission_materials: &mut Vec<PpcQ3SubmissionMaterialRecord>,
+    q3_submission_lights: &mut Vec<PpcQ3SubmissionLightRecord>,
+    q3_view_state_stack: &mut Vec<PpcQ3ViewStateSnapshotRecord>,
+    q3_completed_frames: &mut Vec<PpcQ3CompletedFrameRecord>,
+    q3_retained_frames: &mut Vec<PpcQ3RetainedFrameRecord>,
+    q3_fog_styles: &mut Vec<PpcQ3FogStyleRecord>,
+    q3_memory_storages: &mut Vec<PpcQ3MemoryStorageRecord>,
+    q3_attributes: &mut Vec<PpcQ3AttributeRecord>,
+    q3_shader_uv_transforms: &mut Vec<PpcQ3ShaderUvTransformRecord>,
+    q3_shader_boundaries: &mut Vec<PpcQ3ShaderBoundaryRecord>,
+    q3_mipmap_textures: &mut Vec<PpcQ3MipmapTextureRecord>,
+    q3_texture_shaders: &mut Vec<PpcQ3TextureShaderRecord>,
+    q3_draw_contexts: &mut Vec<PpcQ3DrawContextRecord>,
+    q3_trimeshes: &mut Vec<PpcQ3TriMeshRecord>,
+    q3_styles: &mut Vec<PpcQ3StyleRecord>,
+    q3_cameras: &mut Vec<PpcQ3CameraRecord>,
+    q3_lights: &mut Vec<PpcQ3LightRecord>,
+) -> bool {
+    ppc_q3_trimesh_set_data_with_stores(
+        cpu,
+        memory,
+        &mut PpcQ3ObjectStores {
+            q3_objects,
+            q3_object_refs,
+            q3_renderer_preferences,
+            q3_files,
+            q3_group_memberships,
+            q3_file_groups,
+            q3_views,
+            q3_submissions,
+            q3_view_transforms,
+            q3_submission_transforms,
+            q3_view_materials,
+            q3_submission_materials,
+            q3_submission_lights,
+            q3_view_state_stack,
+            q3_completed_frames,
+            q3_retained_frames,
+            q3_fog_styles,
+            q3_memory_storages,
+            q3_attributes,
+            q3_shader_uv_transforms,
+            q3_shader_boundaries,
+            q3_mipmap_textures,
+            q3_texture_shaders,
+            q3_draw_contexts,
+            q3_trimeshes,
+            q3_styles,
+            q3_cameras,
+            q3_lights,
+        },
+        q3_error_state,
+    )
+}
+
+pub(crate) fn ppc_q3_trimesh_set_data_with_stores(
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
     stores: &mut PpcQ3ObjectStores<'_>,
     q3_error_state: &mut PpcQ3ErrorState,
 ) -> bool {
@@ -10034,6 +10104,76 @@ pub fn ppc_q3_style_value_valid(kind: PpcQ3StyleKind, value: u32) -> bool {
 pub fn ppc_q3_attribute_set_add(
     cpu: &PpcCpu,
     memory: &mut PpcSectionMem,
+    q3_objects: &mut Vec<PpcQ3ObjectRecord>,
+    q3_object_refs: &mut Vec<PpcQ3ObjectReferenceRecord>,
+    q3_renderer_preferences: &mut Vec<PpcQ3RendererPreferenceRecord>,
+    q3_error_state: &mut PpcQ3ErrorState,
+    q3_attributes: &mut Vec<PpcQ3AttributeRecord>,
+    q3_files: &mut Vec<PpcQ3FileRecord>,
+    q3_group_memberships: &mut Vec<PpcQ3GroupMembershipRecord>,
+    q3_file_groups: &mut Vec<PpcQ3FileGroupRecord>,
+    q3_views: &mut Vec<PpcQ3ViewStateRecord>,
+    q3_submissions: &mut Vec<PpcQ3SubmissionRecord>,
+    q3_view_transforms: &mut Vec<PpcQ3ViewTransformRecord>,
+    q3_submission_transforms: &mut Vec<PpcQ3SubmissionTransformRecord>,
+    q3_view_materials: &mut Vec<PpcQ3ViewMaterialRecord>,
+    q3_submission_materials: &mut Vec<PpcQ3SubmissionMaterialRecord>,
+    q3_submission_lights: &mut Vec<PpcQ3SubmissionLightRecord>,
+    q3_view_state_stack: &mut Vec<PpcQ3ViewStateSnapshotRecord>,
+    q3_completed_frames: &mut Vec<PpcQ3CompletedFrameRecord>,
+    q3_retained_frames: &mut Vec<PpcQ3RetainedFrameRecord>,
+    q3_fog_styles: &mut Vec<PpcQ3FogStyleRecord>,
+    q3_memory_storages: &mut Vec<PpcQ3MemoryStorageRecord>,
+    q3_shader_uv_transforms: &mut Vec<PpcQ3ShaderUvTransformRecord>,
+    q3_shader_boundaries: &mut Vec<PpcQ3ShaderBoundaryRecord>,
+    q3_mipmap_textures: &mut Vec<PpcQ3MipmapTextureRecord>,
+    q3_texture_shaders: &mut Vec<PpcQ3TextureShaderRecord>,
+    q3_draw_contexts: &mut Vec<PpcQ3DrawContextRecord>,
+    q3_trimeshes: &mut Vec<PpcQ3TriMeshRecord>,
+    q3_styles: &mut Vec<PpcQ3StyleRecord>,
+    q3_cameras: &mut Vec<PpcQ3CameraRecord>,
+    q3_lights: &mut Vec<PpcQ3LightRecord>,
+) -> bool {
+    ppc_q3_attribute_set_add_with_stores(
+        cpu,
+        memory,
+        &mut PpcQ3ObjectStores {
+            q3_objects,
+            q3_object_refs,
+            q3_renderer_preferences,
+            q3_attributes,
+            q3_files,
+            q3_group_memberships,
+            q3_file_groups,
+            q3_views,
+            q3_submissions,
+            q3_view_transforms,
+            q3_submission_transforms,
+            q3_view_materials,
+            q3_submission_materials,
+            q3_submission_lights,
+            q3_view_state_stack,
+            q3_completed_frames,
+            q3_retained_frames,
+            q3_fog_styles,
+            q3_memory_storages,
+            q3_shader_uv_transforms,
+            q3_shader_boundaries,
+            q3_mipmap_textures,
+            q3_texture_shaders,
+            q3_draw_contexts,
+            q3_trimeshes,
+            q3_styles,
+            q3_cameras,
+            q3_lights,
+        },
+        q3_error_state,
+    )
+}
+
+pub(crate) fn ppc_q3_attribute_set_add_with_stores(
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
     stores: &mut PpcQ3ObjectStores<'_>,
     q3_error_state: &mut PpcQ3ErrorState,
 ) -> bool {
@@ -10189,6 +10329,74 @@ pub fn ppc_q3_attribute_set_get(
 }
 
 pub fn ppc_q3_attribute_set_clear(
+    cpu: &PpcCpu,
+    q3_objects: &mut Vec<PpcQ3ObjectRecord>,
+    q3_object_refs: &mut Vec<PpcQ3ObjectReferenceRecord>,
+    q3_renderer_preferences: &mut Vec<PpcQ3RendererPreferenceRecord>,
+    q3_error_state: &mut PpcQ3ErrorState,
+    q3_attributes: &mut Vec<PpcQ3AttributeRecord>,
+    q3_files: &mut Vec<PpcQ3FileRecord>,
+    q3_group_memberships: &mut Vec<PpcQ3GroupMembershipRecord>,
+    q3_file_groups: &mut Vec<PpcQ3FileGroupRecord>,
+    q3_views: &mut Vec<PpcQ3ViewStateRecord>,
+    q3_submissions: &mut Vec<PpcQ3SubmissionRecord>,
+    q3_view_transforms: &mut Vec<PpcQ3ViewTransformRecord>,
+    q3_submission_transforms: &mut Vec<PpcQ3SubmissionTransformRecord>,
+    q3_view_materials: &mut Vec<PpcQ3ViewMaterialRecord>,
+    q3_submission_materials: &mut Vec<PpcQ3SubmissionMaterialRecord>,
+    q3_submission_lights: &mut Vec<PpcQ3SubmissionLightRecord>,
+    q3_view_state_stack: &mut Vec<PpcQ3ViewStateSnapshotRecord>,
+    q3_completed_frames: &mut Vec<PpcQ3CompletedFrameRecord>,
+    q3_retained_frames: &mut Vec<PpcQ3RetainedFrameRecord>,
+    q3_fog_styles: &mut Vec<PpcQ3FogStyleRecord>,
+    q3_memory_storages: &mut Vec<PpcQ3MemoryStorageRecord>,
+    q3_shader_uv_transforms: &mut Vec<PpcQ3ShaderUvTransformRecord>,
+    q3_shader_boundaries: &mut Vec<PpcQ3ShaderBoundaryRecord>,
+    q3_mipmap_textures: &mut Vec<PpcQ3MipmapTextureRecord>,
+    q3_texture_shaders: &mut Vec<PpcQ3TextureShaderRecord>,
+    q3_draw_contexts: &mut Vec<PpcQ3DrawContextRecord>,
+    q3_trimeshes: &mut Vec<PpcQ3TriMeshRecord>,
+    q3_styles: &mut Vec<PpcQ3StyleRecord>,
+    q3_cameras: &mut Vec<PpcQ3CameraRecord>,
+    q3_lights: &mut Vec<PpcQ3LightRecord>,
+) -> bool {
+    ppc_q3_attribute_set_clear_with_stores(
+        cpu,
+        &mut PpcQ3ObjectStores {
+            q3_objects,
+            q3_object_refs,
+            q3_renderer_preferences,
+            q3_attributes,
+            q3_files,
+            q3_group_memberships,
+            q3_file_groups,
+            q3_views,
+            q3_submissions,
+            q3_view_transforms,
+            q3_submission_transforms,
+            q3_view_materials,
+            q3_submission_materials,
+            q3_submission_lights,
+            q3_view_state_stack,
+            q3_completed_frames,
+            q3_retained_frames,
+            q3_fog_styles,
+            q3_memory_storages,
+            q3_shader_uv_transforms,
+            q3_shader_boundaries,
+            q3_mipmap_textures,
+            q3_texture_shaders,
+            q3_draw_contexts,
+            q3_trimeshes,
+            q3_styles,
+            q3_cameras,
+            q3_lights,
+        },
+        q3_error_state,
+    )
+}
+
+pub(crate) fn ppc_q3_attribute_set_clear_with_stores(
     cpu: &PpcCpu,
     stores: &mut PpcQ3ObjectStores<'_>,
     q3_error_state: &mut PpcQ3ErrorState,
@@ -11538,6 +11746,74 @@ pub fn ppc_q3_validate_file_handle(
 }
 
 pub fn ppc_q3_file_set_storage(
+    cpu: &PpcCpu,
+    q3_files: &mut Vec<PpcQ3FileRecord>,
+    q3_objects: &mut Vec<PpcQ3ObjectRecord>,
+    q3_error_state: &mut PpcQ3ErrorState,
+    q3_object_refs: &mut Vec<PpcQ3ObjectReferenceRecord>,
+    q3_renderer_preferences: &mut Vec<PpcQ3RendererPreferenceRecord>,
+    q3_group_memberships: &mut Vec<PpcQ3GroupMembershipRecord>,
+    q3_file_groups: &mut Vec<PpcQ3FileGroupRecord>,
+    q3_views: &mut Vec<PpcQ3ViewStateRecord>,
+    q3_submissions: &mut Vec<PpcQ3SubmissionRecord>,
+    q3_view_transforms: &mut Vec<PpcQ3ViewTransformRecord>,
+    q3_submission_transforms: &mut Vec<PpcQ3SubmissionTransformRecord>,
+    q3_view_materials: &mut Vec<PpcQ3ViewMaterialRecord>,
+    q3_submission_materials: &mut Vec<PpcQ3SubmissionMaterialRecord>,
+    q3_submission_lights: &mut Vec<PpcQ3SubmissionLightRecord>,
+    q3_view_state_stack: &mut Vec<PpcQ3ViewStateSnapshotRecord>,
+    q3_completed_frames: &mut Vec<PpcQ3CompletedFrameRecord>,
+    q3_retained_frames: &mut Vec<PpcQ3RetainedFrameRecord>,
+    q3_fog_styles: &mut Vec<PpcQ3FogStyleRecord>,
+    q3_memory_storages: &mut Vec<PpcQ3MemoryStorageRecord>,
+    q3_attributes: &mut Vec<PpcQ3AttributeRecord>,
+    q3_shader_uv_transforms: &mut Vec<PpcQ3ShaderUvTransformRecord>,
+    q3_shader_boundaries: &mut Vec<PpcQ3ShaderBoundaryRecord>,
+    q3_mipmap_textures: &mut Vec<PpcQ3MipmapTextureRecord>,
+    q3_texture_shaders: &mut Vec<PpcQ3TextureShaderRecord>,
+    q3_draw_contexts: &mut Vec<PpcQ3DrawContextRecord>,
+    q3_trimeshes: &mut Vec<PpcQ3TriMeshRecord>,
+    q3_styles: &mut Vec<PpcQ3StyleRecord>,
+    q3_cameras: &mut Vec<PpcQ3CameraRecord>,
+    q3_lights: &mut Vec<PpcQ3LightRecord>,
+) -> bool {
+    ppc_q3_file_set_storage_with_stores(
+        cpu,
+        &mut PpcQ3ObjectStores {
+            q3_files,
+            q3_objects,
+            q3_object_refs,
+            q3_renderer_preferences,
+            q3_group_memberships,
+            q3_file_groups,
+            q3_views,
+            q3_submissions,
+            q3_view_transforms,
+            q3_submission_transforms,
+            q3_view_materials,
+            q3_submission_materials,
+            q3_submission_lights,
+            q3_view_state_stack,
+            q3_completed_frames,
+            q3_retained_frames,
+            q3_fog_styles,
+            q3_memory_storages,
+            q3_attributes,
+            q3_shader_uv_transforms,
+            q3_shader_boundaries,
+            q3_mipmap_textures,
+            q3_texture_shaders,
+            q3_draw_contexts,
+            q3_trimeshes,
+            q3_styles,
+            q3_cameras,
+            q3_lights,
+        },
+        q3_error_state,
+    )
+}
+
+pub(crate) fn ppc_q3_file_set_storage_with_stores(
     cpu: &PpcCpu,
     stores: &mut PpcQ3ObjectStores<'_>,
     q3_error_state: &mut PpcQ3ErrorState,
@@ -13916,7 +14192,144 @@ pub fn ppc_q3_known_view_mut<'a>(
     q3_views.last_mut()
 }
 
+pub fn ppc_q3_view_set_light_group(
+    cpu: &PpcCpu,
+    q3_views: &mut Vec<PpcQ3ViewStateRecord>,
+    q3_objects: &mut Vec<PpcQ3ObjectRecord>,
+    q3_object_refs: &mut Vec<PpcQ3ObjectReferenceRecord>,
+    q3_renderer_preferences: &mut Vec<PpcQ3RendererPreferenceRecord>,
+    q3_files: &mut Vec<PpcQ3FileRecord>,
+    q3_group_memberships: &mut Vec<PpcQ3GroupMembershipRecord>,
+    q3_file_groups: &mut Vec<PpcQ3FileGroupRecord>,
+    q3_submissions: &mut Vec<PpcQ3SubmissionRecord>,
+    q3_view_transforms: &mut Vec<PpcQ3ViewTransformRecord>,
+    q3_submission_transforms: &mut Vec<PpcQ3SubmissionTransformRecord>,
+    q3_view_materials: &mut Vec<PpcQ3ViewMaterialRecord>,
+    q3_submission_materials: &mut Vec<PpcQ3SubmissionMaterialRecord>,
+    q3_submission_lights: &mut Vec<PpcQ3SubmissionLightRecord>,
+    q3_view_state_stack: &mut Vec<PpcQ3ViewStateSnapshotRecord>,
+    q3_completed_frames: &mut Vec<PpcQ3CompletedFrameRecord>,
+    q3_retained_frames: &mut Vec<PpcQ3RetainedFrameRecord>,
+    q3_fog_styles: &mut Vec<PpcQ3FogStyleRecord>,
+    q3_memory_storages: &mut Vec<PpcQ3MemoryStorageRecord>,
+    q3_attributes: &mut Vec<PpcQ3AttributeRecord>,
+    q3_shader_uv_transforms: &mut Vec<PpcQ3ShaderUvTransformRecord>,
+    q3_shader_boundaries: &mut Vec<PpcQ3ShaderBoundaryRecord>,
+    q3_mipmap_textures: &mut Vec<PpcQ3MipmapTextureRecord>,
+    q3_texture_shaders: &mut Vec<PpcQ3TextureShaderRecord>,
+    q3_draw_contexts: &mut Vec<PpcQ3DrawContextRecord>,
+    q3_trimeshes: &mut Vec<PpcQ3TriMeshRecord>,
+    q3_styles: &mut Vec<PpcQ3StyleRecord>,
+    q3_cameras: &mut Vec<PpcQ3CameraRecord>,
+    q3_lights: &mut Vec<PpcQ3LightRecord>,
+    q3_error_state: &mut PpcQ3ErrorState,
+) -> bool {
+    ppc_q3_view_set_owned_slot(
+        cpu,
+        q3_views,
+        q3_objects,
+        q3_object_refs,
+        q3_renderer_preferences,
+        q3_files,
+        q3_group_memberships,
+        q3_file_groups,
+        q3_submissions,
+        q3_view_transforms,
+        q3_submission_transforms,
+        q3_view_materials,
+        q3_submission_materials,
+        q3_submission_lights,
+        q3_view_state_stack,
+        q3_completed_frames,
+        q3_retained_frames,
+        q3_fog_styles,
+        q3_memory_storages,
+        q3_attributes,
+        q3_shader_uv_transforms,
+        q3_shader_boundaries,
+        q3_mipmap_textures,
+        q3_texture_shaders,
+        q3_draw_contexts,
+        q3_trimeshes,
+        q3_styles,
+        q3_cameras,
+        q3_lights,
+        PpcQ3ViewSlot::LightGroup,
+        q3_error_state,
+    )
+}
+
 pub fn ppc_q3_view_set_owned_slot(
+    cpu: &PpcCpu,
+    q3_views: &mut Vec<PpcQ3ViewStateRecord>,
+    q3_objects: &mut Vec<PpcQ3ObjectRecord>,
+    q3_object_refs: &mut Vec<PpcQ3ObjectReferenceRecord>,
+    q3_renderer_preferences: &mut Vec<PpcQ3RendererPreferenceRecord>,
+    q3_files: &mut Vec<PpcQ3FileRecord>,
+    q3_group_memberships: &mut Vec<PpcQ3GroupMembershipRecord>,
+    q3_file_groups: &mut Vec<PpcQ3FileGroupRecord>,
+    q3_submissions: &mut Vec<PpcQ3SubmissionRecord>,
+    q3_view_transforms: &mut Vec<PpcQ3ViewTransformRecord>,
+    q3_submission_transforms: &mut Vec<PpcQ3SubmissionTransformRecord>,
+    q3_view_materials: &mut Vec<PpcQ3ViewMaterialRecord>,
+    q3_submission_materials: &mut Vec<PpcQ3SubmissionMaterialRecord>,
+    q3_submission_lights: &mut Vec<PpcQ3SubmissionLightRecord>,
+    q3_view_state_stack: &mut Vec<PpcQ3ViewStateSnapshotRecord>,
+    q3_completed_frames: &mut Vec<PpcQ3CompletedFrameRecord>,
+    q3_retained_frames: &mut Vec<PpcQ3RetainedFrameRecord>,
+    q3_fog_styles: &mut Vec<PpcQ3FogStyleRecord>,
+    q3_memory_storages: &mut Vec<PpcQ3MemoryStorageRecord>,
+    q3_attributes: &mut Vec<PpcQ3AttributeRecord>,
+    q3_shader_uv_transforms: &mut Vec<PpcQ3ShaderUvTransformRecord>,
+    q3_shader_boundaries: &mut Vec<PpcQ3ShaderBoundaryRecord>,
+    q3_mipmap_textures: &mut Vec<PpcQ3MipmapTextureRecord>,
+    q3_texture_shaders: &mut Vec<PpcQ3TextureShaderRecord>,
+    q3_draw_contexts: &mut Vec<PpcQ3DrawContextRecord>,
+    q3_trimeshes: &mut Vec<PpcQ3TriMeshRecord>,
+    q3_styles: &mut Vec<PpcQ3StyleRecord>,
+    q3_cameras: &mut Vec<PpcQ3CameraRecord>,
+    q3_lights: &mut Vec<PpcQ3LightRecord>,
+    slot: PpcQ3ViewSlot,
+    q3_error_state: &mut PpcQ3ErrorState,
+) -> bool {
+    ppc_q3_view_set_owned_slot_with_stores(
+        cpu,
+        &mut PpcQ3ObjectStores {
+            q3_views,
+            q3_objects,
+            q3_object_refs,
+            q3_renderer_preferences,
+            q3_files,
+            q3_group_memberships,
+            q3_file_groups,
+            q3_submissions,
+            q3_view_transforms,
+            q3_submission_transforms,
+            q3_view_materials,
+            q3_submission_materials,
+            q3_submission_lights,
+            q3_view_state_stack,
+            q3_completed_frames,
+            q3_retained_frames,
+            q3_fog_styles,
+            q3_memory_storages,
+            q3_attributes,
+            q3_shader_uv_transforms,
+            q3_shader_boundaries,
+            q3_mipmap_textures,
+            q3_texture_shaders,
+            q3_draw_contexts,
+            q3_trimeshes,
+            q3_styles,
+            q3_cameras,
+            q3_lights,
+        },
+        slot,
+        q3_error_state,
+    )
+}
+
+pub(crate) fn ppc_q3_view_set_owned_slot_with_stores(
     cpu: &PpcCpu,
     stores: &mut PpcQ3ObjectStores<'_>,
     slot: PpcQ3ViewSlot,
@@ -15189,10 +15602,29 @@ pub fn ppc_q3_view_cancel(
     true
 }
 
-pub(crate) fn ppc_q3_submit(
+pub fn ppc_q3_submit(
     cpu: &PpcCpu,
     memory: &mut PpcSectionMem,
-    q3: &mut PpcQd3dDispatchState<'_>,
+    q3_objects: &[PpcQ3ObjectRecord],
+    q3_group_memberships: &[PpcQ3GroupMembershipRecord],
+    q3_views: &mut Vec<PpcQ3ViewStateRecord>,
+    q3_view_transforms: &mut Vec<PpcQ3ViewTransformRecord>,
+    q3_submissions: &mut Vec<PpcQ3SubmissionRecord>,
+    q3_submission_transforms: &mut Vec<PpcQ3SubmissionTransformRecord>,
+    q3_view_materials: &mut Vec<PpcQ3ViewMaterialRecord>,
+    q3_submission_materials: &mut Vec<PpcQ3SubmissionMaterialRecord>,
+    q3_submission_lights: &mut Vec<PpcQ3SubmissionLightRecord>,
+    q3_view_state_stack: &mut Vec<PpcQ3ViewStateSnapshotRecord>,
+    q3_attributes: &[PpcQ3AttributeRecord],
+    q3_styles: &[PpcQ3StyleRecord],
+    q3_shader_boundaries: &[PpcQ3ShaderBoundaryRecord],
+    q3_shader_uv_transforms: &[PpcQ3ShaderUvTransformRecord],
+    q3_texture_shaders: &[PpcQ3TextureShaderRecord],
+    q3_mipmap_textures: &[PpcQ3MipmapTextureRecord],
+    q3_trimeshes: &[PpcQ3TriMeshRecord],
+    q3_lights: &[PpcQ3LightRecord],
+    q3_immediate_trimeshes: &mut PpcQ3ImmediateTriMeshStore,
+    q3_error_state: &mut PpcQ3ErrorState,
     kind: PpcQ3SubmissionKind,
 ) -> bool {
     let (view, primary, mut secondary) = match kind {
@@ -15213,13 +15645,13 @@ pub(crate) fn ppc_q3_submit(
     {
         return false;
     }
-    if !ppc_q3_submit_primary_accepts_object(q3.objects, q3.error_state, kind, primary) {
+    if !ppc_q3_submit_primary_accepts_object(q3_objects, q3_error_state, kind, primary) {
         return false;
     }
-    if !ppc_q3_validate_view_handle(q3.objects, q3.error_state, view) {
+    if !ppc_q3_validate_view_handle(q3_objects, q3_error_state, view) {
         return false;
     }
-    if ppc_q3_view_mut(q3.views, view).is_none() {
+    if ppc_q3_view_mut(q3_views, view).is_none() {
         return false;
     }
     let local_to_world = match kind {
@@ -15227,22 +15659,22 @@ pub(crate) fn ppc_q3_submit(
             let Some(matrix) = ppc_read_q3_matrix4x4(memory, primary) else {
                 return false;
             };
-            ppc_q3_view_transform_push_matrix(q3.view_transforms, view, matrix)
+            ppc_q3_view_transform_push_matrix(q3_view_transforms, view, matrix)
         }
         PpcQ3SubmissionKind::ResetTransform => {
-            ppc_q3_view_transform_reset(q3.view_transforms, view)
+            ppc_q3_view_transform_reset(q3_view_transforms, view)
         }
         PpcQ3SubmissionKind::Push => ppc_q3_view_state_push(
-            q3.view_state_stack,
-            q3.view_transforms,
-            q3.view_materials,
+            q3_view_state_stack,
+            q3_view_transforms,
+            q3_view_materials,
             view,
         ),
         PpcQ3SubmissionKind::Pop => {
             let Some(local_to_world) = ppc_q3_view_state_pop(
-                q3.view_state_stack,
-                q3.view_transforms,
-                q3.view_materials,
+                q3_view_state_stack,
+                q3_view_transforms,
+                q3_view_materials,
                 view,
             ) else {
                 return false;
@@ -15253,28 +15685,28 @@ pub(crate) fn ppc_q3_submit(
         | PpcQ3SubmissionKind::Style
         | PpcQ3SubmissionKind::FogStyle
         | PpcQ3SubmissionKind::TriMesh
-        | PpcQ3SubmissionKind::Object => ppc_q3_view_transform_current(q3.view_transforms, view),
+        | PpcQ3SubmissionKind::Object => ppc_q3_view_transform_current(q3_view_transforms, view),
     };
     if kind == PpcQ3SubmissionKind::TriMesh
-        && ppc_q3_object_type_for_handle(q3.objects, primary) != PPC_Q3_TYPE_TRIMESH
+        && ppc_q3_object_type_for_handle(q3_objects, primary) != PPC_Q3_TYPE_TRIMESH
     {
         // An immediate trimesh: copy it now, since the frame renders after
         // the application may have changed or released it.
-        secondary = q3.immediate_trimeshes.capture(memory, primary).unwrap_or(0);
+        secondary = q3_immediate_trimeshes.capture(memory, primary).unwrap_or(0);
     }
     let light_snapshot = ppc_q3_submission_light_snapshot(
-        q3.views,
-        q3.group_memberships,
-        q3.lights,
+        q3_views,
+        q3_group_memberships,
+        q3_lights,
         view,
         kind,
         primary,
         secondary,
     );
     let mut material = ppc_q3_view_material_for_submission(
-        q3.objects,
-        q3.view_materials,
-        q3.styles,
+        q3_objects,
+        q3_view_materials,
+        q3_styles,
         view,
         kind,
         primary,
@@ -15283,8 +15715,8 @@ pub(crate) fn ppc_q3_submit(
     if kind == PpcQ3SubmissionKind::TriMesh {
         let merged_retained_attributes = ppc_q3_view_material_merge_trimesh_attributes(
             &mut material,
-            q3.trimeshes,
-            q3.attributes,
+            q3_trimeshes,
+            q3_attributes,
             primary,
         );
         if !merged_retained_attributes {
@@ -15292,30 +15724,49 @@ pub(crate) fn ppc_q3_submit(
                 .read_u32_be(primary.saturating_add(PPC_Q3_TRIMESH_ATTRIBUTE_SET_OFFSET))
                 .filter(|attribute_set| *attribute_set != 0);
             if let Some(attribute_set) = attribute_set {
-                let mut attributes = ppc_q3_attributes_for_set(q3.attributes, attribute_set);
+                let mut attributes = ppc_q3_attributes_for_set(q3_attributes, attribute_set);
                 if attributes.is_empty() {
-                    attributes = ppc_q3_attributes_for_set(q3.attributes, primary);
+                    attributes = ppc_q3_attributes_for_set(q3_attributes, primary);
                 }
                 ppc_q3_view_material_merge_attributes(&mut material, attributes);
             }
         }
     }
     ppc_q3_record_submission(
-        q3,
+        q3_submissions,
+        q3_submission_transforms,
+        q3_submission_materials,
+        q3_submission_lights,
         view,
         kind,
         primary,
         secondary,
         local_to_world,
         material.clone(),
+        q3_shader_boundaries,
+        q3_shader_uv_transforms,
+        q3_texture_shaders,
+        q3_mipmap_textures,
         light_snapshot,
     );
     if kind == PpcQ3SubmissionKind::Object {
         let mut object_local_to_world = local_to_world;
         let mut object_material = material;
-        if ppc_q3_object_type_for_handle(q3.objects, primary) == PPC_Q3_TYPE_TRIMESH {
+        if ppc_q3_object_type_for_handle(q3_objects, primary) == PPC_Q3_TYPE_TRIMESH {
             ppc_q3_record_trimesh_submission(
-                q3,
+                q3_views,
+                q3_group_memberships,
+                q3_submissions,
+                q3_submission_transforms,
+                q3_submission_materials,
+                q3_submission_lights,
+                q3_attributes,
+                q3_shader_boundaries,
+                q3_shader_uv_transforms,
+                q3_texture_shaders,
+                q3_mipmap_textures,
+                q3_trimeshes,
+                q3_lights,
                 view,
                 primary,
                 object_local_to_world,
@@ -15324,7 +15775,21 @@ pub(crate) fn ppc_q3_submit(
         } else {
             ppc_q3_record_object_submission_children(
                 memory,
-                q3,
+                q3_objects,
+                q3_group_memberships,
+                q3_views,
+                q3_submissions,
+                q3_submission_transforms,
+                q3_submission_materials,
+                q3_submission_lights,
+                q3_attributes,
+                q3_styles,
+                q3_shader_boundaries,
+                q3_shader_uv_transforms,
+                q3_texture_shaders,
+                q3_mipmap_textures,
+                q3_trimeshes,
+                q3_lights,
                 view,
                 primary,
                 &mut object_local_to_world,
@@ -15367,9 +15832,23 @@ pub fn ppc_q3_submit_primary_accepts_object(
     }
 }
 
-pub(crate) fn ppc_q3_direct_style_submit(
+pub fn ppc_q3_direct_style_submit(
     cpu: &PpcCpu,
-    q3: &mut PpcQd3dDispatchState<'_>,
+    q3_group_memberships: &[PpcQ3GroupMembershipRecord],
+    q3_views: &mut Vec<PpcQ3ViewStateRecord>,
+    q3_view_transforms: &mut Vec<PpcQ3ViewTransformRecord>,
+    q3_submissions: &mut Vec<PpcQ3SubmissionRecord>,
+    q3_submission_transforms: &mut Vec<PpcQ3SubmissionTransformRecord>,
+    q3_view_materials: &mut Vec<PpcQ3ViewMaterialRecord>,
+    q3_submission_materials: &mut Vec<PpcQ3SubmissionMaterialRecord>,
+    q3_submission_lights: &mut Vec<PpcQ3SubmissionLightRecord>,
+    q3_shader_boundaries: &[PpcQ3ShaderBoundaryRecord],
+    q3_shader_uv_transforms: &[PpcQ3ShaderUvTransformRecord],
+    q3_texture_shaders: &[PpcQ3TextureShaderRecord],
+    q3_mipmap_textures: &[PpcQ3MipmapTextureRecord],
+    q3_lights: &[PpcQ3LightRecord],
+    q3_objects: &[PpcQ3ObjectRecord],
+    q3_error_state: &mut PpcQ3ErrorState,
     style_kind: PpcQ3StyleKind,
     style_type: u32,
 ) -> bool {
@@ -15378,10 +15857,10 @@ pub(crate) fn ppc_q3_direct_style_submit(
     if !ppc_q3_style_value_valid(style_kind, value) {
         return false;
     }
-    if !ppc_q3_validate_view_handle(q3.objects, q3.error_state, view) {
+    if !ppc_q3_validate_view_handle(q3_objects, q3_error_state, view) {
         return false;
     }
-    if ppc_q3_view_mut(q3.views, view).is_none() {
+    if ppc_q3_view_mut(q3_views, view).is_none() {
         return false;
     }
     let style = PpcQ3StyleRecord {
@@ -15389,38 +15868,60 @@ pub(crate) fn ppc_q3_direct_style_submit(
         kind: style_kind,
         value,
     };
-    let local_to_world = ppc_q3_view_transform_current(q3.view_transforms, view);
+    let local_to_world = ppc_q3_view_transform_current(q3_view_transforms, view);
     let light_snapshot = ppc_q3_submission_light_snapshot(
-        q3.views,
-        q3.group_memberships,
-        q3.lights,
+        q3_views,
+        q3_group_memberships,
+        q3_lights,
         view,
         PpcQ3SubmissionKind::Style,
         value,
         style_type,
     );
     let material = {
-        let material = ppc_q3_view_material_mut(q3.view_materials, view);
+        let material = ppc_q3_view_material_mut(q3_view_materials, view);
         ppc_q3_view_material_set_style(material, style);
         material.clone()
     };
     ppc_q3_record_submission(
-        q3,
+        q3_submissions,
+        q3_submission_transforms,
+        q3_submission_materials,
+        q3_submission_lights,
         view,
         PpcQ3SubmissionKind::Style,
         value,
         style_type,
         local_to_world,
         material,
+        q3_shader_boundaries,
+        q3_shader_uv_transforms,
+        q3_texture_shaders,
+        q3_mipmap_textures,
         light_snapshot,
     );
     true
 }
 
-pub(crate) fn ppc_q3_fog_style_submit(
+pub fn ppc_q3_fog_style_submit(
     cpu: &PpcCpu,
     memory: &mut PpcSectionMem,
-    q3: &mut PpcQd3dDispatchState<'_>,
+    q3_group_memberships: &[PpcQ3GroupMembershipRecord],
+    q3_views: &mut Vec<PpcQ3ViewStateRecord>,
+    q3_view_transforms: &mut Vec<PpcQ3ViewTransformRecord>,
+    q3_submissions: &mut Vec<PpcQ3SubmissionRecord>,
+    q3_submission_transforms: &mut Vec<PpcQ3SubmissionTransformRecord>,
+    q3_view_materials: &mut Vec<PpcQ3ViewMaterialRecord>,
+    q3_submission_materials: &mut Vec<PpcQ3SubmissionMaterialRecord>,
+    q3_fog_styles: &mut Vec<PpcQ3FogStyleRecord>,
+    q3_submission_lights: &mut Vec<PpcQ3SubmissionLightRecord>,
+    q3_shader_boundaries: &[PpcQ3ShaderBoundaryRecord],
+    q3_shader_uv_transforms: &[PpcQ3ShaderUvTransformRecord],
+    q3_texture_shaders: &[PpcQ3TextureShaderRecord],
+    q3_mipmap_textures: &[PpcQ3MipmapTextureRecord],
+    q3_lights: &[PpcQ3LightRecord],
+    q3_objects: &[PpcQ3ObjectRecord],
+    q3_error_state: &mut PpcQ3ErrorState,
 ) -> bool {
     let data_ptr = cpu.gpr[3];
     let view = cpu.gpr[4];
@@ -15433,28 +15934,28 @@ pub(crate) fn ppc_q3_fog_style_submit(
     if !ppc_q3_fog_style_data_valid(data) {
         return false;
     }
-    if !ppc_q3_validate_view_handle(q3.objects, q3.error_state, view) {
+    if !ppc_q3_validate_view_handle(q3_objects, q3_error_state, view) {
         return false;
     }
-    if ppc_q3_view_mut(q3.views, view).is_none() {
+    if ppc_q3_view_mut(q3_views, view).is_none() {
         return false;
     }
-    let Some(secondary) = u32::try_from(q3.fog_styles.len())
+    let Some(secondary) = u32::try_from(q3_fog_styles.len())
         .ok()
         .and_then(|index| index.checked_add(1))
     else {
         return false;
     };
-    q3.fog_styles.push(PpcQ3FogStyleRecord {
+    q3_fog_styles.push(PpcQ3FogStyleRecord {
         view,
         data_ptr,
         data,
     });
-    let local_to_world = ppc_q3_view_transform_current(q3.view_transforms, view);
+    let local_to_world = ppc_q3_view_transform_current(q3_view_transforms, view);
     let light_snapshot = ppc_q3_submission_light_snapshot(
-        q3.views,
-        q3.group_memberships,
-        q3.lights,
+        q3_views,
+        q3_group_memberships,
+        q3_lights,
         view,
         PpcQ3SubmissionKind::FogStyle,
         data_ptr,
@@ -15462,7 +15963,7 @@ pub(crate) fn ppc_q3_fog_style_submit(
     );
     let material = ppc_q3_view_material_for_submission(
         &[],
-        q3.view_materials,
+        q3_view_materials,
         &[],
         view,
         PpcQ3SubmissionKind::FogStyle,
@@ -15470,64 +15971,74 @@ pub(crate) fn ppc_q3_fog_style_submit(
         Some(data),
     );
     ppc_q3_record_submission(
-        q3,
+        q3_submissions,
+        q3_submission_transforms,
+        q3_submission_materials,
+        q3_submission_lights,
         view,
         PpcQ3SubmissionKind::FogStyle,
         data_ptr,
         secondary,
         local_to_world,
         material,
+        q3_shader_boundaries,
+        q3_shader_uv_transforms,
+        q3_texture_shaders,
+        q3_mipmap_textures,
         light_snapshot,
     );
     true
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn ppc_q3_record_submission(
-    q3: &mut PpcQd3dDispatchState<'_>,
+pub fn ppc_q3_record_submission(
+    q3_submissions: &mut Vec<PpcQ3SubmissionRecord>,
+    q3_submission_transforms: &mut Vec<PpcQ3SubmissionTransformRecord>,
+    q3_submission_materials: &mut Vec<PpcQ3SubmissionMaterialRecord>,
+    q3_submission_lights: &mut Vec<PpcQ3SubmissionLightRecord>,
     view: u32,
     kind: PpcQ3SubmissionKind,
     primary: u32,
     secondary: u32,
     local_to_world: [[f32; 4]; 4],
     material: PpcQ3ViewMaterialRecord,
+    q3_shader_boundaries: &[PpcQ3ShaderBoundaryRecord],
+    q3_shader_uv_transforms: &[PpcQ3ShaderUvTransformRecord],
+    q3_texture_shaders: &[PpcQ3TextureShaderRecord],
+    q3_mipmap_textures: &[PpcQ3MipmapTextureRecord],
     light_snapshot: PpcQ3SubmissionLightRecord,
 ) {
-    let texture_shader = q3
-        .texture_shaders
+    let texture_shader = q3_texture_shaders
         .iter()
         .find(|record| record.shader == material.shader)
         .copied();
-    let shader_boundary = q3
-        .shader_boundaries
+    let shader_boundary = q3_shader_boundaries
         .iter()
         .find(|record| record.shader == material.shader)
         .copied();
-    let shader_uv_transform = q3
-        .shader_uv_transforms
+    let shader_uv_transform = q3_shader_uv_transforms
         .iter()
         .find(|record| record.shader == material.shader)
         .copied();
     let mipmap_texture = texture_shader.and_then(|shader| {
-        q3.mipmap_textures
+        q3_mipmap_textures
             .iter()
             .find(|record| record.texture == shader.texture)
             .cloned()
     });
-    q3.submissions.push(PpcQ3SubmissionRecord {
+    q3_submissions.push(PpcQ3SubmissionRecord {
         view,
         kind,
         primary,
         secondary,
     });
-    q3.submission_transforms.push(PpcQ3SubmissionTransformRecord {
+    q3_submission_transforms.push(PpcQ3SubmissionTransformRecord {
         view,
         kind,
         primary,
         secondary,
         local_to_world,
     });
-    q3.submission_materials.push(PpcQ3SubmissionMaterialRecord {
+    q3_submission_materials.push(PpcQ3SubmissionMaterialRecord {
         view,
         kind,
         primary,
@@ -15542,12 +16053,26 @@ pub(crate) fn ppc_q3_record_submission(
         texture_shader,
         mipmap_texture,
     });
-    q3.submission_lights.push(light_snapshot);
+    q3_submission_lights.push(light_snapshot);
 }
 
-pub(crate) fn ppc_q3_record_object_submission_children(
+pub fn ppc_q3_record_object_submission_children(
     memory: &mut PpcSectionMem,
-    q3: &mut PpcQd3dDispatchState<'_>,
+    q3_objects: &[PpcQ3ObjectRecord],
+    q3_group_memberships: &[PpcQ3GroupMembershipRecord],
+    q3_views: &[PpcQ3ViewStateRecord],
+    q3_submissions: &mut Vec<PpcQ3SubmissionRecord>,
+    q3_submission_transforms: &mut Vec<PpcQ3SubmissionTransformRecord>,
+    q3_submission_materials: &mut Vec<PpcQ3SubmissionMaterialRecord>,
+    q3_submission_lights: &mut Vec<PpcQ3SubmissionLightRecord>,
+    q3_attributes: &[PpcQ3AttributeRecord],
+    q3_styles: &[PpcQ3StyleRecord],
+    q3_shader_boundaries: &[PpcQ3ShaderBoundaryRecord],
+    q3_shader_uv_transforms: &[PpcQ3ShaderUvTransformRecord],
+    q3_texture_shaders: &[PpcQ3TextureShaderRecord],
+    q3_mipmap_textures: &[PpcQ3MipmapTextureRecord],
+    q3_trimeshes: &[PpcQ3TriMeshRecord],
+    q3_lights: &[PpcQ3LightRecord],
     view: u32,
     group: u32,
     local_to_world: &mut [[f32; 4]; 4],
@@ -15557,10 +16082,9 @@ pub(crate) fn ppc_q3_record_object_submission_children(
     if depth >= 64 {
         return;
     }
-    let children = ppc_q3_object_submission_children(q3.objects, q3.group_memberships, group);
+    let children = ppc_q3_object_submission_children(q3_objects, q3_group_memberships, group);
     for child in children {
-        let child_object = q3
-            .objects
+        let child_object = q3_objects
             .iter()
             .find(|record| record.object == child)
             .copied();
@@ -15568,7 +16092,7 @@ pub(crate) fn ppc_q3_record_object_submission_children(
             .map(|record| record.object_type)
             .unwrap_or(PPC_Q3_TYPE_NONE);
         if object_type == PPC_Q3_TYPE_ATTRIBUTE_SET {
-            let attributes = ppc_q3_attributes_for_set(q3.attributes, child);
+            let attributes = ppc_q3_attributes_for_set(q3_attributes, child);
             if !attributes.is_empty() {
                 ppc_q3_view_material_set_attributes(material, attributes);
             }
@@ -15583,8 +16107,7 @@ pub(crate) fn ppc_q3_record_object_submission_children(
             continue;
         }
         if let Some(style_kind) = ppc_q3_style_kind_for_type(object_type) {
-            if let Some(style) = q3
-                .styles
+            if let Some(style) = q3_styles
                 .iter()
                 .find(|record| record.style == child && record.kind == style_kind)
                 .copied()
@@ -15604,17 +16127,48 @@ pub(crate) fn ppc_q3_record_object_submission_children(
             continue;
         }
         if object_type == PPC_Q3_TYPE_TRIMESH {
-            ppc_q3_record_trimesh_submission(q3, view, child, *local_to_world, material.clone());
+            ppc_q3_record_trimesh_submission(
+                q3_views,
+                q3_group_memberships,
+                q3_submissions,
+                q3_submission_transforms,
+                q3_submission_materials,
+                q3_submission_lights,
+                q3_attributes,
+                q3_shader_boundaries,
+                q3_shader_uv_transforms,
+                q3_texture_shaders,
+                q3_mipmap_textures,
+                q3_trimeshes,
+                q3_lights,
+                view,
+                child,
+                *local_to_world,
+                material.clone(),
+            );
             continue;
         }
-        if q3
-            .group_memberships
+        if q3_group_memberships
             .iter()
             .any(|membership| membership.group == child)
         {
             ppc_q3_record_object_submission_children(
                 memory,
-                q3,
+                q3_objects,
+                q3_group_memberships,
+                q3_views,
+                q3_submissions,
+                q3_submission_transforms,
+                q3_submission_materials,
+                q3_submission_lights,
+                q3_attributes,
+                q3_styles,
+                q3_shader_boundaries,
+                q3_shader_uv_transforms,
+                q3_texture_shaders,
+                q3_mipmap_textures,
+                q3_trimeshes,
+                q3_lights,
                 view,
                 child,
                 local_to_world,
@@ -15626,8 +16180,21 @@ pub(crate) fn ppc_q3_record_object_submission_children(
     }
 }
 
-pub(crate) fn ppc_q3_record_trimesh_submission(
-    q3: &mut PpcQd3dDispatchState<'_>,
+#[allow(clippy::too_many_arguments)]
+pub fn ppc_q3_record_trimesh_submission(
+    q3_views: &[PpcQ3ViewStateRecord],
+    q3_group_memberships: &[PpcQ3GroupMembershipRecord],
+    q3_submissions: &mut Vec<PpcQ3SubmissionRecord>,
+    q3_submission_transforms: &mut Vec<PpcQ3SubmissionTransformRecord>,
+    q3_submission_materials: &mut Vec<PpcQ3SubmissionMaterialRecord>,
+    q3_submission_lights: &mut Vec<PpcQ3SubmissionLightRecord>,
+    q3_attributes: &[PpcQ3AttributeRecord],
+    q3_shader_boundaries: &[PpcQ3ShaderBoundaryRecord],
+    q3_shader_uv_transforms: &[PpcQ3ShaderUvTransformRecord],
+    q3_texture_shaders: &[PpcQ3TextureShaderRecord],
+    q3_mipmap_textures: &[PpcQ3MipmapTextureRecord],
+    q3_trimeshes: &[PpcQ3TriMeshRecord],
+    q3_lights: &[PpcQ3LightRecord],
     view: u32,
     trimesh: u32,
     local_to_world: [[f32; 4]; 4],
@@ -15635,27 +16202,34 @@ pub(crate) fn ppc_q3_record_trimesh_submission(
 ) {
     ppc_q3_view_material_merge_trimesh_attributes(
         &mut material,
-        q3.trimeshes,
-        q3.attributes,
+        q3_trimeshes,
+        q3_attributes,
         trimesh,
     );
     let light_snapshot = ppc_q3_submission_light_snapshot(
-        q3.views,
-        q3.group_memberships,
-        q3.lights,
+        q3_views,
+        q3_group_memberships,
+        q3_lights,
         view,
         PpcQ3SubmissionKind::TriMesh,
         trimesh,
         0,
     );
     ppc_q3_record_submission(
-        q3,
+        q3_submissions,
+        q3_submission_transforms,
+        q3_submission_materials,
+        q3_submission_lights,
         view,
         PpcQ3SubmissionKind::TriMesh,
         trimesh,
         0,
         local_to_world,
         material,
+        q3_shader_boundaries,
+        q3_shader_uv_transforms,
+        q3_texture_shaders,
+        q3_mipmap_textures,
         light_snapshot,
     );
 }
