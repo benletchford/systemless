@@ -1750,7 +1750,7 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
     let numeric_sign = |b: u8| matches!(b, b'%' | 0xA2 | 0xE4);
     let spaced_mark = |b: u8| {
         numeric_sign(b)
-            || matches!(b, 0xA0 | 0xA4..=0xA6 | 0xA8..=0xAA | 0xB0..=0xB3 | 0xD5 | 0xDA)
+            || matches!(b, 0xA0 | 0xA4..=0xA6 | 0xA8..=0xAA | 0xAD | 0xB0..=0xB3 | 0xB5..=0xBD | 0xD5 | 0xDA)
             || br#",/-':;!?&*@=#()+"_[]{}<>^|\"#.contains(&b)
     };
     let suffix = |i: usize| {
