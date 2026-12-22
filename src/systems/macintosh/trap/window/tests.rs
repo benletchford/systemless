@@ -8842,6 +8842,16 @@ fn check_inside_close_release(press_again: bool) {
 
 #[test]
 fn trackgoaway_unhighlights_and_returns_false_after_dragging_out() {
+    check_close_drag_out(100, 85, 85..96);
+}
+
+#[test]
+fn trackgoaway_clips_highlight_to_the_visible_title_interior() {
+    // Trist dragged under the menu leaves two interior rows above the board.
+    check_close_drag_out(24, 21, 21..23);
+}
+
+fn check_close_drag_out(content_top: i16, press_v: i16, expected_rows: std::ops::Range<usize>) {
     let (mut disp, mut cpu, mut bus) = setup();
     bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
     let window = bus.alloc(256);
@@ -8850,7 +8860,7 @@ fn trackgoaway_unhighlights_and_returns_false_after_dragging_out() {
         &mut cpu,
         window,
         disp.screen_mode.0,
-        100,
+        content_top,
         100,
         260,
         360,
@@ -8868,16 +8878,29 @@ fn trackgoaway_unhighlights_and_returns_false_after_dragging_out() {
         0xFF,
     );
 
+    // Sample a column through the glyph, including the menu and content.
+    let (base, stride, _, _, depth) = disp.screen_mode;
+    assert_eq!(depth, 8);
+    let column = |bus: &crate::memory::MacMemoryBus| {
+        (0..110)
+            .map(|y| bus.read_byte(base + y * stride + 110))
+            .collect::<Vec<_>>()
+    };
+    let before = column(&bus);
     let sp = TEST_SP - 8;
     cpu.write_reg(Register::A7, sp);
-    bus.write_word(sp, 85);
-    bus.write_word(sp + 2, 105);
+    bus.write_word(sp, press_v as u16);
+    bus.write_word(sp + 2, 110);
     bus.write_long(sp + 4, window);
-    disp.push_mouse_down(85, 105);
+    disp.push_mouse_down(press_v, 110);
     disp.event_queue.pop_front();
     dispatch(&mut disp, 0x11E, &mut cpu, &mut bus)
         .unwrap()
         .unwrap();
+
+    let held = column(&bus);
+    let changed: Vec<_> = (0..held.len()).filter(|&y| held[y] != before[y]).collect();
+    assert_eq!(changed, expected_rows.collect::<Vec<_>>());
 
     disp.set_mouse_position(130, 200);
     dispatch(&mut disp, 0x11E, &mut cpu, &mut bus)
@@ -8885,8 +8908,9 @@ fn trackgoaway_unhighlights_and_returns_false_after_dragging_out() {
         .unwrap();
     assert!(!disp.go_away_tracking.as_ref().unwrap().highlighted);
 
+    assert_eq!(column(&bus), before);
     disp.push_mouse_up(130, 200);
-    disp.set_mouse_position(85, 105); // Returning after release must not close the window.
+    disp.set_mouse_position(press_v, 110); // Returning after release must not close the window.
     dispatch(&mut disp, 0x11E, &mut cpu, &mut bus)
         .unwrap()
         .unwrap();

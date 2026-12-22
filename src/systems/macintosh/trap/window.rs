@@ -2838,10 +2838,12 @@ impl super::TrapDispatcher {
         let interior_height = chrome_bottom.saturating_sub(interior_top);
         let glyph_top = interior_top.saturating_add((interior_height - 11) / 2);
         let glyph_left = left.saturating_add(8);
+        // Dragging under the menu bar can leave less than a full glyph.
+        // Keep the hit cell intact but invert only the visible title interior.
         let highlight_rect = (
-            glyph_top,
+            glyph_top.max(interior_top),
             glyph_left,
-            glyph_top.saturating_add(11),
+            glyph_top.saturating_add(11).min(chrome_bottom),
             glyph_left.saturating_add(11),
         );
         Some((hit_rect, highlight_rect))
