@@ -1,89 +1,101 @@
 ---
 id: la-brisca
 kind: game
-title: La Brisca
+title: La Brisca 1.0
 summary: >-
-  Classic 1998 Spanish-language Macintosh 68K trick-taking card game by Valeriano
-  Setien featuring full-color traditional Spanish Naipes (Heraclio Fournier
-  Vitoria deck) and four-player team play.
-developer: Valeriano Setien
-publisher: Info-Mac Archive
-year: 1998
+  Classic 68K Macintosh implementation of the traditional Spanish Brisca
+  trick-taking card game by Valeriano Setién. Features partner play against
+  three computer opponents using a full-color 8-bit Heraclio Fournier Spanish
+  deck.
+developer: Valeriano Setién
+publisher: Valeriano Setién
+year: 1995
 architectures:
 - 68k
 default_architecture: 68k
-category: Strategy
+category: Card
 launch_enabled: true
 compatibility:
   status: playable
   verified:
-  - date: "2026-12-18"
+  - date: "2026-12-22"
     tester: Catalogue maintainer
-    systemless_version: d0f0171e3
+    systemless_version: 851d740ec
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged labrisca.hqx archive on Classic
-      68K (--prefer-classic-68k) at 800x600. Dismisses the startup screen and Opciones
-      dialog, deals traditional Spanish Naipes onto the green table, plays the As de
-      Oros from the player hand, and resolves the trick across 498 frontend ticks (1,008
-      guest ticks) with zero budget-exhausted frames.
+      Native headless ci-test replay of the unchanged La Brisca 1.0 BinHex
+      archive (LaBrisca/La Brisca 1.0) on Classic 68K in 8-bit color. Dismisses
+      the startup splash and Opciones dialog, renders the full-color card table
+      with the trump card, deck, and 3-card hand, plays the Ace of Coins to
+      resolve the first trick, and opens Baza Anterior showing all four played
+      cards across 420 frontend ticks with zero budget-exhausted frames.
     status: playable
-    evidence: https://github.com/benletchford/systemless/issues/8243
+    evidence: https://github.com/benletchford/systemless/issues/8696
 runtime:
-  screen_size:
-  - 640
-  - 480
+  executable_path: LaBrisca/La Brisca 1.0
+  screen_depth: 8
 artifacts:
 - id: archive
   role: archive
   format: hqx
   source:
-    type: sha256
-    sha256: af6bd64f1eaf2de6e2db0fb0c313b4f4bef2dc8d8e7f379a4dcf82b4e77b76bd
-    size_bytes: 730015
+    type: url
+    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/labrisca.hqx
+    expected_sha256: af6bd64f1eaf2de6e2db0fb0c313b4f4bef2dc8d8e7f379a4dcf82b4e77b76bd
+    expected_size: 730015
   provenance:
     redistribution: permitted
     original: true
     sources:
     - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/labrisca.hqx
-    - https://github.com/benletchford/systemless/issues/8243
+    - https://github.com/benletchford/systemless/issues/8696
     license: Freeware
-    rights_holder: Valeriano Setien
+    rights_holder: Valeriano Setién
     permission: >-
-      Author-submitted complete freeware ("This is the complete version") uploaded
-      for Valeriano Setien (Zaragoza, Spain) to the Info-Mac Archive for public
-      redistribution.
+      Freely redistributable complete freeware classic Macintosh game submitted
+      by the author Valeriano Setién to the Info-Mac archives.
     notes: >-
-      Original BinHex-encoded archive labrisca.hqx (730,015 bytes, SHA-256
-      af6bd64f1eaf2de6e2db0fb0c313b4f4bef2dc8d8e7f379a4dcf82b4e77b76bd) containing La Brisca for
-      Classic 68K Macintosh.
+      Original BinHex archive containing LaBrisca/La Brisca 1.0 (730,015 bytes,
+      SHA-256 af6bd64f1eaf2de6e2db0fb0c313b4f4bef2dc8d8e7f379a4dcf82b4e77b76bd).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: sha256
-    sha256: 9f5fe71c3d0229d8699b24397afb441bfcc55f5debebd544555471b2ea5817e3
-    size_bytes: 136875
+    type: incoming
+    path: catalogue/incoming/la-brisca/screenshot.png
   provenance:
     redistribution: permitted
     original: true
     content_only: true
     sources:
-    - https://github.com/benletchford/systemless/issues/8243
-    license: Freeware
-    rights_holder: Valeriano Setien
+    - https://github.com/benletchford/systemless/issues/8696
+    rights_holder: Valeriano Setién
     permission: >-
-      Fresh Systemless capture from the freely redistributable La Brisca Info-Mac
-      archive distribution.
+      Fresh Systemless capture from the freely redistributable freeware La
+      Brisca 1.0 classic 68K Macintosh application.
     notes: >-
-      Classic 68K gameplay capture showing the La Brisca table with traditional
-      Spanish Naipes cards dealt, trump suit revealed under the deck, and opponents' cards
-      on the table.
+      Content-only gameplay capture of La Brisca 1.0 on Classic 68K in 8-bit
+      color showing the green card table, Heraclio Fournier Spanish deck,
+      trump card, 3-card player hand, action buttons, and score display, with
+      no Classic Mac menu bar or host UI.
+references:
+- https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/labrisca.hqx
+- https://github.com/benletchford/systemless/issues/8696
 ---
 
-**La Brisca** is a 1998 Classic 68K Macintosh implementation of the traditional
-Spanish trick-taking card game by Valeriano Setien (Zaragoza, Spain), rendered
-with full-color Spanish Naipes (Heraclio Fournier Vitoria deck).
+![La Brisca 1.0 gameplay](incoming/la-brisca/screenshot.png)
 
-Configure your partner and opponents in the **Opciones** dialog, click **OK** to
-deal, and click any card in your three-card hand to play it to the trick.
+Play **La Brisca 1.0** (1995), **Valeriano Setién**'s classic 68K Macintosh
+adaptation of the traditional Spanish *Brisca* trick-taking card game. Team up
+with a computer partner against two AI opponents using a vibrant 8-bit Heraclio
+Fournier Spanish deck.
+
+## Getting Started
+
+- Click **OK** on the startup splash screen and configure your AI opponents,
+  partner, sound options, turn delay (*Tiempo*), and match length (*Juegos*) in
+  the **Opciones** dialog, then click **OK** to deal.
+- Click any of the three cards in your hand at the bottom of the table to play
+  it into the current trick.
+- Use **Baza Anterior** to review the four cards played in the previous trick,
+  **Opciones** to adjust settings, or **Nueva Partida** to start a fresh match.
