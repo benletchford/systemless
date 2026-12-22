@@ -1916,7 +1916,7 @@ fn ppc_dispatch_dialog_compatibility(
                 Some(bounds),
                 active_edit,
                 |v, h| {
-                    ppc_dialog_item_at_global_point(memory, controls, &items, bounds, v, h)
+                    ppc_dialog_item_at_global_point(memory, controls, &items, 0, bounds, v, h)
                         .and_then(|hit| {
                             let idx = usize::from(hit).saturating_sub(1);
                             items.get(idx).map(|item| (hit as i16, item.item_type))
@@ -6023,10 +6023,12 @@ fn ppc_draw_dialog_items(
     true
 }
 
+/// The first enabled item after item number `after` under a global point.
 fn ppc_dialog_item_at_global_point(
     memory: &mut PpcSectionMem,
     controls: &[PpcControlRecord],
     items: &[PpcDialogItemView],
+    after: u16,
     bounds: (i16, i16, i16, i16),
     where_v: i16,
     where_h: i16,
@@ -6043,6 +6045,7 @@ fn ppc_dialog_item_at_global_point(
     // coordinates, so the global point is rebased before asking the CDEF.
     // FindDialogItem already passes an empty origin and therefore stays local.
     let (local_v, local_h) = global_to_dialog_local_point(bounds, where_v, where_h);
+    let items = items.get(usize::from(after)..)?;
     let hit_idx = find_dialog_item_hit(
         items.iter().map(|item| (item.rect, item.item_type)),
         local_v,
@@ -6058,7 +6061,7 @@ fn ppc_dialog_item_at_global_point(
             }
         },
     )?;
-    u16::try_from(hit_idx + 1).ok()
+    u16::try_from(usize::from(after) + hit_idx + 1).ok()
 }
 
 /// Tracks the pop-up control `control_handle` for ModalDialog. Returns `None`
@@ -6526,7 +6529,7 @@ fn ppc_modal_dialog(
     let Some(params) = evaluate_modal_dialog_parameters(filter_proc, item_hit_ptr, can_write) else {
         return Done(PpcImportAction::ReturnPreserve);
     };
-    let event = match filter_result {
+    let mut event = match filter_result {
         // A filter that returns true has handled the event and stored the
         // item number through itemHit; ModalDialog returns without looking
         // at the event.
@@ -6574,8 +6577,9 @@ fn ppc_modal_dialog(
                         item_no: u16,
                         pressed: bool,
                         input: PpcInputSnapshot| {
+        // An item in front of the button passed the press on to it.
         let inside = ppc_dialog_item_at_global_point(
-            memory, controls, &items, bounds, input.mouse_v, input.mouse_h,
+            memory, controls, &items, item_no - 1, bounds, input.mouse_v, input.mouse_h,
         ) == Some(item_no);
         if pressed != (input.mouse_button && inside) {
             let item = &items[usize::from(item_no) - 1];
@@ -6594,6 +6598,26 @@ fn ppc_modal_dialog(
         }
         inside
     };
+    let mut rejected_item = 0;
+    if event.is_none() {
+        match ppc_step_control_definition_tracking(cpu, startup) {
+            Some(PpcControlTrackingStep::Continue) => return Done(PpcImportAction::Continue),
+            Some(PpcControlTrackingStep::Finished {
+                item: Some((item_no, press)),
+                part: Some(part),
+            }) => {
+                if part != 0 {
+                    let _ = memory.write_u16_be(params.item_hit_ptr(), item_no);
+                    return Done(PpcImportAction::ReturnPreserve);
+                }
+                // The definition reported no part, so the press falls through
+                // to the items after this one. The filter has already seen it.
+                rejected_item = item_no;
+                event = Some(Some(press));
+            }
+            _ => {}
+        }
+    }
     if event.is_none() {
         // TEClick tracks a held press synchronously. Keep the original
         // insertion point fixed even when the pointer crosses it.
@@ -6751,6 +6775,7 @@ fn ppc_modal_dialog(
                 memory,
                 controls,
                 &items,
+                rejected_item,
                 bounds,
                 event.where_v,
                 event.where_h,
@@ -6900,6 +6925,22 @@ fn ppc_modal_dialog(
                         local_h,
                     ) {
                         popup_action = Some(action);
+                        return None;
+                    }
+                    // A control with its own definition may track itself, as
+                    // an application's pop-up menu does.
+                    if ppc_begin_control_definition_tracking(
+                        cpu,
+                        memory,
+                        controls,
+                        vfs_resources,
+                        current_resource_refnum,
+                        startup,
+                        item.handle,
+                        Some((hit, *event)),
+                        (local_v, local_h),
+                    ) {
+                        popup_action = Some(PpcImportAction::Continue);
                         return None;
                     }
                 }

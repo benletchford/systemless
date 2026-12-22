@@ -1159,6 +1159,14 @@ pub(super) fn ppc_dispatch_legacy_control(
             Some(PpcImportAction::Return(ppc_i16_result(part)))
         }
         PpcLegacyControlOperation::TrackControl => {
+            match ppc_step_control_definition_tracking(cpu, toolbox_startup) {
+                Some(PpcControlTrackingStep::Continue) => return Some(PpcImportAction::Continue),
+                Some(PpcControlTrackingStep::Finished { part, .. }) => {
+                    let part = part.unwrap_or(0) as i16;
+                    return Some(PpcImportAction::Return(ppc_i16_result(part)));
+                }
+                None => {}
+            }
             // Macintosh Toolbox Essentials (1992), pp. 5-79--5-80:
             // -1 selects contrlAction; a second -1 invokes the popup CDEF.
             let action_proc = if cpu.gpr[5] == u32::MAX {
@@ -1170,6 +1178,21 @@ pub(super) fn ppc_dispatch_legacy_control(
             };
             let mut v = (cpu.gpr[4] >> 16) as u16 as i16;
             let mut h = cpu.gpr[4] as u16 as i16;
+            if action_proc == u32::MAX
+                && ppc_begin_control_definition_tracking(
+                    cpu,
+                    memory,
+                    controls,
+                    vfs_resources,
+                    current_resource_refnum,
+                    toolbox_startup,
+                    cpu.gpr[3],
+                    None,
+                    (v, h),
+                )
+            {
+                return Some(PpcImportAction::Continue);
+            }
             let mut part =
                 ppc_control_part_at_point(memory, controls, cpu.gpr[3], v, h).unwrap_or(0);
             if part == 0 && input.mouse_button {

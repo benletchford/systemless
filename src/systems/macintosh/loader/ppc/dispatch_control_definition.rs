@@ -19,6 +19,129 @@ pub(super) enum PpcDefinitionTarget {
 /// A port, its own clip region handle and the clip region lent to it.
 type PpcLentClip = (u32, u32, u32);
 
+/// testCntl and autoTrack. Macintosh Toolbox Essentials (1992), p. 5-109.
+const PPC_CONTROL_TEST_MSG: u16 = 1;
+const PPC_CONTROL_AUTO_TRACK_MSG: u16 = 8;
+
+/// A control tracked by its application definition on behalf of an import
+/// that runs again after each message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PpcControlDefinitionTracking {
+    /// The import's first two arguments, stack pointer and link register.
+    call: (u32, u32, u32, u32),
+    control: u32,
+    /// The dialog item and the mouse-down on it, `None` outside a dialog.
+    item: Option<(u16, PpcQueuedEvent)>,
+    /// The part testCntl reported, once autoTrack has been queued.
+    part: Option<u16>,
+    /// The definition's answer to the last message, `None` until it returns.
+    answer: Option<u32>,
+}
+
+/// The state of a tracked control when its import runs again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PpcControlTrackingStep {
+    /// Another message is queued; the import must run again.
+    Continue,
+    /// Tracking ended in `part`: zero when testCntl reported no part, `None`
+    /// when the definition could not be called.
+    Finished {
+        item: Option<(u16, PpcQueuedEvent)>,
+        part: Option<u16>,
+    },
+}
+
+fn ppc_control_tracking_call(cpu: &PpcCpu) -> (u32, u32, u32, u32) {
+    (cpu.gpr[3], cpu.gpr[4], cpu.gpr[1], cpu.lr)
+}
+
+/// Starts tracking `handle` through its application definition when the
+/// control's action procedure is -1, which asks for the definition's own
+/// (autoTrack). `point` is local to the control's window. Returns false, with
+/// nothing queued, for every other control. Macintosh Toolbox Essentials
+/// (1992), pp. 5-79--5-80 and 5-109.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn ppc_begin_control_definition_tracking(
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    controls: &[PpcControlRecord],
+    resources: &[PpcVfsResourceRecord],
+    resource_file: i16,
+    startup: &mut PpcToolboxStartupState,
+    handle: u32,
+    item: Option<(u16, PpcQueuedEvent)>,
+    point: (i16, i16),
+) -> bool {
+    let Some(record) = controls.iter().find(|record| record.handle == handle) else {
+        return false;
+    };
+    let action = ppc_control_ptr(memory, handle)
+        .and_then(|control| memory.read_u32_be(control + PPC_CONTROL_ACTION_OFFSET));
+    if action != Some(u32::MAX)
+        || ppc_control_part_at_point(memory, controls, handle, point.0, point.1).is_none()
+        || ppc_control_definition_resource(memory, resources, resource_file, record).is_none()
+    {
+        return false;
+    }
+    let call = ppc_control_tracking_call(cpu);
+    startup
+        .control_definition_tracking
+        .push(PpcControlDefinitionTracking {
+            call,
+            control: handle,
+            item,
+            part: None,
+            answer: None,
+        });
+    startup.control_definition_messages.push_back((
+        handle,
+        PPC_CONTROL_TEST_MSG,
+        (u32::from(point.0 as u16) << 16) | u32::from(point.1 as u16),
+    ));
+    true
+}
+
+/// Advances the tracking this import started, or returns `None` when it
+/// started none.
+pub(super) fn ppc_step_control_definition_tracking(
+    cpu: &PpcCpu,
+    startup: &mut PpcToolboxStartupState,
+) -> Option<PpcControlTrackingStep> {
+    let call = ppc_control_tracking_call(cpu);
+    let index = startup
+        .control_definition_tracking
+        .iter()
+        .rposition(|tracking| tracking.call == call)?;
+    let mut tracking = startup.control_definition_tracking.remove(index);
+    let item = tracking.item;
+    // An unanswered message means the definition could not be called.
+    let Some(answer) = tracking.answer.take() else {
+        return Some(PpcControlTrackingStep::Finished { item, part: None });
+    };
+    // No result is defined for autoTrack, so the part testCntl reported stands.
+    if let Some(part) = tracking.part {
+        return Some(PpcControlTrackingStep::Finished {
+            item,
+            part: Some(part),
+        });
+    }
+    let part = answer as u16;
+    if part == 0 {
+        return Some(PpcControlTrackingStep::Finished {
+            item,
+            part: Some(0),
+        });
+    }
+    tracking.part = Some(part);
+    startup.control_definition_messages.push_back((
+        tracking.control,
+        PPC_CONTROL_AUTO_TRACK_MSG,
+        u32::from(part),
+    ));
+    startup.control_definition_tracking.push(tracking);
+    Some(PpcControlTrackingStep::Continue)
+}
+
 /// The List Manager's lDrawMsg. More Macintosh Toolbox (1993), p. 4-102.
 pub(super) const PPC_LIST_DRAW_MSG: u16 = 1;
 /// The List Manager's lInitMsg, sent when LNew creates the list.
@@ -328,9 +451,12 @@ pub(super) fn ppc_definition_continuation(
     let resumed = ppc_definition_resume_pending(startup, cpu);
     let mut frame = if resumed && completion.is_none() {
         let mut frame = startup.definition_stack.pop().unwrap();
-        // A window definition returns its wHit answer in r3.
-        if let Some((PpcDefinitionTarget::Window(window), message)) = frame.in_flight.take() {
-            if message == window_definition::WHIT as u16 {
+        // A definition returns its wHit or testCntl answer in r3. autoTrack
+        // has no result; its return is recorded to show that it ran.
+        match frame.in_flight.take() {
+            Some((PpcDefinitionTarget::Window(window), message))
+                if message == window_definition::WHIT as u16 =>
+            {
                 if let Some(hit) = startup
                     .window_hits
                     .last_mut()
@@ -339,10 +465,24 @@ pub(super) fn ppc_definition_continuation(
                     hit.answer = Some(cpu.gpr[3]);
                 }
             }
+            Some((
+                PpcDefinitionTarget::Control(control),
+                PPC_CONTROL_TEST_MSG | PPC_CONTROL_AUTO_TRACK_MSG,
+            )) => {
+                if let Some(tracking) = startup
+                    .control_definition_tracking
+                    .last_mut()
+                    .filter(|tracking| tracking.control == control && tracking.answer.is_none())
+                {
+                    tracking.answer = Some(cpu.gpr[3]);
+                }
+            }
+            _ => {}
         }
         frame
     } else if let Some(completion) = completion {
         if startup.window_definition_messages.is_empty()
+            && startup.control_definition_messages.is_empty()
             && !lists.has_definition_messages()
             && !controls.iter().any(|control| {
                 control.native_definition_pending_init
@@ -370,7 +510,11 @@ pub(super) fn ppc_definition_continuation(
             let index = ppc_control_definition_resource(memory, resources, resource_file, control);
             let initializing = control.native_definition_pending_init;
             control.native_definition_pending_init = false;
-            if initializing || !control.native_definition_draws.borrow().is_empty() {
+            let tracking = startup
+                .control_definition_messages
+                .iter()
+                .any(|&(handle, ..)| handle == control.handle);
+            if initializing || tracking || !control.native_definition_draws.borrow().is_empty() {
                 if let Some(index) = index {
                     let handle = ppc_materialize_vfs_resource_handle(
                         manager,
@@ -402,6 +546,11 @@ pub(super) fn ppc_definition_continuation(
                 .into_iter()
                 .map(|(_, handle)| (PpcDefinitionTarget::Control(handle), 0, 0)),
         );
+        pending.extend(startup.control_definition_messages.drain(..).map(
+            |(control, message, parameter)| {
+                (PpcDefinitionTarget::Control(control), message, parameter)
+            },
+        ));
         pending.extend(lists.take_definition_messages().into_iter().map(
             |(list, message, (row, column))| {
                 (

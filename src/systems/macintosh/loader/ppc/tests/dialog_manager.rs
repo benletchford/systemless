@@ -10509,25 +10509,23 @@ fn draw_dialog_leaves_missing_icon_items_blank() {
     }
 }
 
-#[test]
-fn dialog_select_update_sends_draw_to_every_custom_definition_control() {
-    // WarCraft II's Startup Options dialog: DialogSelect handles the update
-    // event by queueing drawCntl for each CDEF-backed item. A definition that
-    // returns re-enters DialogSelect with its own registers, and its result in
-    // r3 can address a zero word that reads like a null event. The Control
-    // Manager still sends drawCntl to every visible control. Inside
-    // Macintosh: Macintosh Toolbox Essentials (1992), pp. 5-109--5-112.
+const CONTROL_DEFINITION_LOG: u32 = 0x0180_0080;
+const CONTROL_DEFINITION_RECTS: [[i16; 4]; 3] =
+    [[10, 10, 30, 150], [40, 10, 60, 150], [70, 10, 90, 150]];
+
+/// Loads a visible dialog with a control in each of `rects`, drawn by a native
+/// PowerPC definition. The definition counts its calls at `CONTROL_DEFINITION_LOG +
+/// 16`, records its last message at `+ 8` and each control handle from `+ 32`,
+/// and sets r3 with the instruction `result`.
+fn load_custom_definition_dialog(result: u32, rects: [[i16; 4]; 3]) -> (PpcLoadedApp, u32) {
     const VECTOR: u32 = 0x0180_0000;
-    const MARKER: u32 = VECTOR + 0x80;
     const DEFINITION_ID: i16 = 1002;
     let pef = synthetic_pef_with_import(b"GetNewDialog");
     let mut loaded = load_pef_application(&pef).unwrap();
     loaded.memory.add_region(VECTOR, vec![0; 0x100]);
     loaded.memory.write_u32_be(VECTOR, VECTOR + 8).unwrap();
     loaded.memory.write_u32_be(VECTOR + 4, PPC_DATA_BASE).unwrap();
-    // Count every definition call at MARKER+16, log each control handle from
-    // MARKER+32, remember the last message, and return a pointer to a zero
-    // word in r3.
+    // r12 addresses CONTROL_DEFINITION_LOG.
     for (index, word) in [
         0x3d80_0180u32, // lis r12, VECTOR@h
         0x618c_0080,    // ori r12, r12, 0x80
@@ -10538,8 +10536,8 @@ fn dialog_select_update_sends_draw_to_every_custom_definition_control() {
         0x908a_0020,    // stw r4, 32(r10)
         0x396b_0001,    // addi r11, r11, 1
         0x916c_0010,    // stw r11, 16(r12)
-        0x386c_0070,    // addi r3, r12, 0x70
-        0x4e80_0020,    // blr
+        result,
+        0x4e80_0020, // blr
     ]
     .into_iter()
     .enumerate()
@@ -10575,7 +10573,6 @@ fn dialog_select_update_sends_draw_to_every_custom_definition_control() {
         bytes.extend_from_slice(data);
         bytes
     };
-    let rects = [[10i16, 10, 30, 150], [40, 10, 60, 150], [70, 10, 90, 150]];
     let mut ditl = (rects.len() as i16 - 1).to_be_bytes().to_vec();
     let mut resources = vec![(*b"CDEF", DEFINITION_ID, descriptor)];
     for (index, rect) in rects.into_iter().enumerate() {
@@ -10615,6 +10612,21 @@ fn dialog_select_update_sends_draw_to_every_custom_definition_control() {
     let dialog = loaded.cpu.gpr[3];
     assert_ne!(dialog, 0);
     assert_eq!(loaded.controls.records().len(), rects.len());
+    (loaded, dialog)
+}
+
+#[test]
+fn dialog_select_update_sends_draw_to_every_custom_definition_control() {
+    // WarCraft II's Startup Options dialog: DialogSelect handles the update
+    // event by queueing drawCntl for each CDEF-backed item. A definition that
+    // returns re-enters DialogSelect with its own registers, and its result in
+    // r3 can address a zero word that reads like a null event. The Control
+    // Manager still sends drawCntl to every visible control. Inside
+    // Macintosh: Macintosh Toolbox Essentials (1992), pp. 5-109--5-112.
+    const MARKER: u32 = CONTROL_DEFINITION_LOG;
+    // addi r3, r12, 0x70: a pointer to a zero word.
+    let (mut loaded, dialog) = load_custom_definition_dialog(0x386c_0070, CONTROL_DEFINITION_RECTS);
+    let controls = loaded.controls.records().len();
     let calls_before_update = loaded.memory.read_u32_be(MARKER + 16).unwrap();
 
     let scratch = PPC_DATA_BASE + 0x1000;
@@ -10642,13 +10654,13 @@ fn dialog_select_update_sends_draw_to_every_custom_definition_control() {
     assert_eq!(loaded.cpu.pc, loaded.halt_pc);
     assert_eq!(
         loaded.memory.read_u32_be(MARKER + 16),
-        Some(calls_before_update + rects.len() as u32),
+        Some(calls_before_update + controls as u32),
         "every control must receive drawCntl"
     );
     assert_eq!(loaded.memory.read_u32_be(MARKER + 8), Some(0));
     assert_eq!(loaded.cpu.gpr[3], 0);
     // DrawControls order: reverse creation, so the first item is frontmost.
-    let drawn = (calls_before_update..calls_before_update + rects.len() as u32)
+    let drawn = (calls_before_update..calls_before_update + controls as u32)
         .map(|call| loaded.memory.read_u32_be(MARKER + 32 + call * 4).unwrap())
         .collect::<Vec<_>>();
     let created = loaded
@@ -10659,6 +10671,91 @@ fn dialog_select_update_sends_draw_to_every_custom_definition_control() {
         .rev()
         .collect::<Vec<_>>();
     assert_eq!(drawn, created);
+}
+
+#[test]
+fn modal_dialog_lets_an_application_definition_track_its_control() {
+    // PageMaker 7's Page size pop-up is a control whose own definition opens
+    // the menu when it receives autoTrack. ModalDialog tracks a control item
+    // with TrackControl and then reports the item. When testCntl reports no
+    // part, the press goes to the item underneath, if there is one. A press
+    // that testCntl accepts never does, even if autoTrack cannot be sent.
+    // Macintosh Toolbox Essentials (1992), pp. 5-109 and 6-82.
+    const TEST_CNTL: u32 = 1;
+    const AUTO_TRACK: u32 = 8;
+    let [first, second, third] = CONTROL_DEFINITION_RECTS;
+    // (li r3, part; third item; autoTrack can be sent; definition calls; last
+    // message; item hit)
+    for (result, third, callable, calls, message, item) in [
+        (0x3860_000a, third, true, 2, AUTO_TRACK, Some(2)),
+        (0x3860_0000, third, true, 1, TEST_CNTL, None),
+        (0x3860_000a, second, true, 2, AUTO_TRACK, Some(2)),
+        (0x3860_0000, second, true, 1, TEST_CNTL, Some(3)),
+        (0x3860_000a, second, false, 1, TEST_CNTL, None),
+    ] {
+        let (mut loaded, _dialog) = load_custom_definition_dialog(result, [first, second, third]);
+        let handle = loaded.controls.records()[1].handle;
+        let control = loaded.memory.read_u32_be(handle).unwrap();
+        loaded
+            .memory
+            .write_u32_be(control + PPC_CONTROL_ACTION_OFFSET, u32::MAX)
+            .unwrap();
+        if !callable {
+            super::control_manager::make_definition_uncallable_after_next_message(
+                &mut loaded,
+                control,
+            );
+        }
+        let before = loaded
+            .memory
+            .read_u32_be(CONTROL_DEFINITION_LOG + 16)
+            .unwrap();
+        let item_hit = PPC_DATA_BASE + 0x1000;
+        loaded.memory.add_region(item_hit, vec![0; 16]);
+        loaded.set_event_queue([PpcQueuedEvent {
+            what: 1,
+            message: 0,
+            when: 0,
+            where_v: 50,
+            where_h: 40,
+            modifiers: 0,
+        }]);
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_button: true,
+            mouse_v: 50,
+            mouse_h: 40,
+            ..PpcInputSnapshot::default()
+        });
+        loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::ModalDialog;
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = PPC_HALT_PC;
+        loaded.cpu.gpr[3] = 0;
+        loaded.cpu.gpr[4] = item_hit;
+
+        let probe = loaded.run_with_hle_imports(1024);
+
+        assert_eq!(probe.unsupported_import_index, None);
+        assert_eq!(loaded.cpu.pc == loaded.halt_pc, item.is_some());
+        assert_eq!(loaded.memory.read_u16_be(item_hit), Some(item.unwrap_or(0)));
+        assert_eq!(
+            loaded.memory.read_u32_be(CONTROL_DEFINITION_LOG + 16),
+            Some(before + calls)
+        );
+        assert_eq!(
+            loaded.memory.read_u32_be(CONTROL_DEFINITION_LOG + 8),
+            Some(message)
+        );
+        assert_eq!(
+            loaded
+                .memory
+                .read_u32_be(CONTROL_DEFINITION_LOG + 32 + before * 4),
+            Some(handle)
+        );
+        assert!(loaded
+            .toolbox_startup
+            .control_definition_tracking
+            .is_empty());
+    }
 }
 
 /// Diablo II's Options dialog ('dlgx' kDialogFlagsUseControlHierarchy) reads

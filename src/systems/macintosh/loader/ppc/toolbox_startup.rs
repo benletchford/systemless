@@ -57,6 +57,11 @@ pub struct PpcToolboxStartupState {
     /// Application window definition messages queued by the import being
     /// dispatched: window, message, param.
     pub(super) window_definition_messages: VecDeque<(u32, i16, u32)>,
+    /// Application control definition messages queued by the import being
+    /// dispatched: control, message, param.
+    pub(super) control_definition_messages: VecDeque<(u32, u16, u32)>,
+    /// Controls whose application definition is tracking the mouse.
+    pub(super) control_definition_tracking: Vec<PpcControlDefinitionTracking>,
     /// Windows whose queued wDraw repaints a frame another window uncovered,
     /// drawn through ClipAbove.
     pub(super) clip_above_frames: Vec<u32>,
@@ -233,6 +238,8 @@ impl Default for PpcToolboxStartupState {
             modal_dialog_slider: None,
             definition_clips_free: Vec::new(),
             window_definition_messages: VecDeque::new(),
+            control_definition_messages: VecDeque::new(),
+            control_definition_tracking: Vec::new(),
             clip_above_frames: Vec::new(),
             kchr_cache_ptr: 0,
             suspended_for_finder: false,
