@@ -5818,6 +5818,129 @@ fn native_custom_control_executes_a_powerpc_definition_descriptor() {
 }
 
 #[test]
+fn track_control_lets_an_application_definition_track_itself() {
+    // An action procedure of -1 in both TrackControl and contrlAction asks
+    // the definition to track the mouse: testCntl reports the part and
+    // autoTrack receives it. Macintosh Toolbox Essentials (1992),
+    // pp. 5-79--5-80 and 5-109.
+    const VECTOR: u32 = 0x0180_0000;
+    const MARKER: u32 = VECTOR + 0x80;
+    // (contrlAction, answer to testCntl, definition calls, last message, part)
+    for (action, answer, calls, message, part) in [
+        (u32::MAX, 10u32, 2u32, 8u32, 10u32),
+        (u32::MAX, 0, 1, 1, 0),
+        (0, 10, 0, 0, 10),
+    ] {
+        let (mut loaded, _scratch) = load_native_powerpc_cdef_caller();
+        loaded.run_with_hle_imports(512);
+        let handle = loaded.controls.records()[0].handle;
+        let control = loaded.memory.read_u32_be(handle).unwrap();
+        loaded
+            .memory
+            .write_u32_be(control + PPC_CONTROL_ACTION_OFFSET, action)
+            .unwrap();
+        // A definition purged since the control was drawn is read back in.
+        let definition = loaded.memory.read_u32_be(control + 24).unwrap();
+        loaded.cpu.gpr[3] = definition;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::EmptyHandle);
+        assert_eq!(loaded.memory.read_u32_be(definition), Some(0));
+        // li r3, answer
+        loaded
+            .memory
+            .write_u32_be(VECTOR + 8 + 9 * 4, 0x3860_0000 | answer)
+            .unwrap();
+        let before = loaded.memory.read_u32_be(MARKER + 16).unwrap();
+        loaded.imports[0].dispatcher_target =
+            PpcImportDispatcherTarget::LegacyControl(PpcLegacyControlOperation::TrackControl);
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = PPC_HALT_PC;
+        loaded.cpu.gpr[3] = handle;
+        loaded.cpu.gpr[4] = (20 << 16) | 30;
+        loaded.cpu.gpr[5] = u32::MAX;
+
+        let probe = loaded.run_with_hle_imports(512);
+
+        assert_eq!(probe.unsupported_import_index, None);
+        assert_eq!(loaded.cpu.pc, loaded.halt_pc);
+        assert_eq!(loaded.cpu.gpr[3], part);
+        assert_eq!(loaded.memory.read_u32_be(MARKER + 16), Some(before + calls));
+        assert_eq!(loaded.memory.read_u32_be(MARKER + 8), Some(message));
+        if calls == 2 {
+            assert_eq!(loaded.memory.read_u32_be(MARKER + 12), Some(part));
+        }
+        assert!(loaded
+            .toolbox_startup
+            .control_definition_tracking
+            .is_empty());
+    }
+}
+
+/// Makes the test definition that draws `control` answer its next message with
+/// part 10 and leave its own routine descriptor unusable. The new code replaces
+/// the definition's result and return.
+pub(super) fn make_definition_uncallable_after_next_message(
+    loaded: &mut PpcLoadedApp,
+    control: u32,
+) {
+    const VECTOR: u32 = 0x0180_0000;
+    let definition = loaded.memory.read_u32_be(control + 24).unwrap();
+    let descriptor = loaded.memory.read_u32_be(definition).unwrap();
+    for (index, word) in [
+        0x3d40_0000 | (descriptor >> 16),    // lis r10, descriptor@h
+        0x614a_0000 | (descriptor & 0xffff), // ori r10, r10, descriptor@l
+        0x3960_ffff,                         // li r11, -1
+        0x916a_0008,                         // stw r11, 8(r10): routineCount
+        0x3860_000a,                         // li r3, 10
+        0x4e80_0020,                         // blr
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        loaded
+            .memory
+            .write_u32_be(VECTOR + 8 + (9 + index as u32) * 4, word)
+            .unwrap();
+    }
+}
+
+#[test]
+fn track_control_reports_no_part_when_auto_track_cannot_be_sent() {
+    // The definition answers testCntl and leaves its own routine descriptor
+    // unusable, so autoTrack never reaches it.
+    const VECTOR: u32 = 0x0180_0000;
+    const MARKER: u32 = VECTOR + 0x80;
+    let (mut loaded, _scratch) = load_native_powerpc_cdef_caller();
+    loaded.run_with_hle_imports(512);
+    let handle = loaded.controls.records()[0].handle;
+    let control = loaded.memory.read_u32_be(handle).unwrap();
+    loaded
+        .memory
+        .write_u32_be(control + PPC_CONTROL_ACTION_OFFSET, u32::MAX)
+        .unwrap();
+    make_definition_uncallable_after_next_message(&mut loaded, control);
+    let before = loaded.memory.read_u32_be(MARKER + 16).unwrap();
+    loaded.imports[0].dispatcher_target =
+        PpcImportDispatcherTarget::LegacyControl(PpcLegacyControlOperation::TrackControl);
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = handle;
+    loaded.cpu.gpr[4] = (20 << 16) | 30;
+    loaded.cpu.gpr[5] = u32::MAX;
+
+    let probe = loaded.run_with_hle_imports(512);
+
+    assert_eq!(probe.unsupported_import_index, None);
+    assert_eq!(loaded.cpu.pc, loaded.halt_pc);
+    assert_eq!(loaded.memory.read_u32_be(MARKER + 16), Some(before + 1));
+    assert_eq!(loaded.memory.read_u32_be(MARKER + 8), Some(1));
+    assert_eq!(loaded.cpu.gpr[3], 0);
+    assert!(loaded
+        .toolbox_startup
+        .control_definition_tracking
+        .is_empty());
+}
+
+#[test]
 fn native_definition_without_room_for_its_arguments_restores_the_caller() {
     // When the parameter area for a native definition can't be written, the
     // definition is skipped, and the caller still gets its own port,
