@@ -2802,6 +2802,18 @@ impl super::TrapDispatcher {
         matches!(proc_id, 0 | 4 | 8 | 12 | 16)
     }
 
+    // The 11-pixel close box begins eight pixels into the 18-pixel
+    // hit cell. Include its last column without extending the drag
+    // boundary above or below the visible glyph.
+    fn in_standard_go_away(
+        point: (i16, i16),
+        hit_rect: (i16, i16, i16, i16),
+        highlight_rect: (i16, i16, i16, i16),
+    ) -> bool {
+        Self::point_in_rect(point.0, point.1, hit_rect)
+            || Self::point_in_rect(point.0, point.1, highlight_rect)
+    }
+
     /// Standard document WDEF close-box regions in global coordinates.
     ///
     /// The hit region is the 18-by-18 upper-left title-bar cell used by the
@@ -3802,7 +3814,9 @@ impl super::TrapDispatcher {
         // Macintosh Toolbox Essentials (1992), pp. 4-43 to 4-46.
         if self
             .standard_go_away_rects(bus, window_ptr)
-            .is_some_and(|(hit_rect, _)| Self::point_in_rect(pt_v, pt_h, hit_rect))
+            .is_some_and(|(hit_rect, highlight_rect)| {
+                Self::in_standard_go_away((pt_v, pt_h), hit_rect, highlight_rect)
+            })
         {
             return Some(6);
         }
@@ -6817,7 +6831,11 @@ impl super::TrapDispatcher {
                 }
                 if let Some(mut tracking) = self.go_away_tracking.take() {
                     let (down, mouse) = self.go_away_tracking_state(bus);
-                    let inside = Self::point_in_rect(mouse.0, mouse.1, tracking.hit_rect);
+                    let inside = Self::in_standard_go_away(
+                        mouse,
+                        tracking.hit_rect,
+                        tracking.highlight_rect,
+                    );
                     if down {
                         if inside != tracking.highlighted {
                             self.toggle_standard_go_away_highlight(bus, tracking.highlight_rect);
@@ -6865,7 +6883,7 @@ impl super::TrapDispatcher {
                     return Some(Ok(()));
                 };
 
-                if !Self::point_in_rect(initial_point.0, initial_point.1, hit_rect)
+                if !Self::in_standard_go_away(initial_point, hit_rect, highlight_rect)
                     || !self.window_tracking_button_down(bus)
                 {
                     bus.write_word(sp + 8, 0);
@@ -6874,7 +6892,7 @@ impl super::TrapDispatcher {
                 }
 
                 let mouse = self.window_tracking_mouse_pos(bus);
-                let highlighted = Self::point_in_rect(mouse.0, mouse.1, hit_rect);
+                let highlighted = Self::in_standard_go_away(mouse, hit_rect, highlight_rect);
                 if highlighted {
                     self.toggle_standard_go_away_highlight(bus, highlight_rect);
                 }
