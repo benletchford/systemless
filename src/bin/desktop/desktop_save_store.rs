@@ -365,13 +365,39 @@ fn application_data_dir() -> io::Result<PathBuf> {
 }
 
 fn archive_digest(game_path: &Path) -> io::Result<String> {
+    digest_with_resource_path(game_path, &game_path.join("..namedfork/rsrc"))
+}
+
+fn digest_with_resource_path(game_path: &Path, resource: &Path) -> io::Result<String> {
     let mut file = fs::File::open(game_path)?;
+    // Native classic applications can keep all executable code in the resource
+    // fork. Preserve existing archive identities and leave ambiguous saves in
+    // the old empty-input store for explicit import.
+    let mut resource_only = false;
+    if file.metadata()?.len() == 0 {
+        match fs::File::open(resource) {
+            Ok(fork) => {
+                file = fork;
+                resource_only = true;
+            }
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) => {}
+            Err(err) => return Err(err),
+        }
+    }
     let mut hash = Sha256::new();
     let mut bytes = [0; 64 * 1024];
     loop {
         let len = file.read(&mut bytes)?;
         if len == 0 {
             break;
+        }
+        if resource_only {
+            hash.update(b"Systemless/resource-fork/v1\0");
+            resource_only = false;
         }
         hash.update(&bytes[..len]);
     }
@@ -823,6 +849,39 @@ fn push_percent_encoded(out: &mut String, byte: u8) {
 mod tests {
     use super::*;
     use systemless::systems::macintosh::runner::{FixtureRunner, FixtureRunnerConfig};
+
+    #[test]
+    fn resource_only_identity_tracks_fork_content_and_preserves_archive_keys() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("Game.APPL");
+        let fork = temp.path().join("fork");
+        fs::write(&game, []).unwrap();
+        let empty = archive_digest(&game).unwrap();
+        fs::write(&fork, b"first").unwrap();
+        let first = digest_with_resource_path(&game, &fork).unwrap();
+        assert_ne!(first, empty);
+        fs::write(&fork, b"second").unwrap();
+        assert_ne!(first, digest_with_resource_path(&game, &fork).unwrap());
+        fs::write(&game, b"first").unwrap();
+        let archive = digest_with_resource_path(&game, &fork).unwrap();
+        assert_eq!(archive, format!("{:x}", Sha256::digest(b"first")));
+        assert_ne!(archive, first);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_resource_only_apps_prepare_distinct_stores() {
+        let temp = tempfile::tempdir().unwrap();
+        let prepare = |name: &str, contents: &[u8]| {
+            let game = temp.path().join(name);
+            fs::write(&game, []).unwrap();
+            fs::write(game.join("..namedfork/rsrc"), contents).unwrap();
+            prepare_store(&game, temp.path(), None).unwrap()
+        };
+        let first = prepare("First.APPL", b"alpha");
+        assert_ne!(first, prepare("Second.APPL", b"beta"));
+        assert_eq!(first, prepare("Copy.APPL", b"alpha"));
+    }
 
     fn snapshot(path: &str) -> VfsFileSnapshot {
         VfsFileSnapshot {
