@@ -3949,6 +3949,63 @@ pub(crate) fn ppc_frame_rect(
     wrote
 }
 
+/// FrameRect with the port's pnMode and a solid pen, combined as in
+/// [`ppc_line_to_with_mode`]. A patXor outline framed twice restores the
+/// destination, so each pixel of the frame is visited once. Imaging With
+/// QuickDraw (1994), pp. 3-5 and 3-21.
+pub(crate) fn ppc_frame_rect_with_pen_mode(
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    current_gworld: u32,
+    fore: (PpcRgbColor, Option<u8>),
+    back: (PpcRgbColor, Option<u8>),
+) -> bool {
+    let pen_mode = memory
+        .read_u16_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_PN_MODE_OFFSET))
+        .filter(|&mode| mode < 16)
+        .unwrap_or(PPC_QD_PEN_MODE_PAT_COPY as u16);
+    match pen_mode & 7 {
+        0 | 1 => ppc_frame_rect(cpu, memory, gworlds, current_gworld, fore.0, fore.1),
+        2 => {
+            let Some((top, left, bottom, right)) = ppc_read_rect(memory, cpu.gpr[3]) else {
+                return false;
+            };
+            if left >= right || top >= bottom {
+                return false;
+            }
+            let mut pen_size = |offset| {
+                let size = memory.read_u16_be(
+                    current_gworld.wrapping_add(PPC_CGRAF_PORT_PN_SIZE_OFFSET + offset),
+                );
+                i32::from(size.unwrap_or(1) as i16).max(0)
+            };
+            let (pen_height, pen_width) = (pen_size(0), pen_size(2));
+            if pen_height == 0 || pen_width == 0 {
+                return true;
+            }
+            let (first, last) = (i32::from(top), i32::from(bottom));
+            let (inner_left, inner_right) =
+                (i32::from(left) + pen_width, i32::from(right) - pen_width);
+            let rows = (first..last)
+                .map(|y| {
+                    let edge = y < first + pen_height || y >= last - pen_height;
+                    if edge || inner_left >= inner_right {
+                        vec![left, right]
+                    } else {
+                        vec![left, inner_left as i16, inner_right as i16, right]
+                    }
+                })
+                .collect();
+            ppc_invert_rows(memory, gworlds, current_gworld, top, rows)
+        }
+        3 | 4 => ppc_frame_rect(cpu, memory, gworlds, current_gworld, back.0, back.1),
+        // notPatOr, notPatXor and notPatBic leave the destination alone
+        // under a solid pen.
+        _ => false,
+    }
+}
+
 #[derive(Clone, Copy)]
 struct PpcRoundedRect {
     bounds: [i32; 4], // left, top, right, bottom in pixel-image coordinates

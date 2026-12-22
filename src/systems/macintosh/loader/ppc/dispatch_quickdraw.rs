@@ -1015,13 +1015,22 @@ pub(super) fn dispatch_quickdraw_import(
             if toolbox_startup.open_region_port == current_gworld {
                 ppc_open_region_include_rect(toolbox_startup, memory, cpu.gpr[3]);
             } else if !ppc_port_pen_hidden(memory, current_gworld) {
-                let _ = ppc_frame_rect(
+                let _ = ppc_frame_rect_with_pen_mode(
                     cpu,
                     memory,
                     gworlds,
                     current_gworld,
-                    *quickdraw_fore_color,
-                    quickdraw_fore_indices.get(&current_gworld).copied(),
+                    (
+                        *quickdraw_fore_color,
+                        quickdraw_fore_indices.get(&current_gworld).copied(),
+                    ),
+                    (
+                        *quickdraw_back_color,
+                        toolbox_startup
+                            .quickdraw_back_indices
+                            .get(&current_gworld)
+                            .copied(),
+                    ),
                 );
             }
             Some(PpcImportAction::ReturnPreserve)
