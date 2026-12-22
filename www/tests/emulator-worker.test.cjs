@@ -871,7 +871,7 @@ test('disc commands publish the mounted list and busy removal leaves the guest r
       assert.deepEqual([...bytes], [10, 20]);
       changes = JSON.stringify(mounted);
     },
-    removeDisc(reference) { assert.equal(reference, -2); throw new Error('volume is busy'); },
+    removeDisc(reference) { assert.equal(reference, -2); throw 'volume is busy'; },
   });
   await w.send('insertDisc', { bytes: new Uint8Array([10, 20]).buffer });
   await w.send('removeDisc', { reference: -2 });
@@ -898,6 +898,19 @@ test('a Wasm trap during a disc command stops further guest execution', async ()
     await w.send(operation, { bytes: new ArrayBuffer(1), reference: -2 });
     await w.send('frame');
     assert.equal(w.messages[0].operation, operation);
+    assert.equal(w.messages[0].fatal, true);
+    assert.equal(w.frames.length, 0);
+  }
+});
+
+test('unexpected binding errors during disc changes stop the guest', async () => {
+  for (const operation of ['insertDisc', 'removeDisc']) {
+    const w = worker();
+    w.override({
+      [operation]() { throw new RangeError('Maximum call stack size exceeded'); },
+    });
+    await w.send(operation, { bytes: new ArrayBuffer(1), reference: -2 });
+    await w.send('frame');
     assert.equal(w.messages[0].fatal, true);
     assert.equal(w.frames.length, 0);
   }
