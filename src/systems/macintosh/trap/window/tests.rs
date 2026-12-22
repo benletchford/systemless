@@ -11986,3 +11986,102 @@ fn drag_region_frame_leaves_rectangles_to_the_bounding_box_outline() {
         None
     );
 }
+
+#[test]
+fn basic_window_manager_port_shares_an_existing_color_ports_regions() {
+    // A PowerPC process's color Window Manager port exists before classic
+    // code asks for the basic port, which then clips through its clipRgn
+    // and draws in its pixMap, with a visRgn of its own.
+    use super::super::TrapDispatcher;
+    let (mut disp, mut cpu, mut bus) = setup();
+    let color_port = bus.alloc(256);
+    bus.write_word(color_port + 6, 0xC000);
+    let pixmap = bus.alloc(50);
+    let pixmap_handle = bus.alloc_master_pointer();
+    bus.write_long(pixmap_handle, pixmap);
+    bus.write_long(color_port + 2, pixmap_handle);
+    let set_pixmap =
+        |bus: &mut crate::memory::MacMemoryBus, base: u32, row_bytes: u16, bounds: [u16; 4]| {
+            bus.write_long(pixmap, base);
+            bus.write_word(pixmap + 4, 0x8000 | row_bytes);
+            for (i, value) in bounds.iter().enumerate() {
+                bus.write_word(pixmap + 6 + i as u32 * 2, *value);
+            }
+        };
+    let screen = bus.alloc(16);
+    set_pixmap(&mut bus, screen, 640, [0, 0, 480, 640]);
+    let vis = TrapDispatcher::alloc_rect_region_handle(&mut bus, Some((0, 0, 480, 640)));
+    let clip = TrapDispatcher::alloc_rect_region_handle(
+        &mut bus,
+        Some((i16::MIN, i16::MIN, i16::MAX, i16::MAX)),
+    );
+    bus.write_long(color_port + 24, vis);
+    bus.write_long(color_port + 28, clip);
+    disp.window_manager_cport = color_port;
+
+    let port = disp.ensure_window_manager_port(&mut bus);
+
+    assert_ne!(port, color_port);
+    assert_ne!(bus.read_long(port + 24), vis);
+    assert_eq!(
+        TrapDispatcher::region_handle_rect(&bus, bus.read_long(port + 24)),
+        Some((0, 0, 480, 640))
+    );
+    assert_eq!(bus.read_long(port + 28), clip);
+    let port_bits = |bus: &crate::memory::MacMemoryBus| {
+        let rects: Vec<u16> = (0..8).map(|i| bus.read_word(port + 8 + i * 2)).collect();
+        (bus.read_long(port + 2), bus.read_word(port + 6), rects)
+    };
+    assert_eq!(
+        port_bits(&bus),
+        (screen, 640, vec![0, 0, 480, 640, 0, 0, 480, 640])
+    );
+
+    // GetWMgrPort again keeps an origin its owner set, as SetOrigin does.
+    for offset in [8, 16] {
+        bus.write_word(port + offset, (-10i16) as u16);
+        bus.write_word(port + offset + 4, 470);
+    }
+    assert_eq!(disp.ensure_window_manager_port(&mut bus), port);
+    assert_eq!(bus.read_word(port + 8), (-10i16) as u16);
+    assert_eq!(bus.read_word(port + 16), (-10i16) as u16);
+
+    // A port kept across a screen mode change takes the new geometry.
+    let new_screen = bus.alloc(16);
+    set_pixmap(&mut bus, new_screen, 1024, [0, 0, 768, 1024]);
+    disp.sync_basic_window_manager_port_with_screen(&mut bus);
+    assert_eq!(
+        port_bits(&bus),
+        (new_screen, 1024, vec![0, 0, 768, 1024, 0, 0, 768, 1024])
+    );
+    assert_eq!(
+        TrapDispatcher::region_handle_rect(&bus, bus.read_long(port + 24)),
+        Some((0, 0, 768, 1024))
+    );
+
+    // CopyBits reads the basic port's portBits at the pixMap's depth.
+    bus.write_word(pixmap + 32, 8); // pixelSize
+    let bits = disp.resolve_copy_bitmap(&bus, port + 2);
+    assert_eq!((bits.base, bits.row_bytes, bits.pixel_size), (new_screen, 1024, 8));
+
+    // ClipAbove on the basic port clips the color port too.
+    let front = bus.alloc(256);
+    let back = bus.alloc(256);
+    for (i, value) in [i16::MIN, i16::MIN, 100, i16::MAX].iter().enumerate() {
+        bus.write_word(front + 16 + i as u32 * 2, *value as u16);
+    }
+    bus.write_byte(front + 110, 255);
+    bus.write_byte(back + 110, 255);
+    disp.window_list.replace(vec![front, back]);
+    let sp = TEST_SP - 4;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, back);
+    dispatch(&mut disp, 0x10B, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(bus.read_long(color_port + 28), clip);
+    assert_eq!(
+        TrapDispatcher::region_handle_rect(&bus, clip),
+        Some((100, i16::MIN, i16::MAX, i16::MAX))
+    );
+}

@@ -63,9 +63,29 @@ impl PpcDefinitionFrame {
         }
         if let Some((port, own, lent)) = self.lent_clip.take() {
             let _ = memory.write_u32_be(port.wrapping_add(PPC_CGRAF_PORT_CLIP_RGN_OFFSET), own);
+            if let Some(clip_field) = ppc_window_manager_port_clip_field(memory, port, lent) {
+                let _ = memory.write_u32_be(clip_field, own);
+            }
             free_clips.push(lent);
         }
     }
+}
+
+/// The clipRgn field of the classic Window Manager port (WMgrPort, low
+/// memory $09DE) when it is a different port from `port` that holds the
+/// same clip region handle `clip`: a basic Window Manager port shares the
+/// color port's clipRgn, so it borrows and returns a lent clip with it.
+fn ppc_window_manager_port_clip_field(
+    memory: &mut PpcSectionMem,
+    port: u32,
+    clip: u32,
+) -> Option<u32> {
+    let wmgr_port = memory.read_u32_be(0x09DE)?;
+    if wmgr_port == 0 || wmgr_port == port {
+        return None;
+    }
+    let clip_field = wmgr_port.wrapping_add(PPC_CGRAF_PORT_CLIP_RGN_OFFSET);
+    (memory.read_u32_be(clip_field)? == clip).then_some(clip_field)
 }
 
 /// The part of the desktop where `window` shows: GrayRgn less the structure
@@ -126,7 +146,11 @@ fn ppc_lend_definition_clip(
     memory.write_bytes(data, storage)?;
     let clip_field = port.wrapping_add(PPC_CGRAF_PORT_CLIP_RGN_OFFSET);
     let own = memory.read_u32_be(clip_field)?;
+    let shared_field = ppc_window_manager_port_clip_field(memory, port, own);
     memory.write_u32_be(clip_field, clip)?;
+    if let Some(shared_field) = shared_field {
+        memory.write_u32_be(shared_field, clip)?;
+    }
     startup.definition_clips_free.pop();
     Some((own, clip))
 }

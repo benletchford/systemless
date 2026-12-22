@@ -22298,6 +22298,34 @@ impl super::TrapDispatcher {
         false
     }
 
+    /// The color Window Manager port's pixMap when its pixels start at
+    /// `base` and are deeper than one bit. The port is the dispatcher's own,
+    /// such as a PowerPC process's main screen GWorld, whose pixMap lives in
+    /// fixed storage neither allocator tracks.
+    fn color_window_manager_pixmap_at(
+        &self,
+        bus: &MacMemoryBus,
+        base: u32,
+    ) -> Option<CachedCopyBitmapInfo> {
+        // A PixMap record is 50 bytes. Inside Macintosh: Imaging With
+        // QuickDraw (1994), p. 4-46.
+        const PIXMAP_RECORD_SIZE: u32 = 50;
+        let color_port = self.window_manager_cport;
+        if base == 0 || color_port == 0 || !Self::guest_range_in_ram(bus, color_port, 6) {
+            return None;
+        }
+        let pm_handle = bus.read_long(color_port + 2);
+        if pm_handle == 0 || !Self::guest_range_in_ram(bus, pm_handle, 4) {
+            return None;
+        }
+        let pm_ptr = bus.read_long(pm_handle);
+        if pm_ptr == 0 || !Self::guest_range_in_ram(bus, pm_ptr, PIXMAP_RECORD_SIZE) {
+            return None;
+        }
+        let info = Self::copy_bitmap_from_pixmap_fields(bus, pm_ptr);
+        (info.base == base && info.pixel_size > 1).then_some(info)
+    }
+
     pub(super) fn resolve_copy_bitmap(&self, bus: &MacMemoryBus, bits_ptr: u32) -> CopyBitmapInfo {
         if bits_ptr == 0 || !Self::guest_range_in_ram(bus, bits_ptr, 14) {
             return Self::inert_copy_bitmap_info();
@@ -22412,6 +22440,11 @@ impl super::TrapDispatcher {
                 Self::gdevice_ctab_handle(bus, self.main_gdevice_handle),
                 self.screen_mode.1,
             )
+        } else if let Some(info) = self.color_window_manager_pixmap_at(bus, base) {
+            // The basic Window Manager port draws in the color port's
+            // pixMap, such as a PowerPC process's main screen GWorld while
+            // the host screen mirrors it.
+            (info.pixel_size, info.ctab_handle, info.row_bytes)
         } else {
             (1, 0, raw_row_bytes)
         };
