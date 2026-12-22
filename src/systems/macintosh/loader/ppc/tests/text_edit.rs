@@ -2558,8 +2558,8 @@ fn ppc_te_word_bounds_attach_a_spaced_dollar_unless_it_prefixes_an_amount() {
 #[test]
 fn ppc_te_word_bounds_include_symbols_after_nonbreaking_space() {
     // Mac OS 8.1 Find File selects through the symbol but stops before b.
-    // †, §, •, ¶, ®, ©, ™, ±
-    for mark in [0xA0, 0xA4, 0xA5, 0xA6, 0xA8, 0xA9, 0xAA, 0xB1] {
+    // †, §, •, ¶, ®, ©, ™, ∞, ±, ≤, ≥
+    for mark in [0xA0, 0xA4, 0xA5, 0xA6, 0xA8, 0xA9, 0xAA, 0xB0, 0xB1, 0xB2, 0xB3] {
         let text = [b'a', 0xCA, mark, b'b'];
         for offset in 0..3 {
             assert_eq!(ppc_te_word_bounds(&text, offset), (0, 3));
