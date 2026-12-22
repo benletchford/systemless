@@ -1,5 +1,59 @@
 # Changelog
 
+## [0.147.0](https://github.com/benletchford/systemless/compare/v0.146.0...v0.147.0) (2026-12-22)
+
+
+### Features
+
+* **catalogue:** add Bushfire 1.2.0 ([#8664](https://github.com/benletchford/systemless/issues/8664)) ([f06fdfd](https://github.com/benletchford/systemless/commit/f06fdfdffd53b561dd983a1da82bc993e7d920df))
+* **catalogue:** add Chris's Tic-Tac-Toe 1.0 ([#8701](https://github.com/benletchford/systemless/issues/8701)) ([2040ac1](https://github.com/benletchford/systemless/commit/2040ac1ea1f60874140af6a7e1824b263122236c))
+* **catalogue:** add Gate ([#8677](https://github.com/benletchford/systemless/issues/8677)) ([23770c0](https://github.com/benletchford/systemless/commit/23770c092da2fd6f73cee0bf2180f400cc6ed31d))
+* **catalogue:** add Genetic Wars ([#8630](https://github.com/benletchford/systemless/issues/8630)) ([94714f9](https://github.com/benletchford/systemless/commit/94714f92693089c4b2f2bed256af905e36a86bbd))
+* **catalogue:** add Giza 2.1.7 ([#8616](https://github.com/benletchford/systemless/issues/8616)) ([b353559](https://github.com/benletchford/systemless/commit/b353559956df950ab3bc79cdfd37cea4d8157cc4))
+* **catalogue:** add Jailbreak 1.0 ([#8642](https://github.com/benletchford/systemless/issues/8642)) ([0ebfd36](https://github.com/benletchford/systemless/commit/0ebfd360954719d7f1d2fc6ed248da72807d2641))
+* **catalogue:** add Louis Street Adventure ([#8652](https://github.com/benletchford/systemless/issues/8652)) ([3545058](https://github.com/benletchford/systemless/commit/354505891c1b75e5802469d05a768e1a4b430c3c))
+* **catalogue:** add Macintosh Football Manager 2.2a ([#8638](https://github.com/benletchford/systemless/issues/8638)) ([1792499](https://github.com/benletchford/systemless/commit/1792499cb8afcfb005390c596a44d76a919d4178))
+* **catalogue:** add Mazeworld Abyss 1.5.2 ([#8689](https://github.com/benletchford/systemless/issues/8689)) ([86d505d](https://github.com/benletchford/systemless/commit/86d505d28f3fe9a5692fd6c6ff15c91ec1d1c347))
+* **catalogue:** add Missions of the Reliant 2.2 ([#8611](https://github.com/benletchford/systemless/issues/8611)) ([d5a8dd5](https://github.com/benletchford/systemless/commit/d5a8dd522e283a3156b30028892b50f2e52f6ab7))
+* **catalogue:** add Numerarium 1.1 ([#8699](https://github.com/benletchford/systemless/issues/8699)) ([8948d5e](https://github.com/benletchford/systemless/commit/8948d5e962f901d2d6221d44c8d3ef55c1d00c97))
+* **catalogue:** add Pajatso 2.7 ([#8626](https://github.com/benletchford/systemless/issues/8626)) ([9a56ab8](https://github.com/benletchford/systemless/commit/9a56ab846fae65b35cbc78ea4cf3f9a9a0dc423c))
+* **catalogue:** add Poly-Dol 1.09 ([#8669](https://github.com/benletchford/systemless/issues/8669)) ([8a13ba7](https://github.com/benletchford/systemless/commit/8a13ba7493dcb8521ee765f474cbfde49ab6849c))
+* **catalogue:** add Poly-Off 1.02 ([#8675](https://github.com/benletchford/systemless/issues/8675)) ([da07be9](https://github.com/benletchford/systemless/commit/da07be966e6c445b58724c0d711348f342463943))
+* **catalogue:** add Poly-RC 1.09 ([#8687](https://github.com/benletchford/systemless/issues/8687)) ([422b928](https://github.com/benletchford/systemless/commit/422b92876db0571a3f09d4edd8197d8a23aaec48))
+* **catalogue:** add Risk! II ([#8691](https://github.com/benletchford/systemless/issues/8691)) ([851d740](https://github.com/benletchford/systemless/commit/851d740ecc35452c12d1dfe27cfbbcd5efe3922b))
+* **catalogue:** add SeaDreams 1.1.1 ([#8681](https://github.com/benletchford/systemless/issues/8681)) ([53bf005](https://github.com/benletchford/systemless/commit/53bf0055f735221345ce4fabdc75a5e27aea7014))
+* **catalogue:** add Showwit! 1.0 ([#8656](https://github.com/benletchford/systemless/issues/8656)) ([7f18434](https://github.com/benletchford/systemless/commit/7f18434214ce1fd6d0eed5b3c196171fd02ccd25))
+* **catalogue:** add SideMinder! 1.1 ([#8711](https://github.com/benletchford/systemless/issues/8711)) ([2f57856](https://github.com/benletchford/systemless/commit/2f578564c84e8e7e89a516d78e55b6408db91ceb))
+* **catalogue:** add Simon 1.0 ([#8658](https://github.com/benletchford/systemless/issues/8658)) ([b863207](https://github.com/benletchford/systemless/commit/b863207452a25add04c83749918909d88fec7f8c))
+* **catalogue:** add SuperMind 2.2 ([#8654](https://github.com/benletchford/systemless/issues/8654)) ([b729557](https://github.com/benletchford/systemless/commit/b7295570d5534e249977bdd8829dd80b6811c605))
+* **catalogue:** add Trinity Solitaire ([#8624](https://github.com/benletchford/systemless/issues/8624)) ([3af3850](https://github.com/benletchford/systemless/commit/3af385029b96730d0cacf216b129e4e2445aaed6))
+* **catalogue:** add Trist ([#8713](https://github.com/benletchford/systemless/issues/8713)) ([97a4fa7](https://github.com/benletchford/systemless/commit/97a4fa7f7c24bc479129f591dfb1c167444202ea))
+* **catalogue:** add Yacht-3D 1.1 ([#8707](https://github.com/benletchford/systemless/issues/8707)) ([7a4ee2d](https://github.com/benletchford/systemless/commit/7a4ee2d6163d53a00bc5f2b20d1d6f4a6e2354fa))
+* **catalogue:** add Zonez ([#8666](https://github.com/benletchford/systemless/issues/8666)) ([079166d](https://github.com/benletchford/systemless/commit/079166dc8f4ea6546b7197023a881ae469fee8bc))
+
+
+### Bug Fixes
+
+* **68k:** render Chicago 12 bullets with classic spacing ([cdb76e0](https://github.com/benletchford/systemless/commit/cdb76e0f6f331bb3bc41c333a01adeb37f2ba8a4))
+* **68k:** render Chicago 12 copyright and registered signs with classic spacing ([daa684a](https://github.com/benletchford/systemless/commit/daa684a7ac604e3d96d676fe7f59feabe132bfa9))
+* **68k:** render Chicago 12 curly single quotes with classic spacing ([382af11](https://github.com/benletchford/systemless/commit/382af1130f01cdc73ce0a7548a44ffc3b76288a7))
+* **68k:** render Chicago 12 dashes with classic spacing ([d4057b4](https://github.com/benletchford/systemless/commit/d4057b4c26e78f1ffe1c3910a5d959dca8bf5fb3))
+* **68k:** render Chicago 12 double quotes with classic spacing ([f8c4cb0](https://github.com/benletchford/systemless/commit/f8c4cb0b0dd9ce70debddef239196eb12922ea66))
+* **68k:** render Chicago 12 ellipses with classic spacing ([b84f195](https://github.com/benletchford/systemless/commit/b84f195aa8acd038dfca2d762e262c44d0c5447f))
+* **68k:** render Chicago 12 guillemets with classic spacing ([0d51728](https://github.com/benletchford/systemless/commit/0d517281df0ee27da0b9332567889038250951c3))
+* **68k:** render Chicago 12 pound and yen signs with classic spacing ([58c4328](https://github.com/benletchford/systemless/commit/58c43281e2d2f428681a587272e7ae5ce694bed5))
+* **68k:** render the Mac Roman Apple symbol in Chicago 12 ([3808fbc](https://github.com/benletchford/systemless/commit/3808fbcbc9fc49eecf9c04f3f0cd2214311fd754))
+* **ppc:** give classic code a basic Window Manager port in PowerPC processes ([#8673](https://github.com/benletchford/systemless/issues/8673)) ([44c3aa3](https://github.com/benletchford/systemless/commit/44c3aa343205b10cc8820d6bd773b5fc444a0811))
+* **ppc:** include § and ± after a nonbreaking space in word selection ([3215e2f](https://github.com/benletchford/systemless/commit/3215e2f31391a8017d3ef1a01f582e32f6340d8c))
+* **ppc:** include ®, © and ™ after a nonbreaking space in word selection ([a595cb6](https://github.com/benletchford/systemless/commit/a595cb610cdba73ff09571b0a18a991750478152))
+* **ppc:** include a dollar sign after a nonbreaking space between letters ([ef2b67e](https://github.com/benletchford/systemless/commit/ef2b67e235f71cf3374aeef6f79498b027df7453))
+* **ppc:** include an ASCII slash after a nonbreaking space in word selection ([ea0310f](https://github.com/benletchford/systemless/commit/ea0310f0440c49a1ca5321bd9a003b3cc9bcf8d2))
+* **ppc:** keep Control-J visible in single-line dialog fields ([2a51c58](https://github.com/benletchford/systemless/commit/2a51c580e78cf61eedce8ade6329c428e706e49f))
+* **ppc:** select brackets and symbols after a nonbreaking space in TextEdit ([54a0d4e](https://github.com/benletchford/systemless/commit/54a0d4ef338e3131f97c116790e585835300295b))
+* **ppc:** select embedded control symbols on double-click ([ae8d816](https://github.com/benletchford/systemless/commit/ae8d816fbc1ac614262bad572ccfc448514c0373))
+* **ppc:** select sentence punctuation after a nonbreaking space ([63aafb7](https://github.com/benletchford/systemless/commit/63aafb74cc72fa6b4bee9e91e7415a10cb779ca1))
+* **ppc:** select symbols following a nonbreaking space in TextEdit ([d2d6c83](https://github.com/benletchford/systemless/commit/d2d6c838986f08075cb83e4c86eab065c429c31e))
+
 ## [0.146.0](https://github.com/benletchford/systemless/compare/v0.145.0...v0.146.0) (2026-12-21)
 
 
