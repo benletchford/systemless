@@ -1480,6 +1480,25 @@ impl super::TrapDispatcher {
         Ok(())
     }
 
+    /// Chained stubs that store `value` at each of `addresses` and then jump
+    /// to `continuation`, first stub first.
+    fn frame_redraw_stubs(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        addresses: &[u32],
+        value: u32,
+        continuation: u32,
+    ) -> Vec<u32> {
+        let mut stubs = Vec::with_capacity(addresses.len());
+        let mut next = continuation;
+        for &address in addresses.iter().rev() {
+            next = self.frame_redraw_stub(bus, address, value, next);
+            stubs.push(next);
+        }
+        stubs.reverse();
+        stubs
+    }
+
     /// A 16-byte stub that stores `value` at `address` and jumps to
     /// `continuation`: MOVE.L #value,address; JMP continuation.
     fn frame_redraw_stub(
@@ -1571,6 +1590,13 @@ impl super::TrapDispatcher {
         let wmgr_port = self.ensure_color_window_manager_port(bus);
         let clip_field = wmgr_port + 28;
         let own_clip = bus.read_long(clip_field);
+        // A basic Window Manager port that shares the color port's clipRgn
+        // borrows and returns the same clip.
+        let basic_port = self.ensure_window_manager_port(bus);
+        let mut clip_fields = vec![clip_field];
+        if basic_port != wmgr_port && bus.read_long(basic_port + 28) == own_clip {
+            clip_fields.push(basic_port + 28);
+        }
         let return_pc = cpu.read_reg(Register::PC);
         let saved_sp = cpu.read_reg(Register::A7);
         let entry_sp = match auto_pop_return {
@@ -1588,8 +1614,8 @@ impl super::TrapDispatcher {
         // before it, and the first armed returns to the trap.
         for &frame_window in redrawn.iter().rev() {
             let continuation = cpu.read_reg(Register::PC);
-            let restore = self.frame_redraw_stub(bus, clip_field, own_clip, continuation);
-            cpu.write_reg(Register::PC, restore);
+            let restores = self.frame_redraw_stubs(bus, &clip_fields, own_clip, continuation);
+            cpu.write_reg(Register::PC, restores[0]);
             let proc_id = self.window_list.window_proc_id(frame_window).unwrap_or(0);
             let trampoline = self
                 .frame_redraw_trampoline_free
@@ -1604,15 +1630,17 @@ impl super::TrapDispatcher {
                 Some(trampoline),
             ) {
                 cpu.write_reg(Register::PC, continuation);
-                self.frame_redraw_stub_free.push(restore);
+                self.frame_redraw_stub_free.extend(restores);
                 self.frame_redraw_trampoline_free.push(trampoline);
                 continue;
             }
             trampolines.push(trampoline);
             let clip = self.clip_above_region(bus, frame_window);
-            let lend = self.frame_redraw_stub(bus, clip_field, clip, cpu.read_reg(Register::PC));
-            cpu.write_reg(Register::PC, lend);
-            stubs.extend([restore, lend]);
+            let definition = cpu.read_reg(Register::PC);
+            let lends = self.frame_redraw_stubs(bus, &clip_fields, clip, definition);
+            cpu.write_reg(Register::PC, lends[0]);
+            stubs.extend(restores);
+            stubs.extend(lends);
             clips.push(clip);
         }
         if stubs.is_empty() {
@@ -1851,6 +1879,7 @@ impl super::TrapDispatcher {
     pub(crate) fn ensure_window_manager_port(&mut self, bus: &mut MacMemoryBus) -> u32 {
         if self.window_manager_port != 0 {
             bus.write_long(Self::LOWMEM_WMGR_PORT, self.window_manager_port);
+            self.sync_basic_window_manager_port(bus, self.window_manager_port);
             let _ = self.ensure_gray_region(bus);
             return self.window_manager_port;
         }
@@ -1858,6 +1887,8 @@ impl super::TrapDispatcher {
         let lowmem_port = bus.read_long(Self::LOWMEM_WMGR_PORT);
         if lowmem_port != 0 {
             self.window_manager_port = lowmem_port;
+            self.window_manager_port_geometry = None;
+            self.sync_basic_window_manager_port(bus, lowmem_port);
             let _ = self.ensure_gray_region(bus);
             return lowmem_port;
         }
@@ -1891,9 +1922,17 @@ impl super::TrapDispatcher {
         bus.write_word(port_ptr + 20, bounds.2 as u16); // portRect.bottom
         bus.write_word(port_ptr + 22, bounds.3 as u16); // portRect.right
 
+        // A color Window Manager port that already exists, such as a
+        // PowerPC process's main screen GWorld, lends the basic port its
+        // clipRgn, so drawing through either port is clipped the same way.
+        // Each keeps its own visRgn, which SetOrigin moves with its origin.
         let vis_rgn = Self::alloc_rect_region_handle(bus, Some(bounds));
-        let clip_rgn =
-            Self::alloc_rect_region_handle(bus, Some((i16::MIN, i16::MIN, i16::MAX, i16::MAX)));
+        let color_port = self.window_manager_cport;
+        let clip_rgn = if color_port != 0 {
+            bus.read_long(color_port + 28)
+        } else {
+            Self::alloc_rect_region_handle(bus, Some((i16::MIN, i16::MIN, i16::MAX, i16::MAX)))
+        };
         bus.write_long(port_ptr + 24, vis_rgn);
         bus.write_long(port_ptr + 28, clip_rgn);
 
@@ -1933,8 +1972,65 @@ impl super::TrapDispatcher {
 
         self.window_manager_port = port_ptr;
         bus.write_long(Self::LOWMEM_WMGR_PORT, port_ptr);
+        self.window_manager_port_geometry = None;
+        self.sync_basic_window_manager_port(bus, port_ptr);
         let _ = self.ensure_gray_region(bus);
         port_ptr
+    }
+
+    /// A basic Window Manager port that shares the color port's clipRgn
+    /// draws where the color port does: its portBits, portRect and visRgn
+    /// take the color port's pixMap geometry when the port is set up and
+    /// whenever that geometry changes, such as through a PowerPC process's
+    /// screen mode change. In between, the port keeps the origin its owner
+    /// sets.
+    fn sync_basic_window_manager_port(&mut self, bus: &mut MacMemoryBus, port: u32) {
+        let color_port = self.window_manager_cport;
+        if port == 0
+            || color_port == 0
+            || port == color_port
+            || (bus.read_word(port + 6) & 0xC000) == 0xC000
+            || bus.read_long(port + 28) != bus.read_long(color_port + 28)
+        {
+            return;
+        }
+        let pixmap = bus.read_long(bus.read_long(color_port + 2));
+        if pixmap == 0 {
+            return;
+        }
+        let bounds = [0, 2, 4, 6].map(|offset| bus.read_word(pixmap + 6 + offset));
+        let geometry = (
+            Self::offscreen_pixmap_base_ptr(bus, pixmap),
+            bus.read_word(pixmap + 4) & 0x3FFF,
+            bounds,
+        );
+        if self.window_manager_port_geometry == Some(geometry) {
+            return;
+        }
+        self.window_manager_port_geometry = Some(geometry);
+        bus.write_long(port + 2, geometry.0); // portBits.baseAddr
+        bus.write_word(port + 6, geometry.1); // portBits.rowBytes
+        for offset in [8, 16] {
+            // portBits.bounds, then portRect.
+            for (index, value) in bounds.iter().enumerate() {
+                bus.write_word(port + offset + index as u32 * 2, *value);
+            }
+        }
+        let vis_rect = bounds.map(|value| value as i16);
+        let vis_rgn = bus.read_long(port + 24);
+        Self::write_region_handle_rect(
+            bus,
+            vis_rgn,
+            Some((vis_rect[0], vis_rect[1], vis_rect[2], vis_rect[3])),
+        );
+    }
+
+    /// Brings a basic Window Manager port that shares the color port's
+    /// clipRgn to the color port's current pixMap after a screen change, for
+    /// callers that keep the port GetWMgrPort returned.
+    pub(crate) fn sync_basic_window_manager_port_with_screen(&mut self, bus: &mut MacMemoryBus) {
+        let port = self.window_manager_port;
+        self.sync_basic_window_manager_port(bus, port);
     }
 
     pub(crate) fn ensure_color_window_manager_port(&mut self, bus: &mut MacMemoryBus) -> u32 {

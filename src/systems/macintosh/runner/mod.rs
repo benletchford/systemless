@@ -5624,12 +5624,16 @@ impl FixtureRunner {
             let height = (bottom - top).max(1) as u16;
             self.dispatcher.screen_mode = (scrn_base, rb, width, height, pixel_size);
         }
-        // A PowerPC process's Window Manager port is its main screen GWorld,
-        // which GetWMgrPort and GetCWMgrPort answer for PowerPC code. Classic
-        // code the process runs through Mixed Mode, such as an application
-        // window definition, draws in the same port (Macintosh Toolbox
-        // Essentials (1992), pp. 4-113--4-114).
-        self.dispatcher.window_manager_port = crate::loader::ppc::PPC_MAIN_GWORLD;
+        // A PowerPC process's color Window Manager port is its main screen
+        // GWorld, which GetWMgrPort and GetCWMgrPort answer for PowerPC code.
+        // Classic code the process runs through Mixed Mode, such as an
+        // application window definition, draws in the same port through
+        // GetCWMgrPort (Macintosh Toolbox Essentials (1992), pp.
+        // 4-113--4-114). Classic GetWMgrPort returns a basic GrafPort, whose
+        // portBits.bounds callers read as the screen's bounds, so it gets its
+        // own port (Inside Macintosh Volume I (1985), p. I-282), which draws
+        // in the GWorld's pixMap through the GWorld's visRgn and clipRgn.
+        self.dispatcher.window_manager_port = 0;
         self.dispatcher.window_manager_cport = crate::loader::ppc::PPC_MAIN_GWORLD;
 
         self.halted = false;
@@ -12049,6 +12053,8 @@ impl FixtureRunner {
         self.bus.write_word(addr::SCREEN_BITS + 8, 0);
         self.bus.write_word(addr::SCREEN_BITS + 10, height);
         self.bus.write_word(addr::SCREEN_BITS + 12, width);
+        self.dispatcher
+            .sync_basic_window_manager_port_with_screen(&mut self.bus);
 
         let gdevice_handle = self.dispatcher.ensure_main_gdevice(&mut self.bus);
         self.bus.write_long(0x08A4, gdevice_handle);

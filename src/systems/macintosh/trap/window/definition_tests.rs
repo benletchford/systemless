@@ -260,13 +260,20 @@ impl Fixture {
     /// Installs WDEF 128 that records every message, its window and the
     /// clipRgn of the port it is called in, then returns 0.
     fn install_logging_wdef(&mut self) {
+        // MOVEA.L (A5),A1; MOVEA.L (A1),A1: thePort
+        self.install_clip_logging_wdef([0x2255, 0x2251]);
+    }
+
+    /// Installs WDEF 128 that records every message, its window and the
+    /// clipRgn of the port `find_port` loads into A1, then returns 0.
+    fn install_clip_logging_wdef(&mut self, find_port: [u16; 2]) {
         let long = |value: u32| [(value >> 16) as u16, value as u16];
         let mut words: Vec<u16> = vec![0x4E56, 0x0000]; // LINK A6,#0
         words.push(0x2079); // MOVEA.L DRAW_LOG,A0
         words.extend(long(DRAW_LOG));
         words.extend([0x30EE, 0x000C]); // MOVE.W 12(A6),(A0)+: message
         words.extend([0x20EE, 0x000E]); // MOVE.L 14(A6),(A0)+: theWindow
-        words.extend([0x2255, 0x2251]); // MOVEA.L (A5),A1; MOVEA.L (A1),A1: thePort
+        words.extend(find_port);
         words.extend([0x20E9, 0x001C]); // MOVE.L 28(A1),(A0)+: clipRgn
         words.push(0x23C8); // MOVE.L A0,DRAW_LOG
         words.extend(long(DRAW_LOG));
@@ -399,6 +406,48 @@ fn select_window_has_application_definitions_redraw_both_frames_through_clip_abo
     f.bus.write_long(SP, back);
     f.call(0xA91F);
     assert!(f.draw_log().is_empty());
+}
+
+#[test]
+fn select_window_redraws_lend_clip_above_to_a_basic_port_sharing_the_clip() {
+    // A PowerPC process's color Window Manager port exists before the basic
+    // port, which then shares its clipRgn: a definition drawing through
+    // WMgrPort is clipped like one drawing through the color port.
+    let mut f = Fixture::new();
+    f.install_clip_logging_wdef([0x2278, 0x09DE]); // MOVEA.L WMgrPort,A1
+    f.clear_draw_log();
+    let back = f.new_window((40, 40, 140, 240));
+    let front = f.new_window((100, 100, 200, 300));
+    f.bus.write_long(SP, CALLER_PORT);
+    f.call(0xA873); // SetPort
+    let color_port = f.dispatcher.ensure_color_window_manager_port(&mut f.bus);
+    let own_clip = f.bus.read_long(color_port + 28);
+    f.dispatcher.window_manager_port = 0;
+    f.bus.write_long(0x09DE, 0);
+    f.bus.write_word(RETURN_PC - 2, 0xA91F);
+
+    f.clear_draw_log();
+    f.bus.write_long(SP, back);
+    f.call(0xA91F); // SelectWindow
+
+    let draws = f.draw_log();
+    assert_eq!(
+        draws
+            .iter()
+            .map(|&(message, window, _)| (message, window))
+            .collect::<Vec<_>>(),
+        vec![(0, front), (0, back)]
+    );
+    let contains =
+        |clip: u32, v: i16, h: i16| TrapDispatcher::region_contains_point(&f.bus, clip, v, h);
+    assert!(!contains(draws[0].2, 120, 120));
+    assert!(contains(draws[0].2, 180, 280));
+    assert!(contains(draws[1].2, 120, 120));
+    let basic_port = f.bus.read_long(0x09DE);
+    assert_ne!(basic_port, color_port);
+    assert_eq!(f.bus.read_long(basic_port + 28), own_clip);
+    assert_eq!(f.bus.read_long(color_port + 28), own_clip);
+    assert!(f.dispatcher.frame_redraws.is_empty());
 }
 
 /// A routine's address as GetTrapAddress returns it: the auto-pop form of its

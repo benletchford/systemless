@@ -13338,6 +13338,70 @@ fn hiding_a_window_has_an_uncovered_application_definition_redraw_its_frame_thro
 }
 
 #[test]
+fn a_basic_window_manager_port_sharing_the_clip_follows_a_lent_redraw_clip() {
+    // Classic code asking GetWMgrPort while an uncovered frame redraws gets
+    // a basic port that shares the main GWorld's clipRgn, so it draws
+    // through the same lent clip and gets the port's own clip back after.
+    let pef = synthetic_pef_with_import(b"NewCWindow");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    install_native_wdef(
+        &mut loaded,
+        &[
+            0x3d80_0180u32, // lis r12, LOG@h
+            0x618c_0080,    // ori r12, r12, 0x80
+            0x8120_09de,    // lwz r9, $09DE: WMgrPort
+            0x8129_001c,    // lwz r9, 28(r9): its clipRgn
+            0x912c_0014,    // stw r9, 20(r12)
+            0x3860_0000,    // li r3, 0
+            0x4e80_0020,    // blr
+        ],
+    );
+    new_wdef_window(&mut loaded, (60, 60, 160, 260));
+    let covering = create_test_cwindow(
+        &mut loaded,
+        PPC_DATA_BASE + 0x1000,
+        (80, 70, 120, 150),
+        0,
+        true,
+        u32::MAX,
+    );
+    let basic_port = PPC_DATA_BASE + 0x2000;
+    loaded.memory.add_region(basic_port, vec![0; 108]);
+    loaded
+        .memory
+        .write_u32_be(
+            basic_port + PPC_CGRAF_PORT_CLIP_RGN_OFFSET,
+            PPC_MAIN_CLIP_RGN_HANDLE,
+        )
+        .unwrap();
+    loaded.memory.write_u32_be(0x09DE, basic_port).unwrap();
+    loaded
+        .memory
+        .write_u32_be(LOGGING_WDEF_LOG + 20, 0)
+        .unwrap();
+
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::HideWindow;
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = covering;
+    let probe = loaded.run_with_hle_imports(512);
+
+    assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+    let lent = *loaded
+        .toolbox_startup
+        .definition_clips_free
+        .last()
+        .expect("the lent clip region is back in the pool");
+    assert_eq!(loaded.memory.read_u32_be(LOGGING_WDEF_LOG + 20), Some(lent));
+    assert_eq!(
+        loaded
+            .memory
+            .read_u32_be(basic_port + PPC_CGRAF_PORT_CLIP_RGN_OFFSET),
+        Some(PPC_MAIN_CLIP_RGN_HANDLE)
+    );
+}
+
+#[test]
 fn uncovered_frame_skips_drawing_when_the_desktop_clip_is_unavailable() {
     let pef = synthetic_pef_with_import(b"NewCWindow");
     let mut loaded = load_pef_application(&pef).unwrap();
