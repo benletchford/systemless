@@ -3847,10 +3847,11 @@ impl super::TrapDispatcher {
         // titled windows. FindWindow receives a global point and reports
         // a WindowPtr without activating it. Inside Macintosh Volume I,
         // I-287; MTE 1992 p. 4-91.
-        let (top, left, _, right) = content;
-        let structure = crate::window_manager::standard_window_structure_bounds(content);
-        let title_top = structure.0.max(mbar_h);
-        if pt_v >= title_top && pt_v < top && pt_h >= left && pt_h <= right {
+        let (top, _, _, right) = content;
+        let (title_top, title_left, _, _) =
+            crate::window_manager::standard_window_structure_bounds(content);
+        let title_top = title_top.max(mbar_h);
+        if pt_v >= title_top && pt_v < top && pt_h >= title_left && pt_h <= right {
             return Some(4);
         }
         None
