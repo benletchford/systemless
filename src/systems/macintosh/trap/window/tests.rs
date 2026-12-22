@@ -12226,16 +12226,23 @@ fn find_window_drag_starts_at_the_visible_title_edge() {
     disp.front_window = window;
 
     let output = bus.alloc(4);
-    for (y, part, target) in [(110, 4, window), (109, 0, 0)] {
+    for (x, y, part, target) in [
+        (400, 110, 4, window),
+        (400, 109, 0, 0),
+        (143, 118, 4, window),
+        (142, 118, 0, 0),
+        (143, 129, 0, 0),
+        (144, 129, 3, window),
+    ] {
         let sp = TEST_SP - 10;
         cpu.write_reg(Register::A7, sp);
         bus.write_long(sp, output);
         bus.write_word(sp + 4, y);
-        bus.write_word(sp + 6, 400);
+        bus.write_word(sp + 6, x);
         dispatch(&mut disp, 0x12C, &mut cpu, &mut bus)
             .unwrap()
             .unwrap();
-        assert_eq!(bus.read_word(sp + 8), part, "FindWindow at y={y}");
+        assert_eq!(bus.read_word(sp + 8), part, "FindWindow at ({x}, {y})");
         assert_eq!(bus.read_long(output), target);
     }
 }
