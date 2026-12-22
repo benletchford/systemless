@@ -265,6 +265,18 @@ fn carbonlib_reuses_exact_interface_toolbox_symbols() {
 }
 
 #[test]
+fn hle_import_runner_handles_init_resources() {
+    let pef = synthetic_pef_with_import(b"InitResources");
+    let mut loaded = load_pef_application(&pef).unwrap();
+
+    let probe = loaded.run_with_hle_imports(64);
+
+    assert_eq!(probe.handled_import_count, 1);
+    assert_eq!(probe.unsupported_import_index, None);
+    assert_eq!(loaded.cpu.gpr[3], (-1i16) as i32 as u32);
+}
+
+#[test]
 fn hle_import_runner_handles_cur_res_file() {
     let pef = synthetic_pef_with_import(b"CurResFile");
     let mut loaded = load_pef_application(&pef).unwrap();

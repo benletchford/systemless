@@ -412,6 +412,9 @@ pub(super) fn dispatch_file_import(context: PpcFileDispatchContext<'_>) -> Optio
                 matches!(binding.dispatcher_target, PpcImportDispatcherTarget::PBHOpenDeny),
             ))))
         }
+        PpcImportDispatcherTarget::InitResources => {
+            Some(PpcImportAction::Return(ppc_i16_result(-1)))
+        }
         PpcImportDispatcherTarget::CurResFile => Some(PpcImportAction::Return(ppc_i16_result(
             ppc_guest_resource_refnum(memory, *current_resource_refnum),
         ))),
