@@ -2841,15 +2841,8 @@ impl super::TrapDispatcher {
         let title_top = top.saturating_sub(18).max(menu_bar_height);
         let hit_rect = (title_top, left, top, left.saturating_add(18));
 
-        // Keep this geometry identical to draw_window_chrome's standard
-        // document close box: title top is contentTop-19, followed by one
-        // interior pixel and vertical centering of an 11-pixel glyph.
-        let chrome_top = top.saturating_sub(19).max(menu_bar_height);
-        let chrome_bottom = top.saturating_sub(1);
-        let interior_top = chrome_top.saturating_add(1);
-        let interior_height = chrome_bottom.saturating_sub(interior_top);
-        let glyph_top = interior_top.saturating_add((interior_height - 11) / 2);
-        let glyph_left = left.saturating_add(8);
+        let (glyph_top, glyph_left, interior_top, chrome_bottom) =
+            Self::close_box_geometry(top, left, menu_bar_height);
         // Dragging under the menu bar can leave less than a full glyph.
         // Keep the hit cell intact but invert only the visible title interior.
         let highlight_rect = (
@@ -2859,6 +2852,21 @@ impl super::TrapDispatcher {
             glyph_left.saturating_add(11),
         );
         Some((hit_rect, highlight_rect))
+    }
+
+    // Both 68k themes and TrackGoAway centre the box in the visible title.
+    pub(super) fn close_box_geometry(
+        top: i16,
+        left: i16,
+        menu_bar_height: i16,
+    ) -> (i16, i16, i16, i16) {
+        let chrome_top = top.saturating_sub(19).max(menu_bar_height);
+        let chrome_bottom = top.saturating_sub(1);
+        let interior_top = chrome_top.saturating_add(1);
+        let interior_height = chrome_bottom.saturating_sub(interior_top);
+        let glyph_top = interior_top.saturating_add((interior_height - 11) / 2);
+        let glyph_left = left.saturating_add(8);
+        (glyph_top, glyph_left, interior_top, chrome_bottom)
     }
 
     fn standard_grow_rect(

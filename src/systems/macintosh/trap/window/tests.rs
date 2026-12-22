@@ -12155,3 +12155,36 @@ fn basic_window_manager_port_shares_an_existing_color_ports_regions() {
         Some((100, i16::MIN, i16::MAX, i16::MAX))
     );
 }
+
+#[test]
+fn themed_close_box_centres_in_the_remaining_title_interior() {
+    let (mut disp, _, mut bus) = setup();
+    disp.set_ui_theme_id(crate::ui_theme::UiThemeId::SystemlessDefault);
+    bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+    disp.window_proc_id = 0;
+    disp.go_away_flag = true;
+    let (base, stride, _, _, depth) = disp.screen_mode;
+    assert_eq!(depth, 8);
+    // Trist dragged under the menu bar, then a fully visible title.
+    for (top, glyph_top) in [(34, 21), (100, 85)] {
+        disp.window_bounds = (top, 100, 260, 360);
+        disp.draw_window_chrome(&mut bus, true);
+        let pixel = |x: u32, y: u32| bus.read_byte(base + stride * y + x);
+        let dark = pixel(99, glyph_top);
+        let light = pixel(107, glyph_top);
+        assert_ne!(dark, light);
+        for y in 0..11 {
+            for x in 0..11 {
+                let stroke = x == 0
+                    || y == 0
+                    || (x == 9 && (2..10).contains(&y))
+                    || (y == 9 && (2..10).contains(&x));
+                assert_eq!(
+                    pixel(108 + x, glyph_top + y),
+                    if stroke { dark } else { light },
+                    "at ({x}, {y}) for top {top}"
+                );
+            }
+        }
+    }
+}
