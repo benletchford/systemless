@@ -511,6 +511,20 @@ pub fn get_macroman_glyph(
             ];
             return Some((&GUILLEMET, if mac_code == 0xC7 { &OPEN } else { &CLOSE }));
         }
+        // Chicago 12 on Mac OS 8.1 gives curly single quotes a four-pixel cell.
+        if font_id == FONT_CHICAGO && size == 12 && matches!(mac_code, 0xD4 | 0xD5) {
+            const QUOTE: Glyph = Glyph {
+                width: 2,
+                height: 4,
+                origin_x: 1,
+                origin_y: -9,
+                advance: 4,
+                data_offset: 0,
+            };
+            const OPEN: [u8; 8] = [0, 255, 255, 0, 255, 255, 255, 255];
+            const CLOSE: [u8; 8] = [255, 255, 255, 255, 0, 255, 255, 0];
+            return Some((&QUOTE, if mac_code == 0xD4 { &OPEN } else { &CLOSE }));
+        }
         // Mac OS 8.1 Chicago 12 gives each double quote a seven-pixel cell.
         if font_id == FONT_CHICAGO && size == 12 && matches!(mac_code, 0xD2 | 0xD3) {
             const QUOTE: Glyph = Glyph {
@@ -947,6 +961,30 @@ mod tests {
                 assert_eq!(glyph.advance, 8);
                 assert_eq!(ink.len(), 36);
                 for (actual, row) in ink.chunks_exact(6).zip(rows) {
+                    let expected = row.bytes().map(|b| if b == b'#' { 255 } else { 0 });
+                    assert!(actual.iter().copied().eq(expected));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_single_quotes_match_mac_os_81_ink_and_spacing() {
+        use crate::quickdraw::text::{get_glyph, get_unicode_glyph};
+
+        for (code, ch, rows) in [
+            ('\u{d4}', '‘', [".#", "#.", "##", "##"]),
+            ('\u{d5}', '’', ["##", "##", ".#", "#."]),
+        ] {
+            for (glyph, ink) in [
+                get_glyph(0, 12, code).unwrap(),
+                get_unicode_glyph(0, 12, ch).unwrap(),
+            ] {
+                assert_eq!((glyph.width, glyph.height), (2, 4));
+                assert_eq!((glyph.origin_x, glyph.origin_y), (1, -9));
+                assert_eq!(glyph.advance, 4);
+                assert_eq!(ink.len(), 8);
+                for (actual, row) in ink.chunks_exact(2).zip(rows) {
                     let expected = row.bytes().map(|b| if b == b'#' { 255 } else { 0 });
                     assert!(actual.iter().copied().eq(expected));
                 }
