@@ -370,24 +370,36 @@ impl super::TrapDispatcher {
             self.draw_drag_outline_pattern(bus, rect, tracking.outline_pattern);
             return;
         }
+        self.paint_drag_strips(
+            bus,
+            Self::region_drag_outline_strips(tracking),
+            tracking.outline_pattern,
+        );
+    }
+
+    fn paint_drag_strips(
+        &self,
+        bus: &mut MacMemoryBus,
+        strips: Vec<(i16, i16, i16, i16)>,
+        pattern: [u8; 8],
+    ) {
         let (screen_base, row_bytes, screen_width, screen_height, pixel_size) =
             self.get_screen_params();
-        let pattern = tracking.outline_pattern;
-        for (top, left, _, right) in Self::region_drag_outline_strips(tracking) {
-            for x in left..right {
-                Self::fb_set_pixel(
-                    bus,
-                    screen_base,
-                    row_bytes,
-                    pixel_size,
-                    screen_width,
-                    screen_height,
-                    x,
-                    top,
-                    (pattern[(top as i32).rem_euclid(8) as usize]
-                        & (0x80 >> (x as i32).rem_euclid(8)))
-                        != 0,
-                );
+        for (top, left, bottom, right) in strips {
+            for y in top..bottom {
+                for x in left..right {
+                    Self::fb_set_pixel(
+                        bus,
+                        screen_base,
+                        row_bytes,
+                        pixel_size,
+                        screen_width,
+                        screen_height,
+                        x,
+                        y,
+                        (pattern[y.rem_euclid(8) as usize] & (0x80 >> x.rem_euclid(8))) != 0,
+                    );
+                }
             }
         }
     }
@@ -2624,12 +2636,45 @@ impl super::TrapDispatcher {
         }
     }
 
+    // Clip the frame strips to the desktop after computing the outline.
+    // Clamping the rectangle first would invent an edge below the menu bar.
+    fn desktop_drag_strips(
+        &self,
+        bus: &MacMemoryBus,
+        rect: (i16, i16, i16, i16),
+    ) -> Vec<(i16, i16, i16, i16)> {
+        let mut strips = Self::window_drag_outline_strips(rect);
+        if !self.menu_bar_hidden {
+            let desktop_top = self.desktop_gray_region_rect(bus).0;
+            strips.retain_mut(|strip| {
+                strip.0 = strip.0.max(desktop_top);
+                strip.0 < strip.2
+            });
+        }
+        strips
+    }
+
+    fn save_and_draw_window_outline(
+        &self,
+        bus: &mut MacMemoryBus,
+        rect: (i16, i16, i16, i16),
+    ) -> Vec<(i16, i16, i16, i16, SavedPixels)> {
+        let strips = self.desktop_drag_strips(bus, rect);
+        let saved = strips
+            .iter()
+            .filter_map(|&strip| self.save_screen_rect_pixels(bus, strip))
+            .collect();
+        self.paint_drag_strips(bus, strips, Self::GRAY_DRAG_PATTERN);
+        saved
+    }
+
     pub(crate) fn draw_window_drag_outline(
         &self,
         bus: &mut MacMemoryBus,
         rect: (i16, i16, i16, i16),
     ) {
-        self.draw_drag_outline_pattern(bus, rect, Self::GRAY_DRAG_PATTERN);
+        let strips = self.desktop_drag_strips(bus, rect);
+        self.paint_drag_strips(bus, strips, Self::GRAY_DRAG_PATTERN);
     }
 
     pub(crate) fn draw_drag_outline_pattern(
@@ -2710,9 +2755,7 @@ impl super::TrapDispatcher {
         }
         self.restore_window_drag_outline_pixels(bus, &tracking.outline_saved_pixels);
         tracking.outline_rect = outline_rect;
-        tracking.outline_saved_pixels =
-            self.save_window_drag_outline_pixels(bus, tracking.outline_rect);
-        self.draw_window_drag_outline(bus, tracking.outline_rect);
+        tracking.outline_saved_pixels = self.save_and_draw_window_outline(bus, outline_rect);
     }
 
     fn refresh_window_grow_outline(
@@ -2752,9 +2795,7 @@ impl super::TrapDispatcher {
         }
         self.restore_window_drag_outline_pixels(bus, &tracking.outline_saved_pixels);
         tracking.outline_rect = outline_rect;
-        tracking.outline_saved_pixels =
-            self.save_window_drag_outline_pixels(bus, tracking.outline_rect);
-        self.draw_window_drag_outline(bus, tracking.outline_rect);
+        tracking.outline_saved_pixels = self.save_and_draw_window_outline(bus, outline_rect);
     }
 
     pub(crate) fn window_is_document_proc(proc_id: i16) -> bool {

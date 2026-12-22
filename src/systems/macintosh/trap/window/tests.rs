@@ -7962,6 +7962,37 @@ fn size_window_recalculates_background_occlusion_region() {
     );
 }
 
+#[test]
+fn dragwindow_clips_frame_to_visible_desktop_without_moving_its_top_edge() {
+    let (mut disp, _, mut bus) = setup();
+    let screen = 0x0030_0000;
+    disp.set_screen_mode_for_test(screen, 816, 800, 600, 8);
+    bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 24);
+    bus.fill_bytes(screen, 816 * 60, 0x55);
+    let rect = (5, 3, 50, 518);
+    disp.menu_bar_hidden = false;
+    disp.draw_window_drag_outline(&mut bus, rect);
+    let at = |x, y| screen + y * 816u32 + x;
+    assert_eq!(bus.read_byte(at(40, 5)), 0x55);
+    assert_eq!(bus.read_byte(at(3, 23)), 0x55);
+    assert_ne!(bus.read_byte(at(3, 24)), 0x55);
+    assert_eq!(bus.read_byte(at(40, 24)), 0x55);
+    assert_ne!(bus.read_byte(at(40, 49)), 0x55);
+
+    bus.fill_bytes(screen, 816 * 60, 0x55);
+    let saved = disp.save_and_draw_window_outline(&mut bus, rect);
+    assert_eq!(bus.read_byte(at(40, 5)), 0x55);
+    assert_ne!(bus.read_byte(at(3, 24)), 0x55);
+    bus.write_byte(at(40, 5), 0x33);
+    disp.restore_window_drag_outline_pixels(&mut bus, &saved);
+    assert_eq!(bus.read_byte(at(40, 5)), 0x33);
+    assert_eq!(bus.read_byte(at(3, 24)), 0x55);
+
+    disp.menu_bar_hidden = true;
+    disp.draw_window_drag_outline(&mut bus, rect);
+    assert_ne!(bus.read_byte(at(40, 5)), 0x33);
+}
+
 // IM:I p.I-296 (with Rect-by-pointer calling convention on p.I-91):
 // DragWindow moves the window by the release-point delta when the
 // mouse-up location is inside the global boundsRect.
