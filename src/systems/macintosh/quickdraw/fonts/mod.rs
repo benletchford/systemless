@@ -39,6 +39,14 @@ pub struct Glyph {
     pub data_offset: usize,
 }
 
+// Each row uses the low width bits, most significant pixel first.
+fn rows<const N: usize>(width: usize, bits: impl AsRef<[u16]>) -> [u8; N] {
+    std::array::from_fn(|i| {
+        let bit = width - 1 - i % width;
+        if bits.as_ref()[i / width] & (1 << bit) != 0 { 255 } else { 0 }
+    })
+}
+
 /// Fallback for control bytes drawn by the Chicago 12 strike in #1753.
 /// Generate control symbols from their measured ink bounds.
 pub(crate) fn system_control_glyph(
@@ -110,13 +118,6 @@ pub(crate) fn system_control_glyph(
         })
     });
     // Chicago 12 control symbols measured in a Mac OS 8.1 edit field.
-    // Each row uses the low width bits, most significant pixel first.
-    fn rows<const N: usize>(width: usize, bits: impl AsRef<[u16]>) -> [u8; N] {
-        std::array::from_fn(|i| {
-            let bit = width - 1 - i % width;
-            if bits.as_ref()[i / width] & (1 << bit) != 0 { 255 } else { 0 }
-        })
-    }
     const TEN_WIDE: Glyph = Glyph { width: 10, advance: 12, ..WIDE_ARROW };
     const NINE_WIDE: Glyph = Glyph { width: 9, advance: 11, ..WIDE_ARROW };
     static TAB_INK: LazyLock<[u8; 90]> = LazyLock::new(|| {
@@ -483,6 +484,29 @@ pub fn get_macroman_glyph(
             .expect("resource font cache poisoned")
             .contains_key(&(font_id, size))
     {
+        // In the Mac OS 8.1 Chicago 12 strike both currency signs fill their cells.
+        if font_id == FONT_CHICAGO && size == 12 {
+            const POUND: Glyph = Glyph {
+                width: 7,
+                height: 9,
+                origin_x: 0,
+                origin_y: -9,
+                advance: 7,
+                data_offset: 0,
+            };
+            const YEN: Glyph = Glyph { width: 8, advance: 8, ..POUND };
+            static POUND_INK: LazyLock<[u8; 63]> = LazyLock::new(|| {
+                rows(7, [0x1e, 0x30, 0x30, 0x30, 0x7c, 0x30, 0x30, 0x30, 0x3f])
+            });
+            static YEN_INK: LazyLock<[u8; 72]> = LazyLock::new(|| {
+                rows(8, [0xe3, 0x62, 0x76, 0x3c, 0x18, 0x7e, 0x18, 0x7e, 0x18])
+            });
+            match mac_code {
+                0xA3 => return Some((&POUND, &*POUND_INK)),
+                0xB4 => return Some((&YEN, &*YEN_INK)),
+                _ => {}
+            }
+        }
         // Mac OS 8.1 Chicago 12 uses the same ring and spacing for ® and ©.
         if font_id == FONT_CHICAGO && size == 12 && matches!(mac_code, 0xA8 | 0xA9) {
             const SIGN: Glyph = Glyph {
@@ -970,6 +994,28 @@ mod tests {
             .map(|row| row.iter().fold(0u16, |bits, &p| (bits << 1) | u16::from(p != 0)))
             .collect();
         assert_eq!(rows, [0x7ff, 0x7ff, 0x020, 0x070, 0x0d8, 0x18c, 0x306]);
+    }
+
+    #[test]
+    fn chicago_currency_signs_match_mac_os_81() {
+        use crate::quickdraw::text::{get_glyph, get_unicode_glyph};
+
+        for (code, ch, expected) in [
+            ('\u{a3}', '£', ["..####.", ".##....", ".##....", ".##....", "#####..", ".##....", ".##....", ".##....", ".######"]),
+            ('\u{b4}', '¥', ["###...##", ".##...#.", ".###.##.", "..####..", "...##...", ".######.", "...##...", ".######.", "...##..."]),
+        ] {
+            for (glyph, ink) in [
+                get_glyph(0, 12, code).unwrap(),
+                get_unicode_glyph(0, 12, ch).unwrap(),
+            ] {
+                let width = expected[0].len();
+                assert_eq!((glyph.width as usize, glyph.height), (width, 9));
+                assert_eq!((glyph.origin_x, glyph.origin_y), (0, -9));
+                assert_eq!(glyph.advance as usize, width);
+                let pixels = expected.concat().bytes().map(|b| if b == b'#' { 255 } else { 0 }).collect::<Vec<_>>();
+                assert_eq!(ink, pixels);
+            }
+        }
     }
 
     #[test]
