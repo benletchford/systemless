@@ -1,89 +1,101 @@
 ---
 id: anubis-casino
 kind: game
-title: Anubis Casino 1.0.3
-summary: "Classic PowerPC Macintosh casino table game collection by Anubis, Inc. featuring seven table games: Baccarat, Blackjack, Caribbean Stud Poker, Casino War, Craps, Pai-Gow Poker, and Roulette."
+title: Anubis Casino 1.2.0
+summary: >-
+  Classic 2000 PowerPC Macintosh casino card game suite by Anubis, Inc.
+  featuring Baccarat with draggable betting chips, player profiles, and
+  hand history tracking.
 developer: Anubis, Inc.
 publisher: Anubis, Inc.
-year: 1999
+year: 2000
 architectures:
 - ppc
 default_architecture: ppc
-category: Simulation
+category: Strategy
 launch_enabled: true
 compatibility:
   status: playable
   verified:
-  - date: "2026-12-19"
+  - date: "2026-12-22"
     tester: Catalogue maintainer
-    systemless_version: d5983981a
+    systemless_version: 7a4ee2d61
     architecture: ppc
     environment: >-
-      Native headless ci-test replay of the unchanged anubis-casino-103.hqx archive
-      on PowerPC (--prefer-powerpc) at 800x600. Dismisses the initial gambler prompt,
-      creates a player profile, dismisses the shareware notice, enters the Baccarat
-      table, drags a $10 chip onto PLAYER, clicks DEAL, and deals a complete hand (Player
-      6H+2H=8 vs Bank 7C+5C=2) across 589 frontend ticks (589 guest ticks) with zero
-      budget-exhausted frames.
+      Native headless ci-test replay of the unchanged Anubis Casino 1.2.0
+      BinHex archive (casino folder/Anubis Casino) on PowerPC. Dismisses the
+      startup splash screen, creates a new gambler profile, dismisses the
+      shareware notice, drags a $10 chip onto PLAYER on the Baccarat table,
+      and clicks DEAL to deal a full hand (PLAYER 5 with 10♠/5♣ vs BANK 4
+      with K♠/4♣) across 770 frontend ticks with zero budget-exhausted frames.
     status: playable
-    evidence: https://github.com/benletchford/systemless/issues/8357
+    evidence: https://github.com/benletchford/systemless/issues/8708
 runtime:
   executable_path: casino folder/Anubis Casino
-  screen_size:
-  - 800
-  - 600
 artifacts:
 - id: archive
   role: archive
   format: hqx
   source:
-    type: sha256
-    sha256: 41fe078fb8c662816e3cf56dcedeaa89ffb14196fb90f46c376a68f3efa5c2ab
-    size_bytes: 846893
+    type: url
+    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/anubis-casino.hqx
+    expected_sha256: 12ce770a4c35d43d454b96eb34288e553d7ef490f6bbf01725891e9ba4519744
+    expected_size: 828827
   provenance:
     redistribution: permitted
     original: true
     sources:
-    - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/anubis-casino-103.hqx
-    - https://github.com/benletchford/systemless/issues/8357
+    - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/anubis-casino.hqx
+    - https://github.com/benletchford/systemless/issues/8708
     license: Shareware
     rights_holder: Anubis, Inc.
     permission: >-
-      Author-submitted classic Macintosh shareware distributed via the Info-Mac
-      Archive by Anubis, Inc. (anubisinc@mindspring.com).
+      Freely redistributable classic Macintosh shareware submitted to the
+      Info-Mac archives; the in-game About dialog explicitly states "You may
+      freely copy and distribute this program, but you may not alter or sell
+      it."
     notes: >-
-      Original BinHex-encoded archive anubis-casino-103.hqx (846,893 bytes, SHA-256
-      41fe078fb8c662816e3cf56dcedeaa89ffb14196fb90f46c376a68f3efa5c2ab) containing
-      casino folder/Anubis Casino.
+      Original BinHex archive containing casino folder/Anubis Casino (828,827
+      bytes, SHA-256
+      12ce770a4c35d43d454b96eb34288e553d7ef490f6bbf01725891e9ba4519744).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: sha256
-    sha256: 26320d59c50e035af729d31281374ca2adcabefcce20975c5e9ec028a1efaefb
-    size_bytes: 7560
+    type: incoming
+    path: catalogue/incoming/anubis-casino/screenshot.png
   provenance:
     redistribution: permitted
     original: true
     content_only: true
     sources:
-    - https://github.com/benletchford/systemless/issues/8357
-    license: Shareware
+    - https://github.com/benletchford/systemless/issues/8708
     rights_holder: Anubis, Inc.
     permission: >-
-      Fresh Systemless capture from the freely redistributable Anubis Casino 1.0.3
-      Info-Mac shareware distribution.
+      Fresh Systemless capture from the freely redistributable shareware
+      Anubis Casino 1.2.0 classic Macintosh application.
     notes: >-
-      PowerPC 620x405 content-only gameplay capture of Anubis Casino 1.0.3 at the
-      Baccarat table with a $10 chip on PLAYER and a dealt hand (Player 8 vs Bank 2).
+      Content-only 620x435 gameplay capture of Anubis Casino 1.2.0 on PowerPC
+      showing a dealt Baccarat hand (PLAYER 5 vs BANK 4) with a $10 chip
+      wagered on PLAYER, with no Classic Mac menu bar or host UI.
+references:
+- https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/anubis-casino.hqx
+- https://github.com/benletchford/systemless/issues/8708
 ---
 
-![Anubis Casino 1.0.3 gameplay](https://assets.systemless.org/catalogue/media/sha256/26/26320d59c50e035af729d31281374ca2adcabefcce20975c5e9ec028a1efaefb.png)
+![Anubis Casino 1.2.0 gameplay](incoming/anubis-casino/screenshot.png)
 
-**Anubis Casino 1.0.3** is a classic PowerPC Macintosh casino table game
-collection by **Anubis, Inc.** featuring seven games: Baccarat, Blackjack,
-Caribbean Stud Poker, Casino War, Craps, Pai-Gow Poker, and Roulette.
+Step up to the felt in **Anubis Casino 1.2.0** (2000), a classic PowerPC
+Macintosh casino card game by **Anubis, Inc.** Create a gambler profile, drag
+your chips onto **PLAYER**, **BANK**, or **TIE 9 FOR 1**, and deal hands of
+Baccarat against the house.
 
-Click **Okay** on startup to create a gambler profile, dismiss the shareware
-notice, drag chips onto the table to place bets, and click **DEAL** (or switch
-games from the menu bar).
+## Getting Started
+
+- Click the startup splash screen, click **Okay** to create a new gambler
+  profile, enter a name, and dismiss the shareware notice to open the
+  Baccarat table.
+- Drag a chip from the center of the table onto **PLAYER**, **BANK**, or
+  **TIE 9 FOR 1**, then click **DEAL** to play a hand.
+- Use the **File** and **Baccarat** menus to manage gambler profiles and
+  table options.
