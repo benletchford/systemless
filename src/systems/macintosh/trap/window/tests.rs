@@ -5794,18 +5794,27 @@ fn findwindow_reports_ingoaway_for_active_document_close_box() {
 
     let which_window = bus.alloc(4);
     let sp = TEST_SP - 10;
-    cpu.write_reg(Register::A7, sp);
-    bus.write_long(sp, which_window);
-    bus.write_word(sp + 4, 85); // inside [contentTop-18, contentTop)
-    bus.write_word(sp + 6, 105); // inside [contentLeft, contentLeft+18)
-    bus.write_word(sp + 8, 0);
+    // The close box starts at x=108 and its top stroke ends at x=118.
+    for (h, v, part) in [
+        (105, 85, 6),
+        (118, 85, 6),
+        (119, 85, 4),
+        (118, 84, 4),
+        (118, 96, 4),
+    ] {
+        cpu.write_reg(Register::A7, sp);
+        bus.write_long(sp, which_window);
+        bus.write_word(sp + 4, v);
+        bus.write_word(sp + 6, h);
+        bus.write_word(sp + 8, 0);
 
-    dispatch(&mut disp, 0x12C, &mut cpu, &mut bus)
-        .unwrap()
-        .unwrap();
-    assert_eq!(cpu.read_reg(Register::A7), sp + 8);
-    assert_eq!(bus.read_word(sp + 8), 6);
-    assert_eq!(bus.read_long(which_window), window);
+        dispatch(&mut disp, 0x12C, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cpu.read_reg(Register::A7), sp + 8);
+        assert_eq!(bus.read_word(sp + 8), part, "x={h}, y={v}");
+        assert_eq!(bus.read_long(which_window), window);
+    }
 }
 
 #[test]
@@ -8842,16 +8851,22 @@ fn check_inside_close_release(press_again: bool) {
 
 #[test]
 fn trackgoaway_unhighlights_and_returns_false_after_dragging_out() {
-    check_close_drag_out(100, 85, 85..96);
+    check_close_drag_out(100, 85, 110, 85..96);
+    check_close_drag_out(100, 85, 118, 85..96);
 }
 
 #[test]
 fn trackgoaway_clips_highlight_to_the_visible_title_interior() {
     // Trist dragged under the menu leaves two interior rows above the board.
-    check_close_drag_out(24, 21, 21..23);
+    check_close_drag_out(24, 21, 110, 21..23);
 }
 
-fn check_close_drag_out(content_top: i16, press_v: i16, expected_rows: std::ops::Range<usize>) {
+fn check_close_drag_out(
+    content_top: i16,
+    press_v: i16,
+    press_h: i16,
+    expected_rows: std::ops::Range<usize>,
+) {
     let (mut disp, mut cpu, mut bus) = setup();
     bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
     let window = bus.alloc(256);
@@ -8890,9 +8905,9 @@ fn check_close_drag_out(content_top: i16, press_v: i16, expected_rows: std::ops:
     let sp = TEST_SP - 8;
     cpu.write_reg(Register::A7, sp);
     bus.write_word(sp, press_v as u16);
-    bus.write_word(sp + 2, 110);
+    bus.write_word(sp + 2, press_h as u16);
     bus.write_long(sp + 4, window);
-    disp.push_mouse_down(press_v, 110);
+    disp.push_mouse_down(press_v, press_h);
     disp.event_queue.pop_front();
     dispatch(&mut disp, 0x11E, &mut cpu, &mut bus)
         .unwrap()
