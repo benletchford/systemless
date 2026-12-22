@@ -242,6 +242,36 @@ pub(crate) struct StandardGrowIcon {
     pub(crate) ink: Vec<WindowRect>,
 }
 
+/// System 7 draws two inset L shapes within an 11-pixel square.
+pub(crate) fn standard_close_ink(close_top: i16, close_left: i16) -> [WindowRect; 4] {
+    [
+        (
+            close_top,
+            close_left,
+            close_top.saturating_add(1),
+            close_left.saturating_add(11),
+        ),
+        (
+            close_top,
+            close_left,
+            close_top.saturating_add(11),
+            close_left.saturating_add(1),
+        ),
+        (
+            close_top.saturating_add(2),
+            close_left.saturating_add(9),
+            close_top.saturating_add(10),
+            close_left.saturating_add(10),
+        ),
+        (
+            close_top.saturating_add(9),
+            close_left.saturating_add(2),
+            close_top.saturating_add(10),
+            close_left.saturating_add(10),
+        ),
+    ]
+}
+
 /// Build the standard document WDEF size-box presentation geometry.
 ///
 /// `DrawGrowIcon` owns the 15-by-15 lower-right area of the content region.
@@ -325,6 +355,34 @@ pub(crate) fn standard_window_chrome(
     go_away: bool,
     zoom_box: bool,
 ) -> StandardWindowChrome {
+    standard_window_chrome_with_close_ink(
+        content,
+        menu_bar_height,
+        title_width,
+        title_ascent,
+        title_descent,
+        has_title,
+        active,
+        document_proc,
+        go_away,
+        zoom_box,
+        |top, left| standard_close_ink(top.saturating_sub(15), left.saturating_add(8)),
+    )
+}
+
+pub(crate) fn standard_window_chrome_with_close_ink(
+    content: WindowRect,
+    menu_bar_height: i16,
+    title_width: i16,
+    title_ascent: i16,
+    title_descent: i16,
+    has_title: bool,
+    active: bool,
+    document_proc: bool,
+    go_away: bool,
+    zoom_box: bool,
+    close_ink: impl FnOnce(i16, i16) -> [WindowRect; 4],
+) -> StandardWindowChrome {
     let (top, left, bottom, right) = content;
     let tb_top = top.saturating_sub(19).max(menu_bar_height);
     let tb_bottom = top.saturating_sub(1);
@@ -369,34 +427,7 @@ pub(crate) fn standard_window_chrome(
 
     let has_close_box = active && document_proc && go_away;
     if has_close_box {
-        let close_top = top.saturating_sub(15);
-        let close_left = left.saturating_add(8);
-        ink.extend([
-            (
-                close_top,
-                close_left,
-                close_top.saturating_add(1),
-                close_left.saturating_add(11),
-            ),
-            (
-                close_top,
-                close_left,
-                close_top.saturating_add(11),
-                close_left.saturating_add(1),
-            ),
-            (
-                close_top.saturating_add(2),
-                close_left.saturating_add(9),
-                close_top.saturating_add(10),
-                close_left.saturating_add(10),
-            ),
-            (
-                close_top.saturating_add(9),
-                close_left.saturating_add(2),
-                close_top.saturating_add(10),
-                close_left.saturating_add(10),
-            ),
-        ]);
+        ink.extend(close_ink(top, left));
     }
 
     let has_zoom_box = active && document_proc && zoom_box;

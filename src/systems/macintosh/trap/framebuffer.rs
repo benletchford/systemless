@@ -5590,7 +5590,7 @@ impl super::TrapDispatcher {
         // Clamp to menu bar height — the Window Manager never draws
         // chrome into the menu bar area.
         let menu_bar_height = bus.read_word(crate::memory::globals::addr::MBAR_HEIGHT) as i16;
-        let chrome = crate::window_manager::standard_window_chrome(
+        let chrome = crate::window_manager::standard_window_chrome_with_close_ink(
             self.window_bounds,
             menu_bar_height,
             title_width,
@@ -5601,6 +5601,11 @@ impl super::TrapDispatcher {
             Self::window_is_document_proc(self.window_proc_id),
             self.go_away_flag,
             matches!(self.window_proc_id, 8 | 12),
+            |top, left| {
+                let (y, x, start, end) = Self::close_box_geometry(top, left, menu_bar_height);
+                crate::window_manager::standard_close_ink(y, x)
+                    .map(|(t, l, b, r)| (t.max(start), l, b.min(end), r))
+            },
         );
         let (tb_top, tb_left, tb_bottom_exclusive, tb_right) = chrome.background;
         let tb_bottom = tb_bottom_exclusive.saturating_sub(1);
