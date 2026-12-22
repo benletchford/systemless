@@ -1763,7 +1763,7 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
             && text[i - 1] == 0xCA
             && match text.get(i) {
                 Some(&b) if spaced_mark(b) => true,
-                Some(b'.') => text.get(i + 1).copied().is_some_and(letter),
+                Some(b'.' | b'$') => text.get(i + 1).copied().is_some_and(letter),
                 _ => false,
             }
     };
