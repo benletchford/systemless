@@ -3,9 +3,10 @@ id: boogaloopers-12
 kind: game
 title: Boogaloopers 1.2
 summary: >-
-  Fast-paced PowerPC Macintosh arcade game by Stick Man Games where you steer a
-  ship with the mouse to encircle and destroy destructive Boogas in the Void while
-  dodging Spaztix and Rat Bassards.
+  Classic 1998 PowerPC Macintosh top-down space arcade shooter by Stick Man
+  Games, Inc. where you pilot your craft across 50+ sectors, dodging hazards,
+  linked satellites, and waves of alien foes while upgrading your weapons and
+  shields.
 developer: Stick Man Games, Inc.
 publisher: Stick Man Games, Inc.
 year: 1998
@@ -17,68 +18,84 @@ launch_enabled: true
 compatibility:
   status: playable
   verified:
-  - date: "2026-12-17"
+  - date: "2026-12-22"
     tester: Catalogue maintainer
-    systemless_version: f0bc42cb5
+    systemless_version: 97a4fa7f7
     architecture: ppc
     environment: >-
-      Native headless ci-test replay of the unchanged Boogaloopers 1.2 BinHex archive
-      on PowerPC (--prefer-powerpc) and headless Chromium browser pacing verification
-      (60.04 host FPS, 60.04 guest ticks/s, 10.6 ms frame time, 0 rAF gaps > 50 ms, 0
-      console errors). Dismisses the System Options dialog, advances past the Stick Man
-      Games splash screen, clicks Demo on the shareware dialog, starts Sector 1, and
-      enters live gameplay with player movement and Boogas spawning across 1,145 frontend
-      ticks with zero budget-exhausted frames.
+      Native headless ci-test replay of the unchanged Boogaloopers 1.2 BinHex
+      archive (boogaloopers 1.2 ƒ/boogaloopers) on PowerPC. Dismisses the
+      System Options dialog and Stick Man Games splash screen, enters Demo mode
+      from the shareware dialog, starts a game from the title screen, selects
+      Sector 21, and moves and fires in active arcade gameplay across 1,360
+      frontend ticks with zero budget-exhausted frames.
     status: playable
-    evidence: https://github.com/benletchford/systemless/issues/8070
+    evidence: https://github.com/benletchford/systemless/issues/8714
+runtime:
+  executable_path: boogaloopers 1.2 ƒ/boogaloopers
 artifacts:
 - id: archive
   role: archive
   format: hqx
   source:
-    type: sha256
-    sha256: bcbf725cabaa808c5636acb1988c5fe41a5d6d802640bd0d5ee0008d42ba75bc
-    size_bytes: 2552088
+    type: url
+    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/boogalooper-12.hqx
+    expected_sha256: bcbf725cabaa808c5636acb1988c5fe41a5d6d802640bd0d5ee0008d42ba75bc
+    expected_size: 2552088
   provenance:
     redistribution: permitted
     original: true
     sources:
     - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/boogalooper-12.hqx
-    - https://github.com/benletchford/systemless/issues/8070
+    - https://github.com/benletchford/systemless/issues/8714
     license: Shareware
     rights_holder: Stick Man Games, Inc.
     permission: >-
-      Author-submitted shareware to the Info-Mac Archive (info@smgames.com). Bundled
-      Read Me Section 8 (Distribution Info) explicitly permits non-profit distribution
-      without prior written notice provided the software is not modified in any way and
-      is distributed in its entirety.
+      Freely redistributable classic Macintosh PowerPC shareware game
+      (10-minute Demo mode) by Stick Man Games, Inc., submitted to the
+      Info-Mac archives (/info-mac/game/arc/) on 4 May 1998.
     notes: >-
-      Original BinHex-encoded StuffIt archive containing the PowerPC boogaloopers 1.2
-      application, data files, Order Form, and Read Me (2,552,088 bytes, SHA-256
+      Original BinHex archive containing boogaloopers 1.2 ƒ/boogaloopers
+      (2,552,088 bytes, SHA-256
       bcbf725cabaa808c5636acb1988c5fe41a5d6d802640bd0d5ee0008d42ba75bc).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: sha256
-    sha256: b6dbfb83a6afa3838c9a8f98ed3750592ea8864c96ed1016ad5f9736c781b5b3
-    size_bytes: 225667
+    type: incoming
+    path: catalogue/incoming/boogaloopers-12/screenshot.png
   provenance:
     redistribution: permitted
     original: true
     content_only: true
     sources:
-    - https://github.com/benletchford/systemless/issues/8070
+    - https://github.com/benletchford/systemless/issues/8714
     rights_holder: Stick Man Games, Inc.
     permission: >-
-      Fresh Systemless capture from the freely redistributable Boogaloopers 1.2
-      distribution.
+      Fresh Systemless capture from the freely redistributable shareware
+      Boogaloopers 1.2 classic Macintosh application.
+    notes: >-
+      Content-only 640x480 gameplay capture of Boogaloopers 1.2 on PowerPC
+      showing active Sector 21 space combat with enemies, linked satellites,
+      asteroids, and the bottom HUD, with no Classic Mac menu bar or host UI.
+references:
+- https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/boogalooper-12.hqx
+- https://github.com/benletchford/systemless/issues/8714
 ---
 
-**Boogaloopers 1.2** is a fast-paced 1998 PowerPC Macintosh arcade game by Stick
-Man Games, Inc. Guide your ship with the mouse through the Void, looping your
-energy tail around clusters of Boogas and enemies to collapse them in a spatial
-well without breaking your tether or colliding with hazards.
+![Boogaloopers 1.2 gameplay](incoming/boogaloopers-12/screenshot.png)
 
-Click **OK** on the System Options dialog, click **Demo** on the shareware
-prompt, then choose **start** and select a starting sector to play.
+Pilot your craft through waves of alien foes, mines, and linked satellites in
+**Boogaloopers 1.2** (1998), **Stick Man Games, Inc.**'s classic PowerPC
+Macintosh top-down arcade shooter. Choose your starting sector and survive
+fast-paced space combat while collecting power-ups to upgrade your weapons and
+shields.
+
+## Getting Started
+
+- Press **Return** (or click **OK**) on the startup System Options dialog, then
+  click to skip the Stick Man Games splash screen.
+- Click **Demo** in the shareware registration dialog to play the built-in
+  10-minute demo, then click **start** on the title screen.
+- Click a starting sector (Sector 1, 11, 21, or 41) to jump straight into
+  action. Move the mouse to steer your craft and click to fire.
