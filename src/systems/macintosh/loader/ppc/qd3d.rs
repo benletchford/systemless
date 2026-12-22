@@ -6827,36 +6827,10 @@ pub fn ppc_q3_trimesh_set_data(
     q3_cameras: &mut Vec<PpcQ3CameraRecord>,
     q3_lights: &mut Vec<PpcQ3LightRecord>,
 ) -> bool {
-    let trimesh = cpu.gpr[3];
-    let data_ptr = cpu.gpr[4];
-    if trimesh == 0 || data_ptr == 0 {
-        return false;
-    }
-    let Some(data) = ppc_q3_read_bytes(memory, data_ptr, PPC_Q3_TRIMESH_DATA_SIZE) else {
-        return false;
-    };
-    ppc_q3_trace_trimesh_header("SetData input", cpu, trimesh, &data);
-    if !ppc_q3_validate_trimesh_handle(q3_objects, q3_error_state, trimesh) {
-        return false;
-    }
-    let Some(record) = q3_objects
-        .iter_mut()
-        .find(|record| record.object == trimesh)
-    else {
-        return false;
-    };
-    record.object_type = PPC_Q3_TYPE_TRIMESH;
-    record.data_ptr = 0;
-    record.data_size = PPC_Q3_TRIMESH_DATA_SIZE;
-    let old_triangle_attribute_sets = q3_trimeshes
-        .iter()
-        .find(|record| record.trimesh == trimesh)
-        .map(|record| record.triangle_attribute_sets.clone())
-        .unwrap_or_default();
-    let triangle_attribute_sets =
-        ppc_q3_trimesh_retain_triangle_attribute_sets(memory, q3_objects, q3_object_refs, &data);
-    {
-        let mut stores = PpcQ3ObjectStores {
+    ppc_q3_trimesh_set_data_with_stores(
+        cpu,
+        memory,
+        &mut PpcQ3ObjectStores {
             q3_objects,
             q3_object_refs,
             q3_renderer_preferences,
@@ -6885,12 +6859,55 @@ pub fn ppc_q3_trimesh_set_data(
             q3_styles,
             q3_cameras,
             q3_lights,
-        };
-        for attribute_set in old_triangle_attribute_sets {
-            let _ = ppc_q3_object_release_reference(&mut stores, attribute_set);
-        }
+        },
+        q3_error_state,
+    )
+}
+
+pub(crate) fn ppc_q3_trimesh_set_data_with_stores(
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    stores: &mut PpcQ3ObjectStores<'_>,
+    q3_error_state: &mut PpcQ3ErrorState,
+) -> bool {
+    let trimesh = cpu.gpr[3];
+    let data_ptr = cpu.gpr[4];
+    if trimesh == 0 || data_ptr == 0 {
+        return false;
     }
-    ppc_q3_trimesh_store_data(q3_trimeshes, trimesh, data, triangle_attribute_sets);
+    let Some(data) = ppc_q3_read_bytes(memory, data_ptr, PPC_Q3_TRIMESH_DATA_SIZE) else {
+        return false;
+    };
+    ppc_q3_trace_trimesh_header("SetData input", cpu, trimesh, &data);
+    if !ppc_q3_validate_trimesh_handle(stores.q3_objects, q3_error_state, trimesh) {
+        return false;
+    }
+    let Some(record) = stores
+        .q3_objects
+        .iter_mut()
+        .find(|record| record.object == trimesh)
+    else {
+        return false;
+    };
+    record.object_type = PPC_Q3_TYPE_TRIMESH;
+    record.data_ptr = 0;
+    record.data_size = PPC_Q3_TRIMESH_DATA_SIZE;
+    let old_triangle_attribute_sets = stores
+        .q3_trimeshes
+        .iter()
+        .find(|record| record.trimesh == trimesh)
+        .map(|record| record.triangle_attribute_sets.clone())
+        .unwrap_or_default();
+    let triangle_attribute_sets = ppc_q3_trimesh_retain_triangle_attribute_sets(
+        memory,
+        stores.q3_objects,
+        stores.q3_object_refs,
+        &data,
+    );
+    for attribute_set in old_triangle_attribute_sets {
+        let _ = ppc_q3_object_release_reference(stores, attribute_set);
+    }
+    ppc_q3_trimesh_store_data(stores.q3_trimeshes, trimesh, data, triangle_attribute_sets);
     true
 }
 
@@ -10117,49 +10134,14 @@ pub fn ppc_q3_attribute_set_add(
     q3_cameras: &mut Vec<PpcQ3CameraRecord>,
     q3_lights: &mut Vec<PpcQ3LightRecord>,
 ) -> bool {
-    let attribute_set = cpu.gpr[3];
-    let attribute_type = cpu.gpr[4];
-    let data_ptr = cpu.gpr[5];
-    if data_ptr == 0 {
-        return false;
-    }
-    let Some(data_size) = ppc_q3_attribute_data_size(attribute_type) else {
-        return false;
-    };
-    let Some(data) = ppc_q3_read_bytes(memory, data_ptr, data_size) else {
-        return false;
-    };
-    if !ppc_q3_validate_attribute_set_handle(q3_objects, q3_error_state, attribute_set) {
-        return false;
-    }
-    let Some(surface_shader) =
-        ppc_q3_attribute_surface_shader_handle_for_data(attribute_type, &data)
-    else {
-        ppc_q3_attribute_store_data(q3_attributes, attribute_set, attribute_type, data);
-        return true;
-    };
-    if !ppc_q3_attribute_surface_shader_accepts_object(q3_objects, q3_error_state, surface_shader) {
-        return false;
-    }
-    let old_surface_shader = q3_attributes
-        .iter()
-        .find(|record| {
-            record.attribute_set == attribute_set && record.attribute_type == attribute_type
-        })
-        .and_then(ppc_q3_attribute_surface_shader_handle)
-        .unwrap_or(0);
-    if old_surface_shader == surface_shader {
-        ppc_q3_attribute_store_data(q3_attributes, attribute_set, attribute_type, data);
-        return true;
-    }
-    let surface_shader_exists = ppc_q3_object_exists(q3_objects, surface_shader);
-    let retained = ppc_q3_object_retain(q3_objects, q3_object_refs, surface_shader);
-    ppc_q3_attribute_store_data(q3_attributes, attribute_set, attribute_type, data);
-    if old_surface_shader != 0 && old_surface_shader != surface_shader {
-        let mut stores = PpcQ3ObjectStores {
+    ppc_q3_attribute_set_add_with_stores(
+        cpu,
+        memory,
+        &mut PpcQ3ObjectStores {
             q3_objects,
             q3_object_refs,
             q3_renderer_preferences,
+            q3_attributes,
             q3_files,
             q3_group_memberships,
             q3_file_groups,
@@ -10175,7 +10157,6 @@ pub fn ppc_q3_attribute_set_add(
             q3_retained_frames,
             q3_fog_styles,
             q3_memory_storages,
-            q3_attributes,
             q3_shader_uv_transforms,
             q3_shader_boundaries,
             q3_mipmap_textures,
@@ -10185,8 +10166,62 @@ pub fn ppc_q3_attribute_set_add(
             q3_styles,
             q3_cameras,
             q3_lights,
-        };
-        let _ = ppc_q3_object_release_reference(&mut stores, old_surface_shader);
+        },
+        q3_error_state,
+    )
+}
+
+pub(crate) fn ppc_q3_attribute_set_add_with_stores(
+    cpu: &PpcCpu,
+    memory: &mut PpcSectionMem,
+    stores: &mut PpcQ3ObjectStores<'_>,
+    q3_error_state: &mut PpcQ3ErrorState,
+) -> bool {
+    let attribute_set = cpu.gpr[3];
+    let attribute_type = cpu.gpr[4];
+    let data_ptr = cpu.gpr[5];
+    if data_ptr == 0 {
+        return false;
+    }
+    let Some(data_size) = ppc_q3_attribute_data_size(attribute_type) else {
+        return false;
+    };
+    let Some(data) = ppc_q3_read_bytes(memory, data_ptr, data_size) else {
+        return false;
+    };
+    if !ppc_q3_validate_attribute_set_handle(stores.q3_objects, q3_error_state, attribute_set) {
+        return false;
+    }
+    let Some(surface_shader) =
+        ppc_q3_attribute_surface_shader_handle_for_data(attribute_type, &data)
+    else {
+        ppc_q3_attribute_store_data(stores.q3_attributes, attribute_set, attribute_type, data);
+        return true;
+    };
+    if !ppc_q3_attribute_surface_shader_accepts_object(
+        stores.q3_objects,
+        q3_error_state,
+        surface_shader,
+    ) {
+        return false;
+    }
+    let old_surface_shader = stores
+        .q3_attributes
+        .iter()
+        .find(|record| {
+            record.attribute_set == attribute_set && record.attribute_type == attribute_type
+        })
+        .and_then(ppc_q3_attribute_surface_shader_handle)
+        .unwrap_or(0);
+    if old_surface_shader == surface_shader {
+        ppc_q3_attribute_store_data(stores.q3_attributes, attribute_set, attribute_type, data);
+        return true;
+    }
+    let surface_shader_exists = ppc_q3_object_exists(stores.q3_objects, surface_shader);
+    let retained = ppc_q3_object_retain(stores.q3_objects, stores.q3_object_refs, surface_shader);
+    ppc_q3_attribute_store_data(stores.q3_attributes, attribute_set, attribute_type, data);
+    if old_surface_shader != 0 && old_surface_shader != surface_shader {
+        let _ = ppc_q3_object_release_reference(stores, old_surface_shader);
     }
     retained || !surface_shader_exists
 }
@@ -10325,29 +10360,13 @@ pub fn ppc_q3_attribute_set_clear(
     q3_cameras: &mut Vec<PpcQ3CameraRecord>,
     q3_lights: &mut Vec<PpcQ3LightRecord>,
 ) -> bool {
-    let attribute_set = cpu.gpr[3];
-    let attribute_type = cpu.gpr[4];
-    if attribute_type == PPC_Q3_ATTRIBUTE_TYPE_NONE {
-        return false;
-    }
-    if !ppc_q3_validate_attribute_set_handle(q3_objects, q3_error_state, attribute_set) {
-        return false;
-    }
-    let released_surface_shaders: Vec<u32> = q3_attributes
-        .iter()
-        .filter(|record| {
-            record.attribute_set == attribute_set && record.attribute_type == attribute_type
-        })
-        .filter_map(ppc_q3_attribute_surface_shader_handle)
-        .collect();
-    q3_attributes.retain(|record| {
-        !(record.attribute_set == attribute_set && record.attribute_type == attribute_type)
-    });
-    if !released_surface_shaders.is_empty() {
-        let mut stores = PpcQ3ObjectStores {
+    ppc_q3_attribute_set_clear_with_stores(
+        cpu,
+        &mut PpcQ3ObjectStores {
             q3_objects,
             q3_object_refs,
             q3_renderer_preferences,
+            q3_attributes,
             q3_files,
             q3_group_memberships,
             q3_file_groups,
@@ -10363,7 +10382,6 @@ pub fn ppc_q3_attribute_set_clear(
             q3_retained_frames,
             q3_fog_styles,
             q3_memory_storages,
-            q3_attributes,
             q3_shader_uv_transforms,
             q3_shader_boundaries,
             q3_mipmap_textures,
@@ -10373,10 +10391,37 @@ pub fn ppc_q3_attribute_set_clear(
             q3_styles,
             q3_cameras,
             q3_lights,
-        };
-        for surface_shader in released_surface_shaders {
-            let _ = ppc_q3_object_release_reference(&mut stores, surface_shader);
-        }
+        },
+        q3_error_state,
+    )
+}
+
+pub(crate) fn ppc_q3_attribute_set_clear_with_stores(
+    cpu: &PpcCpu,
+    stores: &mut PpcQ3ObjectStores<'_>,
+    q3_error_state: &mut PpcQ3ErrorState,
+) -> bool {
+    let attribute_set = cpu.gpr[3];
+    let attribute_type = cpu.gpr[4];
+    if attribute_type == PPC_Q3_ATTRIBUTE_TYPE_NONE {
+        return false;
+    }
+    if !ppc_q3_validate_attribute_set_handle(stores.q3_objects, q3_error_state, attribute_set) {
+        return false;
+    }
+    let released_surface_shaders: Vec<u32> = stores
+        .q3_attributes
+        .iter()
+        .filter(|record| {
+            record.attribute_set == attribute_set && record.attribute_type == attribute_type
+        })
+        .filter_map(ppc_q3_attribute_surface_shader_handle)
+        .collect();
+    stores.q3_attributes.retain(|record| {
+        !(record.attribute_set == attribute_set && record.attribute_type == attribute_type)
+    });
+    for surface_shader in released_surface_shaders {
+        let _ = ppc_q3_object_release_reference(stores, surface_shader);
     }
     true
 }
@@ -11732,65 +11777,13 @@ pub fn ppc_q3_file_set_storage(
     q3_cameras: &mut Vec<PpcQ3CameraRecord>,
     q3_lights: &mut Vec<PpcQ3LightRecord>,
 ) -> bool {
-    let file = cpu.gpr[3];
-    let storage = cpu.gpr[4];
-    if !ppc_q3_validate_file_handle(q3_objects, q3_error_state, file)
-        || !ppc_q3_validate_storage_handle(q3_objects, q3_error_state, storage)
-    {
-        return false;
-    }
-    let old_storage = q3_files
-        .iter()
-        .find(|record| record.file == file)
-        .map(|record| record.storage)
-        .unwrap_or(0);
-    if old_storage == storage {
-        return true;
-    }
-    let retained = ppc_q3_object_retain(q3_objects, q3_object_refs, storage);
-    let Some(record) = ppc_q3_file_mut(q3_files, file) else {
-        if retained {
-            let mut stores = PpcQ3ObjectStores {
-                q3_objects,
-                q3_object_refs,
-                q3_renderer_preferences,
-                q3_files,
-                q3_group_memberships,
-                q3_file_groups,
-                q3_views,
-                q3_submissions,
-                q3_view_transforms,
-                q3_submission_transforms,
-                q3_view_materials,
-                q3_submission_materials,
-                q3_submission_lights,
-                q3_view_state_stack,
-                q3_completed_frames,
-                q3_retained_frames,
-                q3_fog_styles,
-                q3_memory_storages,
-                q3_attributes,
-                q3_shader_uv_transforms,
-                q3_shader_boundaries,
-                q3_mipmap_textures,
-                q3_texture_shaders,
-                q3_draw_contexts,
-                q3_trimeshes,
-                q3_styles,
-                q3_cameras,
-                q3_lights,
-            };
-            let _ = ppc_q3_object_release_reference(&mut stores, storage);
-        }
-        return false;
-    };
-    record.storage = storage;
-    if old_storage != 0 {
-        let mut stores = PpcQ3ObjectStores {
+    ppc_q3_file_set_storage_with_stores(
+        cpu,
+        &mut PpcQ3ObjectStores {
+            q3_files,
             q3_objects,
             q3_object_refs,
             q3_renderer_preferences,
-            q3_files,
             q3_group_memberships,
             q3_file_groups,
             q3_views,
@@ -11815,8 +11808,42 @@ pub fn ppc_q3_file_set_storage(
             q3_styles,
             q3_cameras,
             q3_lights,
-        };
-        let _ = ppc_q3_object_release_reference(&mut stores, old_storage);
+        },
+        q3_error_state,
+    )
+}
+
+pub(crate) fn ppc_q3_file_set_storage_with_stores(
+    cpu: &PpcCpu,
+    stores: &mut PpcQ3ObjectStores<'_>,
+    q3_error_state: &mut PpcQ3ErrorState,
+) -> bool {
+    let file = cpu.gpr[3];
+    let storage = cpu.gpr[4];
+    if !ppc_q3_validate_file_handle(stores.q3_objects, q3_error_state, file)
+        || !ppc_q3_validate_storage_handle(stores.q3_objects, q3_error_state, storage)
+    {
+        return false;
+    }
+    let old_storage = stores
+        .q3_files
+        .iter()
+        .find(|record| record.file == file)
+        .map(|record| record.storage)
+        .unwrap_or(0);
+    if old_storage == storage {
+        return true;
+    }
+    let retained = ppc_q3_object_retain(stores.q3_objects, stores.q3_object_refs, storage);
+    let Some(record) = ppc_q3_file_mut(stores.q3_files, file) else {
+        if retained {
+            let _ = ppc_q3_object_release_reference(stores, storage);
+        }
+        return false;
+    };
+    record.storage = storage;
+    if old_storage != 0 {
+        let _ = ppc_q3_object_release_reference(stores, old_storage);
     }
     retained
 }
@@ -11855,42 +11882,34 @@ pub fn ppc_q3_file_open_read(
             .is_some()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn ppc_q3_file_read_object(
     cpu: &PpcCpu,
     process_memory_manager: &mut ProcessNativeMemoryManager,
     memory: &mut PpcSectionMem,
-    q3_objects: &mut Vec<PpcQ3ObjectRecord>,
-    q3_object_refs: &mut Vec<PpcQ3ObjectReferenceRecord>,
+    stores: &mut PpcQ3ObjectStores<'_>,
     next_q3_object: &mut u32,
     heap_cursor: &mut u32,
     heap_limit: u32,
     last_mem_error: &mut i16,
     q3_error_state: &mut PpcQ3ErrorState,
-    q3_files: &mut [PpcQ3FileRecord],
-    q3_memory_storages: &mut Vec<PpcQ3MemoryStorageRecord>,
-    q3_group_memberships: &mut Vec<PpcQ3GroupMembershipRecord>,
-    q3_file_groups: &mut Vec<PpcQ3FileGroupRecord>,
-    q3_attributes: &mut Vec<PpcQ3AttributeRecord>,
-    q3_trimeshes: &mut Vec<PpcQ3TriMeshRecord>,
-    q3_mipmap_textures: &mut Vec<PpcQ3MipmapTextureRecord>,
-    q3_texture_shaders: &mut Vec<PpcQ3TextureShaderRecord>,
-    q3_styles: &mut Vec<PpcQ3StyleRecord>,
 ) -> u32 {
     let file = cpu.gpr[3];
-    if !ppc_q3_validate_file_handle(q3_objects, q3_error_state, file) {
+    if !ppc_q3_validate_file_handle(stores.q3_objects, q3_error_state, file) {
         return 0;
     }
-    let Some(file_index) = q3_files.iter().position(|record| record.file == file) else {
+    let Some(file_index) = stores.q3_files.iter().position(|record| record.file == file) else {
         return 0;
     };
-    let file_record = q3_files[file_index];
+    let file_record = stores.q3_files[file_index];
     if !file_record.is_open || file_record.storage == 0 {
         return 0;
     }
-    if !ppc_q3_validate_storage_handle(q3_objects, q3_error_state, file_record.storage) {
+    if !ppc_q3_validate_storage_handle(stores.q3_objects, q3_error_state, file_record.storage) {
         return 0;
     }
-    let Some(storage_record) = q3_objects
+    let Some(storage_record) = stores
+        .q3_objects
         .iter()
         .find(|record| record.object == file_record.storage)
         .copied()
@@ -11900,15 +11919,15 @@ pub(crate) fn ppc_q3_file_read_object(
     let Some(chunk) =
         ppc_q3_file_next_object_chunk(memory, storage_record, file_record.read_offset)
     else {
-        q3_files[file_index].read_offset = storage_record.data_size;
+        stores.q3_files[file_index].read_offset = storage_record.data_size;
         return 0;
     };
     let Some(data_ptr) = storage_record.data_ptr.checked_add(chunk.offset) else {
-        q3_files[file_index].read_offset = storage_record.data_size;
+        stores.q3_files[file_index].read_offset = storage_record.data_size;
         return 0;
     };
     let object = ppc_q3_alloc_object(
-        q3_objects,
+        stores.q3_objects,
         next_q3_object,
         PpcQ3ObjectKind::Generic,
         chunk.object_type,
@@ -11929,7 +11948,11 @@ pub(crate) fn ppc_q3_file_read_object(
                 chunk.group_depth
             );
         }
-        if let Some(record) = q3_objects.iter_mut().find(|record| record.object == object) {
+        if let Some(record) = stores
+            .q3_objects
+            .iter_mut()
+            .find(|record| record.object == object)
+        {
             record.source = PpcQ3ObjectSource {
                 file,
                 offset: chunk.offset,
@@ -11938,25 +11961,29 @@ pub(crate) fn ppc_q3_file_read_object(
             };
         }
         let parent_group = ppc_q3_file_ensure_group_stack(
-            q3_objects,
-            q3_object_refs,
+            stores.q3_objects,
+            stores.q3_object_refs,
             next_q3_object,
-            q3_group_memberships,
-            q3_file_groups,
+            stores.q3_group_memberships,
+            stores.q3_file_groups,
             file,
             storage_record,
             &chunk.group_stack,
         );
         if let Some(parent_group) = parent_group {
             ppc_q3_file_group_add_member(
-                q3_objects, q3_object_refs, q3_group_memberships, q3_file_groups,
-                parent_group, object,
+                stores.q3_objects,
+                stores.q3_object_refs,
+                stores.q3_group_memberships,
+                stores.q3_file_groups,
+                parent_group,
+                object,
             );
         }
         ppc_q3_file_record_object_body(
             process_memory_manager,
             memory,
-            q3_objects,
+            stores.q3_objects,
             next_q3_object,
             object,
             chunk.object_type,
@@ -11965,24 +11992,24 @@ pub(crate) fn ppc_q3_file_read_object(
             heap_cursor,
             heap_limit,
             last_mem_error,
-            q3_memory_storages,
-            q3_trimeshes,
-            q3_mipmap_textures,
-            q3_styles,
+            stores.q3_memory_storages,
+            stores.q3_trimeshes,
+            stores.q3_mipmap_textures,
+            stores.q3_styles,
         );
         if chunk.object_type == PPC_Q3_TYPE_CONTAINER {
             let container_state = ppc_q3_file_record_container_children(
                 process_memory_manager,
                 memory,
-                q3_objects,
+                stores.q3_objects,
                 next_q3_object,
-                q3_memory_storages,
-                q3_group_memberships,
-                q3_attributes,
-                q3_trimeshes,
-                q3_mipmap_textures,
-                q3_texture_shaders,
-                q3_styles,
+                stores.q3_memory_storages,
+                stores.q3_group_memberships,
+                stores.q3_attributes,
+                stores.q3_trimeshes,
+                stores.q3_mipmap_textures,
+                stores.q3_texture_shaders,
+                stores.q3_styles,
                 heap_cursor,
                 heap_limit,
                 last_mem_error,
@@ -11997,12 +12024,12 @@ pub(crate) fn ppc_q3_file_read_object(
             if chunk.parent_group_type == PPC_Q3_TYPE_NONE && chunk.group_depth == 0 {
                 if let Some(root_child) = container_state.root_child {
                     ppc_q3_file_promote_container_root_object(
-                        q3_objects,
-                        q3_attributes,
-                        q3_trimeshes,
-                        q3_mipmap_textures,
-                        q3_texture_shaders,
-                        q3_styles,
+                        stores.q3_objects,
+                        stores.q3_attributes,
+                        stores.q3_trimeshes,
+                        stores.q3_mipmap_textures,
+                        stores.q3_texture_shaders,
+                        stores.q3_styles,
                         object,
                         root_child,
                     );
@@ -12010,17 +12037,17 @@ pub(crate) fn ppc_q3_file_read_object(
             }
             if let Some(parent_group) = parent_group {
                 ppc_q3_file_mirror_container_geometry_into_group(
-                    q3_group_memberships,
-                    q3_objects,
-                    q3_object_refs,
-                    q3_file_groups,
+                    stores.q3_group_memberships,
+                    stores.q3_objects,
+                    stores.q3_object_refs,
+                    stores.q3_file_groups,
                     parent_group,
                     object,
                 );
             }
         }
-        q3_files[file_index].read_offset = chunk.next_offset;
-        q3_files[file_index].read_object = object;
+        stores.q3_files[file_index].read_offset = chunk.next_offset;
+        stores.q3_files[file_index].read_object = object;
     }
     object
 }
@@ -14197,103 +14224,39 @@ pub fn ppc_q3_view_set_light_group(
     q3_lights: &mut Vec<PpcQ3LightRecord>,
     q3_error_state: &mut PpcQ3ErrorState,
 ) -> bool {
-    let view = cpu.gpr[3];
-    let light_group = cpu.gpr[4];
-    if view == 0 || light_group == 0 {
-        q3_error_state.post(PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER);
-        return false;
-    }
-    if !ppc_q3_validate_view_handle(q3_objects, q3_error_state, view)
-        || !ppc_q3_view_slot_accepts_object(
-            q3_objects,
-            q3_error_state,
-            PpcQ3ViewSlot::LightGroup,
-            light_group,
-        )
-    {
-        return false;
-    }
-    let old_light_group = q3_views
-        .iter()
-        .find(|record| record.view == view)
-        .map(|record| record.light_group)
-        .unwrap_or(0);
-    if old_light_group == light_group {
-        return true;
-    }
-    let retained = ppc_q3_object_retain(q3_objects, q3_object_refs, light_group);
-    if !retained {
-        q3_error_state.post(PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER);
-        return false;
-    }
-    if !ppc_q3_view_set_slot(cpu, q3_views, PpcQ3ViewSlot::LightGroup) {
-        let mut stores = PpcQ3ObjectStores {
-            q3_objects,
-            q3_object_refs,
-            q3_renderer_preferences,
-            q3_files,
-            q3_group_memberships,
-            q3_file_groups,
-            q3_views,
-            q3_submissions,
-            q3_view_transforms,
-            q3_submission_transforms,
-            q3_view_materials,
-            q3_submission_materials,
-            q3_submission_lights,
-            q3_view_state_stack,
-            q3_completed_frames,
-            q3_retained_frames,
-            q3_fog_styles,
-            q3_memory_storages,
-            q3_attributes,
-            q3_shader_uv_transforms,
-            q3_shader_boundaries,
-            q3_mipmap_textures,
-            q3_texture_shaders,
-            q3_draw_contexts,
-            q3_trimeshes,
-            q3_styles,
-            q3_cameras,
-            q3_lights,
-        };
-        let _ = ppc_q3_object_release_reference(&mut stores, light_group);
-        return false;
-    }
-    if old_light_group != 0 {
-        let mut stores = PpcQ3ObjectStores {
-            q3_objects,
-            q3_object_refs,
-            q3_renderer_preferences,
-            q3_files,
-            q3_group_memberships,
-            q3_file_groups,
-            q3_views,
-            q3_submissions,
-            q3_view_transforms,
-            q3_submission_transforms,
-            q3_view_materials,
-            q3_submission_materials,
-            q3_submission_lights,
-            q3_view_state_stack,
-            q3_completed_frames,
-            q3_retained_frames,
-            q3_fog_styles,
-            q3_memory_storages,
-            q3_attributes,
-            q3_shader_uv_transforms,
-            q3_shader_boundaries,
-            q3_mipmap_textures,
-            q3_texture_shaders,
-            q3_draw_contexts,
-            q3_trimeshes,
-            q3_styles,
-            q3_cameras,
-            q3_lights,
-        };
-        let _ = ppc_q3_object_release_reference(&mut stores, old_light_group);
-    }
-    true
+    ppc_q3_view_set_owned_slot(
+        cpu,
+        q3_views,
+        q3_objects,
+        q3_object_refs,
+        q3_renderer_preferences,
+        q3_files,
+        q3_group_memberships,
+        q3_file_groups,
+        q3_submissions,
+        q3_view_transforms,
+        q3_submission_transforms,
+        q3_view_materials,
+        q3_submission_materials,
+        q3_submission_lights,
+        q3_view_state_stack,
+        q3_completed_frames,
+        q3_retained_frames,
+        q3_fog_styles,
+        q3_memory_storages,
+        q3_attributes,
+        q3_shader_uv_transforms,
+        q3_shader_boundaries,
+        q3_mipmap_textures,
+        q3_texture_shaders,
+        q3_draw_contexts,
+        q3_trimeshes,
+        q3_styles,
+        q3_cameras,
+        q3_lights,
+        PpcQ3ViewSlot::LightGroup,
+        q3_error_state,
+    )
 }
 
 pub fn ppc_q3_view_set_owned_slot(
@@ -14329,18 +14292,62 @@ pub fn ppc_q3_view_set_owned_slot(
     slot: PpcQ3ViewSlot,
     q3_error_state: &mut PpcQ3ErrorState,
 ) -> bool {
+    ppc_q3_view_set_owned_slot_with_stores(
+        cpu,
+        &mut PpcQ3ObjectStores {
+            q3_views,
+            q3_objects,
+            q3_object_refs,
+            q3_renderer_preferences,
+            q3_files,
+            q3_group_memberships,
+            q3_file_groups,
+            q3_submissions,
+            q3_view_transforms,
+            q3_submission_transforms,
+            q3_view_materials,
+            q3_submission_materials,
+            q3_submission_lights,
+            q3_view_state_stack,
+            q3_completed_frames,
+            q3_retained_frames,
+            q3_fog_styles,
+            q3_memory_storages,
+            q3_attributes,
+            q3_shader_uv_transforms,
+            q3_shader_boundaries,
+            q3_mipmap_textures,
+            q3_texture_shaders,
+            q3_draw_contexts,
+            q3_trimeshes,
+            q3_styles,
+            q3_cameras,
+            q3_lights,
+        },
+        slot,
+        q3_error_state,
+    )
+}
+
+pub(crate) fn ppc_q3_view_set_owned_slot_with_stores(
+    cpu: &PpcCpu,
+    stores: &mut PpcQ3ObjectStores<'_>,
+    slot: PpcQ3ViewSlot,
+    q3_error_state: &mut PpcQ3ErrorState,
+) -> bool {
     let view = cpu.gpr[3];
     let value = cpu.gpr[4];
     if view == 0 || value == 0 {
         q3_error_state.post(PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER);
         return false;
     }
-    if !ppc_q3_validate_view_handle(q3_objects, q3_error_state, view)
-        || !ppc_q3_view_slot_accepts_object(q3_objects, q3_error_state, slot, value)
+    if !ppc_q3_validate_view_handle(stores.q3_objects, q3_error_state, view)
+        || !ppc_q3_view_slot_accepts_object(stores.q3_objects, q3_error_state, slot, value)
     {
         return false;
     }
-    let old_value = q3_views
+    let old_value = stores
+        .q3_views
         .iter()
         .find(|record| record.view == view)
         .map(|record| ppc_q3_view_slot_value(record, slot))
@@ -14348,77 +14355,17 @@ pub fn ppc_q3_view_set_owned_slot(
     if old_value == value {
         return true;
     }
-    let retained = ppc_q3_object_retain(q3_objects, q3_object_refs, value);
+    let retained = ppc_q3_object_retain(stores.q3_objects, stores.q3_object_refs, value);
     if !retained {
         q3_error_state.post(PPC_Q3_ERROR_INVALID_OBJECT_PARAMETER);
         return false;
     }
-    if !ppc_q3_view_set_slot(cpu, q3_views, slot) {
-        let mut stores = PpcQ3ObjectStores {
-            q3_objects,
-            q3_object_refs,
-            q3_renderer_preferences,
-            q3_files,
-            q3_group_memberships,
-            q3_file_groups,
-            q3_views,
-            q3_submissions,
-            q3_view_transforms,
-            q3_submission_transforms,
-            q3_view_materials,
-            q3_submission_materials,
-            q3_submission_lights,
-            q3_view_state_stack,
-            q3_completed_frames,
-            q3_retained_frames,
-            q3_fog_styles,
-            q3_memory_storages,
-            q3_attributes,
-            q3_shader_uv_transforms,
-            q3_shader_boundaries,
-            q3_mipmap_textures,
-            q3_texture_shaders,
-            q3_draw_contexts,
-            q3_trimeshes,
-            q3_styles,
-            q3_cameras,
-            q3_lights,
-        };
-        let _ = ppc_q3_object_release_reference(&mut stores, value);
+    if !ppc_q3_view_set_slot(cpu, stores.q3_views, slot) {
+        let _ = ppc_q3_object_release_reference(stores, value);
         return false;
     }
     if old_value != 0 {
-        let mut stores = PpcQ3ObjectStores {
-            q3_objects,
-            q3_object_refs,
-            q3_renderer_preferences,
-            q3_files,
-            q3_group_memberships,
-            q3_file_groups,
-            q3_views,
-            q3_submissions,
-            q3_view_transforms,
-            q3_submission_transforms,
-            q3_view_materials,
-            q3_submission_materials,
-            q3_submission_lights,
-            q3_view_state_stack,
-            q3_completed_frames,
-            q3_retained_frames,
-            q3_fog_styles,
-            q3_memory_storages,
-            q3_attributes,
-            q3_shader_uv_transforms,
-            q3_shader_boundaries,
-            q3_mipmap_textures,
-            q3_texture_shaders,
-            q3_draw_contexts,
-            q3_trimeshes,
-            q3_styles,
-            q3_cameras,
-            q3_lights,
-        };
-        let _ = ppc_q3_object_release_reference(&mut stores, old_value);
+        let _ = ppc_q3_object_release_reference(stores, old_value);
     }
     true
 }
