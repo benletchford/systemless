@@ -2554,3 +2554,17 @@ fn ppc_te_word_bounds_attach_a_spaced_dollar_unless_it_prefixes_an_amount() {
     }
     assert_eq!(ppc_te_word_bounds(b"a $b", 2), (2, 3));
 }
+
+#[test]
+fn ppc_te_word_bounds_include_section_and_plus_minus_after_nonbreaking_space() {
+    // Mac OS 8.1 Find File selects through § or ± but stops before b.
+    for mark in [0xA4, 0xB1] {
+        let text = [b'a', 0xCA, mark, b'b'];
+        for offset in 0..3 {
+            assert_eq!(ppc_te_word_bounds(&text, offset), (0, 3));
+        }
+        assert_eq!(ppc_te_word_bounds(&text, 3), (3, 4));
+        assert_eq!(ppc_te_word_bounds(&[b'a', b' ', mark, b'b'], 0), (0, 1));
+        assert_eq!(ppc_te_word_bounds(&[b'a', mark, b'b'], 1), (1, 2));
+    }
+}
