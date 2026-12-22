@@ -5590,6 +5590,13 @@ impl super::TrapDispatcher {
         // Clamp to menu bar height — the Window Manager never draws
         // chrome into the menu bar area.
         let menu_bar_height = bus.read_word(crate::memory::globals::addr::MBAR_HEIGHT) as i16;
+        // A dragged window can leave only part of the title visible. Clip
+        // each stroke so neither theme paints the menu bar or guest content.
+        let close_ink = |top, left| {
+            let (y, x, start, end) = Self::close_box_geometry(top, left, menu_bar_height);
+            crate::window_manager::standard_close_ink(y, x)
+                .map(|(t, l, b, r)| (t.max(start), l, b.min(end), r))
+        };
         let chrome = crate::window_manager::standard_window_chrome_with_close_ink(
             self.window_bounds,
             menu_bar_height,
@@ -5601,11 +5608,7 @@ impl super::TrapDispatcher {
             Self::window_is_document_proc(self.window_proc_id),
             self.go_away_flag,
             matches!(self.window_proc_id, 8 | 12),
-            |top, left| {
-                let (y, x, start, end) = Self::close_box_geometry(top, left, menu_bar_height);
-                crate::window_manager::standard_close_ink(y, x)
-                    .map(|(t, l, b, r)| (t.max(start), l, b.min(end), r))
-            },
+            close_ink,
         );
         let (tb_top, tb_left, tb_bottom_exclusive, tb_right) = chrome.background;
         let tb_bottom = tb_bottom_exclusive.saturating_sub(1);
@@ -5803,55 +5806,14 @@ impl super::TrapDispatcher {
                 // The 1-pixel gap between the two shapes gives the close box its
                 // characteristic 3D-button appearance.
                 // Inside Macintosh Volume V, V-188 figure 5-3.
-                if has_go_away {
-                    let cb_size: i16 = 11;
-                    let interior_top = tb_top + 1;
-                    let interior_height = tb_bottom - interior_top;
-                    let cb_top = interior_top + (interior_height - cb_size) / 2;
-                    let cb_left = tb_left + 9; // 1px border + 8px padding
-
-                    // Top-left L: full 11-wide top edge + full 11-tall left edge
-                    Self::fb_hline(
-                        bus,
-                        screen_base,
-                        row_bytes,
-                        pixel_size,
-                        screen_width,
-                        screen_height,
-                        cb_top,
-                        cb_left,
-                        cb_left + cb_size,
-                        true,
-                    );
-                    Self::fb_vline(bus, screen, cb_left, cb_top, cb_top + cb_size, true);
-
-                    // Bottom-right Γ: 8-tall right edge + 8-wide bottom edge,
-                    // inset 2 from the top-left and 1 from the bottom-right.
-                    let inner_right = cb_left + cb_size - 2; // x=cb_left+9
-                    let inner_bottom = cb_top + cb_size - 2; // y=cb_top+9
-                    Self::fb_vline(
-                        bus,
-                        screen,
-                        inner_right,
-                        cb_top + 2,
-                        cb_top + cb_size - 1,
-                        true,
-                    );
-                    Self::fb_hline(
-                        bus,
-                        screen_base,
-                        row_bytes,
-                        pixel_size,
-                        screen_width,
-                        screen_height,
-                        inner_bottom,
-                        cb_left + 2,
-                        cb_left + cb_size - 1,
-                        true,
-                    );
-                }
-
-                for (top, left, bottom, right) in chrome.zoom_ink.iter().copied() {
+                let close_strokes = has_go_away
+                    .then(|| close_ink(wind_top, wind_left))
+                    .into_iter()
+                    .flatten()
+                    .filter(|(top, _, bottom, _)| top < bottom);
+                for (top, left, bottom, right) in
+                    close_strokes.chain(chrome.zoom_ink.iter().copied())
+                {
                     Self::fb_fill_rect(
                         bus,
                         screen_base,
