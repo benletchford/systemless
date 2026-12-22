@@ -2542,3 +2542,15 @@ fn ppc_te_word_bounds_join_numeric_prefixes_across_nonbreaking_spaces() {
         assert_eq!(ppc_te_word_bounds(&[b'1', 0xCA, prefix, b'a'], 0), (0, 1));
     }
 }
+
+#[test]
+fn ppc_te_word_bounds_attach_a_spaced_dollar_unless_it_prefixes_an_amount() {
+    for offset in 0..3 {
+        assert_eq!(ppc_te_word_bounds(b"a\xCA$b", offset), (0, 3));
+    }
+    assert_eq!(ppc_te_word_bounds(b"a\xCA$b", 3), (3, 4));
+    for offset in 0..4 {
+        assert_eq!(ppc_te_word_bounds(b"a\xCA$2", offset), (0, 4));
+    }
+    assert_eq!(ppc_te_word_bounds(b"a $b", 2), (2, 3));
+}
