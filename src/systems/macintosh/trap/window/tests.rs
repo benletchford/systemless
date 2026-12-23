@@ -12454,3 +12454,33 @@ fn zoom_box_fits_the_visible_title_without_painting_the_menu() {
         }
     }
 }
+
+#[test]
+fn desktop_reaches_the_unpainted_corner_of_a_document_shadow() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+    let (base, stride, _, _, _) = disp.screen_mode;
+    let window = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, window, base, 129, 144, 471, 656, "Board", 4, true, true, true, 0,
+    );
+    let corner = base + 472 * stride + 143;
+    disp.restore_window_manager_desktop(&mut bus, true);
+    let desktop = bus.read_byte(corner - 2);
+    let stale = !desktop;
+    for addr in [corner, corner + 1, corner - stride] {
+        bus.write_byte(addr, stale);
+    }
+    disp.restore_window_manager_desktop(&mut bus, true);
+    assert_eq!(bus.read_byte(corner), desktop);
+    assert_eq!(bus.read_byte(corner + 1), stale);
+    assert_eq!(bus.read_byte(corner - stride), stale);
+
+    let other = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, other, base, 400, 100, 500, 200, "Cover", 4, true, true, true, 0,
+    );
+    bus.write_byte(corner, stale);
+    disp.restore_window_manager_desktop(&mut bus, true);
+    assert_eq!(bus.read_byte(corner), stale);
+}
