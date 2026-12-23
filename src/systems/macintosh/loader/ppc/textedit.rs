@@ -1749,13 +1749,6 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
             && text.get(i + 1).is_some_and(u8::is_ascii_digit)
     };
     let numeric_sign = |b: u8| matches!(b, b'%' | 0xA2 | 0xE4);
-    let spaced_mark = |b: u8| {
-        // All MacRoman separators bind here except potential numeric
-        // prefixes, which need the lookahead in trailing_mark.
-        (macroman_separator(b) && !prefix_mark(b))
-            || b == b'%'
-            || br#",/-':;!?&*@=#()+"_[]{}<>^|\"#.contains(&b)
-    };
     let suffix = |i: usize| {
         i > 0 && text.get(i).copied().is_some_and(numeric_sign) && text[i - 1].is_ascii_digit()
     };
@@ -1764,8 +1757,9 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
     let trailing_mark = |i: usize| {
         i > 0
             && text[i - 1] == 0xCA
-            // Without a following digit, a prefix mark ends the word on the left.
-            && text.get(i).is_some_and(|&b| spaced_mark(b) || (prefix_mark(b) && !prefix(i)))
+            // Punctuation binds to the left unless it starts a number.
+            && text.get(i).is_some_and(|&b| b.is_ascii_punctuation() || macroman_separator(b))
+            && !prefix(i)
     };
     // Roman TextEdit keeps an embedded nonbreaking space inside a word.
     // Use the same boundary for clicks on the gap and scans from either side.
