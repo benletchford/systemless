@@ -1498,7 +1498,7 @@ pub(super) fn ppc_list_draw(
     let Some(list_ptr) = memory.read_u32_be(record.handle).filter(|ptr| *ptr != 0) else {
         return;
     };
-    if record.definition != 0 {
+    if super::dispatch_control_definition::ppc_list_has_application_definition(memory, record) {
         // An application LDEF draws each visible cell in response to
         // lDrawMsg, sent once the List Manager call returns (More Macintosh
         // Toolbox (1993), pp. 4-102--4-104). A newer redraw replaces any
