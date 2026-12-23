@@ -1906,6 +1906,49 @@ pub enum PpcQuickDrawCompatibilityOperation {
     SetStdProcs,
 }
 
+/// The part of `rect` that ScrollRect moves, in port coordinates: its
+/// bounding box and the horizontal spans of each row.
+fn ppc_scroll_source_region(
+    memory: &mut PpcSectionMem,
+    surface: PpcQuickDrawSurface,
+    port: u32,
+    rect: (i16, i16, i16, i16),
+) -> Option<((i16, i16, i16, i16), Vec<Vec<i16>>)> {
+    let bound = |origin: i16, size: usize| {
+        ppc_i32_to_i16_saturating(i32::from(origin) + i32::try_from(size).unwrap_or(i32::MAX / 2))
+    };
+    let front = surface.front_buffer;
+    let clipped = [
+        rect.0.max(surface.top),
+        rect.1.max(surface.left),
+        rect.2.min(bound(surface.top, front.height as usize)),
+        rect.3.min(bound(surface.left, front.width as usize)),
+    ];
+    if clipped[0] >= clipped[2] || clipped[1] >= clipped[3] {
+        return None;
+    }
+    let mut storage = vec![0, 10];
+    for value in clipped {
+        storage.extend_from_slice(&value.to_be_bytes());
+    }
+    for offset in [
+        PPC_CGRAF_PORT_VIS_RGN_OFFSET,
+        PPC_CGRAF_PORT_CLIP_RGN_OFFSET,
+    ] {
+        let region = memory
+            .read_u32_be(port.wrapping_add(offset))
+            .and_then(|handle| ppc_region_storage(memory, handle));
+        if let Some(region) = region {
+            storage =
+                ppc_region_storage_boolean(&storage, &region, PpcRegionBooleanOp::Intersection)
+                    .ok()?;
+        }
+    }
+    let bbox = ppc_region_storage_bbox(&storage)?;
+    let rows = ppc_region_rows_for_band(&storage, bbox.0, bbox.2)?;
+    Some((bbox, rows))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ppc_erase_round_rect(
     memory: &mut PpcSectionMem,
@@ -2939,101 +2982,106 @@ pub(super) fn ppc_dispatch_quickdraw_compatibility(
                 if !matches!(front.depth, 1 | 2 | 4 | 8 | 16) {
                     return PpcImportAction::ReturnPreserve;
                 }
-                let requested_rect = surface.local_rect(port_rect);
-                // ScrollRect operates on the intersection of the requested
-                // rectangle and the live PixMap. Keep both the source
-                // snapshot and every destination write inside that
-                // intersection; otherwise a positive delta can overwrite
-                // pixels outside r.
-                let rect = (
-                    requested_rect.0.clamp(0, front.height as i32),
-                    requested_rect.1.clamp(0, front.width as i32),
-                    requested_rect.2.clamp(0, front.height as i32),
-                    requested_rect.3.clamp(0, front.width as i32),
-                );
-                let dh = cpu.gpr[4] as u16 as i16 as i32;
-                let dv = cpu.gpr[5] as u16 as i16 as i32;
-                if rect.0 < rect.2 && rect.1 < rect.3 {
-                    let width = (rect.3 - rect.1) as usize;
-                    let height = (rect.2 - rect.0) as usize;
+                // ScrollRect moves only the bits inside the intersection of
+                // the rectangle, the PixMap's bounds and the port's visRgn
+                // and clipRgn, so windows lying over the port stay intact.
+                // Every position in it that no bit moves to is filled with
+                // the background pattern and reported in updateRgn,
+                // including those whose source is covered. Imaging With
+                // QuickDraw (1994), p. 3-112.
+                let dh = i32::from(cpu.gpr[4] as u16 as i16);
+                let dv = i32::from(cpu.gpr[5] as u16 as i16);
+                let scrolled = ppc_scroll_source_region(memory, surface, current_gworld, port_rect)
+                    .filter(|_| dh != 0 || dv != 0);
+                let mut exposed_storage = vec![0, 10, 0, 0, 0, 0, 0, 0, 0, 0];
+                if let Some(((top, left, _, right), rows)) = scrolled {
+                    let width = (i32::from(right) - i32::from(left)) as usize;
+                    let port_left = i32::from(surface.left);
+                    let port_top = i32::from(surface.top);
                     let background_pattern = ppc_quickdraw_background_pattern(
                         memory,
                         current_gworld,
                         toolbox_startup.port_back_pattern(current_gworld),
                     );
-                    let mut pixels = vec![0; width * height];
-                    for y in rect.0..rect.2 {
-                        for x in rect.1..rect.3 {
-                            if let Some(pixel) = ppc_quickdraw_read_pixel(memory, front, (x, y)) {
-                                pixels[((y - rect.0) as usize) * width + (x - rect.1) as usize] =
-                                    pixel;
+                    let explicit_back_index = toolbox_startup
+                        .quickdraw_back_indices
+                        .get(&current_gworld)
+                        .copied();
+                    // Read all pixels before writing any destination pixel so
+                    // overlapping scrolls use the original raster.
+                    let mut pixels = vec![0; width * rows.len()];
+                    for (row, intervals) in rows.iter().enumerate() {
+                        let y = i32::from(top) + row as i32 - port_top;
+                        for span in intervals.chunks_exact(2) {
+                            for h in i32::from(span[0])..i32::from(span[1]) {
+                                if let Some(pixel) =
+                                    ppc_quickdraw_read_pixel(memory, front, (h - port_left, y))
+                                {
+                                    pixels[row * width + (h - i32::from(left)) as usize] = pixel;
+                                }
                             }
                         }
                     }
-                    // Read all pixels before writing any destination pixel so
-                    // overlapping scrolls use the original raster. Exposed
-                    // cells retain the port's background color/pattern pixel.
-                    for y in rect.0..rect.2 {
-                        for x in rect.1..rect.3 {
-                            let src_x = x - dh;
-                            let src_y = y - dv;
-                            let pixel = if src_x >= rect.1
-                                && src_x < rect.3
-                                && src_y >= rect.0
-                                && src_y < rect.2
-                            {
-                                pixels[((src_y - rect.0) as usize) * width
-                                    + (src_x - rect.1) as usize]
-                            } else {
-                                ppc_quickdraw_surface_background_pixel(
+                    let mut exposed_rows = Vec::with_capacity(rows.len());
+                    for (row, intervals) in rows.iter().enumerate() {
+                        let y = i32::from(top) + row as i32 - port_top;
+                        let source_row = usize::try_from(row as i32 - dv).ok();
+                        let shifted: Vec<i16> = source_row
+                            .and_then(|source| rows.get(source))
+                            .into_iter()
+                            .flat_map(|source| source.chunks_exact(2))
+                            .map(|span| {
+                                [span[0], span[1]]
+                                    .map(|h| ppc_i32_to_i16_saturating(i32::from(h) + dh))
+                            })
+                            .filter(|span| span[0] < span[1])
+                            .flatten()
+                            .collect();
+                        let moved = ppc_region_combine_rows(
+                            intervals,
+                            &shifted,
+                            PpcRegionBooleanOp::Intersection,
+                        );
+                        let exposed = ppc_region_combine_rows(
+                            intervals,
+                            &shifted,
+                            PpcRegionBooleanOp::Difference,
+                        );
+                        for span in moved.chunks_exact(2) {
+                            let source = source_row.unwrap_or_default() * width;
+                            for h in i32::from(span[0])..i32::from(span[1]) {
+                                let pixel = pixels[source + (h - dh - i32::from(left)) as usize];
+                                let _ = ppc_quickdraw_write_raw_pixel(
+                                    memory,
+                                    front,
+                                    (h - port_left, y),
+                                    pixel,
+                                );
+                            }
+                        }
+                        for span in exposed.chunks_exact(2) {
+                            for h in i32::from(span[0])..i32::from(span[1]) {
+                                let point = (h - port_left, y);
+                                let pixel = ppc_quickdraw_surface_background_pixel(
                                     memory,
                                     surface,
-                                    (x, y),
+                                    point,
                                     fore_color,
                                     back_color,
-                                    toolbox_startup
-                                        .quickdraw_back_indices
-                                        .get(&current_gworld)
-                                        .copied(),
+                                    explicit_back_index,
                                     background_pattern,
                                 )
-                                .unwrap_or(0)
-                            };
-                            let _ = ppc_quickdraw_write_raw_pixel(memory, front, (x, y), pixel);
+                                .unwrap_or(0);
+                                let _ = ppc_quickdraw_write_raw_pixel(memory, front, point, pixel);
+                            }
                         }
+                        exposed_rows.push(exposed);
+                    }
+                    if let Some(storage) = ppc_region_storage_from_rows(top, &exposed_rows) {
+                        exposed_storage = storage;
                     }
                 }
                 if cpu.gpr[6] != 0 {
-                    let top = ppc_i32_to_i16_saturating(i32::from(surface.top) + rect.0);
-                    let left = ppc_i32_to_i16_saturating(i32::from(surface.left) + rect.1);
-                    let bottom = ppc_i32_to_i16_saturating(i32::from(surface.top) + rect.2);
-                    let right = ppc_i32_to_i16_saturating(i32::from(surface.left) + rect.3);
-                    let width = i32::from(right) - i32::from(left);
-                    let height = i32::from(bottom) - i32::from(top);
-                    let horizontal_exposed = dh.unsigned_abs().min(width.max(0) as u32) as i32;
-                    let vertical_exposed = dv.unsigned_abs().min(height.max(0) as u32) as i32;
-                    let mut rows = vec![Vec::new(); height.max(0) as usize];
-                    for row in 0..height.max(0) {
-                        let full_row = (dv > 0 && row < vertical_exposed)
-                            || (dv < 0 && row >= height - vertical_exposed);
-                        rows[row as usize] = if full_row {
-                            vec![left, right]
-                        } else if horizontal_exposed > 0 && dh > 0 {
-                            vec![
-                                left,
-                                ppc_i32_to_i16_saturating(i32::from(left) + horizontal_exposed),
-                            ]
-                        } else if horizontal_exposed > 0 && dh < 0 {
-                            vec![
-                                ppc_i32_to_i16_saturating(i32::from(right) - horizontal_exposed),
-                                right,
-                            ]
-                        } else {
-                            Vec::new()
-                        };
-                    }
-                    let storage = ppc_region_storage_from_rows(top, &rows)
-                        .unwrap_or_else(|| vec![0, 10, 0, 0, 0, 0, 0, 0, 0, 0]);
                     let mut allocator = PpcProcessAllocatorView {
                         memory_manager: process_memory_manager,
                     };
@@ -3045,7 +3093,7 @@ pub(super) fn ppc_dispatch_quickdraw_compatibility(
                         last_mem_error,
                         handles,
                         cpu.gpr[6],
-                        &storage,
+                        &exposed_storage,
                     );
                 }
             }
