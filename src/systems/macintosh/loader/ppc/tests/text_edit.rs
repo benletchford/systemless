@@ -2380,7 +2380,7 @@ fn ppc_te_word_bounds_join_words_across_embedded_nonbreaking_spaces() {
 
 #[test]
 fn ppc_te_word_bounds_include_ascii_punctuation_after_a_nonbreaking_space() {
-    for mark in *br#":;!?&*@=#()+"_[]{}<>^|\"# {
+    for mark in *br#"`~:;!?&*@=#()+"_[]{}<>^|\"# {
         for (left, right) in [(b'a', b'b'), (b'1', b'2')] {
             let text = [left, 0xCA, mark, right];
             for offset in 0..3 {
