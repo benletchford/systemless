@@ -11945,6 +11945,141 @@ fn fsdispatch_pbhopendf_explicit_parent_does_not_open_same_basename_elsewhere() 
     assert_eq!(bus.read_word(pb + 24), 0);
 }
 
+/// Runs a File ID call ($A260) on a cleared FIDParam block at `pb`.
+fn call_file_id(
+    disp: &mut super::super::TrapDispatcher,
+    cpu: &mut MockCpu,
+    bus: &mut crate::memory::MacMemoryBus,
+    selector: u32,
+    (vref, dir_id): (i16, u32),
+    name: &[u8],
+    file_id: u32,
+) -> i16 {
+    let pb = 0x300000u32;
+    bus.write_bytes(pb, &[0; 80]);
+    setup_param_block(bus, cpu, pb, name);
+    bus.write_word(pb + 22, vref as u16);
+    bus.write_long(pb + 48, dir_id);
+    bus.write_long(pb + 54, file_id);
+    cpu.write_reg(Register::D0, selector);
+    call_trap_word(disp, 0xA260, cpu, bus).unwrap();
+    let result = cpu.read_reg(Register::D0) as i16;
+    assert_eq!(bus.read_word(pb + 16) as i16, result);
+    result
+}
+
+#[test]
+fn file_id_references_follow_a_renamed_file_until_deleted() {
+    // PBCreateFileIDRef ($0014), PBDeleteFileIDRef ($0015) and
+    // PBResolveFileIDRef ($0016): Inside Macintosh: Files (1992), "File IDs".
+    let (mut disp, mut cpu, mut bus) = setup();
+    let pb = 0x300000u32;
+    let boot = super::super::dispatch::BOOT_VOLUME_REF_NUM;
+    let docs = disp.ensure_vfs_directory("Docs");
+    disp.vfs.insert("Docs/Notes".to_string(), vec![1]);
+    let file_id = disp.vfs_file_metadata("Docs/Notes").unwrap().file_id;
+
+    // An ID resolves only once a reference exists.
+    let resolved = call_file_id(&mut disp, &mut cpu, &mut bus, 0x16, (boot, 0), b"", file_id);
+    assert_eq!(resolved, -1300);
+    let created = call_file_id(
+        &mut disp,
+        &mut cpu,
+        &mut bus,
+        0x14,
+        (boot, docs),
+        b"Notes",
+        0,
+    );
+    assert_eq!((created, bus.read_long(pb + 54)), (0, file_id));
+    let repeated = call_file_id(
+        &mut disp,
+        &mut cpu,
+        &mut bus,
+        0x14,
+        (boot, docs),
+        b"Notes",
+        0,
+    );
+    assert_eq!((repeated, bus.read_long(pb + 54)), (-1301, file_id));
+
+    bus.write_bytes(pb, &[0; 80]);
+    setup_param_block(&mut bus, &mut cpu, pb, b"Notes");
+    write_pstring(&mut bus, pb + 0x200, b"Renamed");
+    bus.write_long(pb + 28, pb + 0x200);
+    bus.write_long(pb + 48, docs);
+    call_trap_word(&mut disp, 0xA20B, &mut cpu, &mut bus).unwrap();
+    assert_eq!(cpu.read_reg(Register::D0), 0);
+
+    let resolved = call_file_id(&mut disp, &mut cpu, &mut bus, 0x16, (boot, 0), b"", file_id);
+    assert_eq!((resolved, bus.read_long(pb + 48)), (0, docs));
+    assert_eq!(bus.read_pstring(pb + 0x100), b"Renamed");
+
+    // A NIL ioNamePtr still returns the parent directory.
+    bus.write_long(pb + 18, 0);
+    bus.write_long(pb + 48, 0);
+    cpu.write_reg(Register::D0, 0x16);
+    call_trap_word(&mut disp, 0xA260, &mut cpu, &mut bus).unwrap();
+    assert_eq!(
+        (cpu.read_reg(Register::D0), bus.read_long(pb + 48)),
+        (0, docs)
+    );
+
+    for result in [0, -1300] {
+        let deleted = call_file_id(&mut disp, &mut cpu, &mut bus, 0x15, (boot, 0), b"", file_id);
+        assert_eq!(deleted, result);
+    }
+    let resolved = call_file_id(&mut disp, &mut cpu, &mut bus, 0x16, (boot, 0), b"", file_id);
+    assert_eq!(resolved, -1300);
+
+    call_file_id(
+        &mut disp,
+        &mut cpu,
+        &mut bus,
+        0x14,
+        (boot, docs),
+        b"Renamed",
+        0,
+    );
+    assert!(disp.remove_vfs_path("Docs/Renamed"));
+    let resolved = call_file_id(&mut disp, &mut cpu, &mut bus, 0x16, (boot, 0), b"", file_id);
+    assert_eq!(resolved, -1300);
+}
+
+#[test]
+fn file_id_creation_reports_missing_files_directories_and_locked_volumes() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let boot = super::super::dispatch::BOOT_VOLUME_REF_NUM;
+    let docs = disp.ensure_vfs_directory("Docs");
+    disp.ensure_vfs_directory("Docs/Folder");
+    let hardware_locked =
+        disp.mount_vfs_volume("Disc", 0x0080, 1, 1024, 512, 512, 900, 0, 0, 0, 0, 0, 0);
+    disp.vfs.insert("Disc/Game".to_string(), vec![1]);
+    let software_locked =
+        disp.mount_vfs_volume("Locked", 0x8000, 1, 1024, 512, 512, 900, 0, 0, 0, 0, 0, 0);
+    disp.vfs.insert("Locked/Game".to_string(), vec![1]);
+
+    for (vref, dir_id, name, result) in [
+        (boot, docs, &b"Absent"[..], -43i16),
+        (boot, docs, b"Folder", -1302),
+        (0x7fff, docs, b"Absent", -35),
+        (hardware_locked, 2, b"Game", -44),
+        (software_locked, 2, b"Game", -46),
+    ] {
+        let created = call_file_id(
+            &mut disp,
+            &mut cpu,
+            &mut bus,
+            0x14,
+            (vref, dir_id),
+            name,
+            0x1234,
+        );
+        assert_eq!(created, result, "{vref} {name:?}");
+        assert_eq!(bus.read_long(0x300000 + 54), 0x1234, "{vref} {name:?}");
+    }
+}
+
 // PBHGetVolParms ($A260 selector $30): Inside Macintosh: Files (1992),
 // pp. 2-147 and following.
 #[test]
