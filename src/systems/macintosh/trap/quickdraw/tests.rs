@@ -6453,6 +6453,28 @@
     }
 
     #[test]
+    fn original_font_resource_names_its_family_without_a_fond() {
+        // Inside Macintosh Volume I (1985), p. I-234: a FONT resource ID is
+        // 128 times the font number plus the size, and size 0 is named.
+        let (mut d, _, _) = setup();
+        let mut file = ResourceFileMap::default();
+        file.named
+            .insert((*b"FONT", ".Original".to_string()), (-16384, 0x1234));
+        file.named
+            .insert((*b"FONT", "Sixteen".to_string()), (-16368, 0x5678));
+        d.set_loaded_resources_for_test(LoadedResources {
+            files: HashMap::from([(0, file)]),
+            names: HashMap::from([(0, "Application".to_string())]),
+            search_order: vec![0],
+            current_file: 0,
+        });
+
+        assert_eq!(d.loaded_font_id_for_name(".original"), Some(384));
+        assert_eq!(d.loaded_font_name_for_id(384), Some(".Original"));
+        assert_eq!(d.loaded_font_id_for_name("Sixteen"), None);
+    }
+
+    #[test]
     fn application_fond_is_hidden_while_the_system_file_is_current() {
         // IM:I (1985), pp. I-116 and I-223: UseResFile(0) makes the System
         // file current, so the search chain is the System file alone and an

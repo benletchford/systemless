@@ -666,38 +666,43 @@ impl super::TrapDispatcher {
         order
     }
 
+    /// The font number and name of each font family in the open resource files:
+    /// `FOND` resources, then the `FONT` resources that name a family without
+    /// one.
+    fn loaded_font_families(&self) -> impl Iterator<Item = (i16, &str)> {
+        let named = move |res_type: [u8; 4]| {
+            self.resources
+                .iter()
+                .flat_map(move |resources| {
+                    self.font_family_search_order()
+                        .into_iter()
+                        .filter_map(move |refnum| resources.files.get(&refnum))
+                })
+                .flat_map(|file| &file.named)
+                .filter(move |((named_type, _), _)| *named_type == res_type)
+                .map(|((_, name), (res_id, _))| (*res_id, name.as_str()))
+        };
+        let old_style = named(*b"FONT").filter_map(|(res_id, name)| {
+            let (family, size) = crate::quickdraw::fonts::font_resource_family_and_size(res_id);
+            (size == 0 && !name.is_empty()).then_some((family, name))
+        });
+        named(*b"FOND").chain(old_style)
+    }
+
     pub(super) fn loaded_font_id_for_name(&self, name: &str) -> Option<i16> {
         let needle = name.trim();
         if needle.is_empty() {
             return None;
         }
-        let resources = self.resources.as_ref()?;
-        for refnum in self.font_family_search_order() {
-            let Some(file) = resources.files.get(&refnum) else {
-                continue;
-            };
-            for ((res_type, res_name), (res_id, _)) in &file.named {
-                if res_type == b"FOND" && res_name.trim().eq_ignore_ascii_case(needle) {
-                    return Some(*res_id);
-                }
-            }
-        }
-        None
+        self.loaded_font_families()
+            .find(|(_, family_name)| family_name.trim().eq_ignore_ascii_case(needle))
+            .map(|(family, _)| family)
     }
 
     fn loaded_font_name_for_id(&self, font_id: i16) -> Option<&str> {
-        let resources = self.resources.as_ref()?;
-        for refnum in self.font_family_search_order() {
-            let Some(file) = resources.files.get(&refnum) else {
-                continue;
-            };
-            for ((res_type, res_name), (res_id, _)) in &file.named {
-                if res_type == b"FOND" && *res_id == font_id {
-                    return Some(res_name.as_str());
-                }
-            }
-        }
-        None
+        self.loaded_font_families()
+            .find(|(family, _)| *family == font_id)
+            .map(|(_, name)| name)
     }
 
     pub(crate) fn dispatch_quickdraw<C: CpuOps>(
