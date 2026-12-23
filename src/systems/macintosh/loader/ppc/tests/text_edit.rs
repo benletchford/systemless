@@ -2356,13 +2356,19 @@ fn ppc_te_word_bounds_respect_macroman_quotes_and_apostrophes() {
 }
 
 #[test]
-fn ppc_te_word_bounds_group_macroman_nonbreaking_spaces_with_spaces() {
+fn ppc_te_word_bounds_keep_nonbreaking_spaces_with_words_around_regular_spaces() {
+    // Mac OS 8.1 Find File selects the nonbreaking spaces with their
+    // respective words, leaving the regular space between them.
     let text = b"ab\xCA \xCAcd";
-    assert_eq!(ppc_te_word_bounds(text, 0), (0, 2));
-    for offset in 2..5 {
-        assert_eq!(ppc_te_word_bounds(text, offset), (2, 5));
+    for offset in 0..3 {
+        assert_eq!(ppc_te_word_bounds(text, offset), (0, 3));
     }
-    assert_eq!(ppc_te_word_bounds(text, 6), (5, 7));
+    assert_eq!(ppc_te_word_bounds(text, 3), (3, 4));
+    for offset in 4..7 {
+        assert_eq!(ppc_te_word_bounds(text, offset), (4, 7));
+    }
+    assert_eq!(ppc_te_word_bounds(b"a\xCA\xCA b", 0), (0, 3));
+    assert_eq!(ppc_te_word_bounds(b"a  b", 1), (1, 3));
     assert_eq!(ppc_te_word_bounds(b"a-\xCA", 0), (0, 1));
 }
 
@@ -2388,7 +2394,7 @@ fn ppc_te_word_bounds_include_trailing_nonbreaking_spaces() {
     }
     assert_eq!(ppc_te_word_bounds(b"x ab\xCA", 4), (2, 5));
     assert_eq!(ppc_te_word_bounds(b"ab ", 2), (2, 3));
-    assert_eq!(ppc_te_word_bounds(b"ab\xCA ", 0), (0, 2));
+    assert_eq!(ppc_te_word_bounds(b"ab\xCA ", 0), (0, 3));
     assert_eq!(ppc_te_word_bounds(b"ab \xCA", 3), (2, 4));
 }
 
