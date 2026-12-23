@@ -347,7 +347,7 @@ fn ppc_finalize_window_geometry_transition(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn ppc_finalize_window_visibility_transition(
+pub(super) fn ppc_finalize_window_visibility_transition(
     process_memory_manager: &mut ProcessNativeMemoryManager,
     memory: &mut PpcSectionMem,
     heap_cursor: &mut u32,

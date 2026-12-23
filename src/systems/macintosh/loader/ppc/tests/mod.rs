@@ -234,6 +234,7 @@ mod c_string_glue;
 mod alias_relative;
 mod file_manager;
 mod file_manager_extras;
+mod standard_file_custom;
 mod fsref;
 mod opengl_memory;
 mod event_manager;

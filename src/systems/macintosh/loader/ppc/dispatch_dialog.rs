@@ -148,7 +148,7 @@ pub(crate) struct PpcModalFilterCall {
 /// registers are final, because the alert paths restore theirs after the
 /// pass.
 #[derive(Debug)]
-struct PpcModalFilterLaunch {
+pub(super) struct PpcModalFilterLaunch {
     target: PpcCallbackTarget,
     dialog: u32,
     item_hit_ptr: u32,
@@ -158,13 +158,13 @@ struct PpcModalFilterLaunch {
 
 /// What the application's filter did with the event it was offered.
 #[derive(Debug)]
-struct PpcModalFilterResult {
-    handled: bool,
-    event: Option<PpcQueuedEvent>,
+pub(super) struct PpcModalFilterResult {
+    pub(super) handled: bool,
+    pub(super) event: Option<PpcQueuedEvent>,
 }
 
 /// The outcome of one ModalDialog pass.
-enum PpcModalDialogPass {
+pub(super) enum PpcModalDialogPass {
     Done(PpcImportAction),
     CallFilter(PpcModalFilterLaunch),
 }
@@ -244,6 +244,7 @@ pub(super) fn dispatch_dialog_import(
                 context.last_resource_error,
                 context.param_text,
                 params,
+                None,
             );
             if dialog != 0 {
                 ppc_present_created_dialog(&mut context, previous_front, dialog);
@@ -1124,7 +1125,7 @@ fn ppc_present_created_dialog(
     }
 }
 
-fn ppc_teardown_dialog(
+pub(super) fn ppc_teardown_dialog(
     context: &mut PpcDialogDispatchContext<'_>,
     dialog: u32,
     dispose_record: bool,
@@ -3134,11 +3135,11 @@ fn ppc_dispatch_dialog_compatibility(
     }
 }
 
-fn ppc_parse_dialog_template(bytes: &[u8]) -> Option<PpcDialogTemplate> {
+pub(super) fn ppc_parse_dialog_template(bytes: &[u8]) -> Option<PpcDialogTemplate> {
     crate::dialog_manager::parse_dialog_template(bytes)
 }
 
-fn ppc_parse_dialog_items(bytes: &[u8]) -> Option<Vec<PpcDialogItemView>> {
+pub(super) fn ppc_parse_dialog_items(bytes: &[u8]) -> Option<Vec<PpcDialogItemView>> {
     parse_ditl_items(bytes)
 }
 
@@ -3509,8 +3510,21 @@ fn ppc_new_alert_dialog(
     dialog
 }
 
+/// Where and how a caller that builds a dialog from an application's
+/// template shows it, in place of the template's own rectangle and
+/// visibility. Standard File positions its dialogs at the `where` argument
+/// and keeps them hidden until the dialog hook's first call returns
+/// (Inside Macintosh: Files (1992), chapter 3, "Writing a Dialog Hook
+/// Function").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PpcDialogPlacement {
+    /// Global (top, left) of the dialog's content.
+    pub(super) origin: (i16, i16),
+    pub(super) visible: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
-fn ppc_get_new_dialog(
+pub(super) fn ppc_get_new_dialog(
     cpu: &PpcCpu,
     process_memory_manager: &mut ProcessNativeMemoryManager,
     memory: &mut PpcSectionMem,
@@ -3526,6 +3540,7 @@ fn ppc_get_new_dialog(
     last_resource_error: &mut i16,
     param_text: &SharedProcessDialogText,
     params: GetNewDialogParameters,
+    placement: Option<PpcDialogPlacement>,
 ) -> u32 {
     let dialog_id = params.dialog_id();
     let Some(dlog_index) = ppc_vfs_resource_index(
@@ -3575,7 +3590,24 @@ fn ppc_get_new_dialog(
         *last_mem_error = PPC_MEM_FULL_ERR;
         return 0;
     }
-    let bounds = ppc_position_dialog_bounds(memory, template.bounds, template.position, gworlds, window_list);
+    let bounds = match placement {
+        Some(PpcDialogPlacement {
+            origin: (top, left),
+            ..
+        }) => (
+            top,
+            left,
+            top.saturating_add(template.bounds.2.saturating_sub(template.bounds.0)),
+            left.saturating_add(template.bounds.3.saturating_sub(template.bounds.1)),
+        ),
+        None => ppc_position_dialog_bounds(
+            memory,
+            template.bounds,
+            template.position,
+            gworlds,
+            window_list,
+        ),
+    };
     let Some(dialog) = ppc_create_dialog_from_template(
         cpu,
         process_memory_manager,
@@ -3591,7 +3623,7 @@ fn ppc_get_new_dialog(
             title: &template.title,
             items_handle,
             storage: params.storage(),
-            visible: template.visible,
+            visible: placement.map_or(template.visible, |placement| placement.visible),
             proc_id: template.proc_id as u16 as u32,
             behind: params.behind(),
             go_away: template.go_away,
@@ -4329,7 +4361,7 @@ fn ppc_te_create_for_dialog_item(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn ppc_select_dialog_item_text(
+pub(super) fn ppc_select_dialog_item_text(
     mut allocator: Option<&mut PpcProcessAllocatorView<'_>>,
     mut legacy_handle_states: Option<&mut Vec<PpcHandleStateRecord>>,
     memory: &mut PpcSectionMem,
@@ -6431,7 +6463,7 @@ fn ppc_prepare_modal_filter(
 /// CPU must hold the registers of the import's caller: they are what
 /// `ppc_finish_modal_filter` restores when the filter returns, so an alert
 /// that re-dispatches afterwards reads its own arguments again.
-fn ppc_call_modal_filter(
+pub(super) fn ppc_call_modal_filter(
     cpu: &mut PpcCpu,
     memory: &mut PpcSectionMem,
     dialog_callback_stack: &mut Vec<PpcDialogCallbackState>,
@@ -6479,11 +6511,26 @@ fn ppc_call_modal_filter(
     .expect("resolved modal filter must be native PowerPC")
 }
 
+/// The stack pointer a dialog callback in flight for `dialog` was entered
+/// with, given the import's own stack pointer.
+pub(super) fn ppc_dialog_callback_sp(
+    dialog_callback_stack: &[PpcDialogCallbackState],
+    dialog: u32,
+    import_sp: u32,
+) -> Option<u32> {
+    let state = dialog_callback_stack
+        .last()
+        .filter(|state| state.dialog == dialog)?;
+    Some(state.modal_filter.as_ref().map_or(import_sp, |call| {
+        call.event_ptr - PPC_MODAL_FILTER_EVENT_OFFSET
+    }))
+}
+
 /// When the import is re-dispatched because the filter returned, restore
 /// the caller's stack pointer, link register, TOC, and argument registers,
 /// and report the filter's Boolean together with the event as the filter
 /// left it in the record.
-fn ppc_finish_modal_filter(
+pub(super) fn ppc_finish_modal_filter(
     cpu: &mut PpcCpu,
     memory: &mut PpcSectionMem,
     dialog_callback_stack: &mut Vec<PpcDialogCallbackState>,
@@ -6512,7 +6559,7 @@ fn ppc_finish_modal_filter(
 
 /// GetNextEvent mask ModalDialog reads with: every event except disk
 /// inserts and the OS and high-level events (DialogMgr.a ModalDialog).
-const PPC_MODAL_DIALOG_EVENT_MASK: u16 = 0x017F;
+pub(super) const PPC_MODAL_DIALOG_EVENT_MASK: u16 = 0x017F;
 
 fn ppc_read_event_record(memory: &mut PpcSectionMem, event_ptr: u32) -> Option<PpcQueuedEvent> {
     Some(PpcQueuedEvent {
@@ -6527,7 +6574,7 @@ fn ppc_read_event_record(memory: &mut PpcSectionMem, event_ptr: u32) -> Option<P
 
 /// One ModalDialog pass. `filter_result` is what the application's filter
 /// did with the event of the previous pass, when this pass resumes after it.
-fn ppc_modal_dialog(
+pub(super) fn ppc_modal_dialog(
     window_list: &SharedProcessWindowList,
     param_text: &SharedProcessDialogText,
     cpu: &mut PpcCpu,
