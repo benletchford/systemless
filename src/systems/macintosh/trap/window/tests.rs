@@ -12484,3 +12484,36 @@ fn desktop_reaches_the_unpainted_corner_of_a_document_shadow() {
     disp.restore_window_manager_desktop(&mut bus, true);
     assert_eq!(bus.read_byte(corner), stale);
 }
+
+#[test]
+fn hidden_title_does_not_draw_a_border_across_game_content() {
+    use crate::ui_theme::UiThemeId;
+    for theme in [UiThemeId::ClassicSystem7, UiThemeId::SystemlessDefault] {
+        for top in [13, 20, 21] {
+            let (mut disp, _, mut bus) = setup();
+            disp.set_ui_theme_id(theme);
+            bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+            disp.window_proc_id = 12;
+            disp.window_title = "Score".into();
+            disp.window_bounds = (top, 60, 420, 700);
+            let (base, stride, _, _, _) = disp.screen_mode;
+            let row = base + 20 * stride;
+            for x in 59..702 {
+                bus.write_byte(row + x, 42);
+            }
+            disp.draw_window_chrome(&mut bus, true);
+            let border = bus.read_byte(row + 59);
+            assert_ne!(border, 42);
+            assert_eq!(bus.read_byte(row + 700), border);
+            assert_eq!(bus.read_byte(row + 701), border);
+            for x in 60..700 {
+                let expected = if top <= 20 { 42 } else { border };
+                assert_eq!(
+                    bus.read_byte(row + x),
+                    expected,
+                    "{theme:?} top {top} x {x}"
+                );
+            }
+        }
+    }
+}
