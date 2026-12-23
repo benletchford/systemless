@@ -11825,6 +11825,78 @@ impl super::TrapDispatcher {
         }
     }
 
+    // None retains the trap. A completed click returns whether it was accepted.
+    fn track_dialog_select_control(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        dialog_ptr: u32,
+        item_no: i16,
+        item: &DialogItem,
+        bounds: (i16, i16, i16, i16),
+        start: (i16, i16),
+    ) -> Option<bool> {
+        let kind = dialog_item_base_type(item.item_type);
+        self.cancel_app_owned_modal_dialog_button_tracking(bus, dialog_ptr);
+        if !self.dialog_control_visible(bus, dialog_ptr, item_no)
+            || self.dialog_control_inactive(bus, dialog_ptr, item_no)
+        {
+            return Some(false);
+        }
+        let rect = self
+            .dialog_control_handle_for_item(dialog_ptr, item_no)
+            .map(|handle| bus.read_long(handle))
+            .filter(|ptr| *ptr != 0)
+            .map(|ptr| {
+                (
+                    bus.read_word(ptr + 8) as i16,
+                    bus.read_word(ptr + 10) as i16,
+                    bus.read_word(ptr + 12) as i16,
+                    bus.read_word(ptr + 14) as i16,
+                )
+            })
+            .unwrap_or(item.rect);
+        let screen = Self::dialog_item_screen_rect(bounds, rect);
+        let (pressed, (v, h)) = self.dialog_press_sample(start);
+        let inside = v >= screen.0 && v < screen.2 && h >= screen.1 && h < screen.3;
+        let armed = pressed && inside;
+        if self.dialog_select_highlight.unwrap_or(false) != armed {
+            if kind == DIALOG_ITEM_BUTTON {
+                self.draw_dialog_button_highlight_state(bus, screen, &item.text, false, armed);
+            } else {
+                self.draw_dialog_choice_tracking(
+                    bus,
+                    screen,
+                    kind == DIALOG_ITEM_RADIO,
+                    (dialog_ptr, item_no),
+                    armed,
+                );
+            }
+        }
+        if pressed {
+            self.dialog_select_highlight = Some(armed);
+            return None;
+        }
+        self.consume_dialog_mouse_up();
+        Some(inside)
+    }
+
+    fn dialog_press_sample(&self, start: (i16, i16)) -> (bool, (i16, i16)) {
+        // A queued release wins over subsequent movement or a second press.
+        if let Some(up) = self.event_queue.iter()
+            .find(|event| matches!(event.what, 1 | 2))
+            .filter(|event| event.what == 2)
+        {
+            return (false, (up.where_v, up.where_h));
+        }
+        let down = self.input_state.mouse_button_pressed();
+        if down || self.dialog_select_highlight.is_some() {
+            (down, self.input_state.mouse_position())
+        } else {
+            // A synthesized mouseDown may have no physical input stream.
+            (false, start)
+        }
+    }
+
     fn consume_dialog_mouse_up(&mut self) -> bool {
         let next_mouse_event = self
             .event_queue
@@ -12879,7 +12951,7 @@ impl super::TrapDispatcher {
                             }
                         };
 
-                        let action = crate::dialog_manager::evaluate_dialog_select(
+                        let mut action = crate::dialog_manager::evaluate_dialog_select(
                             what,
                             message,
                             where_v,
@@ -12905,6 +12977,21 @@ impl super::TrapDispatcher {
                             },
                         );
 
+                        // MTE 6-139..6-141. Retain the Pascal frame until TrackControl
+                        // finishes. The application owns the value of a checkbox or radio.
+                        if let crate::dialog_manager::DialogSelectAction::ItemHit { item_no, .. } = action {
+                            let item = &items[(item_no - 1) as usize];
+                            let kind = dialog_item_base_type(item.item_type);
+                            if matches!(kind, DIALOG_ITEM_BUTTON | DIALOG_ITEM_CHECKBOX | DIALOG_ITEM_RADIO) {
+                                match self.track_dialog_select_control(
+                                    bus, dialog_ptr, item_no, item, bounds, (where_v, where_h),
+                                ) {
+                                    None => return Some(Ok(())),
+                                    Some(false) => action = crate::dialog_manager::DialogSelectAction::NoAction,
+                                    Some(true) => {}
+                                }
+                            }
+                        }
                         if action.should_set_dialog_ptr() && params.has_dialog_out() {
                             bus.write_long(params.dialog_out_ptr(), dialog_ptr);
                         }
@@ -13117,6 +13204,7 @@ impl super::TrapDispatcher {
                         what, message, where_v, where_h, self.front_window
                     );
                 }
+                self.dialog_select_highlight = None;
                 self.record_dialog_input_trace(
                     "A980",
                     event_ptr,
