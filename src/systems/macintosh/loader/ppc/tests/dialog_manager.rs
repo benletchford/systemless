@@ -3109,6 +3109,22 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
         assert_eq!(selection(&mut loaded), expected);
     }
 
+    // Neither Backspace at offset zero nor Command-A changes the text.
+    // The next click selects just the first word in "Pilot Pilot".
+    for (when, message, modifiers, after_key) in [
+        (5800, (0x33 << 8) | 0x08, 0, (0, 0)),
+        (5900, u32::from(b'a'), 0x0100, (0, 11)),
+    ] {
+        modal(&mut loaded, PpcQueuedEvent { when, ..pointer(1, 81) });
+        assert_eq!(selection(&mut loaded), (0, 0));
+        modal(&mut loaded, PpcQueuedEvent {
+            when: when + 2, message, modifiers, ..pointer(3, 81)
+        });
+        assert_eq!(selection(&mut loaded), after_key);
+        modal(&mut loaded, PpcQueuedEvent { when: when + 5, ..pointer(1, 81) });
+        assert_eq!(selection(&mut loaded), (0, 5));
+    }
+
     // Typing breaks a double-click sequence even at the same insertion point.
     modal(&mut loaded, PpcQueuedEvent { when: 6000, ..pointer(1, 81) });
     assert_eq!(selection(&mut loaded), (0, 0));
