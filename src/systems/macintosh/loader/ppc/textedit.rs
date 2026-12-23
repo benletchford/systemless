@@ -1754,8 +1754,6 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
     };
     // A nonbreaking space can bind punctuation to the word on its left.
     let punctuation = |b: u8| b.is_ascii_punctuation() || macroman_separator(b);
-    // A mark at the start of a token can also bind to the right.
-    let leading_mark = |i: usize| (i == 0 || text[i - 1] <= b' ') && punctuation(text[i]);
     let trailing_mark = |i: usize| {
         i > 0
             && text[i - 1] == 0xCA
@@ -1788,11 +1786,8 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
             // its other side. Standalone whitespace still groups together.
             let left_space = start > 0 && text[start - 1] == b' ';
             let right_space = text.get(end) == Some(&b' ');
-            let joins_left = start > 0
-                && (word_char(text[start - 1])
-                    || suffix(start - 1)
-                    || trailing_mark(start - 1)
-                    || leading_mark(start - 1));
+            let joins_left =
+                start > 0 && (word_char(text[start - 1]) || punctuation(text[start - 1]));
             let joins_right =
                 text.get(end).copied().is_some_and(word_char) || prefix(end) || trailing_mark(end);
             let breaks = if left_space {
@@ -1826,10 +1821,8 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
         // A numeric prefix following an embedded nonbreaking space
         // belongs to the same word even when scanning from the left.
         _ if i > 0 && text[i - 1] == 0xCA && prefix(i) => space_break(i - 1),
-        // Leading and already attached marks can join the next word.
-        _ if (leading_mark(i) || trailing_mark(i)) && text.get(i + 1) == Some(&0xCA) => {
-            space_break(i + 1)
-        }
+        // A mark already attached to the left can join the next word.
+        _ if trailing_mark(i) && text.get(i + 1) == Some(&0xCA) => space_break(i + 1),
         // Periods and both forms of apostrophe join like neighbors only.
         b'.' | b'\'' | 0xD5 => {
             if i == 0 || i + 1 == text.len() {
@@ -1856,7 +1849,16 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
     // Roman TextEdit attaches these marks on one side only. Start a
     // click on the mark at its digit, then include the mark after scanning
     // so it still separates adjacent words ("a$12", "12%34").
-    if prefix(word_start) {
+    // In "a.<NBSP>b" the period starts the second word. Keep it a
+    // separator when scanning from the left, just like a numeric prefix.
+    let starts_word = |i: usize| {
+        prefix(i)
+            || (text.get(i + 1) == Some(&0xCA)
+                && punctuation(text[i])
+                && !suffix(i)
+                && !trailing_mark(i))
+    };
+    if starts_word(word_start) {
         word_start += 1;
     } else if suffix(word_start) {
         word_start -= 1;
@@ -1867,7 +1869,7 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
     while word_start > 0 && text[word_start - 1] > b' ' && !is_separator(word_start - 1) {
         word_start -= 1;
     }
-    if word_start > 0 && prefix(word_start - 1) {
+    if word_start > 0 && starts_word(word_start - 1) {
         word_start -= 1;
     }
     while word_end < text.len() && text[word_end] > b' ' && !is_separator(word_end) {
