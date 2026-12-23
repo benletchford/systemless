@@ -2504,6 +2504,17 @@ fn ppc_te_word_bounds_include_a_connector_after_a_nonbreaking_space() {
 }
 
 #[test]
+fn ppc_te_word_bounds_start_a_new_word_at_punctuation_before_a_nonbreaking_space() {
+    for text in [b"a.\xCAb".as_slice(), b"a-\xCAb", b"a!\xCA\xCAb"] {
+        assert_eq!(ppc_te_word_bounds(text, 0), (0, 1));
+        for offset in 1..text.len() {
+            assert_eq!(ppc_te_word_bounds(text, offset), (1, text.len()));
+        }
+    }
+    assert_eq!(ppc_te_word_bounds(b"a. b", 3), (3, 4));
+}
+
+#[test]
 fn ppc_te_word_bounds_join_leading_punctuation_across_nonbreaking_spaces() {
     for text in [b"!\xCAb".as_slice(), b"!\xCA\xCAb", b"-\xCAb"] {
         for offset in 0..text.len() {
