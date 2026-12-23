@@ -2858,7 +2858,7 @@ impl super::TrapDispatcher {
         let hit_rect = (title_top, left, top, left.saturating_add(18));
 
         let (glyph_top, glyph_left, interior_top, chrome_bottom) =
-            Self::close_box_geometry(top, left, menu_bar_height);
+            Self::title_box_geometry(top, left, menu_bar_height);
         // Dragging under the menu bar can leave less than a full glyph.
         // Keep the hit cell intact but invert only the visible title interior.
         let highlight_rect = (
@@ -2871,7 +2871,7 @@ impl super::TrapDispatcher {
     }
 
     // Both 68k themes and TrackGoAway centre the box in the visible title.
-    pub(super) fn close_box_geometry(
+    pub(super) fn title_box_geometry(
         top: i16,
         left: i16,
         menu_bar_height: i16,

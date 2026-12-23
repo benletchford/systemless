@@ -12392,3 +12392,46 @@ fn find_window_drag_starts_at_the_visible_title_edge() {
         assert_eq!(bus.read_long(output), target);
     }
 }
+
+#[test]
+fn zoom_box_fits_the_visible_title_without_painting_the_menu() {
+    use crate::ui_theme::UiThemeId;
+    for theme in [UiThemeId::ClassicSystem7, UiThemeId::SystemlessDefault] {
+        for (top, glyph_top) in [(33, 21), (30, 20), (40, 25)] {
+            let (mut disp, _, mut bus) = setup();
+            disp.set_ui_theme_id(theme);
+            bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+            disp.window_proc_id = 12;
+            disp.window_title = "MaciGame".into();
+            disp.window_bounds = (top, 100, 260, 360);
+            let (base, stride, _, _, _) = disp.screen_mode;
+            let menu = base + stride * 19 + 347;
+            bus.write_byte(menu, 42);
+            disp.draw_window_chrome(&mut bus, true);
+            assert_eq!(bus.read_byte(menu), 42);
+            let pixel = |x: u32, y: u32| bus.read_byte(base + stride * y + x);
+            let dark = pixel(360, 23);
+            let light = pixel(346, 23);
+            assert_ne!(dark, light);
+            let interior_top = (top - 19).max(20) as u32 + 1;
+            for row in interior_top..top as u32 - 1 {
+                let y = row.saturating_sub(glyph_top);
+                for x in 0..11 {
+                    let stroke = row >= glyph_top
+                        && y < 11
+                        && (x == 0
+                            || x == 10
+                            || y == 0
+                            || y == 10
+                            || (x == 6 && y < 7)
+                            || (y == 6 && x < 7));
+                    assert_eq!(
+                        pixel(347 + x, row),
+                        if stroke { dark } else { light },
+                        "{theme:?} top {top} at x offset {x}, row {row}"
+                    );
+                }
+            }
+        }
+    }
+}

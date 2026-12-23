@@ -355,7 +355,7 @@ pub(crate) fn standard_window_chrome(
     go_away: bool,
     zoom_box: bool,
 ) -> StandardWindowChrome {
-    standard_window_chrome_with_close_ink(
+    standard_window_chrome_with_controls(
         content,
         menu_bar_height,
         title_width,
@@ -366,11 +366,11 @@ pub(crate) fn standard_window_chrome(
         document_proc,
         go_away,
         zoom_box,
-        |top, left| standard_close_ink(top.saturating_sub(15), left.saturating_add(8)),
+        (content.0.saturating_sub(15), i16::MIN, i16::MAX),
     )
 }
 
-pub(crate) fn standard_window_chrome_with_close_ink(
+pub(crate) fn standard_window_chrome_with_controls(
     content: WindowRect,
     menu_bar_height: i16,
     title_width: i16,
@@ -381,7 +381,7 @@ pub(crate) fn standard_window_chrome_with_close_ink(
     document_proc: bool,
     go_away: bool,
     zoom_box: bool,
-    close_ink: impl FnOnce(i16, i16) -> [WindowRect; 4],
+    (box_top, clip_top, clip_bottom): (i16, i16, i16),
 ) -> StandardWindowChrome {
     let (top, left, bottom, right) = content;
     let tb_top = top.saturating_sub(19).max(menu_bar_height);
@@ -425,9 +425,18 @@ pub(crate) fn standard_window_chrome_with_close_ink(
         ),
     ]);
 
+    let clip_control = |(t, l, b, r): WindowRect| {
+        let t = t.max(clip_top);
+        let b = b.min(clip_bottom);
+        (t < b).then_some((t, l, b, r))
+    };
     let has_close_box = active && document_proc && go_away;
     if has_close_box {
-        ink.extend(close_ink(top, left));
+        ink.extend(
+            standard_close_ink(box_top, left.saturating_add(8))
+                .into_iter()
+                .filter_map(clip_control),
+        );
     }
 
     let has_zoom_box = active && document_proc && zoom_box;
@@ -439,13 +448,12 @@ pub(crate) fn standard_window_chrome_with_close_ink(
         // vertical scroll bar and grow box. Macintosh Human Interface
         // Guidelines (1992), Figure 5-38, p. 168; Macintosh Toolbox
         // Essentials (1992), Figure 4-2 and Listing 5-17.
-        let box_top = top.saturating_sub(15);
         let box_left = right.saturating_sub(13);
         let box_bottom = box_top.saturating_add(11);
         let box_right = box_left.saturating_add(11);
         let small_bottom = box_top.saturating_add(7);
         let small_right = box_left.saturating_add(7);
-        zoom_ink.extend([
+        let strokes = [
             (box_top, box_left, box_top.saturating_add(1), box_right),
             (box_top, box_left, box_bottom, box_left.saturating_add(1)),
             (
@@ -467,7 +475,8 @@ pub(crate) fn standard_window_chrome_with_close_ink(
                 small_bottom,
                 small_right,
             ),
-        ]);
+        ];
+        zoom_ink.extend(strokes.into_iter().filter_map(clip_control));
         ink.extend(zoom_ink.iter().copied());
     }
 

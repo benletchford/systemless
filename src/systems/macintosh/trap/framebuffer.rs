@@ -5592,12 +5592,9 @@ impl super::TrapDispatcher {
         let menu_bar_height = bus.read_word(crate::memory::globals::addr::MBAR_HEIGHT) as i16;
         // A dragged window can leave only part of the title visible. Clip
         // each stroke so neither theme paints the menu bar or guest content.
-        let close_ink = |top, left| {
-            let (y, x, start, end) = Self::close_box_geometry(top, left, menu_bar_height);
-            crate::window_manager::standard_close_ink(y, x)
-                .map(|(t, l, b, r)| (t.max(start), l, b.min(end), r))
-        };
-        let chrome = crate::window_manager::standard_window_chrome_with_close_ink(
+        let (box_top, close_left, start, end) =
+            Self::title_box_geometry(wind_top, wind_left, menu_bar_height);
+        let chrome = crate::window_manager::standard_window_chrome_with_controls(
             self.window_bounds,
             menu_bar_height,
             title_width,
@@ -5608,7 +5605,7 @@ impl super::TrapDispatcher {
             Self::window_is_document_proc(self.window_proc_id),
             self.go_away_flag,
             matches!(self.window_proc_id, 8 | 12),
-            close_ink,
+            (box_top, start, end),
         );
         let (tb_top, tb_left, tb_bottom_exclusive, tb_right) = chrome.background;
         let tb_bottom = tb_bottom_exclusive.saturating_sub(1);
@@ -5807,9 +5804,10 @@ impl super::TrapDispatcher {
                 // characteristic 3D-button appearance.
                 // Inside Macintosh Volume V, V-188 figure 5-3.
                 let close_strokes = has_go_away
-                    .then(|| close_ink(wind_top, wind_left))
+                    .then(|| crate::window_manager::standard_close_ink(box_top, close_left))
                     .into_iter()
                     .flatten()
+                    .map(|(t, l, b, r)| (t.max(start), l, b.min(end), r))
                     .filter(|(top, _, bottom, _)| top < bottom);
                 for (top, left, bottom, right) in
                     close_strokes.chain(chrome.zoom_ink.iter().copied())
