@@ -6862,6 +6862,7 @@ impl super::TrapDispatcher {
             self.toggle_standard_go_away_highlight(bus, tracking.highlight_rect);
         }
         if let Some(tracking) = self.region_tracking.as_ref() {
+            self.restore_window_drag_outline_pixels(bus, &tracking.outline_saved_pixels);
             self.draw_region_drag_outline(bus, tracking);
         }
         self.capture_gui_frame(bus, "redraw_chrome");

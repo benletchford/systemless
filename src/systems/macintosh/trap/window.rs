@@ -363,45 +363,11 @@ impl super::TrapDispatcher {
         bus: &mut MacMemoryBus,
         tracking: &super::dispatch::RegionTrackingState,
     ) {
-        let Some(rect) = tracking.outline_rect else {
-            return;
-        };
-        if tracking.outline_runs.is_none() {
-            self.draw_drag_outline_pattern(bus, rect, tracking.outline_pattern);
-            return;
-        }
-        self.paint_drag_strips(
+        self.invert_drag_strips(
             bus,
             Self::region_drag_outline_strips(tracking),
             tracking.outline_pattern,
         );
-    }
-
-    fn paint_drag_strips(
-        &self,
-        bus: &mut MacMemoryBus,
-        strips: Vec<(i16, i16, i16, i16)>,
-        pattern: [u8; 8],
-    ) {
-        let (screen_base, row_bytes, screen_width, screen_height, pixel_size) =
-            self.get_screen_params();
-        for (top, left, bottom, right) in strips {
-            for y in top..bottom {
-                for x in left..right {
-                    Self::fb_set_pixel(
-                        bus,
-                        screen_base,
-                        row_bytes,
-                        pixel_size,
-                        screen_width,
-                        screen_height,
-                        x,
-                        y,
-                        (pattern[y.rem_euclid(8) as usize] & (0x80 >> x.rem_euclid(8))) != 0,
-                    );
-                }
-            }
-        }
     }
 
     /// The frame DragTheRgn drags for a non-rectangular region.
@@ -2664,22 +2630,23 @@ impl super::TrapDispatcher {
             .iter()
             .filter_map(|&strip| self.save_screen_rect_pixels(bus, strip))
             .collect();
-        self.invert_window_drag_strips(bus, strips);
+        self.invert_drag_strips(bus, strips, Self::GRAY_DRAG_PATTERN);
         saved
     }
 
-    // System 7 WindowMgr.a sets notPatXor for both DragGrayRgn (used by
-    // DragWindow) and GrowWindow. Only the clear bits of gray invert the
-    // destination. Keep the checkerboard phase anchored to screen coordinates.
-    fn invert_window_drag_strips(
+    // System 7 WindowMgr.a, DragTheRgn: notPatXor inverts the destination
+    // only at clear pattern bits. DragGrayRgn supplies gray before falling
+    // through to the same code. Keep the pattern anchored to the screen.
+    fn invert_drag_strips(
         &self,
         bus: &mut MacMemoryBus,
         strips: Vec<(i16, i16, i16, i16)>,
+        pattern: [u8; 8],
     ) {
         for (top, left, bottom, right) in strips {
             for y in top..bottom {
                 for x in left..right {
-                    if (x ^ y) & 1 != 0 {
+                    if pattern[y.rem_euclid(8) as usize] & (0x80 >> x.rem_euclid(8)) == 0 {
                         self.invert_rect_exact(bus, y, x, y + 1, x + 1);
                     }
                 }
@@ -2693,7 +2660,7 @@ impl super::TrapDispatcher {
         rect: (i16, i16, i16, i16),
     ) {
         let strips = self.desktop_drag_strips(bus, rect);
-        self.invert_window_drag_strips(bus, strips);
+        self.invert_drag_strips(bus, strips, Self::GRAY_DRAG_PATTERN);
     }
 
     pub(crate) fn draw_drag_outline_pattern(
@@ -2702,11 +2669,6 @@ impl super::TrapDispatcher {
         rect: (i16, i16, i16, i16),
         pattern: [u8; 8],
     ) {
-        // DragWindow tracks a gray outline of the structure region rather
-        // than moving live window pixels. DragTheRgn uses the eight-byte
-        // DragPattern global at $0A34; DragWindow and DragGrayRgn use gray.
-        // Macintosh Toolbox Essentials (1992), pp. 4-94 to 4-98;
-        // Inside Macintosh Volume III (1985), Appendix D.
         let (screen_base, row_bytes, screen_width, screen_height, pixel_size) =
             self.get_screen_params();
         let (top, left, bottom, right) = rect;
