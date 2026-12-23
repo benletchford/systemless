@@ -926,7 +926,7 @@ pub(super) fn dispatch_quickdraw_import(
                 let pen_mode = memory
                     .read_u16_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_PN_MODE_OFFSET))
                     .unwrap_or(PPC_QD_PEN_MODE_PAT_COPY as u16);
-                let _ = ppc_line_to_with_mode(
+                let _ = ppc_line_to_with_pen_pattern(
                     memory,
                     gworlds,
                     current_gworld,

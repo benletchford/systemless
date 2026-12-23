@@ -429,6 +429,159 @@ pub(crate) fn ppc_line_to_with_mode(
     wrote
 }
 
+/// Line and LineTo with the port's pen pattern: a basic port's pnPat, or a
+/// colour port's pnPixPat, anchored as PaintRect anchors each. A bit pattern
+/// selects, pixel by pixel, where the pen mode acts: patCopy paints the
+/// foreground where it is set and the background where it is clear, patOr
+/// and patBic paint the foreground and the background where it is set,
+/// patXor inverts there, and the notPat modes use the inverted pattern. A
+/// colour pixel pattern combines with the destination as it does in
+/// PaintRect. A solid pattern in the foreground colour draws through
+/// `ppc_line_to_with_mode`, unchanged.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ppc_line_to_with_pen_pattern(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    current_gworld: u32,
+    from: (i16, i16),
+    to: (i16, i16),
+    color: PpcRgbColor,
+    explicit_index: Option<u8>,
+    back_color: PpcRgbColor,
+    pen_mode: u16,
+) -> bool {
+    let solid = |memory: &mut PpcSectionMem| {
+        ppc_line_to_with_mode(
+            memory,
+            gworlds,
+            current_gworld,
+            from,
+            to,
+            color,
+            explicit_index,
+            back_color,
+            pen_mode,
+        )
+    };
+    let pixpat = if ppc_port_is_color(memory, current_gworld) {
+        memory
+            .read_u32_be(current_gworld.wrapping_add(PPC_PORT_PN_PAT_OFFSET))
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let bit_pattern = ppc_port_pen_pattern(memory, current_gworld);
+    if pixpat == 0 && bit_pattern == [0xff; 8] {
+        return solid(memory);
+    }
+    let Some(surface) = ppc_live_quickdraw_surface(memory, gworlds, current_gworld) else {
+        return false;
+    };
+    if memory
+        .read_u16_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_PN_VIS_OFFSET))
+        .is_some_and(|visibility| (visibility as i16) < 0)
+    {
+        return false;
+    }
+    let front_buffer = surface.front_buffer;
+    if !matches!(front_buffer.depth, 1 | 2 | 4 | 8 | 16) {
+        return false;
+    }
+    let Some(fore_pixel) = ppc_quickdraw_surface_fore_pixel(memory, surface, color, explicit_index)
+    else {
+        return false;
+    };
+    let back_pixel = ppc_quickdraw_surface_color_pixel(memory, surface, back_color).unwrap_or(0);
+    // PaintRect samples a pnPixPat in port coordinates and a basic port's
+    // pnPat in pixel-image coordinates.
+    let (sampler, anchor) = if pixpat != 0 {
+        let sampler = ppc_decode_pixpat_sampler(memory, surface, pixpat, fore_pixel, back_pixel);
+        (sampler, (i32::from(surface.left), i32::from(surface.top)))
+    } else {
+        let sampler = PpcPixPatSampler {
+            width: 8,
+            height: 8,
+            kind: PpcPixPatKind::Mono {
+                pat1: bit_pattern,
+                fore_pixel,
+                back_pixel,
+            },
+        };
+        (sampler, (0, 0))
+    };
+    if matches!(&sampler.kind, PpcPixPatKind::Mono { pat1, .. } if *pat1 == [0xff; 8]) {
+        return solid(memory);
+    }
+    let clip_storage = memory
+        .read_u32_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_CLIP_RGN_OFFSET))
+        .and_then(|clip_rgn| ppc_region_storage(memory, clip_rgn));
+    let vis_storage = memory
+        .read_u32_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_VIS_RGN_OFFSET))
+        .and_then(|vis_rgn| ppc_region_storage(memory, vis_rgn));
+    let (x0, y0) = surface.local_point((i32::from(from.0), i32::from(from.1)));
+    let (x1, y1) = surface.local_point((i32::from(to.0), i32::from(to.1)));
+    let pen_side = |memory: &mut PpcSectionMem, offset: u32| {
+        i32::from(
+            memory
+                .read_u16_be(current_gworld.wrapping_add(offset))
+                .unwrap_or(1) as i16,
+        )
+    };
+    let pen_height = pen_side(memory, PPC_CGRAF_PORT_PN_SIZE_OFFSET);
+    let pen_width = pen_side(memory, PPC_CGRAF_PORT_PN_SIZE_OFFSET + 2);
+    if pen_height <= 0 || pen_width <= 0 {
+        return false;
+    }
+    // The pen covers some pixels more than once. Its columns in one row are
+    // contiguous, so one span for each visible row combines each destination
+    // pixel with the pen exactly once.
+    let columns = i32::try_from(front_buffer.width).unwrap_or(i32::MAX);
+    let mut spans: Vec<Option<(i32, i32)>> = vec![None; front_buffer.height as usize];
+    ppc_visit_line_centers((x0, y0), (x1, y1), |x: i32, y: i32| {
+        let rows = y.max(0) as usize..(y.saturating_add(pen_height).max(0) as usize);
+        let rows = rows.start..rows.end.min(spans.len());
+        for span in spans.get_mut(rows).into_iter().flatten() {
+            let (left, right) = (x, x.saturating_add(pen_width));
+            *span = Some(match *span {
+                Some((first, last)) => (first.min(left), last.max(right)),
+                None => (left, right),
+            });
+        }
+    });
+    let pixels = (0..).zip(spans).flat_map(|(py, span)| {
+        let (left, right) = span.unwrap_or((0, 0));
+        (left.max(0)..right.min(columns)).map(move |px| (py, px))
+    });
+    let mode = pen_mode & 7;
+    let mut wrote = false;
+    for (py, px) in pixels {
+        if !ppc_local_point_in_port_regions(
+            surface,
+            (px, py),
+            vis_storage.as_deref(),
+            clip_storage.as_deref(),
+        ) {
+            continue;
+        }
+        let (pattern_x, pattern_y) = (px + anchor.0, py + anchor.1);
+        let (Ok(pattern_x), Ok(pattern_y)) = (i16::try_from(pattern_x), i16::try_from(pattern_y))
+        else {
+            continue;
+        };
+        let pixel = if mode == 0 {
+            Some(sampler.sample(pattern_x, pattern_y))
+        } else {
+            ppc_quickdraw_read_pixel(memory, front_buffer, (px, py)).map(|destination| {
+                sampler.combine(pattern_x, pattern_y, destination, front_buffer.depth, mode)
+            })
+        };
+        if let Some(pixel) = pixel {
+            wrote |= ppc_quickdraw_write_raw_pixel(memory, front_buffer, (px, py), pixel);
+        }
+    }
+    wrote
+}
+
 fn ppc_pen_pixel_value_mask(depth: u32) -> u16 {
     match depth {
         1 | 2 | 4 | 8 => (1u16 << depth) - 1,
