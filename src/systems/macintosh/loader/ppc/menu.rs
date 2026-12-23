@@ -588,10 +588,8 @@ pub(crate) fn ppc_insert_resource_menu(
         names.push(name);
     }
     if requested_type == u32::from_be_bytes(*b"FONT") {
-        for &(id, name) in crate::quickdraw::fonts::FONT_NAMES {
-            if id != crate::quickdraw::fonts::FONT_APPLICATION {
-                names.push(crate::mac_roman::encode_mac_roman_lossy(name));
-            }
+        for (_, name) in crate::quickdraw::fonts::system_font_families() {
+            names.push(crate::mac_roman::encode_mac_roman_lossy(name));
         }
     }
     let mut allocator = PpcProcessAllocatorView {

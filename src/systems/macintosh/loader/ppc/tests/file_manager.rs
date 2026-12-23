@@ -11109,13 +11109,14 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
             handle: 0,
         });
 
-        // CountTypes sees two distinct types; Count1Types sees only STR in
-        // the current file, even though STR also occurs in another file.
+        // CountTypes sees the two distinct types of the open files and the
+        // System file's font families; Count1Types sees only STR in the
+        // current file, even though STR also occurs in another file.
         loaded.cpu.pc = loaded.entry_pc;
         loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::CountTypes;
         let probe = loaded.run_with_hle_imports(64);
         assert_eq!(probe.unsupported_import_index, None);
-        assert_eq!(loaded.cpu.gpr[3] as i16, 2);
+        assert_eq!(loaded.cpu.gpr[3] as i16, 3);
         assert_eq!(loaded.test_resource_error(), PPC_NO_ERR);
 
         loaded.cpu.pc = loaded.entry_pc;
@@ -11130,7 +11131,7 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
         loaded.cpu.pc = loaded.entry_pc;
         loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::GetIndType;
         loaded.cpu.gpr[3] = type_output;
-        loaded.cpu.gpr[4] = 1;
+        loaded.cpu.gpr[4] = 2;
         let probe = loaded.run_with_hle_imports(64);
         assert_eq!(probe.unsupported_import_index, None);
         assert_eq!(

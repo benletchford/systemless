@@ -1742,10 +1742,8 @@ impl super::TrapDispatcher {
             }
         }
         if requested_type == *b"FONT" {
-            for &(id, name) in crate::quickdraw::fonts::FONT_NAMES {
-                if id != crate::quickdraw::fonts::FONT_APPLICATION {
-                    names.push(encode_mac_roman_lossy(name));
-                }
+            for (_, name) in crate::quickdraw::fonts::system_font_families() {
+                names.push(encode_mac_roman_lossy(name));
             }
         }
         names

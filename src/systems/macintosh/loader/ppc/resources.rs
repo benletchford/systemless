@@ -137,6 +137,105 @@ fn ppc_resource_name_eq(left: &[u8], right: &[u8]) -> bool {
 }
 
 const SYSTEM_WCTB_PATH: &str = "__system__/wctb";
+const SYSTEM_FOND_PATH: &str = "__system__/FOND";
+const FOND_RESOURCE_TYPE: u32 = u32::from_be_bytes(*b"FOND");
+
+pub(crate) fn ppc_system_resource_refnum(memory: &mut PpcSectionMem) -> i16 {
+    memory
+        .read_u16_be(crate::memory::globals::addr::SYS_MAP)
+        .unwrap_or(0) as i16
+}
+
+/// One entry of a by-index resource listing.
+enum PpcListedResource {
+    Record(usize),
+    /// A built-in font family, which has no record until it is first fetched.
+    SystemFontFamily(i16, &'static str),
+}
+
+/// Whether a listing reaches the System file: always when it covers every
+/// open file, and for the one-file routines only when that file is current.
+fn ppc_listing_reaches_system_file(
+    current_resource_refnum: i16,
+    current_only: bool,
+    system_refnum: i16,
+) -> bool {
+    !current_only || (system_refnum != 0 && current_resource_refnum == system_refnum)
+}
+
+/// The resources of one type that CountResources counts and GetIndResource
+/// indexes, or their one-file forms. Built-in font families follow the
+/// resources of open files, as the System file is the last one searched, and
+/// a family whose ID an open file already supplies is left out.
+fn ppc_listed_resources(
+    vfs_resources: &[PpcVfsResourceRecord],
+    res_type: u32,
+    current_resource_refnum: i16,
+    current_only: bool,
+    system_refnum: i16,
+) -> Vec<PpcListedResource> {
+    let mut supplied_fond_ids = HashSet::new();
+    let mut listed = Vec::new();
+    for (index, record) in vfs_resources.iter().enumerate() {
+        if record.res_type != res_type
+            || record.path == SYSTEM_FOND_PATH
+            || record.ref_num == PPC_CLOSED_RESOURCE_REF_NUM
+            || (current_only && record.ref_num != current_resource_refnum)
+        {
+            continue;
+        }
+        supplied_fond_ids.insert(record.res_id);
+        listed.push(PpcListedResource::Record(index));
+    }
+    if res_type == FOND_RESOURCE_TYPE
+        && ppc_listing_reaches_system_file(current_resource_refnum, current_only, system_refnum)
+    {
+        listed.extend(
+            crate::quickdraw::fonts::system_font_families()
+                .filter(|(id, _)| !supplied_fond_ids.contains(id))
+                .map(|(id, name)| PpcListedResource::SystemFontFamily(id, name)),
+        );
+    }
+    listed
+}
+
+fn ppc_system_fond_record(font_id: i16, font_name: &str) -> PpcVfsResourceRecord {
+    PpcVfsResourceRecord {
+        ref_num: 0,
+        path: SYSTEM_FOND_PATH.to_string(),
+        res_type: FOND_RESOURCE_TYPE,
+        res_id: font_id,
+        name: crate::mac_roman::encode_mac_roman_lossy(font_name),
+        data: super::dispatch_resources::ppc_synthetic_fond_bytes(font_id).into(),
+        raw_data: None,
+        raw_attrs: None,
+        attrs: 0,
+        handle: 0,
+    }
+}
+
+/// Whether a record stands for a resource of the System file, which is
+/// searched last and never belongs to the application's file.
+fn ppc_is_system_file_record(record: &PpcVfsResourceRecord) -> bool {
+    matches!(record.path.as_str(), SYSTEM_WCTB_PATH | SYSTEM_FOND_PATH)
+}
+
+/// The record of a built-in font family, created when it is first fetched.
+fn ppc_system_fond_index(
+    vfs_resources: &mut ProcessVfsResourceRecords,
+    font_id: i16,
+    font_name: &str,
+) -> usize {
+    let existing = vfs_resources.iter().position(|record| {
+        record.path == SYSTEM_FOND_PATH
+            && record.res_type == FOND_RESOURCE_TYPE
+            && record.res_id == font_id
+    });
+    existing.unwrap_or_else(|| {
+        vfs_resources.push(ppc_system_fond_record(font_id, font_name));
+        vfs_resources.len() - 1
+    })
+}
 
 pub(crate) fn ppc_get_resource(
     cpu: &mut PpcCpu,
@@ -154,13 +253,27 @@ pub(crate) fn ppc_get_resource(
 ) -> u32 {
     let res_type = cpu.gpr[3];
     let res_id = cpu.gpr[4] as u16 as i16;
-    let index = match ppc_vfs_resource_index_cached(
+    let mut found = ppc_vfs_resource_index_cached(
         vfs_resources,
         current_resource_refnum,
         res_type,
         res_id,
         current_only,
-    ) {
+    );
+    if found.is_none()
+        && current_only
+        && res_type == FOND_RESOURCE_TYPE
+        && ppc_listing_reaches_system_file(
+            current_resource_refnum,
+            current_only,
+            ppc_system_resource_refnum(memory),
+        )
+    {
+        found = crate::quickdraw::fonts::system_font_families()
+            .find(|(id, _)| *id == res_id)
+            .map(|(id, font_name)| ppc_system_fond_index(vfs_resources, id, font_name));
+    }
+    let index = match found {
         Some(index) => index,
         None => {
             let mut name = Vec::new();
@@ -191,15 +304,12 @@ pub(crate) fn ppc_get_resource(
                     ([b'F', b'O', b'N', b'D'], _) => {
                         // Built-in fonts have no resource file, but the real System's fonts have FONDs.
                         // applFont (1) is an alias for a real family and has no FOND of its own.
-                        crate::quickdraw::fonts::FONT_NAMES
-                            .iter()
-                            .find(|(id, _)| {
-                                *id == res_id && *id != crate::quickdraw::fonts::FONT_APPLICATION
-                            })
+                        crate::quickdraw::fonts::system_font_families()
+                            .find(|(id, _)| *id == res_id)
                             .map(|(_, font_name)| {
                                 name = crate::mac_roman::encode_mac_roman_lossy(font_name);
                                 (
-                                    "__system__/FOND",
+                                    SYSTEM_FOND_PATH,
                                     super::dispatch_resources::ppc_synthetic_fond_bytes(res_id),
                                 )
                             })
@@ -299,25 +409,43 @@ pub(crate) fn ppc_get_named_resource(
     };
     let current_match = vfs_resources.iter().position(|record| {
         record.ref_num == current_resource_refnum
+            && record.path != SYSTEM_FOND_PATH
             && record.res_type == res_type
             && ppc_resource_name_eq(&record.name, &name)
     });
-    let index = if current_only || current_match.is_some() {
+    let mut index = if current_only || current_match.is_some() {
         current_match
     } else {
         ppc_resource_chain_position(vfs_resources, current_resource_refnum, |record| {
-            record.res_type == res_type && ppc_resource_name_eq(&record.name, &name)
+            record.path != SYSTEM_FOND_PATH
+                && record.res_type == res_type
+                && ppc_resource_name_eq(&record.name, &name)
         })
     };
+    if index.is_none()
+        && res_type == FOND_RESOURCE_TYPE
+        && ppc_listing_reaches_system_file(
+            current_resource_refnum,
+            current_only,
+            ppc_system_resource_refnum(memory),
+        )
+    {
+        index = crate::quickdraw::fonts::system_font_families()
+            .find(|(_, font_name)| {
+                ppc_resource_name_eq(&crate::mac_roman::encode_mac_roman_lossy(font_name), &name)
+            })
+            .map(|(id, font_name)| ppc_system_fond_index(vfs_resources, id, font_name));
+    }
     let Some(index) = index else {
-        let type_exists = vfs_resources.iter().any(|record| {
-            record.res_type == res_type
-                && if current_only {
-                    record.ref_num == current_resource_refnum
-                } else {
-                    record.ref_num != PPC_CLOSED_RESOURCE_REF_NUM
-                }
-        });
+        let type_exists = res_type == FOND_RESOURCE_TYPE
+            || vfs_resources.iter().any(|record| {
+                record.res_type == res_type
+                    && if current_only {
+                        record.ref_num == current_resource_refnum
+                    } else {
+                        record.ref_num != PPC_CLOSED_RESOURCE_REF_NUM
+                    }
+            });
         // More Macintosh Toolbox (1993), pp. 1-77--1-78 documents noErr
         // for an absent type. A Mac OS 8.1 Get1NamedResource fixture
         // instead reports resNotFound even when the current map contains
@@ -364,16 +492,23 @@ pub(crate) fn ppc_get_ind_resource(
         *last_resource_error = PPC_RES_NOT_FOUND_ERR;
         return 0;
     }
-    let Some(index) = vfs_resources
-        .iter()
-        .enumerate()
-        .filter(|(_, record)| {
-            record.res_type == res_type
-                && (!current_only || record.ref_num == current_resource_refnum)
-        })
-        .nth(requested_index - 1)
-        .map(|(index, _)| index)
-    else {
+    let system_refnum = ppc_system_resource_refnum(memory);
+    let listed = ppc_listed_resources(
+        vfs_resources,
+        res_type,
+        current_resource_refnum,
+        current_only,
+        system_refnum,
+    )
+    .into_iter()
+    .nth(requested_index - 1);
+    let index = listed.map(|listed| match listed {
+        PpcListedResource::Record(index) => index,
+        PpcListedResource::SystemFontFamily(font_id, font_name) => {
+            ppc_system_fond_index(vfs_resources, font_id, font_name)
+        }
+    });
+    let Some(index) = index else {
         *last_resource_error = PPC_RES_NOT_FOUND_ERR;
         if ppc_hle_trace_enabled() {
             eprintln!(
@@ -744,6 +879,7 @@ pub(crate) fn ppc_set_res_info(
 
 pub(crate) fn ppc_home_res_file(
     cpu: &mut PpcCpu,
+    memory: &mut PpcSectionMem,
     vfs_resources: &[PpcVfsResourceRecord],
     last_resource_error: &mut i16,
 ) -> i16 {
@@ -753,7 +889,11 @@ pub(crate) fn ppc_home_res_file(
         return -1;
     };
     *last_resource_error = PPC_NO_ERR;
-    record.ref_num
+    if record.path == SYSTEM_FOND_PATH {
+        ppc_system_resource_refnum(memory)
+    } else {
+        ppc_guest_resource_refnum(memory, record.ref_num)
+    }
 }
 
 pub(crate) fn ppc_count_resources(
@@ -761,16 +901,18 @@ pub(crate) fn ppc_count_resources(
     vfs_resources: &[PpcVfsResourceRecord],
     current_resource_refnum: i16,
     current_only: bool,
+    system_refnum: i16,
     last_resource_error: &mut i16,
 ) -> i16 {
     let res_type = cpu.gpr[3];
-    let count = vfs_resources
-        .iter()
-        .filter(|record| {
-            record.res_type == res_type
-                && (!current_only || record.ref_num == current_resource_refnum)
-        })
-        .count();
+    let count = ppc_listed_resources(
+        vfs_resources,
+        res_type,
+        current_resource_refnum,
+        current_only,
+        system_refnum,
+    )
+    .len();
     *last_resource_error = PPC_NO_ERR;
     if ppc_hle_trace_enabled() {
         eprintln!(
@@ -784,21 +926,47 @@ pub(crate) fn ppc_count_resources(
     i16::try_from(count).unwrap_or(i16::MAX)
 }
 
+/// The distinct types CountTypes counts and GetIndType indexes, or their
+/// one-file forms, in ascending order. The built-in font families make 'FOND'
+/// a type of the System file whether or not one has been fetched.
+fn ppc_listed_resource_types(
+    vfs_resources: &[PpcVfsResourceRecord],
+    current_resource_refnum: i16,
+    current_only: bool,
+    system_refnum: i16,
+) -> BTreeSet<u32> {
+    let mut types: BTreeSet<_> = vfs_resources
+        .iter()
+        .filter(|record| {
+            record.path != SYSTEM_FOND_PATH
+                && record.ref_num != PPC_CLOSED_RESOURCE_REF_NUM
+                && (!current_only || record.ref_num == current_resource_refnum)
+        })
+        .map(|record| record.res_type)
+        .collect();
+    if ppc_listing_reaches_system_file(current_resource_refnum, current_only, system_refnum) {
+        types.insert(FOND_RESOURCE_TYPE);
+    }
+    types
+}
+
 pub(crate) fn ppc_count_resource_types(
     vfs_resources: &[PpcVfsResourceRecord],
     current_resource_refnum: i16,
     current_only: bool,
+    system_refnum: i16,
     last_resource_error: &mut i16,
 ) -> i16 {
     // CountTypes / Count1Types count distinct types across the search chain
     // or in the current resource file, respectively.
     // Inside Macintosh: More Macintosh Toolbox 1993, 1-102
-    let count = vfs_resources
-        .iter()
-        .filter(|record| !current_only || record.ref_num == current_resource_refnum)
-        .map(|record| record.res_type)
-        .collect::<HashSet<_>>()
-        .len();
+    let count = ppc_listed_resource_types(
+        vfs_resources,
+        current_resource_refnum,
+        current_only,
+        system_refnum,
+    )
+    .len();
     *last_resource_error = PPC_NO_ERR;
     i16::try_from(count).unwrap_or(i16::MAX)
 }
@@ -816,11 +984,13 @@ pub(crate) fn ppc_get_ind_resource_type(
     // Inside Macintosh: More Macintosh Toolbox 1993, 1-103–1-104
     let output = cpu.gpr[3];
     let index = cpu.gpr[4] as u16 as usize;
-    let types: BTreeSet<_> = vfs_resources
-        .iter()
-        .filter(|record| !current_only || record.ref_num == current_resource_refnum)
-        .map(|record| record.res_type)
-        .collect();
+    let system_refnum = ppc_system_resource_refnum(memory);
+    let types = ppc_listed_resource_types(
+        vfs_resources,
+        current_resource_refnum,
+        current_only,
+        system_refnum,
+    );
     let res_type = index
         .checked_sub(1)
         .and_then(|index| types.into_iter().nth(index))
@@ -950,21 +1120,21 @@ pub(crate) fn ppc_vfs_resource_index(
     };
     let current_match = vfs_resources.iter().position(|record| {
         record.ref_num == current_resource_refnum
-            && record.path != SYSTEM_WCTB_PATH
+            && !ppc_is_system_file_record(record)
             && matches_id(record)
     });
     if current_only || current_match.is_some() {
         return current_match;
     }
     ppc_resource_chain_position(vfs_resources, current_resource_refnum, |record| {
-        record.path != SYSTEM_WCTB_PATH && matches_id(record)
+        !ppc_is_system_file_record(record) && matches_id(record)
     })
     .or_else(|| {
         // A cached System fallback cannot shadow an actual open resource or
         // become visible to Get1Resource through the application refnum alias.
         vfs_resources
             .iter()
-            .position(|record| record.path == SYSTEM_WCTB_PATH && matches_id(record))
+            .position(|record| ppc_is_system_file_record(record) && matches_id(record))
     })
 }
 
@@ -978,18 +1148,18 @@ pub(crate) fn ppc_vfs_resource_index_cached(
     vfs_resources.with_type_id_candidates(res_type, res_id, |records, candidates| {
         let current_match = candidates.iter().copied().find(|&index| {
             let record = &records[index];
-            record.ref_num == current_resource_refnum && record.path != SYSTEM_WCTB_PATH
+            record.ref_num == current_resource_refnum && !ppc_is_system_file_record(record)
         });
         if current_only || current_match.is_some() {
             return current_match;
         }
         let mut chain_match: Option<(usize, i16)> = None;
         let mut fallback_open: Option<usize> = None;
-        let mut system_wctb: Option<usize> = None;
+        let mut system_record: Option<usize> = None;
         for &index in candidates {
             let record = &records[index];
-            if record.path == SYSTEM_WCTB_PATH {
-                system_wctb.get_or_insert(index);
+            if ppc_is_system_file_record(record) {
+                system_record.get_or_insert(index);
                 continue;
             }
             if record.ref_num == PPC_CLOSED_RESOURCE_REF_NUM {
@@ -1005,7 +1175,7 @@ pub(crate) fn ppc_vfs_resource_index_cached(
         chain_match
             .map(|(index, _)| index)
             .or(fallback_open)
-            .or(system_wctb)
+            .or(system_record)
     })
 }
 
@@ -1088,6 +1258,7 @@ pub(crate) fn ppc_add_resource(
     let mut replaced_handles = Vec::new();
     vfs_resources.retain(|record| {
         let replaced = record.ref_num == current_resource_refnum
+            && record.path != SYSTEM_FOND_PATH
             && record.res_type == res_type
             && record.res_id == res_id;
         if replaced {
