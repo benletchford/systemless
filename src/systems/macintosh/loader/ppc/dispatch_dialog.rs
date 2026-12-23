@@ -7178,9 +7178,8 @@ fn ppc_modal_dialog(
                 }
                 if handled_edit_event {
                     if let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle) {
-                        if !matches!(character, 0x1c..=0x1f) {
-                            let _ = memory.write_u32_be(te_ptr + PPC_TE_CLICK_TIME_OFFSET, 0);
-                        }
+                        // Committing text already clears clickTime. Selection-only
+                        // actions keep the original double-click deadline.
                         let focus = startup.modal_shift_selection
                             .filter(|(handle, _, _)| *handle == te_handle)
                             .map(|(_, _, focus)| focus)
