@@ -2298,12 +2298,44 @@ pub(crate) fn ppc_port_char_extra_packed(memory: &mut PpcSectionMem, port: u32) 
         .unwrap_or(0) as i16
 }
 
-pub(crate) fn ppc_char_extra_width(packed: i16, text_size: i16, bytes: &[u8]) -> i32 {
-    let nonspaces = bytes.iter().filter(|&&byte| byte != b' ').count() as i32;
-    ppc_char_extra_pixels(packed, text_size, nonspaces)
+/// Extra advance a port adds to text: CharExtra's amount after each nonspace
+/// character and SpaceExtra's after each space. Inside Macintosh: Text
+/// (1993), p. 3-23; Volume I (1985), p. I-171.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PpcTextExtra {
+    /// chExtra: signed 4.12 pixels per txSize.
+    pub(crate) char_extra: i16,
+    /// spExtra: Fixed pixels.
+    pub(crate) space_extra: i32,
 }
 
-pub(crate) fn ppc_char_extra_pixels(packed: i16, text_size: i16, nonspaces: i32) -> i32 {
+impl PpcTextExtra {
+    pub(crate) fn of_port(memory: &mut PpcSectionMem, port: u32) -> Self {
+        if port == 0 {
+            return Self::default();
+        }
+        Self {
+            char_extra: ppc_port_char_extra_packed(memory, port),
+            space_extra: memory
+                .read_u32_be(port + PPC_CGRAF_PORT_SP_EXTRA_OFFSET)
+                .unwrap_or(0) as i32,
+        }
+    }
+
+    /// The whole pixels added to `bytes`.
+    pub(crate) fn width(self, text_size: i16, bytes: &[u8]) -> i32 {
+        let spaces = bytes.iter().filter(|&&byte| byte == b' ').count() as i32;
+        self.pixels(text_size, spaces, bytes.len() as i32 - spaces)
+    }
+
+    pub(crate) fn pixels(self, text_size: i16, spaces: i32, nonspaces: i32) -> i32 {
+        let space_pixels = (i64::from(self.space_extra) * i64::from(spaces) + 0x8000) >> 16;
+        ppc_char_extra_pixels(self.char_extra, text_size, nonspaces)
+            .saturating_add(space_pixels.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
+    }
+}
+
+fn ppc_char_extra_pixels(packed: i16, text_size: i16, nonspaces: i32) -> i32 {
     let effective_size = if text_size == PPC_QD_TEXT_SIZE_SYSTEM {
         12
     } else {
@@ -2362,15 +2394,14 @@ pub(crate) fn ppc_trunc_string(
     font: i16,
     size: i16,
     style: u8,
-    char_extra: i16,
+    extra: PpcTextExtra,
 ) -> i16 {
     let Some(bytes) = ppc_read_pstring_bytes(memory, string) else {
         return crate::text_utils::TRUNC_ERR;
     };
     let measure = |text: &[u8]| {
-        (i32::from(ppc_text_width_bytes(font, size, style, text))
-            + ppc_char_extra_width(char_extra, size, text))
-        .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+        (i32::from(ppc_text_width_bytes(font, size, style, text)) + extra.width(size, text))
+            .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
     };
     let eval = crate::text_utils::evaluate_trunc_string(
         &bytes,
@@ -2916,9 +2947,9 @@ pub(crate) fn ppc_draw_text_bytes_clipped(
     clip_rect: Option<(i16, i16, i16, i16)>,
     bytes: &[u8],
 ) -> i16 {
-    let packed_extra = ppc_port_char_extra_packed(memory, current_gworld);
+    let extra = PpcTextExtra::of_port(memory, current_gworld);
     let advance = i32::from(ppc_text_bytes_advance_for_font(bytes, text_font, text_size))
-        .saturating_add(ppc_char_extra_width(packed_extra, text_size, bytes))
+        .saturating_add(extra.width(text_size, bytes))
         .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
     ppc_draw_text_chars(
         memory,
@@ -2995,9 +3026,9 @@ pub(crate) fn ppc_draw_text_bytes_styled_clipped(
                 .unwrap_or_else(|| style.glyph_advance(6)),
         )
     });
-    let packed_extra = ppc_port_char_extra_packed(memory, current_gworld);
+    let extra = PpcTextExtra::of_port(memory, current_gworld);
     let advance = i32::from(ppc_scale_font_value(base_advance, numerator, denominator))
-        .saturating_add(ppc_char_extra_width(packed_extra, text_size, bytes))
+        .saturating_add(extra.width(text_size, bytes))
         .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
     if style.is_plain() && !matches!(text_mode & 0x3f, 4..=7) {
         ppc_draw_text_chars(
@@ -3113,11 +3144,11 @@ pub(crate) fn ppc_draw_text_chars(
     let (local_h, local_v) = surface.local_point((i32::from(pen.0), i32::from(pen.1)));
     let (face, numerator, denominator) = get_font_face_scale_ratio(text_font, text_size);
     let mut base_advance = 0i32;
-    let packed_extra = ppc_port_char_extra_packed(memory, current_gworld);
-    let mut nonspaces = 0i32;
+    let extra = PpcTextExtra::of_port(memory, current_gworld);
+    let (mut spaces, mut nonspaces) = (0i32, 0i32);
     let chars: Vec<char> = chars.into_iter().collect();
     for ch in chars {
-        let local_h = local_h + ppc_char_extra_pixels(packed_extra, text_size, nonspaces);
+        let local_h = local_h + extra.pixels(text_size, spaces, nonspaces);
         if let Some((glyph, data)) = get_glyph(text_font, face.size, ch) {
             if text_mode & 0x3f == 0 {
                 ppc_clear_text_cell(
@@ -3226,6 +3257,7 @@ pub(crate) fn ppc_draw_text_chars(
         } else {
             base_advance = base_advance.saturating_add(6);
         }
+        spaces += i32::from(ch == ' ');
         nonspaces += i32::from(ch != ' ');
     }
 }
@@ -3308,11 +3340,11 @@ pub(crate) fn ppc_draw_text_chars_styled(
     let (face, numerator, denominator) = get_font_face_scale_ratio(text_font, text_size);
     let metrics = get_font_metrics(text_font, face.size);
     let mut source_advance = 0i32;
-    let packed_extra = ppc_port_char_extra_packed(memory, current_gworld);
-    let mut nonspaces = 0i32;
+    let extra = PpcTextExtra::of_port(memory, current_gworld);
+    let (mut spaces, mut nonspaces) = (0i32, 0i32);
 
     for ch in chars {
-        let local_h = local_h + ppc_char_extra_pixels(packed_extra, text_size, nonspaces);
+        let local_h = local_h + extra.pixels(text_size, spaces, nonspaces);
         let (glyph_hit, synthetic_italic) = if style.italic() {
             if let Some(hit) = get_glyph_italic(text_font, face.size, ch) {
                 (Some(hit), false)
@@ -3324,6 +3356,7 @@ pub(crate) fn ppc_draw_text_chars_styled(
         };
         let Some((glyph, data)) = glyph_hit else {
             source_advance = source_advance.saturating_add(6);
+            spaces += i32::from(ch == ' ');
             nonspaces += i32::from(ch != ' ');
             continue;
         };
@@ -3504,6 +3537,7 @@ pub(crate) fn ppc_draw_text_chars_styled(
                 }
             }
             source_advance = source_advance.saturating_add(style.glyph_advance(i32::from(glyph.advance)));
+            spaces += i32::from(ch == ' ');
             nonspaces += i32::from(ch != ' ');
             continue;
         }
@@ -3539,6 +3573,7 @@ pub(crate) fn ppc_draw_text_chars_styled(
         memory.presentation().end_outline_glyph();
         source_advance =
             source_advance.saturating_add(style.glyph_advance(i32::from(glyph.advance)));
+        spaces += i32::from(ch == ' ');
         nonspaces += i32::from(ch != ' ');
     }
 

@@ -281,8 +281,9 @@ fn char_extra_updates_color_port_and_nonspace_widths() {
 
     let packed = ppc_port_char_extra_packed(&mut loaded.memory, PPC_MAIN_GWORLD);
     assert_eq!(packed, 341);
-    assert_eq!(ppc_char_extra_width(packed, 12, b"A A"), 2);
-    assert_eq!(ppc_char_extra_width(packed, 12, b"   "), 0);
+    let extra = PpcTextExtra::of_port(&mut loaded.memory, PPC_MAIN_GWORLD);
+    assert_eq!(extra.width(12, b"A A"), 2);
+    assert_eq!(extra.width(12, b"   "), 0);
 
     loaded.cpu.gpr[3] = string;
     run_test_import(&mut loaded, PpcImportDispatcherTarget::StringWidth);
@@ -351,11 +352,7 @@ fn char_extra_updates_color_port_and_nonspace_widths() {
     loaded.cpu.gpr[3] = (-1i32 << 16) as u32;
     run_test_import(&mut loaded, PpcImportDispatcherTarget::CharExtra);
     assert_eq!(
-        ppc_char_extra_width(
-            ppc_port_char_extra_packed(&mut loaded.memory, PPC_MAIN_GWORLD),
-            12,
-            b"A A",
-        ),
+        PpcTextExtra::of_port(&mut loaded.memory, PPC_MAIN_GWORLD).width(12, b"A A"),
         -2
     );
 
@@ -377,6 +374,52 @@ fn char_extra_updates_color_port_and_nonspace_widths() {
         ppc_port_char_extra_packed(&mut loaded.memory, PPC_MAIN_GWORLD),
         341
     );
+}
+
+#[test]
+fn space_extra_widens_only_spaces_when_measuring_and_drawing() {
+    // Inside Macintosh Volume I (1985), p. I-171.
+    assert_eq!(
+        dispatcher_target_for_import("InterfaceLib", "SpaceExtra"),
+        PpcImportDispatcherTarget::SpaceExtra,
+    );
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"SpaceExtra")).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1000;
+    let locations = scratch + 16;
+    loaded.memory.add_region(scratch, vec![0; 32]);
+    loaded.memory.write_bytes(scratch, b"\x05A B C").unwrap();
+    loaded.quickdraw_text_size = 12;
+
+    let measure = |loaded: &mut PpcLoadedApp, extra: i32| {
+        loaded.cpu.gpr[3] = extra as u32;
+        run_test_import(loaded, PpcImportDispatcherTarget::SpaceExtra);
+        loaded.cpu.gpr[3] = scratch;
+        run_test_import(loaded, PpcImportDispatcherTarget::StringWidth);
+        let string_width = loaded.cpu.gpr[3] as i32;
+        loaded.cpu.gpr[3] = 5;
+        loaded.cpu.gpr[4] = scratch + 1;
+        loaded.cpu.gpr[5] = locations;
+        run_test_import(loaded, PpcImportDispatcherTarget::MeasureText);
+        let measured: Vec<i32> = (0..6)
+            .map(|index| i32::from(loaded.memory.read_u16_be(locations + index * 2).unwrap()))
+            .collect();
+        loaded.quickdraw_pen_h = 20;
+        loaded.quickdraw_pen_v = 50;
+        loaded.cpu.gpr[3] = scratch;
+        run_test_import(loaded, PpcImportDispatcherTarget::DrawString);
+        let advance = i32::from(loaded.quickdraw_pen_h) - 20;
+        (string_width, measured, advance)
+    };
+
+    let (width, locs, advance) = measure(&mut loaded, 0);
+    assert_eq!(advance, width);
+    // Two and a half pixels: the fraction carries over to the second space.
+    let (wide, wide_locs, wide_advance) = measure(&mut loaded, 0x0002_8000);
+    assert_eq!((wide, wide_advance), (width + 5, width + 5));
+    let added: Vec<i32> = wide_locs.iter().zip(&locs).map(|(a, b)| a - b).collect();
+    assert_eq!(added, [0, 0, 3, 3, 5, 5]);
+    let (narrow, _, narrow_advance) = measure(&mut loaded, -0x0001_0000);
+    assert_eq!((narrow, narrow_advance), (width - 2, width - 2));
 }
 
 #[test]
