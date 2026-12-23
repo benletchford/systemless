@@ -1129,7 +1129,9 @@ pub(crate) fn dispatch_supported_import(
         | PpcImportDispatcherTarget::HOpen | PpcImportDispatcherTarget::PBOpen
         | PpcImportDispatcherTarget::PBHOpenDF | PpcImportDispatcherTarget::PBHOpenDeny
         | PpcImportDispatcherTarget::LMGetCurMap | PpcImportDispatcherTarget::LMSetCurMap
-        | PpcImportDispatcherTarget::LMSetResErr | PpcImportDispatcherTarget::CurResFile
+        | PpcImportDispatcherTarget::LMSetResErr
+        | PpcImportDispatcherTarget::InitResources
+        | PpcImportDispatcherTarget::CurResFile
         | PpcImportDispatcherTarget::UseResFile | PpcImportDispatcherTarget::OpenResFile
         | PpcImportDispatcherTarget::OpenResFileCString | PpcImportDispatcherTarget::OpenRFPerm
         | PpcImportDispatcherTarget::HOpenResFile | PpcImportDispatcherTarget::ResError
