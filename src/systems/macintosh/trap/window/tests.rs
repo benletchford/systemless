@@ -8762,13 +8762,17 @@ fn dragthergn_uses_low_memory_dragpattern_for_retained_outline() {
     write_test_rect(&mut bus, limit_rect, (0, 0, 100, 100));
     write_test_rect(&mut bus, slop_rect, (0, 0, 120, 120));
     write_drag_region_frame(&mut bus, sp, (10, 20), limit_rect, slop_rect, 0);
-    let region = make_region_handle(&mut bus, 0x300000, 0x300020, 10, (5, 10, 45, 70));
+    let region = make_region_handle(&mut bus, 0x300000, 0x300020, 10, (45, 10, 85, 70));
     bus.write_long(sp + 18, region);
     let pattern = [0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01];
     for (offset, byte) in pattern.iter().copied().enumerate() {
         bus.write_byte(0x0A34 + offset as u32, byte);
     }
 
+    let screen = 0x0031_0000;
+    disp.set_screen_mode_for_test(screen, 816, 800, 600, 8);
+    let row = screen + 45 * 816;
+    bus.fill_bytes(row, 80, 0x69);
     disp.push_mouse_down(10, 20);
     let result = dispatch(&mut disp, 0x126, &mut cpu, &mut bus);
 
@@ -8778,6 +8782,18 @@ fn dragthergn_uses_low_memory_dragpattern_for_retained_outline() {
         disp.region_tracking.as_ref().unwrap().outline_pattern,
         pattern
     );
+    // Row 45 uses 0x04. Its set bit at x=13 preserves the destination.
+    for _ in 0..2 {
+        assert_eq!(bus.read_byte(row + 12), 0x96);
+        assert_eq!(bus.read_byte(row + 13), 0x69);
+        disp.redraw_chrome(&mut bus);
+    }
+    disp.push_mouse_up(10, 20);
+    dispatch(&mut disp, 0x126, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(bus.read_byte(row + 12), 0x69);
+    assert_eq!(bus.read_byte(row + 13), 0x69);
 }
 
 #[test]
