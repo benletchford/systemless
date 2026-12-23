@@ -7972,6 +7972,23 @@ fn size_window_recalculates_background_occlusion_region() {
 }
 
 #[test]
+fn dragwindow_inverts_only_clear_gray_bits_at_each_screen_depth() {
+    for (depth, mask) in [(1, 0x55), (2, 0x33), (4, 0x0F), (8, 0)] {
+        let (mut disp, _, mut bus) = setup();
+        let screen = 0x0030_0000;
+        disp.set_screen_mode_for_test(screen, 64, 64, 64, depth);
+        bus.fill_bytes(screen, 64 * 64, 0x69);
+        let row = screen + 32 * 64;
+        let saved = disp.save_and_draw_window_outline(&mut bus, (32, 0, 35, 16));
+        assert_eq!(bus.read_byte(row), 0x69 ^ mask, "depth {depth}");
+        assert_eq!(bus.read_byte(row + 64), 0x69 ^ (0xFF << (8 - depth)));
+        disp.restore_window_drag_outline_pixels(&mut bus, &saved);
+        assert_eq!(bus.read_byte(row), 0x69);
+        assert_eq!(bus.read_byte(row + 64), 0x69);
+    }
+}
+
+#[test]
 fn dragwindow_clips_frame_to_visible_desktop_without_moving_its_top_edge() {
     let (mut disp, _, mut bus) = setup();
     let screen = 0x0030_0000;
@@ -8299,8 +8316,9 @@ fn dragwindow_hides_outline_outside_bounds_and_redraws_on_reentry() {
     bus.write_long(sp + 8, window);
 
     disp.push_mouse_down(50, 30);
-    let edge_pixel = screen + 40 * 800 + 100;
+    let edge_pixel = screen + 40 * 800 + 101;
     bus.write_byte(edge_pixel, 0x33);
+    bus.write_byte(edge_pixel + 1, 0x66);
     for h in [30, 4, 3, 2, 4, 796] {
         disp.set_mouse_position(50, h);
         dispatch(&mut disp, 0x125, &mut cpu, &mut bus).unwrap().unwrap();
@@ -8310,8 +8328,12 @@ fn dragwindow_hides_outline_outside_bounds_and_redraws_on_reentry() {
             (4..796).contains(&h),
             "outline visibility at h={h}"
         );
-        disp.redraw_chrome(&mut bus);
-        assert_eq!(bus.read_byte(edge_pixel) != 0x33, (4..796).contains(&h));
+        for _ in 0..2 {
+            disp.redraw_chrome(&mut bus);
+            let expected = if (4..796).contains(&h) { !0x33u8 } else { 0x33 };
+            assert_eq!(bus.read_byte(edge_pixel), expected);
+            assert_eq!(bus.read_byte(edge_pixel + 1), 0x66);
+        }
         assert_eq!(cpu.read_reg(Register::A7), sp);
     }
     disp.push_mouse_up(50, 796);
