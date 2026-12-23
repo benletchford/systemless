@@ -2244,6 +2244,10 @@ impl super::TrapDispatcher {
                 content_rect.2.saturating_add(3),
                 content_rect.3.saturating_add(3),
             ),
+            // strucRgn describes the complete window, including the part
+            // behind the menu bar (IM:I, I-278). Applications can translate
+            // this region directly with DragGrayRgn before calling MoveWindow.
+            0 | 4 | 5 | 8 | 12 => crate::window_manager::standard_window_structure_bounds(content_rect),
             _ => self.window_structure_global_rect_for_content(bus, content_rect),
         }
     }
@@ -3496,7 +3500,14 @@ impl super::TrapDispatcher {
             .window_content_rect(bus, the_window)
             .unwrap_or_else(|| self.window_port_rect(bus, the_window));
         let old_update_rect = self.window_update_rect(bus, the_window);
-        let moved_pixels = old_structure.and_then(|rect| self.save_screen_rect_pixels(bus, rect));
+        // The menu bar covers the top of a partially hidden title. Its
+        // pixels must stay on the desktop when the window moves away.
+        let moved_pixels = old_structure.and_then(|mut rect| {
+            if !self.menu_bar_hidden {
+                rect.0 = rect.0.max(self.desktop_gray_region_rect(bus).0);
+            }
+            self.save_screen_rect_pixels(bus, rect)
+        });
         // A dialog's saved background belongs to screen coordinates, not
         // to its movable contents. Expose a visible front dialog's old
         // background before capturing its destination. A hidden dialog
