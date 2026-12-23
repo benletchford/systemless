@@ -1980,6 +1980,52 @@ fn trackcontrol_calls_radio_action_with_the_radio_handle_and_part() {
 }
 
 #[test]
+fn scrollbar_thumb_outline_survives_repaint_only_while_tracking_inside_slop() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let (base, stride, _, _, _) = disp.screen_mode;
+    let (handle, _) =
+        alloc_scrollbar_control(&mut disp, &mut bus, (60, 240, 220, 256), 255, 0, 40, 0, 100);
+    let sp = 0x300000;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, 0);
+    bus.write_long(sp + 4, (125 << 16) | 248);
+    bus.write_long(sp + 8, handle);
+    disp.input_state.set_mouse_button_for_test(true);
+    bus.write_byte(crate::memory::globals::addr::MB_STATE, 0);
+    for point in [(125, 248), (170, 248)] {
+        disp.input_state.set_mouse_position_for_test(point);
+        disp.dispatch_control(true, 0x168, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+    }
+    let tracking = disp.scrollbar_thumb_tracking.as_ref().unwrap();
+    let (top, left, _, _) = tracking.outline_rect.unwrap();
+    let edge = base + top as u32 * stride + left as u32;
+    let pattern = bus.read_word(edge);
+    assert_ne!(pattern >> 8, pattern & 255);
+    // Simulate the dialog painting its unmodified track over the preview.
+    for _ in 0..2 {
+        bus.write_word(edge, 0x4242);
+        disp.redraw_chrome(&mut bus);
+        assert_eq!(bus.read_word(edge), pattern);
+    }
+
+    disp.input_state.set_mouse_position_for_test((170, 100));
+    disp.dispatch_control(true, 0x168, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert!(disp
+        .scrollbar_thumb_tracking
+        .as_ref()
+        .unwrap()
+        .outline_rect
+        .is_none());
+    bus.write_word(edge, 0x4242);
+    disp.redraw_chrome(&mut bus);
+    assert_eq!(bus.read_word(edge), 0x4242);
+}
+
+#[test]
 fn scrollbar_thumb_ends_at_queued_release_before_later_input() {
     use crate::memory::globals::addr;
     for (release, pointer, pressed_again, part, value) in [

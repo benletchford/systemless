@@ -6786,6 +6786,16 @@ impl super::TrapDispatcher {
             self.redraw_retained_modal_dialog_click(bus);
         }
 
+        // Dialog snapshots contain the stationary scrollbar. TrackControl
+        // only draws when the thumb moves, so replay its live outline here.
+        if let Some(rect) = self
+            .scrollbar_thumb_tracking
+            .as_ref()
+            .and_then(|tracking| tracking.outline_rect)
+        {
+            self.draw_drag_outline_pattern(bus, rect, Self::GRAY_DRAG_PATTERN);
+        }
+
         for (bounds, pixels) in file_overlays {
             self.restore_dialog_pixels(bus, bounds, &pixels);
         }
