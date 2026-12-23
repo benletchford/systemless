@@ -8797,6 +8797,45 @@ fn dragthergn_uses_low_memory_dragpattern_for_retained_outline() {
 }
 
 #[test]
+fn region_drag_clips_the_frame_to_both_port_regions_before_saving_pixels() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let sp = TEST_SP - 22;
+    cpu.write_reg(Register::A7, sp);
+    write_test_rect(&mut bus, 0x240000, (0, 0, 100, 100));
+    write_drag_region_frame(&mut bus, sp, (10, 20), 0x240000, 0x240000, 0);
+    let region = make_region_handle(&mut bus, 0x300000, 0x300020, 10, (5, 10, 30, 70));
+    bus.write_long(sp + 18, region);
+    let port = 0x250000;
+    disp.current_port.with_mut(|p| *p = port);
+    write_test_rect(&mut bus, port + 8, (-40, 0, 560, 800));
+    let vis = make_region_handle(&mut bus, 0x300100, 0x300120, 10, (10, 0, 100, 100));
+    let clip = make_region_handle(&mut bus, 0x300200, 0x300220, 10, (0, 0, 100, 60));
+    bus.write_long(port + 24, vis);
+    bus.write_long(port + 28, clip);
+    let screen = 0x0031_0000;
+    disp.set_screen_mode_for_test(screen, 816, 800, 600, 8);
+    bus.fill_bytes(screen, 816 * 80, 0x69);
+    bus.fill_bytes(0x0A34, 8, 0);
+    disp.push_mouse_down(50, 20);
+    dispatch(&mut disp, 0x126, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    let pixel = |x: u32, y: u32| screen + y * 816 + x;
+    assert_eq!(bus.read_byte(pixel(10, 49)), 0x69);
+    assert_eq!(bus.read_byte(pixel(10, 50)), 0x96);
+    assert_eq!(bus.read_byte(pixel(20, 50)), 0x69);
+    assert_eq!(bus.read_byte(pixel(69, 55)), 0x69);
+    bus.write_byte(pixel(10, 49), 0x42);
+    disp.redraw_chrome(&mut bus);
+    disp.push_mouse_up(50, 20);
+    dispatch(&mut disp, 0x126, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(bus.read_byte(pixel(10, 49)), 0x42);
+    assert_eq!(bus.read_byte(pixel(10, 50)), 0x69);
+}
+
+#[test]
 fn stationary_drag_region_keeps_outline_until_motion_or_slop_exit() {
     let (mut disp, mut cpu, mut bus) = setup();
     let screen_base = bus.alloc(800 * 600);

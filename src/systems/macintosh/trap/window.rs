@@ -324,10 +324,30 @@ impl super::TrapDispatcher {
         tracking.outline_saved_pixels.clear();
         tracking.outline_rect = next_outline;
         if next_outline.is_some() {
-            tracking.outline_saved_pixels = Self::region_drag_outline_strips(tracking)
-                .into_iter()
-                .filter_map(|strip| self.save_screen_rect_pixels(bus, strip))
-                .collect();
+            // System 7 WindowMgr.a DrawDraggedRgn uses PaintRgn in the
+            // caller's port. Clip the finished frame, not its bounding box.
+            let (_, _, width, height, _) = self.get_screen_params();
+            let (top, left) = tracking.port_bounds_origin;
+            let clip = Self::drawpicture_current_port_pixel_clip(
+                bus,
+                *self.current_port,
+                top,
+                left,
+                width as u16,
+                height as u16,
+            );
+            for (t, l, b, r) in Self::region_drag_outline_strips(tracking) {
+                for y in t.max(0)..b.min(height) {
+                    for (start, end) in
+                        super::pict::dst_clip_row_spans(clip.as_ref(), y.into(), l.into(), r.into())
+                    {
+                        let span = (y, start as i16, y + 1, end as i16);
+                        if let Some(saved) = self.save_screen_rect_pixels(bus, span) {
+                            tracking.outline_saved_pixels.push(saved);
+                        }
+                    }
+                }
+            }
             self.draw_region_drag_outline(bus, tracking);
         }
     }
@@ -365,7 +385,11 @@ impl super::TrapDispatcher {
     ) {
         self.invert_drag_strips(
             bus,
-            Self::region_drag_outline_strips(tracking),
+            tracking
+                .outline_saved_pixels
+                .iter()
+                .map(|&(y, x, w, h, _)| (y, x, y + h, x + w))
+                .collect(),
             tracking.outline_pattern,
         );
     }

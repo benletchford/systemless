@@ -7203,7 +7203,7 @@ fn intersect_spans_with_region_row(spans: &mut Vec<(i32, i32)>, region: &DstClip
     *spans = clipped;
 }
 
-fn dst_clip_row_spans(
+pub(super) fn dst_clip_row_spans(
     dst_clip: Option<&DstClip>,
     y: i32,
     left: i32,
