@@ -1789,7 +1789,9 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
                     || suffix(start - 1)
                     || trailing_mark(start - 1)
                     || leading_mark(start - 1))
-                || !(text.get(end).copied().is_some_and(word_char)
+                // A final nonbreaking space stays with the preceding token.
+                || !(end == text.len()
+                    || text.get(end).copied().is_some_and(word_char)
                     || prefix(end)
                     || trailing_mark(end));
             last_gap = (start, end, breaks);

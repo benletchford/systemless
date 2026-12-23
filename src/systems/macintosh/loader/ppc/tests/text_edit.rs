@@ -2367,6 +2367,19 @@ fn ppc_te_word_bounds_group_macroman_nonbreaking_spaces_with_spaces() {
 }
 
 #[test]
+fn ppc_te_word_bounds_include_trailing_nonbreaking_spaces() {
+    for text in [b"ab\xCA".as_slice(), b"ab\xCA\xCA", b"!\xCA"] {
+        for offset in 0..text.len() {
+            assert_eq!(ppc_te_word_bounds(text, offset), (0, text.len()));
+        }
+    }
+    assert_eq!(ppc_te_word_bounds(b"x ab\xCA", 4), (2, 5));
+    assert_eq!(ppc_te_word_bounds(b"ab ", 2), (2, 3));
+    assert_eq!(ppc_te_word_bounds(b"ab\xCA ", 0), (0, 2));
+    assert_eq!(ppc_te_word_bounds(b"ab \xCA", 3), (2, 4));
+}
+
+#[test]
 fn ppc_te_word_bounds_join_words_across_embedded_nonbreaking_spaces() {
     for text in [b"a\xCAc", b"1\xCA2", b"\x8E\xCAc"] {
         for offset in 0..text.len() {
@@ -2374,7 +2387,7 @@ fn ppc_te_word_bounds_join_words_across_embedded_nonbreaking_spaces() {
         }
     }
     assert_eq!(ppc_te_word_bounds(b"a c", 1), (1, 2));
-    assert_eq!(ppc_te_word_bounds(b"a\xCA", 1), (1, 2));
+    assert_eq!(ppc_te_word_bounds(b"a\xCA", 1), (0, 2));
     assert_eq!(ppc_te_word_bounds(b"\xCAc", 0), (0, 1));
 }
 
@@ -2481,7 +2494,7 @@ fn ppc_te_word_bounds_join_leading_punctuation_across_nonbreaking_spaces() {
     }
     assert_eq!(ppc_te_word_bounds(b"a !\xCAb", 4), (2, 5));
     assert_eq!(ppc_te_word_bounds(b"! b", 0), (0, 1));
-    assert_eq!(ppc_te_word_bounds(b"!\xCA", 0), (0, 1));
+    assert_eq!(ppc_te_word_bounds(b"!\xCA", 0), (0, 2));
     assert_eq!(ppc_te_word_bounds(b"a!\xCAb", 0), (0, 1));
 }
 
@@ -2569,7 +2582,7 @@ fn ppc_te_word_bounds_join_numeric_suffixes_across_nonbreaking_spaces() {
         let spaced = [b'1', suffix, b' ', b'2'];
         assert_eq!(ppc_te_word_bounds(&spaced, 0), (0, 2));
         assert_eq!(ppc_te_word_bounds(&spaced, 2), (2, 3));
-        assert_eq!(ppc_te_word_bounds(&[b'1', suffix, 0xCA], 1), (0, 2));
+        assert_eq!(ppc_te_word_bounds(&[b'1', suffix, 0xCA], 1), (0, 3));
         assert_eq!(ppc_te_word_bounds(&[b'a', suffix, 0xCA, b'2'], 0), (0, 1));
     }
 }
