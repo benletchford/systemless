@@ -179,10 +179,11 @@ pub struct PpcToolboxStartupState {
     /// The PixPat each colour port's PenPat installed, by port
     /// (`ppc_install_port_pen_pattern`).
     pub(crate) quickdraw_pen_pixpats: HashMap<u32, u32>,
-    /// Current Color QuickDraw background pattern. A set bit selects the
-    /// foreground color and a clear bit selects the background color, as in
-    /// the classic `Pattern` record used by BackPat.
-    pub quickdraw_back_pattern: [u8; 8],
+    /// Each port's Color QuickDraw background pattern, by port; a port
+    /// without one has a white pattern. A set bit selects the foreground
+    /// color and a clear bit selects the background color, as in the classic
+    /// `Pattern` record used by BackPat.
+    pub(crate) quickdraw_back_patterns: HashMap<u32, [u8; 8]>,
     pub ae_interaction_allowed: u8,
     pub(crate) stdc_signal_state: PpcStdSignalState,
     pub(crate) stdc_jmpbufs: HashMap<u32, dispatch_stdc::PpcStdJmpContext>,
@@ -196,6 +197,16 @@ pub struct PpcToolboxStartupState {
     pub(crate) windows_without_updates: HashSet<u32>,
     pub(crate) window_properties: HashMap<u32, Vec<crate::window_manager::ProcessWindowProperty>>,
     pub(crate) window_attributes: HashMap<u32, u32>,
+}
+
+impl PpcToolboxStartupState {
+    /// The background pattern BackPat or BackPixPat last set in `port`.
+    pub(crate) fn quickdraw_back_pattern(&self, port: u32) -> [u8; 8] {
+        self.quickdraw_back_patterns
+            .get(&port)
+            .copied()
+            .unwrap_or_default()
+    }
 }
 
 impl Default for PpcToolboxStartupState {
@@ -322,7 +333,7 @@ impl Default for PpcToolboxStartupState {
             clut_protected_by_device: HashMap::new(),
             clut_reserved_by_device: HashMap::new(),
             quickdraw_pen_pixpats: HashMap::new(),
-            quickdraw_back_pattern: [0x00; 8],
+            quickdraw_back_patterns: HashMap::new(),
             ae_interaction_allowed: 1,
             stdc_signal_state: PpcStdSignalState::default(),
             stdc_jmpbufs: HashMap::new(),

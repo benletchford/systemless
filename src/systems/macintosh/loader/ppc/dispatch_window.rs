@@ -462,6 +462,7 @@ fn ppc_cleanup_removed_window_palette_and_port(
             .indexed_screen_ctables
             .remove(&pixmap_handle);
         quickdraw_fore_indices.remove(&window);
+        toolbox_startup.quickdraw_back_patterns.remove(&window);
         let still_associated = toolbox_startup.application_palette == removed_palette
             || gworlds
                 .iter()
@@ -753,6 +754,7 @@ pub(super) fn dispatch_window_import(
                 );
                 storage.release(process_memory_manager);
                 quickdraw_fore_indices.remove(&storage.window);
+                toolbox_startup.quickdraw_back_patterns.remove(&storage.window);
             }
             *current_gworld = state.previous_port;
             *current_gdevice = state.previous_device;
