@@ -538,7 +538,13 @@ pub(crate) fn standard_window_chrome_with_close_ink(
         zoom_ink,
         title_h,
         title_baseline,
-        title_clip: (tb_top, tb_left, tb_bottom.saturating_sub(2), tb_right),
+        // Clip title glyphs to the full interior, excluding only the frame.
+        title_clip: (
+            tb_top.saturating_add(1),
+            tb_left.saturating_add(1),
+            tb_bottom,
+            tb_right.saturating_sub(1),
+        ),
     }
 }
 
