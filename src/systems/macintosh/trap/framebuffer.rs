@@ -5617,7 +5617,10 @@ impl super::TrapDispatcher {
             Self::title_box_geometry(wind_top, wind_left, menu_bar_height);
         let chrome = crate::window_manager::standard_window_chrome_with_controls(
             self.window_bounds,
-            menu_bar_height,
+            // When the entire title is behind the menu, keep its top stroke
+            // at or above the last title row. The menu guard restores it.
+            // Clamping to the desktop instead would paint over game content.
+            menu_bar_height.min(wind_top.saturating_sub(1)),
             title_width,
             metrics.ascent,
             metrics.descent,
