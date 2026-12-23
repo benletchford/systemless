@@ -2367,6 +2367,19 @@ fn ppc_te_word_bounds_group_macroman_nonbreaking_spaces_with_spaces() {
 }
 
 #[test]
+fn ppc_te_word_bounds_include_leading_nonbreaking_spaces() {
+    // Mac OS 8.1 Find File selects the leading gap with the first word.
+    for text in [b"\xCAab".as_slice(), b"\xCA\xCAab", b"\xCA1"] {
+        for offset in 0..text.len() {
+            assert_eq!(ppc_te_word_bounds(text, offset), (0, text.len()));
+        }
+    }
+    assert_eq!(ppc_te_word_bounds(b"\xCAa b", 0), (0, 2));
+    assert_eq!(ppc_te_word_bounds(b" ab", 0), (0, 1));
+    assert_eq!(ppc_te_word_bounds(b"\xCA b", 0), (0, 2));
+}
+
+#[test]
 fn ppc_te_word_bounds_include_trailing_nonbreaking_spaces() {
     for text in [b"ab\xCA".as_slice(), b"ab\xCA\xCA", b"!\xCA"] {
         for offset in 0..text.len() {
@@ -2388,7 +2401,6 @@ fn ppc_te_word_bounds_join_words_across_embedded_nonbreaking_spaces() {
     }
     assert_eq!(ppc_te_word_bounds(b"a c", 1), (1, 2));
     assert_eq!(ppc_te_word_bounds(b"a\xCA", 1), (0, 2));
-    assert_eq!(ppc_te_word_bounds(b"\xCAc", 0), (0, 1));
 }
 
 #[test]
@@ -2597,7 +2609,10 @@ fn ppc_te_word_bounds_join_numeric_prefixes_across_nonbreaking_spaces() {
         let spaced = [b'1', b' ', prefix, b'2'];
         assert_eq!(ppc_te_word_bounds(&spaced, 0), (0, 1));
         assert_eq!(ppc_te_word_bounds(&spaced, 2), (2, 4));
-        assert_eq!(ppc_te_word_bounds(&[0xCA, prefix, b'2'], 2), (1, 3));
+        let leading = [0xCA, prefix, b'2'];
+        for offset in 0..leading.len() {
+            assert_eq!(ppc_te_word_bounds(&leading, offset), (0, 3));
+        }
     }
 }
 
