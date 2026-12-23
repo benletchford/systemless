@@ -13709,6 +13709,93 @@ fn size_window_has_an_application_definition_recalculate_and_redraw_its_frame() 
 }
 
 #[test]
+fn showing_a_window_erases_the_content_its_application_definition_calculated() {
+    // PaintOne erases a shown window's content region after its definition
+    // has calculated it.
+    let pef = synthetic_pef_with_import(b"NewCWindow");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    let paint_black = |loaded: &mut PpcLoadedApp| {
+        assert!(ppc_paint_rect_bounds(
+            &mut loaded.memory,
+            &loaded.gworlds,
+            PPC_MAIN_GWORLD,
+            (40, 40, 120, 180),
+            PPC_RGB_BLACK,
+            None,
+        ));
+    };
+    let pixel = |loaded: &mut PpcLoadedApp, v: i32, h: i32| {
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (h, v))
+    };
+    let black = ppc_physical_screen_color_pixel(front, PPC_RGB_BLACK, &loaded.screen_clut);
+    let white = ppc_physical_screen_color_pixel(front, PPC_RGB_WHITE, &loaded.screen_clut);
+    paint_black(&mut loaded);
+    let window = new_logging_wdef_window(&mut loaded, (60, 60, 100, 160));
+    assert_eq!(pixel(&mut loaded, 60, 60), white, "created visible");
+    assert_eq!(pixel(&mut loaded, 99, 159), white, "created visible");
+    assert_eq!(pixel(&mut loaded, 59, 60), black, "outside the content");
+    assert_eq!(pixel(&mut loaded, 100, 60), black, "outside the content");
+
+    for (target, show) in [
+        (PpcImportDispatcherTarget::HideWindow, 0),
+        (PpcImportDispatcherTarget::ShowHide, 1),
+    ] {
+        if show != 0 {
+            paint_black(&mut loaded);
+        }
+        loaded.imports[0].dispatcher_target = target;
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = PPC_HALT_PC;
+        loaded.cpu.gpr[3] = window;
+        loaded.cpu.gpr[4] = show;
+        let probe = loaded.run_with_hle_imports(512);
+        assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+    }
+    assert_eq!(pixel(&mut loaded, 60, 60), white, "revealed");
+    assert_eq!(pixel(&mut loaded, 99, 159), white, "revealed");
+    assert_eq!(pixel(&mut loaded, 59, 60), black, "outside the content");
+}
+
+#[test]
+fn removing_a_window_erases_the_application_definition_content_it_covered() {
+    // Removing a window erases the content it covered in the window below.
+    let pef = synthetic_pef_with_import(b"NewCWindow");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    new_logging_wdef_window(&mut loaded, (60, 60, 160, 260));
+    let covering = create_test_cwindow(
+        &mut loaded,
+        PPC_DATA_BASE + 0x1000,
+        (80, 70, 120, 150),
+        0,
+        true,
+        u32::MAX,
+    );
+    assert!(ppc_paint_rect_bounds(
+        &mut loaded.memory,
+        &loaded.gworlds,
+        PPC_MAIN_GWORLD,
+        (40, 40, 200, 300),
+        PPC_RGB_BLACK,
+        None,
+    ));
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::HideWindow;
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = covering;
+    let probe = loaded.run_with_hle_imports(512);
+    assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+
+    let mut pixel = |v: i32, h: i32| ppc_quickdraw_read_pixel(&mut loaded.memory, front, (h, v));
+    let black = ppc_physical_screen_color_pixel(front, PPC_RGB_BLACK, &loaded.screen_clut);
+    let white = ppc_physical_screen_color_pixel(front, PPC_RGB_WHITE, &loaded.screen_clut);
+    assert_eq!(pixel(80, 70), white);
+    assert_eq!(pixel(119, 149), white);
+    assert_eq!(pixel(155, 255), black, "never covered");
+}
+
+#[test]
 fn closing_the_front_dialog_leaves_no_title_bar_chrome_above_it() {
     // Macintosh Toolbox Essentials (1992), p. 4-105: CloseWindow removes the
     // window from the screen and redraws what was behind it. FiveStones
