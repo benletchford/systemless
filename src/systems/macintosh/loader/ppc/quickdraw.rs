@@ -2436,11 +2436,17 @@ pub(crate) fn ppc_text_width_bytes(text_font: i16, text_size: i16, style: u8, by
 }
 
 pub(crate) fn ppc_scale_font_value(value: i32, numerator: i32, denominator: i32) -> i16 {
-    let scaled = value
+    ppc_scale_font_distance(value, numerator, denominator)
+        .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+}
+
+/// [`ppc_scale_font_value`] for a distance a stretch may still bring into
+/// QuickDraw's coordinate range.
+fn ppc_scale_font_distance(value: i32, numerator: i32, denominator: i32) -> i32 {
+    value
         .saturating_mul(numerator)
         .saturating_add(denominator / 2)
-        / denominator;
-    i16::try_from(scaled).unwrap_or(if scaled < 0 { i16::MIN } else { i16::MAX })
+        / denominator
 }
 
 pub(crate) fn ppc_scale_font_floor(value: i32, numerator: i32, denominator: i32) -> i32 {
@@ -2449,6 +2455,118 @@ pub(crate) fn ppc_scale_font_floor(value: i32, numerator: i32, denominator: i32)
         scaled / denominator
     } else {
         -((-scaled).saturating_add(denominator - 1) / denominator)
+    }
+}
+
+/// The horizontal scaling a text bottleneck applies on top of the strike it
+/// draws: StdText's numer.h/denom.h relative to numer.v/denom.v, which has
+/// already selected the size. Inside Macintosh: Imaging With QuickDraw
+/// (1994), StdText.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PpcTextStretch {
+    numer: i32,
+    denom: i32,
+}
+
+impl PpcTextStretch {
+    pub(crate) const NONE: Self = Self { numer: 1, denom: 1 };
+
+    /// `numer/denom` in lowest terms. A ratio that is not positive is no
+    /// stretch.
+    pub(crate) fn new(numer: i32, denom: i32) -> Self {
+        if numer <= 0 || denom <= 0 {
+            return Self::NONE;
+        }
+        let (mut divisor, mut rest) = (numer, denom);
+        while rest != 0 {
+            (divisor, rest) = (rest, divisor % rest);
+        }
+        Self {
+            numer: numer / divisor,
+            denom: denom / divisor,
+        }
+    }
+
+    pub(crate) fn is_none(self) -> bool {
+        self.numer == self.denom
+    }
+
+    /// The pen advance of a run that advances `advance` unstretched.
+    pub(crate) fn advance(self, advance: i32) -> i16 {
+        let (numer, denom) = (i64::from(self.numer), i64::from(self.denom));
+        (i64::from(advance) * numer + denom / 2)
+            .div_euclid(denom)
+            .clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16
+    }
+
+    fn floor(self, distance: i32) -> i32 {
+        (i64::from(distance) * i64::from(self.numer))
+            .div_euclid(i64::from(self.denom))
+            .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+    }
+}
+
+/// A [`PpcTextStretch`] anchored at the left edge of the run it draws, in
+/// the surface's coordinates.
+#[derive(Clone, Copy)]
+struct PpcTextRunStretch {
+    stretch: PpcTextStretch,
+    origin: i32,
+    /// The size of the surface's pixel image. Stretched pixels outside it
+    /// are never visited, as a large ratio can produce millions of them.
+    size: (i32, i32),
+}
+
+impl PpcTextRunStretch {
+    fn new(stretch: PpcTextStretch, origin: i32, front: PpcFrontBuffer) -> Self {
+        let pixels = |length: u32| i32::try_from(length).unwrap_or(i32::MAX);
+        Self {
+            stretch,
+            origin,
+            size: (pixels(front.width), pixels(front.height)),
+        }
+    }
+
+    /// Where the unstretched column edge `x` lands.
+    fn x(self, x: i32) -> i32 {
+        if self.stretch.is_none() {
+            return x;
+        }
+        self.origin
+            .saturating_add(self.stretch.floor(x.saturating_sub(self.origin)))
+    }
+
+    /// The visible columns of the unstretched character cell `left..right`.
+    fn cell(self, left: i32, right: i32) -> (i32, i32) {
+        if self.stretch.is_none() {
+            return (left, right);
+        }
+        (self.x(left).max(0), self.x(right).min(self.size.0))
+    }
+
+    /// The visible rows of `top..bottom`.
+    fn rows(self, top: i32, bottom: i32) -> std::ops::Range<i32> {
+        if self.stretch.is_none() {
+            return top..bottom;
+        }
+        top.max(0)..bottom.min(self.size.1)
+    }
+
+    /// The visible columns that the unstretched ink columns `left..right`
+    /// cover. Ink always covers at least one column.
+    fn ink(self, left: i32, right: i32) -> (i32, i32) {
+        if self.stretch.is_none() {
+            return (left, right);
+        }
+        let stretched = self.x(left);
+        let end = self.x(right).max(stretched.saturating_add(1));
+        (stretched.max(0), end.min(self.size.0))
+    }
+
+    /// The pixels a narrowed run has painted. Columns that land on the same
+    /// pixel must reach a mode that is not a plain copy only once.
+    fn painted(self, text_mode: i16) -> Option<HashSet<(i32, i32)>> {
+        (!self.stretch.is_none() && text_mode & 0x3f != 0).then(HashSet::new)
     }
 }
 
@@ -3014,6 +3132,41 @@ pub(crate) fn ppc_draw_text_bytes_styled_clipped(
     clip_rect: Option<(i16, i16, i16, i16)>,
     bytes: &[u8],
 ) -> i16 {
+    ppc_draw_text_bytes_styled_stretched(
+        memory,
+        gworlds,
+        current_gworld,
+        pen,
+        text_font,
+        text_size,
+        text_mode,
+        color,
+        explicit_index,
+        style,
+        clip_rect,
+        PpcTextStretch::NONE,
+        bytes,
+    )
+}
+
+/// [`ppc_draw_text_bytes_styled_clipped`] with the run and its pen advance
+/// stretched horizontally by `stretch`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ppc_draw_text_bytes_styled_stretched(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    current_gworld: u32,
+    pen: (i16, i16),
+    text_font: i16,
+    text_size: i16,
+    text_mode: i16,
+    color: PpcRgbColor,
+    explicit_index: Option<u8>,
+    style: u8,
+    clip_rect: Option<(i16, i16, i16, i16)>,
+    stretch: PpcTextStretch,
+    bytes: &[u8],
+) -> i16 {
     // A family's own bold face, where one stands in, replaces synthesized
     // bold: its glyphs and widths, with no extra advance or second strike.
     let (text_font, style) = crate::quickdraw::fonts::styled_face(text_font, text_size, style);
@@ -3027,11 +3180,10 @@ pub(crate) fn ppc_draw_text_bytes_styled_clipped(
         )
     });
     let extra = PpcTextExtra::of_port(memory, current_gworld);
-    let advance = i32::from(ppc_scale_font_value(base_advance, numerator, denominator))
-        .saturating_add(extra.width(text_size, bytes))
-        .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+    let advance = ppc_scale_font_distance(base_advance, numerator, denominator)
+        .saturating_add(extra.width(text_size, bytes));
     if style.is_plain() && !matches!(text_mode & 0x3f, 4..=7) {
-        ppc_draw_text_chars(
+        ppc_draw_text_chars_stretched(
             memory,
             gworlds,
             current_gworld,
@@ -3042,6 +3194,7 @@ pub(crate) fn ppc_draw_text_bytes_styled_clipped(
             color,
             explicit_index,
             clip_rect,
+            stretch,
             bytes.iter().map(|byte| char::from(*byte)),
         );
     } else {
@@ -3058,10 +3211,11 @@ pub(crate) fn ppc_draw_text_bytes_styled_clipped(
             style,
             base_advance,
             clip_rect,
+            stretch,
             bytes.iter().map(|byte| char::from(*byte)),
         );
     }
-    advance
+    stretch.advance(advance)
 }
 
 // srcCopy replaces the complete character cell, including a space's background.
@@ -3078,6 +3232,7 @@ fn ppc_clear_text_cell(
     metrics: super::super::super::quickdraw::fonts::FontMetrics,
     numerator: i32,
     denominator: i32,
+    run: PpcTextRunStretch,
 ) {
     let Some(background) = ppc_read_rgb_color(memory, port + PPC_CGRAF_PORT_RGB_BK_COLOR_OFFSET)
         .and_then(|color| ppc_quickdraw_surface_color_pixel(memory, surface, color))
@@ -3088,13 +3243,14 @@ fn ppc_clear_text_cell(
     let bottom =
         baseline + ppc_scale_font_floor(i32::from(metrics.descent), numerator, denominator);
     let right = left + ppc_scale_font_floor(advance, numerator, denominator);
+    let (left, right) = run.cell(left, right);
     let band_top = (top + i32::from(surface.top))
         .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
     let band_bottom = (bottom + i32::from(surface.top))
         .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
     let mut vis_rows = regions::PpcRegionRowCache::for_band(vis, band_top, band_bottom);
     let mut clip_rows = regions::PpcRegionRowCache::for_band(clip, band_top, band_bottom);
-    for y in top..bottom {
+    for y in run.rows(top, bottom) {
         for x in left..right {
             if ppc_cached_point_in_port_regions(surface, (x, y), &mut vis_rows, &mut clip_rows) {
                 let _ =
@@ -3116,6 +3272,38 @@ pub(crate) fn ppc_draw_text_chars(
     color: PpcRgbColor,
     explicit_index: Option<u8>,
     clip_rect: Option<(i16, i16, i16, i16)>,
+    chars: impl IntoIterator<Item = char>,
+) {
+    ppc_draw_text_chars_stretched(
+        memory,
+        gworlds,
+        current_gworld,
+        pen,
+        text_font,
+        text_size,
+        text_mode,
+        color,
+        explicit_index,
+        clip_rect,
+        PpcTextStretch::NONE,
+        chars,
+    );
+}
+
+/// [`ppc_draw_text_chars`] with the run stretched horizontally by `stretch`.
+#[allow(clippy::too_many_arguments)]
+fn ppc_draw_text_chars_stretched(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    current_gworld: u32,
+    pen: (i16, i16),
+    text_font: i16,
+    text_size: i16,
+    text_mode: i16,
+    color: PpcRgbColor,
+    explicit_index: Option<u8>,
+    clip_rect: Option<(i16, i16, i16, i16)>,
+    stretch: PpcTextStretch,
     chars: impl IntoIterator<Item = char>,
 ) {
     // One text run: its offscreen detail is kept or dropped together.
@@ -3142,6 +3330,8 @@ pub(crate) fn ppc_draw_text_chars(
     let mut text_vis_rows = regions::PpcRegionRowCache::new(vis_storage.as_deref());
     let mut text_clip_rows = regions::PpcRegionRowCache::new(clip_storage.as_deref());
     let (local_h, local_v) = surface.local_point((i32::from(pen.0), i32::from(pen.1)));
+    let run = PpcTextRunStretch::new(stretch, local_h, front_buffer);
+    let mut painted = run.painted(text_mode);
     let (face, numerator, denominator) = get_font_face_scale_ratio(text_font, text_size);
     let mut base_advance = 0i32;
     let extra = PpcTextExtra::of_port(memory, current_gworld);
@@ -3163,9 +3353,10 @@ pub(crate) fn ppc_draw_text_chars(
                     get_font_metrics(text_font, face.size),
                     numerator,
                     denominator,
+                    run,
                 );
             }
-            if matches!(text_mode & 0x3f, 0 | 1) && numerator == denominator {
+            if matches!(text_mode & 0x3f, 0 | 1) && numerator == denominator && stretch.is_none() {
                 ppc_begin_outline_text_glyph(
                     memory,
                     surface,
@@ -3181,7 +3372,9 @@ pub(crate) fn ppc_draw_text_chars(
                     None,
                 );
             }
-            let gpu_glyph = if numerator == denominator {
+            let gpu_glyph = if !stretch.is_none() {
+                false
+            } else if numerator == denominator {
                 ppc_gpu_text_glyph(
                     memory,
                     surface,
@@ -3231,14 +3424,18 @@ pub(crate) fn ppc_draw_text_chars(
                                 + ppc_scale_font_floor(source_x + 1, numerator, denominator).max(
                                     ppc_scale_font_floor(source_x, numerator, denominator) + 1,
                                 );
+                            let (left, right) = run.ink(left, right);
                             let top =
                                 local_v + ppc_scale_font_floor(source_y, numerator, denominator);
                             let bottom = local_v
                                 + ppc_scale_font_floor(source_y + 1, numerator, denominator).max(
                                     ppc_scale_font_floor(source_y, numerator, denominator) + 1,
                                 );
-                            for y in top..bottom {
+                            for y in run.rows(top, bottom) {
                                 for x in left..right {
+                                    if painted.as_mut().is_some_and(|seen| !seen.insert((x, y))) {
+                                        continue;
+                                    }
                                     if ppc_cached_point_in_port_regions(
                                         surface, (x, y), &mut text_vis_rows, &mut text_clip_rows,
                                     ) {
@@ -3263,7 +3460,7 @@ pub(crate) fn ppc_draw_text_chars(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn ppc_apply_scaled_text_source_pixel(
+fn ppc_apply_scaled_text_source_pixel(
     memory: &mut PpcSectionMem,
     surface: PpcQuickDrawSurface,
     vis_storage: Option<&[u8]>,
@@ -3276,17 +3473,23 @@ pub(crate) fn ppc_apply_scaled_text_source_pixel(
     denominator: i32,
     color_pixel: u16,
     text_mode: i16,
+    run: PpcTextRunStretch,
+    painted: &mut Option<HashSet<(i32, i32)>>,
 ) {
     let scaled_x = ppc_scale_font_floor(source_x, numerator, denominator);
     let scaled_y = ppc_scale_font_floor(source_y, numerator, denominator);
     let left = local_h + scaled_x;
     let right =
         local_h + ppc_scale_font_floor(source_x + 1, numerator, denominator).max(scaled_x + 1);
+    let (left, right) = run.ink(left, right);
     let top = local_v + scaled_y;
     let bottom =
         local_v + ppc_scale_font_floor(source_y + 1, numerator, denominator).max(scaled_y + 1);
-    for y in top..bottom {
+    for y in run.rows(top, bottom) {
         for x in left..right {
+            if painted.as_mut().is_some_and(|seen| !seen.insert((x, y))) {
+                continue;
+            }
             let _ = ppc_apply_text_pixel(
                 memory,
                 surface,
@@ -3314,6 +3517,7 @@ pub(crate) fn ppc_draw_text_chars_styled(
     style: QuickDrawTextStyle,
     line_advance: i32,
     clip_rect: Option<(i16, i16, i16, i16)>,
+    stretch: PpcTextStretch,
     chars: impl IntoIterator<Item = char>,
 ) {
     // One text run: its offscreen detail is kept or dropped together.
@@ -3337,6 +3541,8 @@ pub(crate) fn ppc_draw_text_chars_styled(
         .read_u32_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_VIS_RGN_OFFSET))
         .and_then(|vis_rgn| ppc_region_storage(memory, vis_rgn));
     let (local_h, local_v) = surface.local_point((i32::from(pen.0), i32::from(pen.1)));
+    let run = PpcTextRunStretch::new(stretch, local_h, front_buffer);
+    let mut painted = run.painted(text_mode);
     let (face, numerator, denominator) = get_font_face_scale_ratio(text_font, text_size);
     let metrics = get_font_metrics(text_font, face.size);
     let mut source_advance = 0i32;
@@ -3373,9 +3579,10 @@ pub(crate) fn ppc_draw_text_chars_styled(
                 metrics,
                 numerator,
                 denominator,
+                run,
             );
         }
-        if matches!(text_mode & 0x3f, 0 | 1) && numerator == denominator {
+        if matches!(text_mode & 0x3f, 0 | 1) && numerator == denominator && stretch.is_none() {
             ppc_begin_outline_text_glyph(
                 memory,
                 surface,
@@ -3500,21 +3707,23 @@ pub(crate) fn ppc_draw_text_chars_styled(
                 let y = ppc_scale_font_floor(source_y, numerator, denominator);
                 let right = ppc_scale_font_floor(source_x + 1, numerator, denominator).max(x + 1);
                 let bottom = ppc_scale_font_floor(source_y + 1, numerator, denominator).max(y + 1);
-                for py in local_v + y..local_v + bottom {
-                    for px in local_h + x..local_h + right {
+                let (ink_left, ink_right) = run.ink(local_h + x, local_h + right);
+                for py in run.rows(local_v + y, local_v + bottom) {
+                    for px in ink_left..ink_right {
                         ink.insert((px, py));
                     }
                 }
             }
             let left = local_h + ppc_scale_font_floor(source_advance, numerator, denominator);
             let right = left + ppc_scale_font_floor(style.glyph_advance(i32::from(glyph.advance)), numerator, denominator);
+            let (left, right) = run.cell(left, right);
             let top = local_v + ppc_scale_font_floor(-i32::from(metrics.ascent), numerator, denominator);
             let bottom = local_v + ppc_scale_font_floor(i32::from(metrics.descent), numerator, denominator);
             let background = ppc_read_rgb_color(memory, current_gworld + PPC_CGRAF_PORT_RGB_BK_COLOR_OFFSET)
                 .and_then(|color| ppc_quickdraw_surface_color_pixel(memory, surface, color));
             if let Some(background) = background {
                 let mut points = ink.clone();
-                for y in top..bottom {
+                for y in run.rows(top, bottom) {
                     for x in left..right {
                         points.insert((x, y));
                     }
@@ -3541,17 +3750,18 @@ pub(crate) fn ppc_draw_text_chars_styled(
             nonspaces += i32::from(ch != ' ');
             continue;
         }
-        let gpu_painted = ppc_gpu_text_points(
-            memory,
-            surface,
-            vis_storage.as_deref(),
-            clip_storage.as_deref(),
-            paint_pixels.iter().copied(),
-            (local_h, local_v),
-            color_pixel,
-            text_mode,
-            (numerator, denominator),
-        );
+        let gpu_painted = stretch.is_none()
+            && ppc_gpu_text_points(
+                memory,
+                surface,
+                vis_storage.as_deref(),
+                clip_storage.as_deref(),
+                paint_pixels.iter().copied(),
+                (local_h, local_v),
+                color_pixel,
+                text_mode,
+                (numerator, denominator),
+            );
         if !gpu_painted {
             for (source_x, source_y) in paint_pixels {
                 ppc_apply_scaled_text_source_pixel(
@@ -3567,6 +3777,8 @@ pub(crate) fn ppc_draw_text_chars_styled(
                     denominator,
                     color_pixel,
                     text_mode,
+                    run,
+                    &mut painted,
                 );
             }
         }
@@ -3579,17 +3791,18 @@ pub(crate) fn ppc_draw_text_chars_styled(
 
     if style.underline() && style.smear_max().is_none() && source_advance > 0 && !matches!(text_mode & 0x3f, 4..=7) {
         let thickness = get_underline_thickness(text_font, face.size).max(1);
-        let gpu_painted = ppc_gpu_text_points(
-            memory,
-            surface,
-            vis_storage.as_deref(),
-            clip_storage.as_deref(),
-            (1..=i32::from(thickness)).flat_map(|y| (0..source_advance).map(move |x| (x, y))),
-            (local_h, local_v),
-            color_pixel,
-            text_mode,
-            (numerator, denominator),
-        );
+        let gpu_painted = stretch.is_none()
+            && ppc_gpu_text_points(
+                memory,
+                surface,
+                vis_storage.as_deref(),
+                clip_storage.as_deref(),
+                (1..=i32::from(thickness)).flat_map(|y| (0..source_advance).map(move |x| (x, y))),
+                (local_h, local_v),
+                color_pixel,
+                text_mode,
+                (numerator, denominator),
+            );
         if !gpu_painted {
             for dy in 1..=i32::from(thickness) {
                 for source_x in 0..source_advance {
@@ -3606,6 +3819,8 @@ pub(crate) fn ppc_draw_text_chars_styled(
                         denominator,
                         color_pixel,
                         text_mode,
+                        run,
+                        &mut painted,
                     );
                 }
             }
