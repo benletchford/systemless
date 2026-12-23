@@ -950,6 +950,8 @@ pub(crate) struct ZoomBoxTrackingState {
     pub _window_ptr: u32,
     pub stack_ptr: u32,
     pub hit_rect: (i16, i16, i16, i16),
+    pub highlight_rect: (i16, i16, i16, i16),
+    pub highlighted: bool,
 }
 
 /// Retained state for DragWindow while the mouse button remains down.

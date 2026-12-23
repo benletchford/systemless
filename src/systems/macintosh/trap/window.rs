@@ -2951,7 +2951,7 @@ impl super::TrapDispatcher {
         false
     }
 
-    pub(super) fn toggle_standard_go_away_highlight(
+    pub(super) fn toggle_title_box_highlight(
         &self,
         bus: &mut MacMemoryBus,
         rect: (i16, i16, i16, i16),
@@ -6872,7 +6872,7 @@ impl super::TrapDispatcher {
                     );
                     if down {
                         if inside != tracking.highlighted {
-                            self.toggle_standard_go_away_highlight(bus, tracking.highlight_rect);
+                            self.toggle_title_box_highlight(bus, tracking.highlight_rect);
                             tracking.highlighted = inside;
                         }
                         cpu.write_reg(Register::A7, tracking.stack_ptr);
@@ -6881,7 +6881,7 @@ impl super::TrapDispatcher {
                     }
 
                     if tracking.highlighted {
-                        self.toggle_standard_go_away_highlight(bus, tracking.highlight_rect);
+                        self.toggle_title_box_highlight(bus, tracking.highlight_rect);
                     }
                     // Mouse-up belongs to TrackGoAway's private loop rather
                     // than the application's next Event Manager call.
@@ -6928,7 +6928,7 @@ impl super::TrapDispatcher {
                 let mouse = self.window_tracking_mouse_pos(bus);
                 let highlighted = Self::in_standard_go_away(mouse, hit_rect, highlight_rect);
                 if highlighted {
-                    self.toggle_standard_go_away_highlight(bus, highlight_rect);
+                    self.toggle_title_box_highlight(bus, highlight_rect);
                 }
                 self.go_away_tracking = Some(super::dispatch::GoAwayTrackingState {
                     window_ptr: the_window,
@@ -7860,14 +7860,18 @@ impl super::TrapDispatcher {
             // Inside Macintosh Volume IV, IV-66
             // Stack: SP+0: partCode(2), SP+2: thePt(4), SP+6: theWindow(4). Result at SP+10. Pop 10.
             (true, 0x03B) => {
-                if let Some(tracking) = self.zoom_box_tracking.take() {
+                if let Some(mut tracking) = self.zoom_box_tracking.take() {
                     let (down, mouse) = self.poll_window_tracking(bus);
+                    let inside = Self::point_in_rect(mouse.0, mouse.1, tracking.hit_rect);
+                    if tracking.highlighted != (down && inside) {
+                        self.toggle_title_box_highlight(bus, tracking.highlight_rect);
+                        tracking.highlighted = down && inside;
+                    }
                     if down {
                         cpu.write_reg(Register::A7, tracking.stack_ptr);
                         self.zoom_box_tracking = Some(tracking);
                         return Some(Ok(()));
                     }
-                    let inside = Self::point_in_rect(mouse.0, mouse.1, tracking.hit_rect);
                     bus.write_word(tracking.stack_ptr + 10, if inside { 0x0100 } else { 0 });
                     cpu.write_reg(Register::A7, tracking.stack_ptr + 10);
                     return Some(Ok(()));
@@ -7897,7 +7901,24 @@ impl super::TrapDispatcher {
                     return Some(Ok(()));
                 }
 
+                // Track the full control column, but invert only the visible glyph.
+                let (top, left, _, right) = self.window_global_port_rect(bus, the_window);
+                let menu = bus.read_word(crate::memory::globals::addr::MBAR_HEIGHT) as i16;
+                let (y, _, start, end) = Self::title_box_geometry(top, left, menu);
+                let highlight_rect = (
+                    y.max(start),
+                    right.saturating_sub(13).max(left),
+                    y.saturating_add(11).min(end),
+                    right.saturating_sub(2),
+                );
+                let mouse = self.window_tracking_mouse_pos(bus);
+                let highlighted = Self::point_in_rect(mouse.0, mouse.1, hit_rect);
+                if highlighted {
+                    self.toggle_title_box_highlight(bus, highlight_rect);
+                }
                 self.zoom_box_tracking = Some(super::dispatch::ZoomBoxTrackingState {
+                    highlight_rect,
+                    highlighted,
                     _window_ptr: the_window,
                     stack_ptr: sp,
                     hit_rect,

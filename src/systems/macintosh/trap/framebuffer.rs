@@ -6857,7 +6857,10 @@ impl super::TrapDispatcher {
             .as_ref()
             .filter(|tracking| tracking.highlighted)
         {
-            self.toggle_standard_go_away_highlight(bus, tracking.highlight_rect);
+            self.toggle_title_box_highlight(bus, tracking.highlight_rect);
+        }
+        if let Some(tracking) = self.zoom_box_tracking.as_ref().filter(|t| t.highlighted) {
+            self.toggle_title_box_highlight(bus, tracking.highlight_rect);
         }
         if let Some(tracking) = self.region_tracking.as_ref() {
             self.restore_window_drag_outline_pixels(bus, &tracking.outline_saved_pixels);

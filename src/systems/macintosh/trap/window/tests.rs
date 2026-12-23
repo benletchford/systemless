@@ -9432,6 +9432,11 @@ fn trackbox_check_release(press_again: bool) {
         bus.write_word(sp + 4, 350);
         bus.write_long(sp + 6, window);
         bus.write_word(TEST_SP, 0xDEAD);
+        let (base, stride, _, _, _) = disp.screen_mode;
+        let center = base + 90 * stride + 352;
+        let margin = base + 90 * stride + 346;
+        let original = bus.read_byte(center);
+        let outside = bus.read_byte(margin);
         disp.push_mouse_down(90, 350);
         disp.event_queue.pop_front(); // application received mouseDown
         dispatch(&mut disp, 0x03B, &mut cpu, &mut bus)
@@ -9440,6 +9445,15 @@ fn trackbox_check_release(press_again: bool) {
         assert_eq!(cpu.read_reg(Register::A7), sp);
         assert!(disp.zoom_box_tracking.is_some());
 
+        assert_ne!(bus.read_byte(center), original);
+        for (h, pressed) in [(350, true), (200, false), (350, true)] {
+            disp.set_mouse_position(90, h);
+            dispatch(&mut disp, 0x03B, &mut cpu, &mut bus)
+                .unwrap()
+                .unwrap();
+            assert_eq!(bus.read_byte(center) != original, pressed);
+            assert_eq!(bus.read_byte(margin), outside);
+        }
         disp.push_mouse_up(90, release_h);
         if press_again {
             disp.push_mouse_down(90, live_h);
@@ -9452,6 +9466,7 @@ fn trackbox_check_release(press_again: bool) {
         assert_eq!(cpu.read_reg(Register::A7), TEST_SP);
         assert_eq!(bus.read_word(TEST_SP), expected);
         assert!(disp.zoom_box_tracking.is_none());
+        assert_eq!(bus.read_byte(center), original);
         assert!(disp.event_queue.iter().all(|event| event.what != 2));
         if press_again {
             let next = disp.event_queue.pop_front().unwrap();
