@@ -2668,10 +2668,31 @@ impl super::TrapDispatcher {
                 continue;
             };
             saw_owned_surface = true;
+            // The standard document shadow starts at the content left edge,
+            // one pixel to the right of the frame. Keep that exposed corner
+            // only if it was desktop before subtracting this window. Later
+            // windows and overlays can still cover it.
+            let (_, left, bottom, _) = structure;
+            let row = bottom.saturating_sub(1);
+            let exposed_corner = self
+                .window_list
+                .window_proc_id(window)
+                .is_some_and(Self::window_is_document_proc)
+                && !self.window_uses_custom_def_proc(bus, window)
+                && structure
+                    == crate::window_manager::standard_window_structure_bounds(
+                        self.window_global_port_rect(bus, window),
+                    )
+                && desktop
+                    .iter()
+                    .any(|&rect| Self::point_in_rect(row, left, rect));
             desktop = desktop
                 .into_iter()
                 .flat_map(|rect| Self::rect_difference_parts(rect, structure))
                 .collect();
+            if exposed_corner {
+                desktop.push((row, left, bottom, left.saturating_add(1)));
+            }
         }
         for bounds in self.active_host_overlay_rects() {
             saw_owned_surface = true;
