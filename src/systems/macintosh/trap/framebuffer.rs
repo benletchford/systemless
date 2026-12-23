@@ -5785,7 +5785,7 @@ impl super::TrapDispatcher {
                         &self.window_title,
                         font_id,
                         font_size,
-                        (tb_top, tb_left, tb_bottom - 2, tb_right),
+                        chrome.title_clip,
                     );
                 }
             } else {
@@ -5864,7 +5864,7 @@ impl super::TrapDispatcher {
                         &self.window_title,
                         font_id,
                         font_size,
-                        (tb_top, tb_left, tb_bottom - 2, tb_right),
+                        chrome.title_clip,
                     );
                 }
             }
@@ -7427,6 +7427,38 @@ mod redraw_chrome_tests {
                         .any(|&b| b != 0),
                     "the visible part of the frame must still draw"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn shortened_title_keeps_descenders_inside_the_frame() {
+        use crate::ui_theme::UiThemeId;
+        for theme in [UiThemeId::ClassicSystem7, UiThemeId::SystemlessDefault] {
+            let (mut disp, _cpu, mut bus) = setup_with_port();
+            let base = bus.alloc(128 * 96);
+            disp.screen_mode = (base, 128, 128, 96, 8);
+            bus.write_long(crate::memory::globals::addr::SCRN_BASE, base);
+            bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+            disp.set_ui_theme_id(theme);
+            disp.front_window = PORT_PTR;
+            disp.window_proc_id = 4;
+            disp.window_title = "Flipper".into();
+            disp.window_bounds = (39, 8, 80, 120);
+            disp.draw_window_chrome(&mut bus, true);
+            // Moving up four pixels shortens the interior by four and
+            // shifts the centred text up two. Compare all 13 visible rows.
+            let full = bus.read_bytes(base + 23 * 128, 13 * 128);
+            disp.window_bounds.0 = 35;
+            disp.draw_window_chrome(&mut bus, true);
+            for row in 0..13 {
+                for x in 42..86 {
+                    assert_eq!(
+                        bus.read_byte(base + (21 + row) * 128 + x),
+                        full[(row * 128 + x) as usize],
+                        "{theme:?} row {row}, x {x}"
+                    );
+                }
             }
         }
     }
