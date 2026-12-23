@@ -1783,7 +1783,7 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
                 end += 1;
             }
             let breaks = start == 0
-                || !(word_char(text[start - 1]) || suffix(start - 1))
+                || !(word_char(text[start - 1]) || suffix(start - 1) || trailing_mark(start - 1))
                 || !(text.get(end).copied().is_some_and(word_char)
                     || prefix(end)
                     || trailing_mark(end));
@@ -1811,6 +1811,9 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
         // A numeric prefix following an embedded nonbreaking space
         // belongs to the same word even when scanning from the left.
         _ if i > 0 && text[i - 1] == 0xCA && prefix(i) => space_break(i - 1),
+        // A mark attached to the preceding word also joins the next
+        // word when another nonbreaking space follows it.
+        _ if trailing_mark(i) && text.get(i + 1) == Some(&0xCA) => space_break(i + 1),
         // Periods and both forms of apostrophe join like neighbors only.
         b'.' | b'\'' | 0xD5 => {
             if i == 0 || i + 1 == text.len() {
