@@ -1784,12 +1784,12 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
             while text.get(end) == Some(&0xCA) {
                 end += 1;
             }
-            let breaks = start == 0
-                || !(word_char(text[start - 1])
-                    || suffix(start - 1)
-                    || trailing_mark(start - 1)
-                    || leading_mark(start - 1))
-                // A final nonbreaking space stays with the preceding token.
+            // At either end of the field, only the inner neighbor matters.
+            let breaks = !(start == 0
+                || word_char(text[start - 1])
+                || suffix(start - 1)
+                || trailing_mark(start - 1)
+                || leading_mark(start - 1))
                 || !(end == text.len()
                     || text.get(end).copied().is_some_and(word_char)
                     || prefix(end)
