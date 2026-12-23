@@ -2473,6 +2473,19 @@ fn ppc_te_word_bounds_include_a_connector_after_a_nonbreaking_space() {
 }
 
 #[test]
+fn ppc_te_word_bounds_join_leading_punctuation_across_nonbreaking_spaces() {
+    for text in [b"!\xCAb".as_slice(), b"!\xCA\xCAb", b"-\xCAb"] {
+        for offset in 0..text.len() {
+            assert_eq!(ppc_te_word_bounds(text, offset), (0, text.len()));
+        }
+    }
+    assert_eq!(ppc_te_word_bounds(b"a !\xCAb", 4), (2, 5));
+    assert_eq!(ppc_te_word_bounds(b"! b", 0), (0, 1));
+    assert_eq!(ppc_te_word_bounds(b"!\xCA", 0), (0, 1));
+    assert_eq!(ppc_te_word_bounds(b"a!\xCAb", 0), (0, 1));
+}
+
+#[test]
 fn ppc_te_word_bounds_join_punctuation_between_nonbreaking_spaces() {
     for text in [
         b"a\xCA!\xCAb".as_slice(),
