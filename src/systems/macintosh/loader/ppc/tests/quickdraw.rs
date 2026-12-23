@@ -7651,6 +7651,76 @@ fn hle_plot_icon_id_monochrome_families_obey_port_clip_and_reject_short_masks() 
 }
 
 #[test]
+fn hle_icon_id_to_rgn_returns_the_mask_plot_icon_id_would_draw() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"IconIDToRgn")).unwrap();
+    loaded.set_current_resource_refnum(5);
+    // A 16 by 16 mask with ink in rows 2 to 5, columns 3 to 9.
+    let mut small = vec![0u8; 64];
+    for row in 2..6 {
+        small[32 + row * 2..34 + row * 2].copy_from_slice(&0x1fc0u16.to_be_bytes());
+    }
+    for (id, data) in [(700, small), (701, vec![0; 64]), (702, vec![0xff; 40])] {
+        loaded
+            .process_file_system
+            .push_vfs_resource(PpcVfsResourceRecord {
+                ref_num: 5,
+                path: "family".into(),
+                res_type: u32::from_be_bytes(*b"ics#"),
+                res_id: id,
+                name: vec![],
+                data: data.into(),
+                raw_data: None,
+                raw_attrs: None,
+                attrs: 0,
+                handle: 0,
+            });
+    }
+    let rect = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(rect, vec![0; 8]);
+    let port = *loaded.current_gworld;
+    let region = loaded
+        .memory
+        .read_u32_be(port + PPC_CGRAF_PORT_CLIP_RGN_OFFSET)
+        .unwrap();
+    let mut run = |bounds: (i16, i16, i16, i16), alignment: u32, id: u32, region: u32| {
+        let (top, left, bottom, right) = bounds;
+        ppc_write_rect(&mut loaded.memory, rect, top, left, bottom, right).unwrap();
+        loaded.cpu.gpr[3] = region;
+        loaded.cpu.gpr[4] = rect;
+        loaded.cpu.gpr[5] = alignment;
+        loaded.cpu.gpr[6] = id;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::IconIDToRgn);
+        (
+            loaded.cpu.gpr[3] as i32,
+            ppc_read_rgn_bbox(&mut loaded.memory, region),
+        )
+    };
+    let square = (10, 20, 26, 36);
+    assert_eq!(run(square, 0, 700, region), (0, Some((12, 23, 16, 30))));
+    // Alignment 0xA places the inked edges at the top left.
+    assert_eq!(run(square, 0xa, 700, region), (0, Some((10, 20, 14, 27))));
+    // A 32 by 32 rectangle stretches the only size present.
+    assert_eq!(
+        run((0, 0, 32, 32), 0, 700, region),
+        (0, Some((4, 6, 12, 20)))
+    );
+    let unchanged = Some((4, 6, 12, 20));
+    for (alignment, id, error) in [
+        (0, 703, PPC_RES_NOT_FOUND_ERR),
+        (0, 702, PPC_PARAM_ERR),
+        (0x10, 700, PPC_PARAM_ERR),
+    ] {
+        assert_eq!(
+            run(square, alignment, id, region),
+            (i32::from(error), unchanged)
+        );
+    }
+    // An empty mask gives an empty region, not an error.
+    assert_eq!(run(square, 0, 701, region), (0, Some((0, 0, 0, 0))));
+    assert_eq!(run(square, 0, 700, 0).0, i32::from(PPC_PARAM_ERR));
+}
+
+#[test]
 fn native_copybits_converts_direct_32_bit_colors_and_preserves_transparent_padding() {
     for (source_depth, destination_depth, source_pixel, expected) in [
         (32, 16, 0x80ff0000, 0x7c00),

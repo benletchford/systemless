@@ -295,6 +295,37 @@ pub(super) fn dispatch_cursor_import(
                 result.err().unwrap_or(0),
             )))
         }
+        PpcImportDispatcherTarget::IconIDToRgn => {
+            let mut allocator = PpcProcessAllocatorView {
+                memory_manager: process_memory_manager,
+            };
+            let region = cpu.gpr[3];
+            let result = ppc_icon_id_region_storage(
+                region,
+                cpu.gpr[4],
+                cpu.gpr[5] as u16,
+                cpu.gpr[6] as u16 as i16,
+                memory,
+                vfs_resources,
+                current_resource_refnum,
+            )
+            .map_or_else(
+                |error| error,
+                |storage| {
+                    ppc_write_region_storage(
+                        Some(&mut allocator),
+                        memory,
+                        heap_cursor,
+                        heap_limit,
+                        last_mem_error,
+                        handles,
+                        region,
+                        &storage,
+                    )
+                },
+            );
+            Some(PpcImportAction::Return(ppc_i16_result(result)))
+        }
         PpcImportDispatcherTarget::DisposeCIcon => {
             let params = crate::cursor_manager::evaluate_dispose_cicon_parameters(cpu.gpr[3]);
             ppc_dispose_cicon(
@@ -1094,8 +1125,82 @@ fn ppc_get_cursor(
     )
 }
 
+/// The icon family sizes to try for an icon ID drawn into `rect`, best first:
+/// 0 is 32 by 32, 1 is 16 by 16 and 2 is 16 by 12.
+fn ppc_icon_id_families((top, left, bottom, right): (i16, i16, i16, i16)) -> [usize; 3] {
+    let height = i32::from(bottom) - i32::from(top);
+    let small = height <= 16 && i32::from(right) - i32::from(left) <= 16;
+    if small && height <= 12 {
+        [2, 1, 0]
+    } else if small {
+        [1, 2, 0]
+    } else {
+        [0, 1, 2]
+    }
+}
+
+/// IconIDToRgn: the region covered by the mask of the family member that
+/// PlotIconID would draw into the rectangle with `alignment`.
+/// More Macintosh Toolbox (1993), p. 5-37.
+fn ppc_icon_id_region_storage(
+    region: u32,
+    rect: u32,
+    alignment: u16,
+    id: i16,
+    memory: &mut PpcSectionMem,
+    resources: &[PpcVfsResourceRecord],
+    refnum: i16,
+) -> Result<Vec<u8>, i16> {
+    if alignment & !0xF != 0 || ppc_rgn_ptr(memory, region).is_none() {
+        return Err(PPC_PARAM_ERR);
+    }
+    let rect = ppc_read_rect(memory, rect).ok_or(PPC_PARAM_ERR)?;
+    for family in ppc_icon_id_families(rect) {
+        let (width, height, mono) = [
+            (32usize, 32usize, *b"ICN#"),
+            (16, 16, *b"ics#"),
+            (16, 12, *b"icm#"),
+        ][family];
+        let Some(index) =
+            ppc_vfs_resource_index(resources, refnum, u32::from_be_bytes(mono), id, false)
+        else {
+            continue;
+        };
+        let plane = width * height / 8;
+        let mask = resources[index]
+            .data
+            .as_slice()
+            .get(plane..plane * 2)
+            .ok_or(PPC_PARAM_ERR)?;
+        let (top, left, bottom, right) = rect;
+        let placed = PpcPlacedIconMask::new(mask, width, height, rect, alignment);
+        let rows: Vec<Vec<i16>> = (top..bottom)
+            .map(|v| {
+                let mut row = Vec::new();
+                let mut inside = false;
+                for h in left..right {
+                    let covered = placed
+                        .as_ref()
+                        .is_some_and(|mask| mask.covers(i32::from(v), i32::from(h)));
+                    if covered != inside {
+                        row.push(h);
+                        inside = covered;
+                    }
+                }
+                if inside {
+                    row.push(right);
+                }
+                row
+            })
+            .collect();
+        return ppc_region_storage_from_rows(top, &rows)
+            .filter(|storage| storage.len() <= usize::from(u16::MAX))
+            .ok_or(PPC_RGN_TOO_BIG_ERR);
+    }
+    Err(PPC_RES_NOT_FOUND_ERR)
+}
+
 // Icons.h: PlotIconID draws an icon family from the current resource chain.
-#[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
 fn ppc_plot_icon_id(
     rect: u32,
@@ -1117,16 +1222,7 @@ fn ppc_plot_icon_id(
     }
     let (t, l, b, r) = ppc_read_rect(memory, rect).ok_or(PPC_PARAM_ERR)?;
     let surface = ppc_live_quickdraw_surface(memory, gworlds, port).ok_or(PPC_PARAM_ERR)?;
-    let small = i32::from(b) - i32::from(t) <= 16 && i32::from(r) - i32::from(l) <= 16;
-    let mini = small && i32::from(b) - i32::from(t) <= 12;
-    let families = if mini {
-        [2, 1, 0]
-    } else if small {
-        [1, 2, 0]
-    } else {
-        [0, 1, 2]
-    };
-    for family in families {
+    for family in ppc_icon_id_families((t, l, b, r)) {
         let (width, height, mono, color4, color8) = match family {
             0 => (32usize, 32usize, *b"ICN#", *b"icl4", *b"icl8"),
             1 => (16, 16, *b"ics#", *b"ics4", *b"ics8"),
@@ -1292,6 +1388,96 @@ fn ppc_plot_icon_suite(
     Err(-1000)
 }
 
+/// A one-bit icon mask stretched into a rectangle and then aligned by its
+/// inked edges, as PlotCIcon draws it.
+struct PpcPlacedIconMask<'a> {
+    mask: &'a [u8],
+    mask_width: usize,
+    mask_height: usize,
+    /// Top left corner after alignment.
+    top: i32,
+    left: i32,
+    width: i32,
+    height: i32,
+}
+
+impl<'a> PpcPlacedIconMask<'a> {
+    /// `None` when the rectangle or the mask is empty.
+    fn new(
+        mask: &'a [u8],
+        mask_width: usize,
+        mask_height: usize,
+        (top, left, bottom, right): (i16, i16, i16, i16),
+        alignment: u16,
+    ) -> Option<Self> {
+        let (top, left) = (i32::from(top), i32::from(left));
+        let (bottom, right) = (i32::from(bottom), i32::from(right));
+        let mut placed = Self {
+            mask,
+            mask_width,
+            mask_height,
+            top,
+            left,
+            width: right - left,
+            height: bottom - top,
+        };
+        if placed.width <= 0 || placed.height <= 0 {
+            return None;
+        }
+        let mut ink: Option<(usize, usize, usize, usize)> = None;
+        for y in 0..mask_height {
+            for x in 0..mask_width {
+                if placed.mask_at(x, y) {
+                    ink = Some(match ink {
+                        None => (y, x, y + 1, x + 1),
+                        Some((t, l, b, r)) => (t.min(y), l.min(x), b.max(y + 1), r.max(x + 1)),
+                    });
+                }
+            }
+        }
+        let (ink_top, ink_left, ink_bottom, ink_right) = ink?;
+        let project = |value: usize, source: usize, start: i32, size: i32| {
+            start + ((value as i32 * size + source as i32 - 1) / source as i32)
+        };
+        let shift = |mode: u16, start: i32, end: i32, first: i32, last: i32| match mode {
+            1 => (start + end - first - last) / 2,
+            2 => start - first,
+            3 => end - last,
+            _ => 0,
+        };
+        placed.top += shift(
+            alignment & 3,
+            top,
+            bottom,
+            project(ink_top, mask_height, top, placed.height),
+            project(ink_bottom, mask_height, top, placed.height),
+        );
+        placed.left += shift(
+            (alignment >> 2) & 3,
+            left,
+            right,
+            project(ink_left, mask_width, left, placed.width),
+            project(ink_right, mask_width, left, placed.width),
+        );
+        Some(placed)
+    }
+
+    fn mask_at(&self, x: usize, y: usize) -> bool {
+        self.mask[y * self.mask_width / 8 + x / 8] & (0x80 >> (x % 8)) != 0
+    }
+
+    fn covers(&self, v: i32, h: i32) -> bool {
+        let (v, h) = (v - self.top, h - self.left);
+        if v < 0 || h < 0 || v >= self.height || h >= self.width {
+            return false;
+        }
+        self.mask_at(
+            (h * self.mask_width as i32 / self.width) as usize,
+            (v * self.mask_height as i32 / self.height) as usize,
+        )
+    }
+}
+
 /// PtInIconSuite: whether `point` lies in the mask of the suite member that
 /// PlotIconSuite would draw into `rect` with `alignment`.
 /// More Macintosh Toolbox (1993), Icon Utilities, p. 5-36.
@@ -1321,17 +1507,8 @@ fn ppc_pt_in_icon_suite(
     let Some((top, left, bottom, right)) = ppc_read_rect(memory, rect) else {
         return false;
     };
-    let (top, left, bottom, right) = (
-        i32::from(top),
-        i32::from(left),
-        i32::from(bottom),
-        i32::from(right),
-    );
-    let width = right - left;
-    let height = bottom - top;
-    if width <= 0 || height <= 0 {
-        return false;
-    }
+    let width = i32::from(right) - i32::from(left);
+    let height = i32::from(bottom) - i32::from(top);
     // Same size preference as ppc_plot_icon_suite.
     let order = if width > 16 || height > 16 {
         [0, 1, 2]
@@ -1358,57 +1535,8 @@ fn ppc_pt_in_icon_suite(
             continue;
         };
         let mask = &bitmap[plane..plane * 2];
-        let row_bytes = w / 8;
-        let mask_at = |x: usize, y: usize| mask[y * row_bytes + x / 8] & (0x80 >> (x % 8)) != 0;
-        let mut ink: Option<(usize, usize, usize, usize)> = None;
-        for y in 0..hgt {
-            for x in 0..w {
-                if mask_at(x, y) {
-                    ink = Some(match ink {
-                        None => (y, x, y + 1, x + 1),
-                        Some((t, l, b, r)) => (t.min(y), l.min(x), b.max(y + 1), r.max(x + 1)),
-                    });
-                }
-            }
-        }
-        let Some((ink_top, ink_left, ink_bottom, ink_right)) = ink else {
-            return false;
-        };
-        // Stretch first, then align the mask edges (as PlotCIcon does).
-        let (mut dv, mut dh) = (0, 0);
-        if alignment != 0 {
-            let project = |value: usize, source: usize, start: i32, size: i32| {
-                start + ((value as i32 * size + source as i32 - 1) / source as i32)
-            };
-            let shift = |mode: u16, start: i32, end: i32, first: i32, last: i32| match mode {
-                1 => (start + end - first - last) / 2,
-                2 => start - first,
-                3 => end - last,
-                _ => 0,
-            };
-            dv = shift(
-                alignment & 3,
-                top,
-                bottom,
-                project(ink_top, hgt, top, height),
-                project(ink_bottom, hgt, top, height),
-            );
-            dh = shift(
-                (alignment >> 2) & 3,
-                left,
-                right,
-                project(ink_left, w, left, width),
-                project(ink_right, w, left, width),
-            );
-        }
-        let local_v = v - top - dv;
-        let local_h = h - left - dh;
-        if local_v < 0 || local_h < 0 || local_v >= height || local_h >= width {
-            return false;
-        }
-        let sy = (local_v * hgt as i32 / height) as usize;
-        let sx = (local_h * w as i32 / width) as usize;
-        return mask_at(sx, sy);
+        return PpcPlacedIconMask::new(mask, w, hgt, (top, left, bottom, right), alignment)
+            .is_some_and(|mask| mask.covers(v, h));
     }
     false
 }

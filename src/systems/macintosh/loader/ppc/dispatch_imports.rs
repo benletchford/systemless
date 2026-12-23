@@ -1091,6 +1091,7 @@ pub(crate) fn dispatch_supported_import(
         | PpcImportDispatcherTarget::GetCIcon | PpcImportDispatcherTarget::PlotCIcon
         | PpcImportDispatcherTarget::PlotIconID | PpcImportDispatcherTarget::PlotCIconHandle
         | PpcImportDispatcherTarget::PlotIconSuite | PpcImportDispatcherTarget::PtInIconSuite
+        | PpcImportDispatcherTarget::IconIDToRgn
         | PpcImportDispatcherTarget::DisposeCIcon => {
             dispatch_cursor::dispatch_cursor_import(dispatch_cursor::PpcCursorDispatchContext {
                 binding,
