@@ -2664,8 +2664,27 @@ impl super::TrapDispatcher {
             .iter()
             .filter_map(|&strip| self.save_screen_rect_pixels(bus, strip))
             .collect();
-        self.paint_drag_strips(bus, strips, Self::GRAY_DRAG_PATTERN);
+        self.invert_window_drag_strips(bus, strips);
         saved
+    }
+
+    // System 7 WindowMgr.a sets notPatXor for both DragGrayRgn (used by
+    // DragWindow) and GrowWindow. Only the clear bits of gray invert the
+    // destination. Keep the checkerboard phase anchored to screen coordinates.
+    fn invert_window_drag_strips(
+        &self,
+        bus: &mut MacMemoryBus,
+        strips: Vec<(i16, i16, i16, i16)>,
+    ) {
+        for (top, left, bottom, right) in strips {
+            for y in top..bottom {
+                for x in left..right {
+                    if (x ^ y) & 1 != 0 {
+                        self.invert_rect_exact(bus, y, x, y + 1, x + 1);
+                    }
+                }
+            }
+        }
     }
 
     pub(crate) fn draw_window_drag_outline(
@@ -2674,7 +2693,7 @@ impl super::TrapDispatcher {
         rect: (i16, i16, i16, i16),
     ) {
         let strips = self.desktop_drag_strips(bus, rect);
-        self.paint_drag_strips(bus, strips, Self::GRAY_DRAG_PATTERN);
+        self.invert_window_drag_strips(bus, strips);
     }
 
     pub(crate) fn draw_drag_outline_pattern(

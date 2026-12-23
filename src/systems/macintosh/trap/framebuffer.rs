@@ -6849,6 +6849,9 @@ impl super::TrapDispatcher {
             .as_ref()
             .filter(|tracking| !tracking.outline_saved_pixels.is_empty())
         {
+            // Reapply notPatXor to the original pixels on every chrome pass.
+            // Inverting an already visible frame would erase it on alternate passes.
+            self.restore_window_drag_outline_pixels(bus, &tracking.outline_saved_pixels);
             self.draw_window_drag_outline(bus, tracking.outline_rect);
         }
         if let Some(tracking) = self
