@@ -8297,6 +8297,34 @@ fn dragwindow_latches_command_and_moves_without_activating_window() {
 }
 
 #[test]
+fn move_window_keeps_the_full_title_in_the_guest_structure_region() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+    let bounds = bus.alloc(8);
+    for (offset, value) in [(0, 189), (2, 266), (4, 447), (6, 532)] {
+        bus.write_word(bounds + offset, value);
+    }
+    let sp = TEST_SP - 30;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_bytes(sp, &[0; 30]);
+    bus.write_long(sp + 6, u32::MAX);
+    bus.write_word(sp + 10, 4);
+    bus.write_long(sp + 18, bounds);
+    dispatch(&mut disp, 0x245, &mut cpu, &mut bus).unwrap().unwrap();
+    let window = bus.read_long(cpu.read_reg(Register::A7));
+    let structure = bus.read_long(window + super::super::TrapDispatcher::WINDOW_STRUC_RGN_OFFSET);
+
+    // Six title rows are behind the menu bar. DragGrayRgn must still
+    // receive those rows so a return drag previews the actual drop.
+    disp.move_window_to_global(&mut bus, &mut cpu, window, 106, 33, false);
+    let rect = super::super::TrapDispatcher::region_handle_rect(&bus, structure).unwrap();
+    assert_eq!(rect, (14, 105, 293, 374));
+    disp.move_window_to_global(&mut bus, &mut cpu, window, 266, 189, false);
+    let restored = super::super::TrapDispatcher::region_handle_rect(&bus, structure).unwrap();
+    assert_eq!(restored.0, rect.0 + 156);
+}
+
+#[test]
 fn dragwindow_hides_outline_outside_bounds_and_redraws_on_reentry() {
     let (mut disp, mut cpu, mut bus) = setup();
     let screen = bus.alloc(800 * 600);
