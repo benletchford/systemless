@@ -8279,6 +8279,47 @@ fn dragwindow_latches_command_and_moves_without_activating_window() {
     assert_eq!(bus.read_word(target + 10) as i16, -70);
 }
 
+#[test]
+fn dragwindow_hides_outline_outside_bounds_and_redraws_on_reentry() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let screen = bus.alloc(800 * 600);
+    disp.screen_mode = (screen, 800, 800, 600, 8);
+    let window = bus.alloc(256);
+    setup_window_with_regions(&mut bus, window, 40, 20, 140, 220);
+    let structure = bus.read_long(window + 24);
+    bus.write_long(window + super::super::TrapDispatcher::WINDOW_STRUC_RGN_OFFSET, structure);
+    let bounds = bus.alloc(8);
+    for (offset, value) in [(0, 24), (2, 4), (4, 596), (6, 796)] {
+        bus.write_word(bounds + offset, value);
+    }
+    let sp = TEST_SP - 12;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, bounds);
+    bus.write_long(sp + 4, 0x0032_001E);
+    bus.write_long(sp + 8, window);
+
+    disp.push_mouse_down(50, 30);
+    let edge_pixel = screen + 40 * 800 + 100;
+    bus.write_byte(edge_pixel, 0x33);
+    for h in [30, 4, 3, 2, 4, 796] {
+        disp.set_mouse_position(50, h);
+        dispatch(&mut disp, 0x125, &mut cpu, &mut bus).unwrap().unwrap();
+        let tracking = disp.window_tracking.as_ref().unwrap();
+        assert_eq!(
+            !tracking.outline_saved_pixels.is_empty(),
+            (4..796).contains(&h),
+            "outline visibility at h={h}"
+        );
+        disp.redraw_chrome(&mut bus);
+        assert_eq!(bus.read_byte(edge_pixel) != 0x33, (4..796).contains(&h));
+        assert_eq!(cpu.read_reg(Register::A7), sp);
+    }
+    disp.push_mouse_up(50, 796);
+    dispatch(&mut disp, 0x125, &mut cpu, &mut bus).unwrap().unwrap();
+    assert!(disp.window_tracking.is_none());
+    assert_eq!(cpu.read_reg(Register::A7), TEST_SP);
+}
+
 // IM:I p.I-296 (with Rect-by-pointer calling convention on p.I-91):
 // DragWindow consumes WindowPtr + Point + RectPtr and leaves the
 // window in place when the release point is outside boundsRect.

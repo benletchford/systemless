@@ -6844,7 +6844,11 @@ impl super::TrapDispatcher {
                 });
             }
         }
-        if let Some(tracking) = self.window_tracking.as_ref() {
+        if let Some(tracking) = self
+            .window_tracking
+            .as_ref()
+            .filter(|tracking| !tracking.outline_saved_pixels.is_empty())
+        {
             self.draw_window_drag_outline(bus, tracking.outline_rect);
         }
         if let Some(tracking) = self

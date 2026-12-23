@@ -2736,6 +2736,13 @@ impl super::TrapDispatcher {
         tracking: &mut super::dispatch::WindowTrackingState,
         mouse: (i16, i16),
     ) {
+        // Only preview a move where mouse-up would commit it. Clearing the
+        // saved strips also forces a redraw on return to the same position.
+        if !Self::point_in_rect(mouse.0, mouse.1, tracking.bounds_rect) {
+            self.restore_window_drag_outline_pixels(bus, &tracking.outline_saved_pixels);
+            tracking.outline_saved_pixels.clear();
+            return;
+        }
         let delta_v = mouse.0.wrapping_sub(tracking.start_mouse.0);
         let delta_h = mouse.1.wrapping_sub(tracking.start_mouse.1);
         let (top, left, bottom, right) = tracking.original_outline_rect;
