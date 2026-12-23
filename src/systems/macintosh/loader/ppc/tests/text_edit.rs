@@ -2514,6 +2514,23 @@ fn ppc_te_word_bounds_include_spaced_numeric_signs() {
 }
 
 #[test]
+fn ppc_te_word_bounds_join_punctuation_after_spaced_numeric_suffixes() {
+    for suffix in [b'%', 0xA2, 0xE4] {
+        for mark in [b'!', b','] {
+            let text = [b'1', suffix, 0xCA, mark, b'2'];
+            for offset in 0..4 {
+                assert_eq!(ppc_te_word_bounds(&text, offset), (0, 4));
+            }
+            assert_eq!(ppc_te_word_bounds(&text, 4), (4, 5));
+
+            let spaced = [b'1', suffix, b' ', mark, b'2'];
+            assert_eq!(ppc_te_word_bounds(&spaced, 0), (0, 2));
+            assert_eq!(ppc_te_word_bounds(&spaced, 3), (3, 4));
+        }
+    }
+}
+
+#[test]
 fn ppc_te_word_bounds_join_numeric_suffixes_across_nonbreaking_spaces() {
     for suffix in [b'%', 0xA2, 0xE4] {
         let amount = [b'1', suffix, 0xCA, b'2'];
