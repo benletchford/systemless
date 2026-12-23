@@ -2539,20 +2539,29 @@ fn ppc_te_word_bounds_join_numeric_prefixes_across_nonbreaking_spaces() {
         assert_eq!(ppc_te_word_bounds(&spaced, 0), (0, 1));
         assert_eq!(ppc_te_word_bounds(&spaced, 2), (2, 4));
         assert_eq!(ppc_te_word_bounds(&[0xCA, prefix, b'2'], 2), (1, 3));
-        assert_eq!(ppc_te_word_bounds(&[b'1', 0xCA, prefix, b'a'], 0), (0, 1));
     }
 }
 
 #[test]
-fn ppc_te_word_bounds_attach_a_spaced_dollar_unless_it_prefixes_an_amount() {
-    for offset in 0..3 {
-        assert_eq!(ppc_te_word_bounds(b"a\xCA$b", offset), (0, 3));
+fn ppc_te_word_bounds_attach_spaced_prefix_marks_unless_they_start_a_number() {
+    // Mac OS 8.1 Find File selects through the sign, leaving the next letter.
+    for sign in [b'.', b'$', 0xA3, 0xB4, 0xDB] {
+        for first in [b'a', b'1'] {
+            let text = [first, 0xCA, sign, b'b'];
+            for offset in 0..3 {
+                assert_eq!(ppc_te_word_bounds(&text, offset), (0, 3));
+                assert_eq!(ppc_te_word_bounds(&text[..3], offset), (0, 3));
+            }
+            assert_eq!(ppc_te_word_bounds(&text, 3), (3, 4));
+        }
+        for offset in 0..4 {
+            assert_eq!(
+                ppc_te_word_bounds(&[b'a', 0xCA, sign, b'2'], offset),
+                (0, 4)
+            );
+        }
+        assert_eq!(ppc_te_word_bounds(&[b'a', b' ', sign, b'b'], 2), (2, 3));
     }
-    assert_eq!(ppc_te_word_bounds(b"a\xCA$b", 3), (3, 4));
-    for offset in 0..4 {
-        assert_eq!(ppc_te_word_bounds(b"a\xCA$2", offset), (0, 4));
-    }
-    assert_eq!(ppc_te_word_bounds(b"a $b", 2), (2, 3));
 }
 
 #[test]
