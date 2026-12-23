@@ -3034,14 +3034,14 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
         assert_eq!(selection(&mut loaded), expected);
     }
 
-    // Down moves to the end of the single line. A quick return to
-    // the original position must place the caret, not select a word.
+    // Mac OS 8.1 Find File keeps the first click across arrow navigation.
+    // Down moves the caret, but the second click still selects "Pilot".
     modal(&mut loaded, PpcQueuedEvent {
         when: 52, message: (0x7d << 8) | 0x1f, ..pointer(3, 81)
     });
     assert_eq!(selection(&mut loaded), (11, 11));
     modal(&mut loaded, PpcQueuedEvent { when: 55, ..pointer(1, 81) });
-    assert_eq!(selection(&mut loaded), (0, 0));
+    assert_eq!(selection(&mut loaded), (0, 5));
 
     // A background press interrupts the pair even if the caret stays put.
     modal(&mut loaded, PpcQueuedEvent { when: 58, ..pointer(1, 5) });
@@ -3092,6 +3092,22 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
     }
     assert_eq!(selection(&mut loaded), (5, 6));
     assert_eq!(edge_probe(&mut loaded), white);
+
+    // Horizontal arrows move the caret without cancelling the pair
+    // or restarting DoubleTime when the key is pressed.
+    for (when, key_time, second, expected) in [
+        (5600, 5603, 5606, (0, 5)),
+        (5700, 5758, 5760, (0, 0)),
+    ] {
+        modal(&mut loaded, PpcQueuedEvent { when, ..pointer(1, 81) });
+        assert_eq!(selection(&mut loaded), (0, 0));
+        modal(&mut loaded, PpcQueuedEvent {
+            when: key_time, message: (0x7c << 8) | 0x1d, ..pointer(3, 81)
+        });
+        assert_eq!(selection(&mut loaded), (1, 1));
+        modal(&mut loaded, PpcQueuedEvent { when: second, ..pointer(1, 81) });
+        assert_eq!(selection(&mut loaded), expected);
+    }
 
     // Typing breaks a double-click sequence even at the same insertion point.
     modal(&mut loaded, PpcQueuedEvent { when: 6000, ..pointer(1, 81) });

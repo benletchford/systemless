@@ -7099,12 +7099,9 @@ fn ppc_modal_dialog(
                         let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET, length);
                         handled_edit_event = true;
                     }
-                } else if !command
-                    && (matches!(character, 0x1e | 0x1f)
-                        || (shift && matches!(character, 0x1c | 0x1d)))
-                {
-                    // TEKey only gets a character byte. Handle Shift here, while
-                    // the event modifiers and direction of selection are available.
+                } else if !command && matches!(character, 0x1c..=0x1f) {
+                    // Move the selection in place. Committing a TEKey edit would
+                    // replace the text and forget the first click of a pair.
                     let horizontal = matches!(character, 0x1c | 0x1d);
                     if let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle).filter(|ptr| {
                         horizontal || matches!(memory.read_u16_be(*ptr + PPC_TE_N_LINES_OFFSET), Some(0 | 1))
@@ -7121,6 +7118,8 @@ fn ppc_modal_dialog(
                             _ => (start, end),
                         };
                         let caret = match character {
+                            0x1c if !shift && start != end => start,
+                            0x1d if !shift && start != end => end,
                             0x1c => focus.saturating_sub(1),
                             0x1d => focus.saturating_add(1).min(length),
                             0x1e => 0,
@@ -7178,10 +7177,10 @@ fn ppc_modal_dialog(
                     handled_edit_event = result == PPC_NO_ERR;
                 }
                 if handled_edit_event {
-                    // Navigation and Select All can change the selection without
-                    // going through TESetText. A subsequent click starts fresh.
                     if let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle) {
-                        let _ = memory.write_u32_be(te_ptr + PPC_TE_CLICK_TIME_OFFSET, 0);
+                        if !matches!(character, 0x1c..=0x1f) {
+                            let _ = memory.write_u32_be(te_ptr + PPC_TE_CLICK_TIME_OFFSET, 0);
+                        }
                         let focus = startup.modal_shift_selection
                             .filter(|(handle, _, _)| *handle == te_handle)
                             .map(|(_, _, focus)| focus)
