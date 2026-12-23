@@ -123,7 +123,7 @@ impl PpcLoadedApp {
         resource_files: Vec<PpcVfsResourceFileRecord>,
         resources: Vec<PpcVfsResourceRecord>,
     ) {
-        ppc_register_vfs_resource_fonts(&resources);
+        ppc_register_vfs_resource_fonts(resources.iter());
         self.process_file_system.with_mut(|file_system| {
             file_system.vfs_files.replace(files);
             file_system.deleted_vfs_file_paths.clear();

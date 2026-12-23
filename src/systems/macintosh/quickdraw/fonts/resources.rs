@@ -14,6 +14,56 @@ pub(super) static RESOURCE_MACROMAN_FACES: LazyLock<
 pub(super) static RESOURCE_OUTLINE_FONTS: LazyLock<Mutex<HashMap<i16, &'static [u8]>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+type DecodedFace = (&'static FontFace, Option<&'static MacRomanFace>);
+
+/// Every strike decoded so far with its resource bytes, by family and size.
+/// Decoded faces are leaked, so opening a file again reuses them.
+static DECODED_STRIKES: LazyLock<Mutex<HashMap<(i16, i16), Vec<(Box<[u8]>, DecodedFace)>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Every outline font registered so far, leaked once each.
+static KNOWN_OUTLINES: LazyLock<Mutex<HashSet<&'static [u8]>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+/// Every face rasterized from an outline so far, by the outline's address, the
+/// family and the size.
+static RASTERIZED_OUTLINES: LazyLock<Mutex<HashMap<(usize, i16, i16), DecodedFace>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn use_resource_face(family_id: i16, size: i16, (face, extended): DecodedFace) {
+    RESOURCE_FACES
+        .lock()
+        .expect("resource font cache poisoned")
+        .insert((family_id, size), face);
+    let mut extended_faces = RESOURCE_MACROMAN_FACES
+        .lock()
+        .expect("resource Mac Roman font cache poisoned");
+    match extended {
+        Some(extended) => extended_faces.insert((family_id, size), extended),
+        None => extended_faces.remove(&(family_id, size)),
+    };
+}
+
+/// Stop using the faces rasterized from any outline of a family, leaving its
+/// bitmap strikes.
+fn discard_rasterized_faces(family_id: i16) {
+    let rasterized = RASTERIZED_OUTLINES
+        .lock()
+        .expect("rasterized outline cache poisoned")
+        .iter()
+        .filter(|((_, family, _), _)| *family == family_id)
+        .map(|((_, _, size), (face, _))| (*size, *face))
+        .collect::<Vec<_>>();
+    for (size, face) in rasterized {
+        let in_use = RESOURCE_FACES
+            .lock()
+            .expect("resource font cache poisoned")
+            .get(&(family_id, size))
+            .is_some_and(|used| std::ptr::eq(*used, face));
+        if in_use {
+            unregister_resource_font_strike(family_id, size);
+        }
+    }
+}
+
 fn resource_word(data: &[u8], offset: usize) -> Option<u16> {
     Some(u16::from_be_bytes([
         *data.get(offset)?,
@@ -68,16 +118,19 @@ pub(crate) fn parse_fond_associations(
     Some(associations)
 }
 
+/// The font number and point size in the ID of a `FONT` resource. Size 0 marks
+/// the resource whose name is the family name. Numbers above 255 make the
+/// signed resource ID negative. *Inside Macintosh* Volume I (1985), p. I-234.
+pub(crate) fn font_resource_family_and_size(resource_id: i16) -> (i16, i16) {
+    ((resource_id as u16 >> 7) as i16, resource_id & 0x7F)
+}
+
 /// Decode a classic `FONT` bitmap strike whose resource ID uses the original
 /// `family * 128 + pointSize` encoding. `NFNT` resources normally use the
 /// arbitrary IDs recorded by a `FOND` association table and should call
 /// [`register_resource_font_strike_for_family`] instead.
 pub(crate) fn register_resource_font_strike(resource_id: i16, bytes: &[u8]) -> bool {
-    if resource_id <= 0 {
-        return false;
-    }
-    let family_id = resource_id / 128;
-    let size = resource_id % 128;
+    let (family_id, size) = font_resource_family_and_size(resource_id);
     if size <= 0 {
         return false;
     }
@@ -96,6 +149,16 @@ pub(crate) fn register_resource_font_strike_for_family(
     const HEADER_LEN: usize = 26;
     if family_id < 0 || size <= 0 || bytes.len() < HEADER_LEN {
         return false;
+    }
+    let decoded = DECODED_STRIKES
+        .lock()
+        .expect("decoded strike cache poisoned")
+        .get(&(family_id, size))
+        .and_then(|strikes| strikes.iter().find(|(source, _)| **source == *bytes))
+        .map(|(_, decoded)| *decoded);
+    if let Some(decoded) = decoded {
+        use_resource_face(family_id, size, decoded);
+        return true;
     }
 
     let first_char = resource_word(bytes, 2)
@@ -238,7 +301,7 @@ pub(crate) fn register_resource_font_strike_for_family(
 
     let coverage: &'static [u8] = Box::leak(coverage.into_boxed_slice());
     let ascii: &'static [Glyph] = Box::leak(ascii.into_boxed_slice());
-    let face = Box::leak(Box::new(FontFace {
+    let face: &'static FontFace = Box::leak(Box::new(FontFace {
         font_id: family_id,
         size,
         metrics: FontMetrics {
@@ -250,23 +313,21 @@ pub(crate) fn register_resource_font_strike_for_family(
         glyphs: ascii,
         data: coverage,
     }));
-    RESOURCE_FACES
-        .lock()
-        .expect("resource font cache poisoned")
-        .insert((family_id, size), face);
-    if !macroman.is_empty() {
-        let glyphs: &'static [MacRomanGlyph] = Box::leak(macroman.into_boxed_slice());
-        let face = Box::leak(Box::new(MacRomanFace {
+    let extended = (!macroman.is_empty()).then(|| {
+        &*Box::leak(Box::new(MacRomanFace {
             font_id: family_id,
             size,
-            glyphs,
+            glyphs: Box::leak(macroman.into_boxed_slice()),
             data: coverage,
-        }));
-        RESOURCE_MACROMAN_FACES
-            .lock()
-            .expect("resource Mac Roman font cache poisoned")
-            .insert((family_id, size), face);
-    }
+        }))
+    });
+    DECODED_STRIKES
+        .lock()
+        .expect("decoded strike cache poisoned")
+        .entry((family_id, size))
+        .or_default()
+        .push((bytes.into(), (face, extended)));
+    use_resource_face(family_id, size, (face, extended));
     true
 }
 
@@ -278,12 +339,42 @@ pub(crate) fn register_resource_outline_font(family_id: i16, bytes: &[u8]) -> bo
     if family_id < 0 || skrifa::FontRef::new(bytes).is_err() {
         return false;
     }
-    let bytes = Box::leak(bytes.to_vec().into_boxed_slice());
+    let bytes = {
+        let mut known = KNOWN_OUTLINES.lock().expect("outline store poisoned");
+        match known.get(bytes) {
+            Some(bytes) => *bytes,
+            None => {
+                let bytes: &'static [u8] = Box::leak(bytes.into());
+                known.insert(bytes);
+                bytes
+            }
+        }
+    };
+    discard_rasterized_faces(family_id);
     RESOURCE_OUTLINE_FONTS
         .lock()
         .expect("resource outline font cache poisoned")
         .insert(family_id, bytes);
     true
+}
+
+pub(crate) fn unregister_resource_font_strike(family_id: i16, size: i16) {
+    RESOURCE_FACES
+        .lock()
+        .expect("resource font cache poisoned")
+        .remove(&(family_id, size));
+    RESOURCE_MACROMAN_FACES
+        .lock()
+        .expect("resource Mac Roman font cache poisoned")
+        .remove(&(family_id, size));
+}
+
+pub(crate) fn unregister_resource_outline_font(family_id: i16) {
+    discard_rasterized_faces(family_id);
+    RESOURCE_OUTLINE_FONTS
+        .lock()
+        .expect("resource outline font cache poisoned")
+        .remove(&family_id);
 }
 
 pub(super) fn rasterize_resource_outline_face(
@@ -298,14 +389,23 @@ pub(super) fn rasterize_resource_outline_face(
         .expect("resource outline font cache poisoned")
         .get(&font_id)
         .copied()?;
-    let (face, extended) = outline::rasterize(font_id, size, bytes, None, None)?;
-    RESOURCE_FACES
+    let key = (bytes.as_ptr() as usize, font_id, size);
+    let known = RASTERIZED_OUTLINES
         .lock()
-        .expect("resource font cache poisoned")
-        .insert((font_id, size), face);
-    RESOURCE_MACROMAN_FACES
-        .lock()
-        .expect("resource Mac Roman font cache poisoned")
-        .insert((font_id, size), extended);
+        .expect("rasterized outline cache poisoned")
+        .get(&key)
+        .copied();
+    let (face, extended) = match known {
+        Some(known) => known,
+        None => {
+            let (face, extended) = outline::rasterize(font_id, size, bytes, None, None)?;
+            RASTERIZED_OUTLINES
+                .lock()
+                .expect("rasterized outline cache poisoned")
+                .insert(key, (face, Some(extended)));
+            (face, Some(extended))
+        }
+    };
+    use_resource_face(font_id, size, (face, extended));
     Some(face)
 }

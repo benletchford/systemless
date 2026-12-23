@@ -9,13 +9,14 @@ mod resources;
 pub mod style;
 use resources::*;
 pub(crate) use resources::{
-    parse_fond_associations, register_resource_font_strike,
-    register_resource_font_strike_for_family, register_resource_outline_font, FondAssociation,
+    font_resource_family_and_size, parse_fond_associations, register_resource_font_strike,
+    register_resource_font_strike_for_family, register_resource_outline_font,
+    unregister_resource_font_strike, unregister_resource_outline_font, FondAssociation,
 };
 pub(crate) mod outline;
 pub mod override_format;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};

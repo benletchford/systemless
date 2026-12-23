@@ -201,14 +201,8 @@ fn hle_import_runner_handles_get_font_name() {
     assert_eq!(&name, b"Geneva");
 }
 
-#[test]
-fn ppc_vfs_seed_registers_fond_associated_application_font() {
-    let pef = synthetic_pef_with_import(b"WaitNextEvent");
-    let mut loaded = load_pef_application(&pef).unwrap();
-    let family_id = 31001i16;
-    let font_resource_id = 2558i16;
-    let point_size = 17i16;
-
+/// A FOND with one plain association, and the NFNT strike it names.
+fn one_glyph_font(family_id: i16, font_resource_id: i16, point_size: i16) -> (Vec<u8>, Vec<u8>) {
     let mut fond = vec![0u8; 60];
     fond[2..4].copy_from_slice(&(family_id as u16).to_be_bytes());
     fond[52..54].copy_from_slice(&0u16.to_be_bytes());
@@ -229,6 +223,18 @@ fn ppc_vfs_seed_registers_fond_associated_application_font() {
     nfnt[32..34].copy_from_slice(&2u16.to_be_bytes());
     nfnt[34..36].copy_from_slice(&1u16.to_be_bytes());
     nfnt[36..38].copy_from_slice(&1u16.to_be_bytes());
+    (fond, nfnt)
+}
+
+#[test]
+fn ppc_vfs_seed_registers_fond_associated_application_font() {
+    let pef = synthetic_pef_with_import(b"WaitNextEvent");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let family_id = 31001i16;
+    let font_resource_id = 2558i16;
+    let point_size = 17i16;
+
+    let (fond, nfnt) = one_glyph_font(family_id, font_resource_id, point_size);
 
     let record = |res_type: [u8; 4], res_id: i16, data: Vec<u8>| PpcVfsResourceRecord {
         ref_num: 0,
@@ -257,6 +263,79 @@ fn ppc_vfs_seed_registers_fond_associated_application_font() {
     assert_eq!(face.size, point_size);
     assert_eq!(face.metrics.ascent, 1);
 }
+
+#[test]
+fn resource_file_fonts_last_while_the_file_is_open() {
+    let (family_id, point_size) = (31017i16, 16i16);
+    let record = |ref_num: i16, res_type: &[u8; 4], res_id: i16, name: &[u8], data: Vec<u8>| {
+        PpcVfsResourceRecord {
+            ref_num,
+            path: format!("File {ref_num}"),
+            res_type: u32::from_be_bytes(*res_type),
+            res_id,
+            name: name.to_vec(),
+            data: data.into(),
+            raw_data: None,
+            raw_attrs: None,
+            attrs: 0,
+            handle: 0,
+        }
+    };
+    let file = |ref_num: i16| PpcResourceFileRecord {
+        writable: None,
+        ref_num,
+        path: format!("File {ref_num}"),
+    };
+    let ascent = |family: i16| {
+        crate::quickdraw::fonts::get_font_face(family, point_size)
+            .filter(|face| face.font_id == family)
+            .map(|face| face.metrics.ascent)
+    };
+    let (fond, nfnt) = one_glyph_font(family_id, 2600, point_size);
+    let mut taller = nfnt.clone();
+    taller[18..20].copy_from_slice(&2i16.to_be_bytes());
+    let mut resources = vec![
+        record(5, b"FOND", family_id, b".Private", fond.clone()),
+        record(5, b"NFNT", 2600, b"", nfnt.clone()),
+        record(6, b"FOND", family_id, b".Private", fond),
+        record(6, b"NFNT", 2600, b"", taller),
+        // Font number 384 in the original format: sizes 0 (the name) and 16.
+        record(6, b"FONT", -16384, b".Original", Vec::new()),
+        record(6, b"FONT", -16368, b"", nfnt),
+    ];
+    assert_eq!((ascent(family_id), ascent(384)), (None, None));
+
+    ppc_register_opened_file_fonts(&resources, 5);
+    assert_eq!((ascent(family_id), ascent(384)), (Some(1), None));
+    ppc_register_opened_file_fonts(&resources, 6);
+    assert_eq!((ascent(family_id), ascent(384)), (Some(2), Some(1)));
+    assert_eq!(ppc_vfs_font_id_for_name(&resources, ".original"), Some(384));
+    assert_eq!(
+        ppc_vfs_font_name_for_id(&resources, 384).as_deref(),
+        Some(".Original")
+    );
+
+    // A second map of the first file takes precedence only until it closes.
+    ppc_register_opened_file_fonts(&resources, 5);
+    assert_eq!(ascent(family_id), Some(1));
+    ppc_restore_fonts_on_close(&resources, &[file(5), file(6)], 5);
+    assert_eq!(ascent(family_id), Some(2));
+
+    ppc_restore_fonts_on_close(&resources, &[file(5)], 6);
+    for resource in resources.iter_mut().filter(|record| record.ref_num == 6) {
+        resource.ref_num = PPC_CLOSED_RESOURCE_REF_NUM;
+    }
+    assert_eq!((ascent(family_id), ascent(384)), (Some(1), None));
+    assert_eq!(ppc_vfs_font_id_for_name(&resources, ".Original"), None);
+    assert_eq!(
+        ppc_vfs_font_id_for_name(&resources, ".Private"),
+        Some(family_id)
+    );
+
+    ppc_restore_fonts_on_close(&resources, &[], 5);
+    assert_eq!(ascent(family_id), None);
+}
+
 #[test]
 fn font_swap_returns_reusable_output_and_real_outline_resource_metadata() {
     let pef = synthetic_pef_with_import(b"FMSwapFont");
