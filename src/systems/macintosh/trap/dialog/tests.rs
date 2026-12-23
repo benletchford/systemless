@@ -4654,6 +4654,76 @@
         )
     }
 
+    #[test]
+    fn dialog_select_tracks_standard_controls_until_release() {
+        for kind in [4, 5, 6] {
+            for inside in [true, false] {
+                let (mut disp, mut cpu, mut bus) = setup();
+
+                let dialog_ptr = bus.alloc(170);
+                let event_ptr = 0x300000u32;
+                let dialog_out_ptr = 0x300100u32;
+                let item_hit_ptr = 0x300104u32;
+
+                disp.front_window = dialog_ptr;
+                bus.write_word(dialog_ptr + 8, 0);
+                bus.write_word(dialog_ptr + 10, 0);
+                bus.write_word(dialog_ptr + 16, 0);
+                bus.write_word(dialog_ptr + 18, 0);
+                bus.write_word(dialog_ptr + 20, 100);
+                bus.write_word(dialog_ptr + 22, 160);
+                disp.dialog_items.insert(
+                    dialog_ptr,
+                    vec![DialogItem {
+                        item_type: kind,
+                        rect: (20, 30, 40, 130),
+                        text: "Enabled".to_string(),
+                        resource_id: 0,
+                        proc_ptr: 0,
+                        sel_start: 0,
+                        sel_end: 0,
+                    }],
+                );
+                disp.dialog_control_values.insert((dialog_ptr, 1), 1);
+                disp.push_mouse_down(30, 40);
+                disp.event_queue.pop_front().unwrap();
+                bus.write_word(event_ptr, 1);
+                bus.write_word(event_ptr + 10, 30);
+                bus.write_word(event_ptr + 12, 40);
+                bus.write_long(TEST_SP, item_hit_ptr);
+                bus.write_long(TEST_SP + 4, dialog_out_ptr);
+                bus.write_long(TEST_SP + 8, event_ptr);
+                bus.write_word(item_hit_ptr, 99);
+                bus.write_long(dialog_out_ptr, 123);
+                for h in [40, 150, 40] {
+                    disp.set_mouse_position(30, h);
+                    disp.dispatch_dialog(true, 0x180, &mut cpu, &mut bus)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(cpu.read_reg(Register::A7), TEST_SP);
+                    assert!(disp.is_tracking_refire(0xA980));
+                    assert_eq!(bus.read_word(item_hit_ptr), 99);
+                    assert_eq!(bus.read_long(dialog_out_ptr), 123);
+                }
+                disp.push_mouse_up(30, if inside { 40 } else { 130 });
+                disp.set_mouse_position(30, if inside { 150 } else { 40 });
+                disp.dispatch_dialog(true, 0x180, &mut cpu, &mut bus)
+                    .unwrap()
+                    .unwrap();
+                assert!(!disp.is_tracking_refire(0xA980));
+                assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 12);
+                assert_eq!(bus.read_byte(TEST_SP + 12), u8::from(inside));
+                assert_eq!(bus.read_word(item_hit_ptr), if inside { 1 } else { 99 });
+                assert_eq!(
+                    bus.read_long(dialog_out_ptr),
+                    if inside { dialog_ptr } else { 123 }
+                );
+                assert_eq!(disp.dialog_control_values[&(dialog_ptr, 1)], 1);
+                assert!(disp.event_queue.is_empty());
+            }
+        }
+    }
+
     fn dialog_select_enabled_checkbox_hit_for_theme(
         theme_id: UiThemeId,
     ) -> (u8, u32, u16, u32, u16, u16) {

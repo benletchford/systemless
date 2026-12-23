@@ -2729,6 +2729,8 @@ pub struct TrapDispatcher {
     pub(crate) modeless_dialog_cdef_draw_queue: VecDeque<u32>,
     /// Dialog currently executing a modeless userItem draw proc.
     pub(crate) active_modeless_dialog_draw_proc: Option<u32>,
+    /// Some while DialogSelect owns the press. The flag records the current highlight.
+    pub(crate) dialog_select_highlight: Option<bool>,
     /// Mouse click currently captured by a front modal dialog. This includes
     /// ModalDialog-retained clicks and app-owned modal button presses.
     pub(crate) retained_modal_dialog_click: Option<RetainedModalDialogClickState>,
@@ -4768,6 +4770,7 @@ impl TrapDispatcher {
             modeless_dialog_draw_proc_queue: VecDeque::new(),
             modeless_dialog_cdef_draw_queue: VecDeque::new(),
             active_modeless_dialog_draw_proc: None,
+            dialog_select_highlight: None,
             retained_modal_dialog_click: None,
             pending_modal_button_dispose_dialog: None,
             window_stack: Vec::new(),
@@ -4829,6 +4832,7 @@ impl TrapDispatcher {
     /// Whether TrackControl is actively tracking a control.
     pub fn is_control_tracking(&self) -> bool {
         self.control_tracking.is_some() || self.custom_control_tracking.is_some()
+            || self.dialog_select_highlight.is_some()
     }
 
     /// Whether DragWindow is actively tracking the mouse.
@@ -4910,7 +4914,8 @@ impl TrapDispatcher {
         let is_track_box_refire = trap_no_autopop == 0xA83B;
         let is_grow_window_refire = trap_no_autopop == 0xA92B;
         let is_region_refire = matches!(trap_no_autopop, 0xA905 | 0xA926);
-        (is_dialog_refire && self.is_dialog_tracking())
+        (trap_no_autopop == 0xA980 && self.dialog_select_highlight.is_some())
+            || (is_dialog_refire && self.is_dialog_tracking())
             || (is_standard_file_refire
                 && (self.is_standard_file_put_tracking() || self.is_standard_file_get_tracking()))
             || (is_control_refire
