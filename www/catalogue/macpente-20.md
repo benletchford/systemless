@@ -3,11 +3,11 @@ id: macpente-20
 kind: game
 title: MacPente 2.0
 summary: >-
-  Classic Macintosh 68K shareware adaptation of the abstract strategy board game
-  Pente by Michael A. Black. Place stones on a 19x19 grid to align five in a row or
-  capture five pairs of your opponent's stones.
-developer: Michael A. Black
-publisher: Info-Mac
+  1992 classic Macintosh shareware adaptation of the board game Pente by Fred
+  Moulden, Jr., where players compete on a 19x19 grid to line up five stones in
+  a row or capture five opponent pairs.
+developer: Fred Moulden, Jr.
+publisher: Fred Moulden, Jr.
 year: 1992
 architectures:
 - 68k
@@ -17,84 +17,63 @@ launch_enabled: true
 compatibility:
   status: playable
   verified:
-  - date: "2026-12-14"
+  - date: "2026-12-24"
     tester: Catalogue maintainer
-    systemless_version: 6e749e182
+    systemless_version: 8eb54626f
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged MacPente 2.0 BinHex archive
-      (pente.hqx) on Classic 68K. Selects Test Drive and Continue on the opening shareware
-      dialogs, opens the 19x19 Pente board, and completes multiple alternating turns
-      across 455 frontend ticks (1,055 guest ticks) with zero budget-exhausted frames.
+      Native headless ci-test replay of the unchanged pente.hqx archive on 68K.
+      Verifies the shareware dialog, entering Test Drive and Continue, opening
+      the 19x19 Pente board, and playing multi-turn moves obeying tournament
+      opening rules (001: 0, 0 / 1,-1; 002: -3,-4 / 2,-2; 003: -1,-3) with move
+      log updates and zero budget-exhausted frames.
     status: playable
-    evidence: https://github.com/benletchford/systemless/issues/7623
-runtime:
-  screen_size:
-  - 800
-  - 600
+    evidence: https://github.com/benletchford/systemless/issues/8868
 artifacts:
 - id: archive
   role: archive
   format: hqx
   source:
-    type: sha256
-    sha256: 5eb14e39c23b031843b9e41dbf50b2524cd60b7dd5488cd7f02ff4a7f91b8184
-    size_bytes: 36162
+    type: url
+    url: https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/brd/pente.hqx
+    expected_sha256: 5eb14e39c23b031843b9e41dbf50b2524cd60b7dd5488cd7f02ff4a7f91b8184
+    expected_size: 36162
   provenance:
     redistribution: permitted
     original: true
     sources:
-    - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/pente.hqx
-    - https://github.com/benletchford/systemless/issues/7623
-    license: Shareware
-    rights_holder: Michael A. Black
+    - >-
+      https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/brd/pente.hqx
+    - https://github.com/benletchford/systemless/issues/8868
+    license: Shareware (Info-Mac archive distribution)
+    rights_holder: Fred Moulden, Jr.
     permission: >-
-      Shareware submitted directly by the author Michael A. Black
-      (blackm@ecn.purdue.edu) to the Info-Mac archive (/info-mac/game/brd/pente.hqx, December 1992) for
-      public redistribution.
+      Unmodified shareware package with an in-app Test Drive notice, distributed
+      publicly via the Info-Mac archive on 1992-12-02.
     notes: >-
-      Original BinHex-encoded archive containing MacPente v2.0 for Classic 68K
-      Macintosh (36,162 bytes, SHA-256
+      Original BinHex/Compact Pro archive pente.hqx (36,162 bytes, SHA-256
       5eb14e39c23b031843b9e41dbf50b2524cd60b7dd5488cd7f02ff4a7f91b8184).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: sha256
-    sha256: a45550891047aa3955d83f7620215ca6eed0c655854f09dad13cf468f52fea54
-    size_bytes: 2000
+    type: incoming
+    path: catalogue/incoming/macpente-20/screenshot.png
   provenance:
     redistribution: permitted
     original: true
     content_only: true
     sources:
-    - https://github.com/benletchford/systemless/issues/7623
-    rights_holder: Michael A. Black
+    - https://github.com/benletchford/systemless/issues/8868
+    license: Shareware (Info-Mac archive distribution)
+    rights_holder: Fred Moulden, Jr.
     permission: >-
-      Fresh Systemless capture from the freely redistributable shareware MacPente 2.0
-      Macintosh distribution.
-    notes: >-
-      504-by-310 content-only Classic 68K gameplay capture showing MacPente 2.0
-      mid-game with six stones placed on the 19x19 board and move history logged, excluding
-      the Classic Mac menu bar and host UI.
-references:
-- https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/pente.hqx
-- https://github.com/benletchford/systemless/issues/7623
+      Captured from the unchanged pente.hqx archive running in Systemless.
 ---
 
-![MacPente 2.0 gameplay](https://assets.systemless.org/catalogue/media/sha256/a4/a45550891047aa3955d83f7620215ca6eed0c655854f09dad13cf468f52fea54.png)
+![MacPente 2.0 gameplay](incoming/macpente-20/screenshot.png)
 
-Play **MacPente 2.0** (1992) by Michael A. Black, a classic Macintosh 68K
-adaptation of the abstract strategy board game Pente. Win by lining up five of
-your stones in a row—horizontally, vertically, or diagonally—or by capturing
-five pairs of your opponent's stones.
-
-## Getting Started
-
-- Click **Test Drive** on the opening shareware dialog, then click **Continue**
-  to open the 19×19 board.
-- White begins with a stone at the center `(0, 0)`. Take turns clicking
-  intersections to place stones; White's second move must be placed outside the
-  central 5×5 tournament box.
-- Use the **Players** and **Level** menus to switch between human and computer
-  opponents or adjust difficulty.
+**MacPente 2.0** is a 1992 classic Macintosh shareware version of the board game
+Pente by Fred Moulden, Jr. Place white and black stones on the 19x19 grid to
+form an unbroken line of five stones or capture five opponent pairs, with three
+play modes, three difficulty levels, and a live move log.
