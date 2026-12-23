@@ -1056,6 +1056,10 @@ enum PpcPixPatKind {
         fore_pixel: u16,
         back_pixel: u16,
     },
+    /// A pixel image of one colour.
+    Solid {
+        pixel: u16,
+    },
 }
 
 struct PpcPixPatSampler {
@@ -1065,6 +1069,56 @@ struct PpcPixPatSampler {
 }
 
 impl PpcPixPatSampler {
+    /// The bit pattern with its foreground and background pixels that patCopy
+    /// can draw this pattern as.
+    fn as_bit_pattern(&self) -> Option<([u8; 8], u16, u16)> {
+        match self.kind {
+            PpcPixPatKind::Mono {
+                pat1,
+                fore_pixel,
+                back_pixel,
+            } => Some((pat1, fore_pixel, back_pixel)),
+            PpcPixPatKind::Solid { pixel } => Some(([0xFF; 8], pixel, pixel)),
+            _ => None,
+        }
+    }
+
+    /// The pixel a Boolean transfer `mode` leaves over `destination`. A bit
+    /// pattern applies the foreground colour (patOr), the background colour
+    /// (patBic) or an inversion (patXor) where its bits are set and leaves
+    /// other pixels alone; a pixel image combines pixel values (Imaging With
+    /// QuickDraw (1994), pp. 3-9--3-10 and 4-33).
+    fn combine(&self, x: i16, y: i16, destination: u16, depth: u32, mode: u16) -> u16 {
+        let PpcPixPatKind::Mono {
+            pat1,
+            fore_pixel,
+            back_pixel,
+        } = &self.kind
+        else {
+            return ppc_deep_mask_boolean_pixel(
+                u32::from(self.sample(x, y)),
+                u32::from(destination),
+                depth,
+                mode & 7,
+            ) as u16;
+        };
+        let bits = pat1[y.rem_euclid(8) as usize];
+        let set = (bits << x.rem_euclid(8)) & 0x80 != 0;
+        let set = set != (mode & 4 != 0);
+        match (mode & 3, set) {
+            (0 | 1, true) => *fore_pixel,
+            (0, false) | (3, true) => *back_pixel,
+            (2, true) => {
+                destination
+                    ^ match depth {
+                        1 | 2 | 4 | 8 => (1 << depth) - 1,
+                        _ => 0x7fff,
+                    }
+            }
+            _ => destination,
+        }
+    }
+
     fn sample(&self, x: i16, y: i16) -> u16 {
         match &self.kind {
             PpcPixPatKind::ColorDirect { pixels } => {
@@ -1129,6 +1183,7 @@ impl PpcPixPatSampler {
                     *back_pixel
                 }
             }
+            PpcPixPatKind::Solid { pixel } => *pixel,
         }
     }
 }
@@ -1206,11 +1261,7 @@ fn ppc_decode_pixpat_sampler(
             return PpcPixPatSampler {
                 width: 8,
                 height: 8,
-                kind: PpcPixPatKind::Mono {
-                    pat1: [0xFF; 8],
-                    fore_pixel: pixel,
-                    back_pixel: pixel,
-                },
+                kind: PpcPixPatKind::Solid { pixel },
             };
         }
     }
@@ -1409,19 +1460,14 @@ fn ppc_fill_rows_with_pixpat(
     let front_buffer = surface.front_buffer;
 
     if mode & 7 == 0 {
-        if let PpcPixPatKind::Mono {
-            pat1,
-            fore_pixel,
-            back_pixel,
-        } = &sampler.kind
-        {
+        if let Some((pat1, fore_pixel, back_pixel)) = sampler.as_bit_pattern() {
             if let Some(wrote) = ppc_gpu_region_rows(
                 memory,
                 surface,
                 top,
                 &rows,
-                *pat1,
-                [[0, u32::from(*back_pixel)], [0, u32::from(*fore_pixel)]],
+                pat1,
+                [[0, u32::from(back_pixel)], [0, u32::from(fore_pixel)]],
             ) {
                 return wrote;
             }
@@ -1479,21 +1525,15 @@ fn ppc_fill_rows_with_pixpat(
             }
             for x in seg_left..seg_right {
                 let buf_x = i32::from(x) - i32::from(surf_left);
-                let source = sampler.sample(x, y);
                 let pixel = if mode & 7 == 0 {
-                    source
+                    sampler.sample(x, y)
                 } else {
                     let Some(destination) =
                         ppc_quickdraw_read_pixel(memory, front_buffer, (buf_x, buf_y))
                     else {
                         continue;
                     };
-                    ppc_deep_mask_boolean_pixel(
-                        u32::from(source),
-                        u32::from(destination),
-                        front_buffer.depth,
-                        mode & 7,
-                    ) as u16
+                    sampler.combine(x, y, destination, front_buffer.depth, mode)
                 };
                 wrote |= ppc_quickdraw_write_raw_pixel(memory, front_buffer, (buf_x, buf_y), pixel);
             }
