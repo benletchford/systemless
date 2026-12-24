@@ -1206,6 +1206,22 @@ pub(crate) fn ppc_gdevice_ctable_handle_with_provenance(
     }
 }
 
+/// The PixMap of `current_gdevice` and its pixel size.
+fn ppc_gdevice_pixmap_depth(
+    memory: &mut PpcSectionMem,
+    current_gdevice: u32,
+) -> (Option<u32>, u16) {
+    let pixmap = ppc_current_gdevice_record(memory, current_gdevice)
+        .and_then(|gdevice| memory.read_u32_be(gdevice.checked_add(22)?))
+        .filter(|handle| *handle != 0)
+        .and_then(|handle| memory.read_u32_be(handle))
+        .filter(|pixmap| *pixmap != 0);
+    let depth = pixmap
+        .and_then(|pixmap| memory.read_u16_be(pixmap.checked_add(32)?))
+        .unwrap_or(PPC_MAIN_PIXEL_DEPTH as u16);
+    (pixmap, depth)
+}
+
 pub(crate) fn ppc_index_to_color(
     memory: &mut PpcSectionMem,
     current_gdevice: u32,
@@ -1214,7 +1230,20 @@ pub(crate) fn ppc_index_to_color(
 ) -> PpcRgbColor {
     // Inside Macintosh Volume V (1986), p. V-141: Index2Color reads the
     // requested pixel value from the active GDevice's color table. ColorSpec
-    // records are stored in pixel-value order in indexed device tables.
+    // records are stored in pixel-value order in indexed device tables. A
+    // direct device's pixel value holds the color itself.
+    let [_, red, green, blue] = index.to_be_bytes();
+    match ppc_gdevice_pixmap_depth(memory, current_gdevice).1 {
+        16 => {
+            let [red, green, blue] = ppc_rgb555_to_rgb16(index as u16);
+            return PpcRgbColor { red, green, blue };
+        }
+        32 => {
+            let [red, green, blue] = [red, green, blue].map(|value| u16::from(value) * 0x101);
+            return PpcRgbColor { red, green, blue };
+        }
+        _ => {}
+    }
     let device_color = ppc_gdevice_ctable_handle(memory, current_gdevice).and_then(|handle| {
         let table = memory.read_u32_be(handle).filter(|table| *table != 0)?;
         let last_index = u32::from(memory.read_u16_be(table.checked_add(6)?)?);
@@ -1243,14 +1272,11 @@ pub(crate) fn ppc_color_to_index(
     logical_screen_clut: &[[u16; 3]; 256],
     color: PpcRgbColor,
 ) -> u32 {
-    let pixmap = ppc_current_gdevice_record(memory, current_gdevice)
-        .and_then(|gdevice| memory.read_u32_be(gdevice.checked_add(22)?))
-        .filter(|handle| *handle != 0)
-        .and_then(|handle| memory.read_u32_be(handle))
-        .filter(|pixmap| *pixmap != 0);
-    let depth = pixmap
-        .and_then(|pixmap| memory.read_u16_be(pixmap.checked_add(32)?))
-        .unwrap_or(PPC_MAIN_PIXEL_DEPTH as u16);
+    let (pixmap, depth) = ppc_gdevice_pixmap_depth(memory, current_gdevice);
+    if depth == 32 {
+        let [red, green, blue] = [color.red, color.green, color.blue].map(|c| (c >> 8) as u8);
+        return u32::from_be_bytes([0, red, green, blue]);
+    }
     if depth > 8 {
         return u32::from(ppc_rgb_color_to_rgb555(color));
     }

@@ -5041,6 +5041,51 @@ fn hle_import_runner_handles_index2_color() {
 }
 
 #[test]
+fn index2_color_reverses_color2_index_on_direct_devices() {
+    let pef = synthetic_pef_with_import(b"Color2Index");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let color_ptr = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(color_ptr, vec![0; 8]);
+    let gdevice = loaded.memory.read_u32_be(PPC_MAIN_GDEVICE).unwrap();
+    let pixmap_handle = loaded.memory.read_u32_be(gdevice + 22).unwrap();
+    let pixmap = loaded.memory.read_u32_be(pixmap_handle).unwrap();
+    let color = PpcRgbColor {
+        red: 0xFFFF,
+        green: 0x7FFF,
+        blue: 0,
+    };
+    for (depth, pixel, displayed) in [
+        (16, 0x7DE0, [0xFFFF, 0x7BDE, 0]),
+        (32, 0x00FF_7F00, [0xFFFF, 0x7F7F, 0]),
+    ] {
+        loaded.memory.write_u16_be(pixmap + 30, 16).unwrap();
+        loaded.memory.write_u16_be(pixmap + 32, depth).unwrap();
+        ppc_write_rgb_color(&mut loaded.memory, color_ptr, color).unwrap();
+        for (target, argument) in [
+            (PpcImportDispatcherTarget::Color2Index, color_ptr),
+            (PpcImportDispatcherTarget::Index2Color, pixel),
+        ] {
+            loaded.imports[0].dispatcher_target = target;
+            loaded.cpu.pc = loaded.entry_pc;
+            loaded.cpu.lr = PPC_HALT_PC;
+            loaded.cpu.gpr[3] = argument;
+            loaded.cpu.gpr[4] = color_ptr;
+            let probe = loaded.run_with_hle_imports(64);
+            assert_eq!(probe.unsupported_import_index, None);
+            if target == PpcImportDispatcherTarget::Color2Index {
+                assert_eq!(loaded.cpu.gpr[3], pixel, "depth {depth}");
+            }
+        }
+        let [red, green, blue] = displayed;
+        assert_eq!(
+            ppc_read_rgb_color(&mut loaded.memory, color_ptr),
+            Some(PpcRgbColor { red, green, blue }),
+            "depth {depth}"
+        );
+    }
+}
+
+#[test]
 fn restore_entries_updates_selected_device_colors_without_reseeding() {
     let pef = synthetic_pef_with_import(b"RestoreEntries");
     let mut loaded = load_pef_application(&pef).unwrap();
