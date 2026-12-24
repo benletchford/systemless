@@ -12517,3 +12517,44 @@ fn hidden_title_does_not_draw_a_border_across_game_content() {
         }
     }
 }
+
+#[test]
+fn border_only_title_does_not_intercept_drags_with_invisible_controls() {
+    for top in [21, 22, 23] {
+        let (mut disp, mut cpu, mut bus) = setup();
+        bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+        let window = bus.alloc(256);
+        disp.init_cgraf_window(
+            &mut bus,
+            &mut cpu,
+            window,
+            disp.screen_mode.0,
+            top,
+            100,
+            260,
+            360,
+            "Document",
+            12,
+            true,
+            false,
+            true,
+            0,
+        );
+        disp.front_window = window;
+        disp.window_list.replace(vec![window]);
+        bus.write_byte(
+            window + super::super::TrapDispatcher::WINDOW_HILITED_OFFSET,
+            0xFF,
+        );
+        // One or two rows show only the frame. A third exposes one glyph row.
+        for (x, control) in [(110, 6), (352, 8)] {
+            let expected = if top == 23 { control } else { 4 };
+            assert_eq!(
+                disp.standard_window_part(&bus, window, (top - 2).max(20), x, 20),
+                Some(expected),
+                "top={top}, x={x}"
+            );
+            assert_eq!(disp.standard_window_part(&bus, window, top, x, 20), Some(3));
+        }
+    }
+}
