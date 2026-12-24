@@ -2859,6 +2859,11 @@ impl super::TrapDispatcher {
 
         let (glyph_top, glyph_left, interior_top, chrome_bottom) =
             Self::title_box_geometry(top, left, menu_bar_height);
+        // With only frame rows left below the menu, the entire visible
+        // title is draggable. There is no control to draw or highlight.
+        if interior_top >= chrome_bottom {
+            return None;
+        }
         // Dragging under the menu bar can leave less than a full glyph.
         // Keep the hit cell intact but invert only the visible title interior.
         let highlight_rect = (
@@ -2926,8 +2931,12 @@ impl super::TrapDispatcher {
             return None;
         }
 
-        let (top, _, _, right) = self.window_global_port_rect(bus, window_ptr);
+        let (top, left, _, right) = self.window_global_port_rect(bus, window_ptr);
         let menu_bar_height = bus.read_word(crate::memory::globals::addr::MBAR_HEIGHT) as i16;
+        let (_, _, start, end) = Self::title_box_geometry(top, left, menu_bar_height);
+        if start >= end {
+            return None;
+        }
         let title_top = top.saturating_sub(18).max(menu_bar_height);
         // The zoom box occupies the same rightmost 15-pixel control column as
         // the vertical scroll bar and grow box. Macintosh Toolbox Essentials
