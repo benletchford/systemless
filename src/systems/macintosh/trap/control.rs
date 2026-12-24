@@ -4284,8 +4284,9 @@ impl super::TrapDispatcher {
                         }
                         if inside { simple_part } else { 0 }
                     } else {
-                        let part = self.scrollbar_tracking_part(bus, self.control_tracking_mouse_pos(bus));
-                        if !self.control_tracking_button_down(bus) {
+                        let (down, mouse) = self.control_tracking_sample(bus);
+                        let part = self.scrollbar_tracking_part(bus, mouse);
+                        if !down {
                             self.finish_scrollbar_control_tracking(cpu, bus, part);
                             return Some(Ok(()));
                         }

@@ -2121,6 +2121,52 @@ fn nil_action_scrollbar_waits_for_release_on_the_original_part() {
 }
 
 #[test]
+fn scrollbar_action_ends_at_queued_release_before_later_input() {
+    for (start, release, later, pressed_again, expected) in [
+        (210, 210, 65, false, 21),
+        (210, 65, 210, false, 0),
+        (170, 170, 65, true, 23),
+    ] {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let sp = 0x300000;
+        let action = bus.alloc(2);
+        bus.write_word(action, 0x4E75);
+        let (handle, ptr) =
+            alloc_scrollbar_control(&mut disp, &mut bus, (60, 240, 220, 256), 255, 0, 40, 0, 100);
+        cpu.write_reg(Register::PC, 0x123456);
+        cpu.write_reg(Register::A7, sp);
+        bus.write_long(sp, action);
+        bus.write_word(sp + 4, start);
+        bus.write_word(sp + 6, 248);
+        bus.write_long(sp + 8, handle);
+        disp.dispatch_control(true, 0x168, &mut cpu, &mut bus).unwrap().unwrap();
+        assert!(disp.control_tracking.as_ref().unwrap().scrollbar_callback_pending);
+
+        // Input arrives while the guest is running its action procedure.
+        disp.push_mouse_up(release, 248);
+        if pressed_again {
+            disp.push_mouse_down(later, 248);
+        }
+        disp.input_state.set_mouse_button_for_test(pressed_again);
+        bus.write_byte(crate::memory::globals::addr::MB_STATE, if pressed_again { 0 } else { 0x80 });
+        disp.input_state.set_mouse_position_for_test((later, 248));
+        // Return from the callback, then refire the retained trap.
+        for _ in 0..2 {
+            cpu.write_reg(Register::PC, 0x123456);
+            cpu.write_reg(Register::A7, sp);
+            disp.dispatch_control(true, 0x168, &mut cpu, &mut bus).unwrap().unwrap();
+        }
+        assert!(disp.control_tracking.is_none());
+        assert_eq!(bus.read_word(sp + 12), expected);
+        assert_eq!(bus.read_byte(ptr + 17), 0);
+        assert_eq!(cpu.read_reg(Register::A7), sp + 12);
+        if pressed_again {
+            assert!(disp.event_queue.iter().any(|event| event.what == 1));
+        }
+    }
+}
+
+#[test]
 fn track_control_scrollbar_arrow_calls_action_proc_with_part_code() {
     let (mut disp, mut cpu, mut bus) = setup();
     let sp = 0x300000u32;
