@@ -6642,7 +6642,7 @@ fn ppc_modal_dialog(
                             (offset, offset)
                         } else {
                             let text = ppc_te_text_bytes(memory, handles, handle)?;
-                            ppc_te_word_bounds(&text, glyph)
+                            ppc_te_record_word_bounds(memory, handle, ptr, &text, glyph)
                         };
                         let range = (
                             start.min(left.min(i16::MAX as usize) as u16),

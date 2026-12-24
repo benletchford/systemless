@@ -1739,7 +1739,27 @@ pub(super) fn ppc_te_hit_test(
     Some((visible_end, visible_end))
 }
 
+pub(super) fn ppc_te_record_word_bounds(
+    memory: &mut PpcSectionMem,
+    handle: u32,
+    ptr: u32,
+    text: &[u8],
+    offset: usize,
+) -> (usize, usize) {
+    let literal_lf = ppc_te_literal_lf(memory, handle, ptr, text);
+    ppc_te_word_bounds_with_lf(text, offset, literal_lf)
+}
+
+#[cfg(test)]
 pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
+    ppc_te_word_bounds_with_lf(text, offset, false)
+}
+
+pub(super) fn ppc_te_word_bounds_with_lf(
+    text: &[u8],
+    offset: usize,
+    literal_lf: bool,
+) -> (usize, usize) {
     let mut word_start = offset.min(text.len().saturating_sub(1));
     let mut word_end = word_start;
     let is_space = |b: u8| matches!(b, b' ' | 0xCA); // MacRoman nonbreaking space
@@ -1771,8 +1791,12 @@ pub(super) fn ppc_te_word_bounds(text: &[u8], offset: usize) -> (usize, usize) {
     let trailing_mark = |i: usize| {
         i > 0
             && text[i - 1] == 0xCA
-            // Punctuation binds to the left unless it starts a number.
-            && text.get(i).copied().is_some_and(punctuation)
+            // Literal control glyphs bind like punctuation. Control-J
+            // is a glyph only where layout treats it as one.
+            && text.get(i).copied().is_some_and(|b| {
+                punctuation(b)
+                    || (matches!(b, 0x01..=0x08 | 0x0A..=0x1F) && !is_break(b, literal_lf))
+            })
             && !prefix(i)
     };
     // Roman TextEdit keeps an embedded nonbreaking space inside a word.
@@ -1926,7 +1950,7 @@ pub(super) fn ppc_te_click(
         && previous_offset == offset as u16
         && tick_count.wrapping_sub(previous_time) <= double_time;
     let (selection_start, selection_end, anchor) = if is_double && !text.is_empty() {
-        let (start, end) = ppc_te_word_bounds(&text, glyph);
+        let (start, end) = ppc_te_record_word_bounds(memory, te_handle, te_ptr, &text, glyph);
         (start, end, (start, end))
     } else if extend {
         let old_start = usize::from(
