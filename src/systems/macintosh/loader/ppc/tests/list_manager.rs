@@ -803,28 +803,30 @@ const LOGGING_LDEF_VECTOR: u32 = 0x0180_0000;
 /// message, select, cell, data offset, data length and the lRect words.
 const LOGGING_LDEF_LOG: u32 = LOGGING_LDEF_VECTOR + 0x80;
 
+/// Native code that appends its arguments to the log.
+const LOGGING_LDEF_CODE: [u32; 17] = [
+    0x3d80_0180, // lis r12, LOG@h
+    0x618c_0080, // ori r12, r12, 0x80
+    0x816c_0000, // lwz r11, 0(r12)
+    0x556a_2834, // slwi r10, r11, 5
+    0x7d4a_6214, // add r10, r10, r12
+    0x906a_0010, // stw r3, 16(r10): lMessage
+    0x908a_0014, // stw r4, 20(r10): lSelect
+    0x90ca_0018, // stw r6, 24(r10): lCell
+    0x90ea_001c, // stw r7, 28(r10): lDataOffset
+    0x910a_0020, // stw r8, 32(r10): lDataLen
+    0x8005_0000, // lwz r0, 0(r5): lRect top/left
+    0x900a_0024, // stw r0, 36(r10)
+    0x8005_0004, // lwz r0, 4(r5): lRect bottom/right
+    0x900a_0028, // stw r0, 40(r10)
+    0x396b_0001, // addi r11, r11, 1
+    0x916c_0000, // stw r11, 0(r12)
+    0x4e80_0020, // blr
+];
+
 /// Installs application LDEF 128 as native code behind a routine descriptor
 /// that logs every message it receives.
 fn install_logging_ldef(loaded: &mut PpcLoadedApp) {
-    let code = [
-        0x3d80_0180u32, // lis r12, LOG@h
-        0x618c_0080,    // ori r12, r12, 0x80
-        0x816c_0000,    // lwz r11, 0(r12)
-        0x556a_2834,    // slwi r10, r11, 5
-        0x7d4a_6214,    // add r10, r10, r12
-        0x906a_0010,    // stw r3, 16(r10): lMessage
-        0x908a_0014,    // stw r4, 20(r10): lSelect
-        0x90ca_0018,    // stw r6, 24(r10): lCell
-        0x90ea_001c,    // stw r7, 28(r10): lDataOffset
-        0x910a_0020,    // stw r8, 32(r10): lDataLen
-        0x8005_0000,    // lwz r0, 0(r5): lRect top/left
-        0x900a_0024,    // stw r0, 36(r10)
-        0x8005_0004,    // lwz r0, 4(r5): lRect bottom/right
-        0x900a_0028,    // stw r0, 40(r10)
-        0x396b_0001,    // addi r11, r11, 1
-        0x916c_0000,    // stw r11, 0(r12)
-        0x4e80_0020,    // blr
-    ];
     loaded
         .memory
         .add_region(LOGGING_LDEF_VECTOR, vec![0; 0x800]);
@@ -836,7 +838,7 @@ fn install_logging_ldef(loaded: &mut PpcLoadedApp) {
         .memory
         .write_u32_be(LOGGING_LDEF_VECTOR + 4, PPC_DATA_BASE)
         .unwrap();
-    for (index, &word) in code.iter().enumerate() {
+    for (index, &word) in LOGGING_LDEF_CODE.iter().enumerate() {
         loaded
             .memory
             .write_u32_be(LOGGING_LDEF_VECTOR + 8 + index as u32 * 4, word)
@@ -909,6 +911,216 @@ fn run_list_import(loaded: &mut PpcLoadedApp, target: PpcImportDispatcherTarget,
         "{target:?}: {:?}",
         probe.result
     );
+}
+
+#[test]
+fn application_ldef_in_a_fragment_resource_is_prepared_and_called() {
+    // A native definition resource is a routine descriptor followed by the
+    // fragment that holds its code; the descriptor's record gives the
+    // fragment's offset and says that it still needs preparing (PowerPC
+    // System Software (1994), pp. 2-27--2-28). The fragment's initialization
+    // routine, if it has one, runs once, before the definition's first
+    // message, even when it creates a list with the same definition.
+    for initializer in [
+        None,
+        Some(FragmentLdefInitializer::Succeeds),
+        Some(FragmentLdefInitializer::CreatesList),
+    ] {
+        let mut loaded = app_with_fragment_ldef(fragment_ldef(initializer));
+        run_list_import(
+            &mut loaded,
+            PpcImportDispatcherTarget::LNew,
+            &FRAGMENT_LDEF_LIST,
+        );
+        assert_ne!(loaded.cpu.gpr[3], 0);
+        assert_eq!(
+            loaded.memory.read_u32_be(LOGGING_LDEF_LOG - 4),
+            Some(u32::from(initializer.is_some()))
+        );
+        assert_fragment_ldef_drew_its_list(&mut loaded);
+    }
+}
+
+/// What the initialization routine of a fragment LDEF does after it has
+/// counted its call in the word before the log.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FragmentLdefInitializer {
+    Succeeds,
+    CreatesList,
+    Fails,
+}
+
+const FRAGMENT_LDEF_SCRATCH: u32 = PPC_DATA_BASE + 0x1000;
+const FRAGMENT_LDEF_LIST: [u32; 8] = [
+    FRAGMENT_LDEF_SCRATCH,
+    FRAGMENT_LDEF_SCRATCH + 8,
+    (20 << 16) | 100,
+    128,
+    PPC_MAIN_GWORLD,
+    1,
+    0,
+    0,
+];
+
+/// An LDEF resource made of a routine descriptor and a fragment that logs
+/// the definition's messages.
+fn fragment_ldef(initializer: Option<FragmentLdefInitializer>) -> Vec<u8> {
+    let mut loader =
+        synthetic_loader_with_chunks(b"InterfaceLib", b"TestImport", &[run_reloc(0x23, 2)]);
+    let mut initializer_code = vec![
+        0x3d80_0180u32, // lis r12, LOG@h
+        0x816c_007c,    // lwz r11, 0x7c(r12)
+        0x396b_0001,    // addi r11, r11, 1
+        0x916c_007c,    // stw r11, 0x7c(r12)
+    ];
+    if initializer == Some(FragmentLdefInitializer::CreatesList) {
+        let load = |register: u32, value: u32| {
+            [
+                0x3c00_0000 | register << 21 | value >> 16, // lis
+                0x6000_0000 | register << 21 | register << 16 | value & 0xffff, // ori
+            ]
+        };
+        initializer_code.extend([
+            0x7c08_02a6, // mflr r0
+            0x9421_ffc0, // stwu r1, -64(r1)
+            0x9001_0048, // stw r0, 72(r1)
+        ]);
+        for (register, value) in (3..).zip(FRAGMENT_LDEF_LIST) {
+            initializer_code.extend(load(register, value));
+        }
+        initializer_code.extend(load(12, PPC_IMPORT_TRAP_BASE)); // LNew
+        initializer_code.extend([
+            0x7d89_03a6, // mtctr r12
+            0x4e80_0421, // bctrl
+            0x8001_0048, // lwz r0, 72(r1)
+            0x7c08_03a6, // mtlr r0
+            0x3821_0040, // addi r1, r1, 64
+        ]);
+    }
+    initializer_code.extend([
+        if initializer == Some(FragmentLdefInitializer::Fails) {
+            0x3860_ffff // li r3, -1
+        } else {
+            0x3860_0000 // li r3, 0
+        },
+        0x4e80_0020, // blr
+    ]);
+    let code: Vec<u8> = LOGGING_LDEF_CODE
+        .iter()
+        .chain(&initializer_code)
+        .flat_map(|word| word.to_be_bytes())
+        .collect();
+    let mut data = vec![0; 16];
+    if initializer.is_some() {
+        write_i32(&mut loader, 8, 1);
+        write_u32(&mut loader, 12, 8);
+        write_u32(&mut data, 8, LOGGING_LDEF_CODE.len() as u32 * 4);
+    }
+    let fragment = synthetic_pef_with_loader_code_and_data(loader, &code, &data);
+    let header = (PPC_ROUTINE_DESCRIPTOR_HEADER_SIZE + PPC_ROUTINE_RECORD_SIZE) as usize;
+    let mut resource = vec![0; header];
+    resource[..2].copy_from_slice(&PPC_MIXED_MODE_TRAP.to_be_bytes());
+    resource[2] = PPC_ROUTINE_DESCRIPTOR_VERSION;
+    let record = PPC_ROUTINE_DESCRIPTOR_HEADER_SIZE as usize;
+    resource[record..record + 4].copy_from_slice(&0x000e_bd80u32.to_be_bytes());
+    resource[record + 5] = PPC_ROUTINE_RECORD_POWERPC_ISA;
+    // procDescriptorIsRelative, fragmentNeedsPreparing and useNativeISA.
+    resource[record + 6..record + 8].copy_from_slice(&7u16.to_be_bytes());
+    resource[record + 8..record + 12].copy_from_slice(&(header as u32).to_be_bytes());
+    resource.extend_from_slice(&fragment);
+    resource
+}
+
+/// An application whose resource file holds `ldef` as LDEF 128.
+fn app_with_fragment_ldef(ldef: Vec<u8>) -> PpcLoadedApp {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"LNew")).unwrap();
+    loaded
+        .memory
+        .add_region(LOGGING_LDEF_VECTOR, vec![0; 0x800]);
+    let ref_num = *loaded.process_file_system.current_resource_file;
+    loaded
+        .process_file_system
+        .push_vfs_resource(PpcVfsResourceRecord {
+            ref_num,
+            path: String::new(),
+            res_type: u32::from_be_bytes(*b"LDEF"),
+            res_id: 128,
+            name: Vec::new(),
+            data: ldef.into(),
+            raw_data: None,
+            raw_attrs: None,
+            attrs: 0,
+            handle: 0,
+        });
+    loaded.memory.add_region(FRAGMENT_LDEF_SCRATCH, vec![0; 64]);
+    ppc_write_rect(&mut loaded.memory, FRAGMENT_LDEF_SCRATCH, 10, 20, 50, 120).unwrap();
+    ppc_write_rect(&mut loaded.memory, FRAGMENT_LDEF_SCRATCH + 8, 0, 0, 2, 1).unwrap();
+    loaded
+}
+
+/// The messages `LNew` sends to a definition for `FRAGMENT_LDEF_LIST`.
+fn assert_fragment_ldef_drew_its_list(loaded: &mut PpcLoadedApp) {
+    assert_eq!(
+        logging_ldef_calls(loaded, 0),
+        vec![
+            (0, 0, (0, 0), 0, 0, (10, 20, 50, 120)),
+            (1, 0, (0, 0), 0, 0, (10, 20, 30, 120)),
+            (1, 0, (1, 0), 0, 0, (30, 20, 50, 120)),
+        ]
+    );
+}
+
+#[test]
+fn failed_ldef_fragment_is_not_retried_until_another_replaces_it() {
+    let mut loaded = app_with_fragment_ldef(fragment_ldef(Some(FragmentLdefInitializer::Fails)));
+    let definition_address = |loaded: &mut PpcLoadedApp| {
+        let handle = loaded.vfs_resources.last().unwrap().handle;
+        (handle, loaded.memory.read_u32_be(handle).unwrap())
+    };
+    run_list_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::LNew,
+        &FRAGMENT_LDEF_LIST,
+    );
+    let list = loaded.cpu.gpr[3];
+    assert_ne!(list, 0);
+    let (handle, address) = definition_address(&mut loaded);
+    assert_ne!(address, 0);
+    // Later messages do not run the initialization routine again, and none
+    // reaches the definition.
+    run_list_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::LSetDrawingMode,
+        &[1, list],
+    );
+    run_list_import(&mut loaded, PpcImportDispatcherTarget::LDraw, &[0, list]);
+    assert_eq!(loaded.memory.read_u32_be(LOGGING_LDEF_LOG - 4), Some(1));
+    assert!(logging_ldef_calls(&mut loaded, 0).is_empty());
+
+    // The application unloads the definition and loads another that takes
+    // the same address. It is initialized and receives its messages.
+    run_list_import(&mut loaded, PpcImportDispatcherTarget::LDispose, &[list]);
+    run_list_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::ReleaseResource,
+        &[handle],
+    );
+    assert_eq!(loaded.memory.read_u32_be(LOGGING_LDEF_LOG - 4), Some(1));
+    loaded
+        .process_file_system
+        .with_resource_manager_mut(|resource_manager| {
+            resource_manager.vfs_resources.last_mut().unwrap().data =
+                fragment_ldef(Some(FragmentLdefInitializer::Succeeds)).into();
+        });
+    run_list_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::LNew,
+        &FRAGMENT_LDEF_LIST,
+    );
+    assert_ne!(loaded.cpu.gpr[3], 0);
+    assert_eq!(definition_address(&mut loaded).1, address);
+    assert_eq!(loaded.memory.read_u32_be(LOGGING_LDEF_LOG - 4), Some(2));
+    assert_fragment_ldef_drew_its_list(&mut loaded);
 }
 
 #[test]

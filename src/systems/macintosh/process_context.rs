@@ -6068,6 +6068,11 @@ pub(crate) struct ProcessNativeHeapState {
     pub(crate) master_pointer_blocks_requested: u32,
 }
 
+/// Drop the notes about fragments in a block that is released or moved.
+fn forget_unprepared_fragments(records: &mut BTreeSet<u32>, start: u32, size: u32) {
+    records.retain(|&record| record < start || record - start >= size);
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProcessNativeAllocatorState {
     initial_heap: ProcessNativeHeapState,
@@ -6075,6 +6080,8 @@ pub(crate) struct ProcessNativeAllocatorState {
     pub(crate) ptrs: Vec<ProcessPtrRecord>,
     pub(crate) free_ptr_blocks: Vec<ProcessPtrRecord>,
     pub(crate) free_handle_blocks: Vec<ProcessHandleRecord>,
+    /// See `ProcessNativeMemoryManager::note_unprepared_fragment`.
+    unprepared_fragments: BTreeSet<u32>,
 }
 
 impl ProcessNativeAllocatorState {
@@ -6082,6 +6089,7 @@ impl ProcessNativeAllocatorState {
     /// blocks so a heap churned by blocks of varying sizes (offscreen GWorlds,
     /// decoded images) can satisfy a later large request without growing.
     fn release_ptr_block(&mut self, ptr: u32, size: u32) {
+        forget_unprepared_fragments(&mut self.unprepared_fragments, ptr, size);
         let block_end = |ptr: u32, size: u32| {
             ProcessNativeMemoryManager::native_allocation_size(size)
                 .and_then(|capacity| ptr.checked_add(capacity))
@@ -6220,6 +6228,8 @@ struct ClassicHeapAllocatorState {
     master_pointer_blocks: Vec<(u32, u32)>,
     /// Unused master pointer slots, lowest address first.
     free_master_pointers: BTreeSet<u32>,
+    /// See `ProcessNativeMemoryManager::note_unprepared_fragment`.
+    unprepared_fragments: BTreeSet<u32>,
 }
 
 /// A handle whose relocatable block moved, with its old and new data address.
@@ -6293,6 +6303,7 @@ impl Default for ClassicHeapAllocatorState {
             sub_zones: Vec::new(),
             master_pointer_blocks: Vec::new(),
             free_master_pointers: BTreeSet::new(),
+            unprepared_fragments: BTreeSet::new(),
         }
     }
 }
@@ -6830,6 +6841,7 @@ impl SharedClassicHeapAllocator {
             });
         }
         for &(block, _, block_capacity) in &blockers {
+            forget_unprepared_fragments(&mut state.unprepared_fragments, block, block_capacity);
             state.alloc_sizes.remove(&block);
             state.alloc_bucket_sizes.remove(&block);
             state.adopted_image_allocations.remove(&block);
@@ -6979,6 +6991,7 @@ impl SharedClassicHeapAllocator {
                 let end = address.saturating_add(bucket);
                 Self::drop_sub_zones_within(&mut state, address, end);
             }
+            forget_unprepared_fragments(&mut state.unprepared_fragments, address, bucket);
             crate::memory::bus::trace_alloc_event("free", address, size, bucket);
         }
     }
@@ -7001,6 +7014,11 @@ impl SharedClassicHeapAllocator {
         for (zone_start, zone_limit) in dropped {
             let inside = |address: u32| zone_start <= address && address < zone_limit;
             state.alloc_sizes.retain(|&address, _| !inside(address));
+            forget_unprepared_fragments(
+                &mut state.unprepared_fragments,
+                zone_start,
+                zone_limit - zone_start,
+            );
             state.alloc_bucket_sizes.retain(|&address, _| !inside(address));
             state
                 .reserved_heap_ranges
@@ -9132,6 +9150,33 @@ impl ProcessNativeMemoryManager {
         disposed
     }
 
+    /// Remember that the fragment behind the RoutineDescriptor record at
+    /// `record` could not be prepared. Each allocator keeps the note until it
+    /// releases the block the record lies in, so another definition loaded at
+    /// the same address starts afresh.
+    pub(crate) fn note_unprepared_fragment(&mut self, record: u32) {
+        if let Some(allocator) = &mut self.native_allocator {
+            allocator.unprepared_fragments.insert(record);
+        }
+        if let Some(allocator) = &self.classic_allocator {
+            allocator.0.borrow_mut().unprepared_fragments.insert(record);
+        }
+    }
+
+    /// Whether `record` was noted and its block is still the same one: a
+    /// release by either allocator removes that allocator's note.
+    pub(crate) fn is_unprepared_fragment(&self, record: u32) -> bool {
+        let native = self
+            .native_allocator
+            .as_ref()
+            .map(|allocator| allocator.unprepared_fragments.contains(&record));
+        let classic = self
+            .classic_allocator
+            .as_ref()
+            .map(|allocator| allocator.0.borrow().unprepared_fragments.contains(&record));
+        (native.is_some() || classic.is_some()) && native.unwrap_or(true) && classic.unwrap_or(true)
+    }
+
     /// Allocate tracked implementation-owned scratch without changing MemErr.
     pub(crate) fn new_native_scratch(&mut self, memory: &mut GuestAddressSpace, size: u32) -> u32 {
         let error = self.native_heap_state().map(|heap| heap.last_mem_error);
@@ -10875,6 +10920,7 @@ impl ProcessNativeMemoryManager {
                 ptrs: Vec::new(),
                 free_ptr_blocks: Vec::new(),
                 free_handle_blocks: Vec::new(),
+                unprepared_fragments: BTreeSet::new(),
             });
         allocator.heap = heap;
         if allocator.ptrs != ptrs {

@@ -171,6 +171,8 @@ pub(super) struct PpcDefinitionFrame {
     lent_bounds: Option<(u32, [u32; 2])>,
     /// The definition and message running while this frame waits for it.
     in_flight: Option<(PpcDefinitionTarget, u16)>,
+    /// The definition fragment whose initialization routine is running.
+    preparing: Option<super::dispatch_mixed_mode::PpcDefinitionFragmentInit>,
     /// The port whose clip region handle a window definition borrows, the
     /// handle to put back, and the lent handle to return to the pool.
     lent_clip: Option<(u32, u32, u32)>,
@@ -488,11 +490,28 @@ pub(super) fn ppc_definition_continuation(
     lists: &crate::list_manager::ProcessListManagerState,
     port: &mut u32,
     device: &mut u32,
+    connections: &mut Vec<PpcCfmConnection>,
+    next_connection_id: &mut u32,
+    import_run_state: &mut PpcImportRunState,
     completion: Option<PpcImportAction>,
 ) -> Option<PpcImportAction> {
     let resumed = ppc_definition_resume_pending(startup, cpu);
     let mut frame = if resumed && completion.is_none() {
         let mut frame = startup.definition_stack.pop().unwrap();
+        // A fragment's RoutineDescriptor becomes callable once its
+        // initialization routine has returned noErr.
+        if let Some(init) = frame.preparing.take() {
+            manager.release_native_scratch(init.block);
+            let record = init.operation.preparation.record;
+            let result = u32::from(cpu.gpr[3] as u16);
+            if init
+                .operation
+                .complete(result, connections, memory)
+                .is_err()
+            {
+                manager.note_unprepared_fragment(record);
+            }
+        }
         // A definition returns its wHit or testCntl answer in r3. autoTrack
         // has no result; its return is recorded to show that it ran.
         match frame.in_flight.take() {
@@ -625,6 +644,7 @@ pub(super) fn ppc_definition_continuation(
             pending,
             lent_bounds: None,
             in_flight: None,
+            preparing: None,
             lent_clip: None,
             clip_above,
             calculated: None,
@@ -700,6 +720,7 @@ pub(super) fn ppc_definition_continuation(
             pending,
             lent_bounds: None,
             in_flight: None,
+            preparing: None,
             lent_clip: None,
             clip_above: Vec::new(),
             calculated: None,
@@ -854,6 +875,89 @@ pub(super) fn ppc_definition_continuation(
         let entry = memory.read_u32_be(definition_handle).unwrap_or(0);
         if entry == 0 {
             continue;
+        }
+        // A definition resource can hold its native code as a fragment that
+        // is prepared on its first call.
+        if let Some(crate::guest_procedure::GuestProcedureResolution::Prepare(request)) =
+            crate::guest_procedure::inspect_guest_procedure(
+                memory,
+                entry,
+                frame.gpr[2],
+                None,
+                GuestIsa::PowerPc,
+                GuestIsa::M68k,
+            )
+        {
+            // The initialization routine can call the Toolbox, which can
+            // reach this definition again. Its messages have no code to run
+            // until the routine returns.
+            let initializing = startup.definition_stack.iter().any(|waiting| {
+                waiting
+                    .preparing
+                    .is_some_and(|init| init.operation.preparation.record == request.record)
+            });
+            if initializing || manager.is_unprepared_fragment(request.record) {
+                continue;
+            }
+            let prepared = super::dispatch_mixed_mode::ppc_prepare_definition_fragment(
+                memory,
+                manager,
+                startup.execution.calls(),
+                heap_cursor,
+                heap_limit,
+                connections,
+                next_connection_id,
+                import_run_state,
+                request,
+            );
+            match prepared {
+                Ok(None) => {}
+                Ok(Some(init)) => {
+                    // Run the initialization routine, then send this message
+                    // again.
+                    let action = crate::cfm::initialization_invocation(
+                        memory,
+                        init.operation.task,
+                        init.init_addr,
+                        init.block,
+                    )
+                    .ok()
+                    .filter(|_| {
+                        install_powerpc_call_arguments(cpu, memory, &[init.block]).is_some()
+                    })
+                    .and_then(|invocation| {
+                        GuestCallEffect::call_guest(
+                            GuestCallRequest::new(GuestCallTarget {
+                                isa: invocation.procedure.isa,
+                                entry: invocation.procedure.entry,
+                                rtoc: invocation.procedure.rtoc,
+                            }),
+                            GuestCallContinuation::to_powerpc(
+                                PPC_GUEST_CALL_RETURN_PC,
+                                frame.import_pc,
+                                frame.gpr[2],
+                                PpcNativeReturnGpr3::Preserve,
+                            ),
+                        )
+                        .into_ppc_import_action()
+                    });
+                    let Some(action) = action else {
+                        manager.release_native_scratch(init.block);
+                        connections.retain(|connection| connection.id != init.operation.id.0);
+                        manager.note_unprepared_fragment(request.record);
+                        continue;
+                    };
+                    frame.pending.push_front((definition, message, parameter));
+                    frame.preparing = Some(init);
+                    cpu.lr = frame.import_pc;
+                    startup.definition_stack.push(frame);
+                    return Some(action);
+                }
+                Err(_) => {
+                    manager.note_unprepared_fragment(request.record);
+                    continue;
+                }
+            }
         }
         let Some(target) = resolve_guest_procedure(
             memory,
