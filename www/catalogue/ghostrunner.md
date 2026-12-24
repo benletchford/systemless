@@ -1,34 +1,36 @@
 ---
 id: ghostrunner
 kind: game
-title: Ghostrunner 1.0
+title: Ghostrunner
 summary: >-
-  1998 classic Macintosh arcade action game by Jim D (Anoved) where you race
-  across a rolling hillside to vaporize green ghosts within 60 seconds.
-developer: Jim D (Anoved)
-publisher: Jim D (Anoved)
-year: 1998
+  Fast-paced 1999 Classic Macintosh arcade action game where you race across
+  rolling hills to vaporize green ghosts within 60 seconds using inertial
+  velocity controls.
+developer: J. D. Anoved
+publisher: J. D. Anoved
+year: 1999
 architectures:
 - 68k
 default_architecture: 68k
 category: Arcade
 launch_enabled: true
+runtime:
+  executable_path: Ghostrunner
 compatibility:
   status: playable
   verified:
   - date: "2026-12-24"
     tester: Catalogue maintainer
-    systemless_version: 95a2b1a96
+    systemless_version: ecff6a337
     architecture: 68k
     environment: >-
       Native headless ci-test replay of the unchanged ghost-runner.hqx archive
-      on 68K. Verifies title screen rendering (about/play/quit), directions
-      screen, starting gameplay via play, controlling runner velocity with the
-      6 (right) and 4 (left) keys, catching ghosts (Caught incrementing 0 -> 1
-      -> 2), and timer countdown (Time Remaining decrementing), with zero
-      budget-exhausted frames.
+      on 68K (Ghostrunner). Boots cleanly to the title screen, enters active
+      play on clicking play, responds to 4 and 6 velocity keys across the
+      terrain, increments Caught to 7, and counts down Time Remaining across
+      490 frontend ticks with zero budget-exhausted frames.
     status: playable
-    evidence: https://github.com/benletchford/systemless/issues/8862
+    evidence: https://github.com/benletchford/systemless/issues/8958
 artifacts:
 - id: archive
   role: archive
@@ -44,15 +46,16 @@ artifacts:
     sources:
     - >-
       https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/ghost-runner.hqx
-    - https://github.com/benletchford/systemless/issues/8862
-    license: Freeware (author-submitted to Info-Mac)
-    rights_holder: Jim D (Anoved)
+    - https://github.com/benletchford/systemless/issues/8958
+    license: Freeware (Author-submitted to Info-Mac)
+    rights_holder: J. D. Anoved
     permission: >-
-      Submitted directly by the author (jd_anoved@yahoo.com) to the Info-Mac
-      archive for public freeware distribution on 1998-03-25.
+      Author-submitted freeware uploaded directly to the Info-Mac archive
+      (jd_anoved@yahoo.com).
     notes: >-
-      Original BinHex archive ghost-runner.hqx (88,373 bytes, SHA-256
-      20db01f424e7b5e7df0790f60f522ad201d86cda61ad043fa5cfe21528b1bef2).
+      Original BinHex-encoded archive ghost-runner.hqx (88,373 bytes, SHA-256
+      20db01f424e7b5e7df0790f60f522ad201d86cda61ad043fa5cfe21528b1bef2),
+      containing Ghostrunner 1.0.
 - id: gameplay-screenshot
   role: screenshot
   format: png
@@ -64,17 +67,16 @@ artifacts:
     original: true
     content_only: true
     sources:
-    - https://github.com/benletchford/systemless/issues/8862
-    license: Freeware (author-submitted to Info-Mac)
-    rights_holder: Jim D (Anoved)
+    - https://github.com/benletchford/systemless/issues/8958
+    license: Freeware (Author-submitted to Info-Mac)
+    rights_holder: J. D. Anoved
     permission: >-
       Captured from the unchanged ghost-runner.hqx archive running in
       Systemless.
 ---
 
-![Ghostrunner 1.0 gameplay](incoming/ghostrunner/screenshot.png)
+![Ghostrunner gameplay](incoming/ghostrunner/screenshot.png)
 
-**Ghostrunner 1.0** is a 1998 classic Macintosh arcade action game by Jim D
-(Anoved). Use the `4` and `6` keys to control your runner's horizontal
-velocity across a rolling hillside and vaporize as many green ghosts as
-possible within 60 seconds, clicking to pause at any time.
+**Ghostrunner** is a 1999 Classic Macintosh arcade action game. Control your
+runner's velocity with the `4` and `6` keys (click to pause) and race across
+the hills to vaporize as many green ghosts as possible within 60 seconds.
