@@ -3,10 +3,11 @@ id: bob-vs-the-aliens-121
 kind: game
 title: Bob vs The Aliens 1.2.1
 summary: >-
-  Classic Macintosh 68K side-scrolling action platformer by Laurie Murphy
-  (Foxchange Productions), where secret agent Bob battles underground alien invaders with
-  an energy gun and futuristic suit.
-developer: Laurie Murphy
+  1997 Classic Macintosh side-scrolling action platformer by Laurie Murphy
+  (Foxchange Productions). Take control of secret agent Bob with an energy gun
+  and battle aliens, UFOs, and monsters infiltrating an underground base on
+  Earth.
+developer: Laurie Murphy (Foxchange Productions)
 publisher: Foxchange Productions
 year: 1997
 architectures:
@@ -14,70 +15,71 @@ architectures:
 default_architecture: 68k
 category: Arcade
 launch_enabled: true
+runtime:
+  executable_path: Bob 1.2.1/Bob vs The Aliens
 compatibility:
   status: playable
   verified:
-  - date: "2026-12-17"
+  - date: "2026-12-24"
     tester: Catalogue maintainer
-    systemless_version: 4b3c375e2
+    systemless_version: 0db6e3c5a
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged Bob vs The Aliens 1.2.1 BinHex
-      archive on Classic 68K (--prefer-classic-68k). Boots cleanly to the Foxchange
-      Productions title dialog, dismisses the shareware registration prompt via Not Yet,
-      starts gameplay via Play, and responds to ArrowRight movement and Space energy-gun
-      firing with level scrolling across 1,235 frontend ticks (1,825 guest ticks) and
-      zero budget-exhausted frames.
+      Native headless ci-test replay of the unchanged bob-121.hqx archive on
+      68K (Bob 1.2.1/Bob vs The Aliens). Boots cleanly to the Foxchange
+      Productions title dialog, advances past the shareware reminder (Not Yet)
+      to the main menu, enters side-scrolling gameplay on clicking Play, and
+      responds to keyboard movement (Right arrow) and energy gun firing (Space)
+      with level scrolling, enemies, UFOs, and lives HUD across 1,125 frontend
+      ticks with zero budget-exhausted frames.
     status: playable
-    evidence: https://github.com/benletchford/systemless/issues/8106
+    evidence: https://github.com/benletchford/systemless/issues/8970
 artifacts:
 - id: archive
   role: archive
   format: hqx
   source:
-    type: sha256
-    sha256: fcc2fc0bb83ee06c11234e16910cc0c4cc7f28df9ab4348f9ff9d741961456de
-    size_bytes: 714052
+    type: url
+    url: https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/arc/bob-121.hqx
+    expected_sha256: fcc2fc0bb83ee06c11234e16910cc0c4cc7f28df9ab4348f9ff9d741961456de
+    expected_size: 714052
   provenance:
     redistribution: permitted
     original: true
     sources:
-    - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/bob-121.hqx
-    - https://github.com/benletchford/systemless/issues/8106
-    license: Shareware
+    - >-
+      https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/arc/bob-121.hqx
+    - https://github.com/benletchford/systemless/issues/8970
+    license: Shareware (Author-submitted to Info-Mac)
     rights_holder: Laurie Murphy (Foxchange Productions)
     permission: >-
-      Freely redistributable shareware ($10 US registration) submitted directly to
-      the Info-Mac Archive by author Laurie Murphy (rmurphy@ruralnet.net.au).
+      Author-submitted shareware release uploaded directly to the Info-Mac
+      archive by Laurie Murphy (rmurphy@ruralnet.net.au).
     notes: >-
-      Original BinHex-encoded StuffIt archive (714,052 bytes, SHA-256
-      fcc2fc0bb83ee06c11234e16910cc0c4cc7f28df9ab4348f9ff9d741961456de) containing the Classic 68K
-      application Bob vs The Aliens 1.2.1.
+      Original BinHex-encoded archive bob-121.hqx (714,052 bytes, SHA-256
+      fcc2fc0bb83ee06c11234e16910cc0c4cc7f28df9ab4348f9ff9d741961456de),
+      containing Bob vs The Aliens 1.2.1.
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: sha256
-    sha256: 6dac7a76fc59b3724b1a7aa238335a783bb4f3045872001cdef2b80df6c92472
-    size_bytes: 2802
+    type: incoming
+    path: catalogue/incoming/bob-vs-the-aliens-121/screenshot.png
   provenance:
     redistribution: permitted
     original: true
     content_only: true
     sources:
-    - https://github.com/benletchford/systemless/issues/8106
+    - https://github.com/benletchford/systemless/issues/8970
+    license: Shareware (Author-submitted to Info-Mac)
     rights_holder: Laurie Murphy (Foxchange Productions)
     permission: >-
-      Fresh Systemless capture from the freely redistributable Bob vs The Aliens
-      1.2.1 distribution.
+      Captured from the unchanged bob-121.hqx archive running in Systemless.
 ---
 
-![Bob vs The Aliens 1.2.1 gameplay](https://assets.systemless.org/catalogue/media/sha256/6d/6dac7a76fc59b3724b1a7aa238335a783bb4f3045872001cdef2b80df6c92472.png)
+![Bob vs The Aliens 1.2.1 gameplay](incoming/bob-vs-the-aliens-121/screenshot.png)
 
-**Bob vs The Aliens 1.2.1** is a classic Macintosh side-scrolling action
-platformer by Laurie Murphy (Foxchange Productions, 1997), programmed in Future
-BASIC.
-
-Take control of secret agent Bob armed with an energy gun and alien-tech suit
-as you infiltrate an underground alien base, battle hostile soldiers and
-monsters, and fight to stop the surviving invaders.
+**Bob vs The Aliens 1.2.1** is a 1997 Classic Macintosh side-scrolling action
+platformer written in Future BASIC by Laurie Murphy of Foxchange Productions.
+Take control of secret agent Bob, wield stolen alien energy-gun technology, and
+fight through an underground alien base filled with UFOs, guards, and monsters.
