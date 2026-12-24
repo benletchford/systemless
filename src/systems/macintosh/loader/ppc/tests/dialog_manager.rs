@@ -2439,53 +2439,49 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
     let left = (0x7b << 8) | 0x1c;
     let right = (0x7c << 8) | 0x1d;
     let shift = 0x0200;
+    const SELECT: u32 = u32::MAX;
     for (message, modifiers, expected_field, start, end) in [
         (tab, 0, 1usize, 0, 5),
         (right, 0, 1, 5, 5),
-        // Select All also has no moving edge. Collapse before extending
-        // from the resulting caret with the next Shift-arrow.
+        // Shift-arrows step from the corresponding selection edge.
         (0x0061, 0x0100, 1, 0, 5),
         (left, shift, 1, 0, 0),
         (0x0061, 0x0100, 1, 0, 5),
         (right, shift, 1, 5, 5),
         // Paste the initially empty scrap over the last letter, then retype it.
-        (left, shift, 1, 4, 5),
+        (SELECT, 0, 1, 4, 5),
         (0x0956, 0x0100, 1, 4, 4),
         (0x0173, 0, 1, 5, 5),
         (left, 0, 1, 4, 4),
-        (left, shift, 1, 3, 4),
-        (left, shift, 1, 2, 4),
-        // Copy "ia" from Alias without losing the moving edge.
+        (left, shift, 1, 3, 3),
+        (SELECT, 0, 1, 2, 4),
+        // Copy "ia" from Alias.
         (0x0863, 0x0100, 1, 2, 4),
-        // An ignored Command-S leaves the left edge active for Shift-Right.
+        // Command-S leaves the selected text intact.
         (0x0173, 0x0100, 1, 2, 4),
-        // Command-arrows preserve the range and its active left edge.
+        // Command-arrows preserve the range.
         (left, 0x0100, 1, 2, 4),
         (right, 0x0100, 1, 2, 4),
         (0x7e1e, 0x0100, 1, 2, 4),
         (0x7d1f, 0x0100, 1, 2, 4),
         (right, 0x0100 | shift, 1, 2, 4),
-        (right, shift, 1, 3, 4),
-        (right, shift, 1, 4, 4),
-        (right, shift, 1, 4, 5),
-        (right, shift, 1, 4, 5),
-        (right, 0, 1, 5, 5),
+        (right, shift, 1, 5, 5),
         (tab, 0, 0, 0, 5),
         (left, 0, 0, 0, 0),
         (left, shift, 0, 0, 0),
-        (right, shift, 0, 0, 1),
+        (right, shift, 0, 1, 1),
         (left, shift, 0, 0, 0),
-        (right, shift, 0, 0, 1),
+        (SELECT, 0, 0, 0, 1),
         // Replace P with "ia", then cut and paste just the "a".
         (0x0976, 0x0100, 0, 2, 2),
-        (left, shift, 0, 1, 2),
+        (SELECT, 0, 0, 1, 2),
         (0x0758, 0x0100, 0, 1, 1),
         (0x0976, 0x0100, 0, 2, 2),
         // At a caret, Copy and Cut both clear the scrap. Reselect and
         // copy "i" between them so each starts with nonempty scrap.
         (0x0843, 0x0100, 0, 2, 2),
         (left, 0, 0, 1, 1),
-        (left, shift, 0, 0, 1),
+        (SELECT, 0, 0, 0, 1),
         (0x0843, 0x0100, 0, 0, 1),
         // Right steps past the selected "i" and the adjacent "a".
         // Return between the letters for the empty Cut.
@@ -2546,6 +2542,14 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
         .into_iter()
         .flat_map(|key| [(key, 0x1000, 0, 2, 2), (0x3308, 0, 0, 1, 1)]))
     {
+        // Set up clipboard ranges explicitly, independent of arrow handling.
+        if message == SELECT {
+            let handle = loaded.memory.read_u32_be(dialog + PPC_DIALOG_TEXT_HANDLE_OFFSET).unwrap();
+            let ptr = loaded.memory.read_u32_be(handle).unwrap();
+            loaded.memory.write_u16_be(ptr + PPC_TE_SEL_START_OFFSET, start).unwrap();
+            loaded.memory.write_u16_be(ptr + PPC_TE_SEL_END_OFFSET, end).unwrap();
+            continue;
+        }
         loaded.cpu.pc = loaded.entry_pc;
         loaded.cpu.lr = PPC_HALT_PC;
         loaded.cpu.gpr[3] = 0; // no filter proc
@@ -2907,10 +2911,11 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
         assert_eq!(edge_probe(&mut loaded), white);
     }
 
-    // Shift-Left still selects the last letter. Shift-Up clears that
-    // directed selection and erases its highlight before the next edit.
+    // In a single-line field Shift-Left moves without selecting the last letter.
     modal(&mut loaded, arrow(0x7b1c, shift));
-    assert_ne!(edge_probe(&mut loaded), white);
+    assert_eq!(loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET), Some(6));
+    assert_eq!(loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET), Some(6));
+    assert_eq!(edge_probe(&mut loaded), white);
     modal(&mut loaded, arrow(0x7e1e, shift));
     assert_eq!(loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET), Some(0));
     assert_eq!(loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET), Some(0));
@@ -3209,15 +3214,15 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
         });
         assert_eq!(selection(&mut loaded), (start, 12));
     }
-    // Shift-Right retracts the moving edge of the backward drag.
+    // Shift-Right steps from the right edge even after a backward drag.
     // Clicking outside the dialog leaves both selection endpoints in place.
     modal(&mut loaded, PpcQueuedEvent { when: 6250, ..pointer(1, 5) });
     assert_eq!(selection(&mut loaded), (0, 12));
-    for (key, start) in [(0x1d, 1), (0x1d, 2), (0x1c, 1)] {
+    for (key, caret) in [(0x1d, 12), (0x1c, 11), (0x1d, 12)] {
         modal(&mut loaded, PpcQueuedEvent {
             when: 6300, modifiers: 0x0200, message: key, ..pointer(3, 81)
         });
-        assert_eq!(selection(&mut loaded), (start, 12));
+        assert_eq!(selection(&mut loaded), (caret, caret));
     }
 }
 

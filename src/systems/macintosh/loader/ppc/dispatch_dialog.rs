@@ -7109,18 +7109,19 @@ fn ppc_modal_dialog(
                         let end = memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET).unwrap_or(0).min(length);
                         // TERec stores sorted endpoints. Reuse direction only
                         // while the guest still has the same selection.
+                        // In Mac OS 8.1 single-line fields Shift-Left/Right
+                        // move just like plain arrows, even after a drag.
+                        let extend_line = horizontal && shift
+                            && memory.read_u16_be(te_ptr + PPC_TE_N_LINES_OFFSET).is_some_and(|n| n > 1);
                         let direction = previous_selection.filter(|&(handle, a, f)| {
-                            shift && handle == te_handle && (a.min(f), a.max(f)) == (start, end)
+                            extend_line && handle == te_handle && (a.min(f), a.max(f)) == (start, end)
                         });
                         let (anchor, focus) = match direction {
                             Some((_, a, f)) => (a, f),
                             _ if matches!(character, 0x1c | 0x1e) => (end, start),
                             _ => (start, end),
                         };
-                        // Mac OS 8.1 single-line fields move to the boundary
-                        // on Shift-Up/Down. Only horizontal arrows extend a
-                        // caret or a selection with a tracked moving edge.
-                        let extend = horizontal && shift && (start == end || direction.is_some());
+                        let extend = extend_line && (start == end || direction.is_some());
                         let caret = match character {
                             0x1c => focus.saturating_sub(1),
                             0x1d => focus.saturating_add(1).min(length),
