@@ -7118,9 +7118,9 @@ fn ppc_modal_dialog(
                             _ => (start, end),
                         };
                         // A double-click selects a word without a moving edge.
-                        // Mac OS 8.1 steps past the requested edge even with
+                        // Mac OS 8.1 clears that selection even with
                         // Shift held. Keep directed drags extensible.
-                        let extend = shift && (!horizontal || start == end || direction.is_some());
+                        let extend = shift && (start == end || direction.is_some());
                         let caret = match character {
                             0x1c => focus.saturating_sub(1),
                             0x1d => focus.saturating_add(1).min(length),
