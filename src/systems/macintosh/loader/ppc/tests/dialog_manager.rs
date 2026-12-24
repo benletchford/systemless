@@ -3109,11 +3109,12 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
         assert_eq!(selection(&mut loaded), expected);
     }
 
-    // Neither Backspace at offset zero nor Command-A changes the text.
+    // Backspace at offset zero, Select All and pasting an empty scrap leave the text intact.
     // The next click selects just the first word in "Pilot Pilot".
     for (when, message, modifiers, after_key) in [
         (5800, (0x33 << 8) | 0x08, 0, (0, 0)),
         (5900, u32::from(b'a'), 0x0100, (0, 11)),
+        (5930, u32::from(b'v'), 0x0100, (0, 0)),
     ] {
         modal(&mut loaded, PpcQueuedEvent { when, ..pointer(1, 81) });
         assert_eq!(selection(&mut loaded), (0, 0));
