@@ -341,6 +341,20 @@ pub(crate) fn standard_grow_icon(content: WindowRect, active: bool) -> StandardG
     }
 }
 
+pub(crate) fn standard_title_baseline(
+    tb_top: i16,
+    tb_bottom: i16,
+    title_ascent: i16,
+    title_descent: i16,
+) -> i16 {
+    let title_height = title_ascent.saturating_add(title_descent);
+    let title_interior_height = tb_bottom.saturating_sub(tb_top).saturating_sub(1);
+    tb_top
+        .saturating_add(1)
+        .saturating_add(title_interior_height.saturating_sub(title_height) / 2)
+        .saturating_add(title_ascent)
+}
+
 /// Build the standard document/movable-dialog WDEF presentation geometry.
 /// Rectangles use QuickDraw's exclusive bottom/right convention.
 pub(crate) fn standard_window_chrome(
@@ -388,12 +402,7 @@ pub(crate) fn standard_window_chrome_with_controls(
     let tb_bottom = top.saturating_sub(1);
     let tb_left = left.saturating_sub(1);
     let tb_right = right.saturating_add(1);
-    let title_height = title_ascent.saturating_add(title_descent);
-    let title_interior_height = tb_bottom.saturating_sub(tb_top).saturating_sub(1);
-    let title_baseline = tb_top
-        .saturating_add(1)
-        .saturating_add(title_interior_height.saturating_sub(title_height) / 2)
-        .saturating_add(title_ascent);
+    let title_baseline = standard_title_baseline(tb_top, tb_bottom, title_ascent, title_descent);
     let title_h =
         tb_left.saturating_add(tb_right.saturating_sub(tb_left).saturating_sub(title_width) / 2);
     let (title_clear_left, title_clear_right) = if has_title {
