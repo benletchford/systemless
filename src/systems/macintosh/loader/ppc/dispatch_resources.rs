@@ -307,8 +307,9 @@ pub(super) fn dispatch_resource_import(
             );
             Some(PpcImportAction::ReturnPreserve)
         }
-        PpcImportDispatcherTarget::GetIndString => {
-            ppc_get_ind_string(
+        PpcImportDispatcherTarget::GetIndString | PpcImportDispatcherTarget::GetIndCString => {
+            let string_ptr = cpu.gpr[3];
+            let written = ppc_get_ind_string(
                 cpu,
                 process_memory_manager,
                 memory,
@@ -320,6 +321,14 @@ pub(super) fn dispatch_resource_import(
                 *current_resource_refnum,
                 last_resource_error,
             );
+            // getindstring is the C glue for GetIndString: it converts the
+            // returned string to C form in place.
+            if written
+                && string_ptr != 0
+                && binding.dispatcher_target == PpcImportDispatcherTarget::GetIndCString
+            {
+                let _ = ppc_p2cstr_at(memory, string_ptr);
+            }
             Some(PpcImportAction::ReturnPreserve)
         }
         // FUNCTION GetString (stringID: Integer): StringHandle;

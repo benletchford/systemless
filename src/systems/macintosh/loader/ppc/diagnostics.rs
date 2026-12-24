@@ -372,6 +372,7 @@ pub(crate) fn ppc_import_extra_cycles_for_target(target: &PpcImportDispatcherTar
         | PpcImportDispatcherTarget::FrameRgn => PPC_DRAW_PRIMITIVE_IMPORT_EXTRA_CYCLES,
         // Resource Manager fetches parse and copy resource data.
         PpcImportDispatcherTarget::GetIndString
+        | PpcImportDispatcherTarget::GetIndCString
         | PpcImportDispatcherTarget::GetString
         | PpcImportDispatcherTarget::GetResource
         | PpcImportDispatcherTarget::Get1Resource

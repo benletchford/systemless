@@ -1766,16 +1766,10 @@ pub(super) fn ppc_dispatch_stdc_bsearch(
 
 pub(super) fn ppc_p2cstr(cpu: &PpcCpu, memory: &mut PpcSectionMem) {
     let ptr = cpu.gpr[3];
-    let Some(len) = memory.read_u8(ptr) else {
+    let Some(bytes) = ppc_p2cstr_at(memory, ptr) else {
         return;
     };
-    let mut bytes = Vec::new();
-    for offset in 0..u32::from(len) {
-        let byte = memory.read_u8(ptr + 1 + offset).unwrap_or(0);
-        bytes.push(byte);
-        let _ = memory.write_u8(ptr + offset, byte);
-    }
-    let _ = memory.write_u8(ptr + u32::from(len), 0);
+    let len = bytes.len();
     if ppc_hle_trace_enabled() {
         eprintln!(
             "[PPC-TRACE] p2cstr ptr=${:08X} lr=${:08X} len={} text=\"{}\"",
@@ -1787,14 +1781,29 @@ pub(super) fn ppc_p2cstr(cpu: &PpcCpu, memory: &mut PpcSectionMem) {
     }
 }
 
-pub(super) fn ppc_c2pstr(cpu: &PpcCpu, memory: &mut PpcSectionMem) {
-    let ptr = cpu.gpr[3];
+/// Converts the Pascal string at `ptr` to a C string in place, returning its
+/// text.
+pub(super) fn ppc_p2cstr_at(memory: &mut PpcSectionMem, ptr: u32) -> Option<Vec<u8>> {
+    let len = memory.read_u8(ptr)?;
+    let mut bytes = Vec::new();
+    for offset in 0..u32::from(len) {
+        let byte = memory.read_u8(ptr + 1 + offset).unwrap_or(0);
+        bytes.push(byte);
+        let _ = memory.write_u8(ptr + offset, byte);
+    }
+    let _ = memory.write_u8(ptr + u32::from(len), 0);
+    Some(bytes)
+}
+
+/// Converts the C string at `ptr` to a Pascal string in place, returning its
+/// text. At most 255 characters are kept.
+pub(super) fn ppc_c2pstr_at(memory: &mut PpcSectionMem, ptr: u32) -> Option<Vec<u8>> {
     let mut len = 0u8;
     while len < u8::MAX {
         match memory.read_u8(ptr + u32::from(len)) {
             Some(0) => break,
             Some(_) => len = len.saturating_add(1),
-            None => return,
+            None => return None,
         }
     }
     let mut bytes = Vec::new();
@@ -1805,6 +1814,15 @@ pub(super) fn ppc_c2pstr(cpu: &PpcCpu, memory: &mut PpcSectionMem) {
     }
     let _ = memory.write_u8(ptr, len);
     bytes.reverse();
+    Some(bytes)
+}
+
+pub(super) fn ppc_c2pstr(cpu: &PpcCpu, memory: &mut PpcSectionMem) {
+    let ptr = cpu.gpr[3];
+    let Some(bytes) = ppc_c2pstr_at(memory, ptr) else {
+        return;
+    };
+    let len = bytes.len();
     if ppc_hle_trace_enabled() {
         eprintln!(
             "[PPC-TRACE] c2pstr ptr=${:08X} lr=${:08X} len={} text=\"{}\"",

@@ -491,7 +491,16 @@ pub(super) fn dispatch_menu_import(context: PpcMenuDispatchContext<'_>) -> Optio
             *last_mem_error = result;
             Some(PpcImportAction::ReturnPreserve)
         }
-        PpcImportDispatcherTarget::AppendMenu => {
+        PpcImportDispatcherTarget::AppendMenu | PpcImportDispatcherTarget::AppendMenuCString => {
+            // appendmenu is the C glue for AppendMenu: it converts the caller's
+            // string to Pascal form in place for the call and back afterwards.
+            let c_string = (binding.dispatcher_target
+                == PpcImportDispatcherTarget::AppendMenuCString
+                && cpu.gpr[4] != 0)
+                .then_some(cpu.gpr[4]);
+            if let Some(data) = c_string {
+                let _ = ppc_c2pstr_at(memory, data);
+            }
             let result = if let Some(params) = crate::menu_manager::evaluate_append_menu_parameters(
                 cpu.gpr[3],
                 cpu.gpr[4],
@@ -513,6 +522,9 @@ pub(super) fn dispatch_menu_import(context: PpcMenuDispatchContext<'_>) -> Optio
             } else {
                 PPC_NIL_HANDLE_ERR
             };
+            if let Some(data) = c_string {
+                let _ = ppc_p2cstr_at(memory, data);
+            }
             *last_mem_error = result;
             Some(PpcImportAction::ReturnPreserve)
         }

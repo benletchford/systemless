@@ -8719,7 +8719,7 @@ fn import_bindings_classify_menu_item_insertion_and_deletion_imports() {
         );
         assert_eq!(
             dispatcher_target_for_import(lib, "appendmenu"),
-            PpcImportDispatcherTarget::AppendMenu
+            PpcImportDispatcherTarget::AppendMenuCString
         );
         assert_eq!(
             dispatcher_target_for_import(lib, "InsertMenu"),

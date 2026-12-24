@@ -210,7 +210,7 @@ fn import_bindings_classify_resource_read_imports() {
             PpcImportDispatcherTarget::Get1IndResource,
         ),
         ("GetIndString", PpcImportDispatcherTarget::GetIndString),
-        ("getindstring", PpcImportDispatcherTarget::GetIndString),
+        ("getindstring", PpcImportDispatcherTarget::GetIndCString),
         ("GetString", PpcImportDispatcherTarget::GetString),
         ("GetResAttrs", PpcImportDispatcherTarget::GetResAttrs),
         ("SetResAttrs", PpcImportDispatcherTarget::SetResAttrs),

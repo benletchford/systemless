@@ -429,7 +429,7 @@ pub(crate) fn ppc_get_ind_string(
     vfs_resources: &mut ProcessVfsResourceRecords,
     current_resource_refnum: i16,
     last_resource_error: &mut i16,
-) {
+) -> bool {
     let string_ptr = cpu.gpr[3];
     let str_list_id = cpu.gpr[4] as u16 as i16;
     let index = cpu.gpr[5] as u16 as usize;
@@ -441,8 +441,7 @@ pub(crate) fn ppc_get_ind_string(
         str_list_id,
         false,
     ) else {
-        let _ = ppc_write_empty_pstring(memory, string_ptr);
-        return;
+        return ppc_write_empty_pstring(memory, string_ptr);
     };
     let handle = ppc_materialize_vfs_resource_handle_cached(
         process_memory_manager,
@@ -457,15 +456,14 @@ pub(crate) fn ppc_get_ind_string(
         last_resource_error,
     );
     if handle == 0 {
-        let _ = ppc_write_empty_pstring(memory, string_ptr);
-        return;
+        return ppc_write_empty_pstring(memory, string_ptr);
     }
     let string = ppc_str_list_item(&vfs_resources[resource_index].data, index).unwrap_or_default();
     if !ppc_optional_pstring_output_can_write(memory, string_ptr, &string) {
         *last_resource_error = PPC_PARAM_ERR;
-        return;
+        return false;
     }
-    let _ = ppc_write_pstring_bytes(memory, string_ptr, &string);
+    ppc_write_pstring_bytes(memory, string_ptr, &string)
 }
 
 #[allow(clippy::too_many_arguments)]

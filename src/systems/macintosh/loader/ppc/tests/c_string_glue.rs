@@ -15,6 +15,9 @@ fn c_string_glue_and_ppostevent_bind_to_dispatchers() {
         ("getfnum", PpcImportDispatcherTarget::GetFNumCString),
         ("getfontname", PpcImportDispatcherTarget::GetFontNameCString),
         ("stringwidth", PpcImportDispatcherTarget::StringWidthCString),
+        ("getindstring", PpcImportDispatcherTarget::GetIndCString),
+        ("appendmenu", PpcImportDispatcherTarget::AppendMenuCString),
+        ("paramtext", PpcImportDispatcherTarget::ParamTextCString),
     ] {
         assert_eq!(dispatcher_target_for_import("InterfaceLib", symbol), target);
     }
@@ -125,6 +128,73 @@ fn getfnum_and_getfontname_use_c_strings() {
     let mut written = [0u8; 7];
     loaded.memory.read_bytes_into(out, &mut written).unwrap();
     assert_eq!(&written, b"Geneva\0");
+}
+
+#[test]
+fn getindstring_writes_a_c_string() {
+    let pef = synthetic_pef_with_import(b"getindstring");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let output = PPC_DATA_BASE + 0x2100;
+    loaded.memory.add_region(output, vec![0xcc; 0x200]);
+    loaded.set_current_resource_refnum(5);
+    loaded
+        .process_file_system
+        .push_vfs_resource(PpcVfsResourceRecord {
+            ref_num: 5,
+            path: "current".to_string(),
+            res_type: u32::from_be_bytes(*b"STR#"),
+            res_id: 128,
+            name: Vec::new(),
+            data: [0, 2, 3, b'o', b'n', b'e', 3, b't', b'w', b'o']
+                .to_vec()
+                .into(),
+            raw_data: None,
+            raw_attrs: None,
+            attrs: 0,
+            handle: 0,
+        });
+    loaded.cpu.gpr[3] = output;
+    loaded.cpu.gpr[4] = 128;
+    loaded.cpu.gpr[5] = 2;
+    let probe = loaded.run_with_hle_imports(64);
+    assert_eq!(probe.unsupported_import_index, None);
+    let mut written = [0u8; 5];
+    loaded.memory.read_bytes_into(output, &mut written).unwrap();
+    assert_eq!(&written, b"two\0\xcc");
+
+    // An index past the end of the list gives an empty string.
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = output;
+    loaded.cpu.gpr[4] = 128;
+    loaded.cpu.gpr[5] = 3;
+    let _ = loaded.run_with_hle_imports(64);
+    assert_eq!(loaded.memory.read_u8(output), Some(0));
+}
+
+#[test]
+fn appendmenu_appends_a_c_string_and_restores_it() {
+    let pef = synthetic_pef_with_import(b"appendmenu");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let menu = super::menu_manager::install_test_menu(&mut loaded, 0x60000, 201, b"Font", b"");
+    let item = 0x60100;
+    // 'C' is 67: read as a Pascal string this would run past the terminator.
+    loaded
+        .memory
+        .write_bytes(item, b"Courier [default]\0tail")
+        .unwrap();
+    loaded.cpu.gpr[3] = menu;
+    loaded.cpu.gpr[4] = item;
+    let probe = loaded.run_with_hle_imports(64);
+    assert_eq!(probe.unsupported_import_index, None);
+    let items = ppc_menu_items_from_memory(&mut loaded.memory, menu)
+        .unwrap()
+        .items;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].text, b"Courier [default]");
+    let mut restored = [0u8; 22];
+    loaded.memory.read_bytes_into(item, &mut restored).unwrap();
+    assert_eq!(&restored, b"Courier [default]\0tail");
 }
 
 #[test]
