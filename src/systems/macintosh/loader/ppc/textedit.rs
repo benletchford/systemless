@@ -1786,17 +1786,17 @@ pub(super) fn ppc_te_word_bounds_with_lf(
     let suffix = |i: usize| {
         i > 0 && text.get(i).copied().is_some_and(numeric_sign) && text[i - 1].is_ascii_digit()
     };
-    // A nonbreaking space can bind punctuation to the word on its left.
-    let punctuation = |b: u8| b.is_ascii_punctuation() || macroman_separator(b);
+    // Visible control glyphs bind like punctuation on either side of
+    // Option-Space. Control-J is a glyph only in single-line fields.
+    let punctuation = |b: u8| {
+        b.is_ascii_punctuation()
+            || macroman_separator(b)
+            || (matches!(b, 0x01..=0x08 | 0x0A..=0x1F) && !is_break(b, literal_lf))
+    };
     let trailing_mark = |i: usize| {
         i > 0
             && text[i - 1] == 0xCA
-            // Literal control glyphs bind like punctuation. Control-J
-            // is a glyph only where layout treats it as one.
-            && text.get(i).copied().is_some_and(|b| {
-                punctuation(b)
-                    || (matches!(b, 0x01..=0x08 | 0x0A..=0x1F) && !is_break(b, literal_lf))
-            })
+            && text.get(i).copied().is_some_and(punctuation)
             && !prefix(i)
     };
     // Roman TextEdit keeps an embedded nonbreaking space inside a word.
@@ -1853,14 +1853,12 @@ pub(super) fn ppc_te_word_bounds_with_lf(
         word_start -= 1;
     }
     let mut is_separator = |i: usize| match text[i] {
-        // A direct hit on a control glyph selects that byte, just as
-        // scans from adjacent words stop at it.
-        0x00..=0x1F => true,
         // A numeric prefix following an embedded nonbreaking space
         // belongs to the same word even when scanning from the left.
         _ if i > 0 && text[i - 1] == 0xCA && prefix(i) => space_break(i - 1),
         // A mark already attached to the left can join the next word.
         _ if trailing_mark(i) && text.get(i + 1) == Some(&0xCA) => space_break(i + 1),
+        0x00..=0x20 => true,
         // Periods and both forms of apostrophe join like neighbors only.
         b'.' | b'\'' | 0xD5 => {
             if i == 0 || i + 1 == text.len() {
@@ -1904,13 +1902,13 @@ pub(super) fn ppc_te_word_bounds_with_lf(
         return (word_start, word_start + 1);
     }
     word_end = word_start;
-    while word_start > 0 && text[word_start - 1] > b' ' && !is_separator(word_start - 1) {
+    while word_start > 0 && !is_separator(word_start - 1) {
         word_start -= 1;
     }
     if word_start > 0 && starts_word(word_start - 1) {
         word_start -= 1;
     }
-    while word_end < text.len() && text[word_end] > b' ' && !is_separator(word_end) {
+    while word_end < text.len() && !is_separator(word_end) {
         word_end += 1;
     }
     if suffix(word_end) || trailing_mark(word_end) {
