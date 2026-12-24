@@ -760,6 +760,23 @@ fn custom_get_file_accepts_the_selection_after_the_hook_s_last_call() {
 }
 
 #[test]
+fn custom_get_file_reply_holds_the_outcome_at_the_hook_s_last_call() {
+    let accept = sf_test_mouse_down((138 + 5, 258 + 20));
+    for (event, stale, good) in [(accept, 0, 1), (sf_test_key(0x1b), 1, 0)] {
+        let mut loaded = custom_get_file_app(SF_TEST_HOOK, 0, 0);
+        install_sf_test_hook(&mut loaded, SF_TEST_REPLY);
+        loaded.memory.write_u8(SF_TEST_REPLY, stale).unwrap();
+        let dialog = sf_test_run_open(&mut loaded);
+        loaded.set_event_queue([event]);
+        sf_test_run_closed(&mut loaded, dialog);
+        assert_eq!(sf_test_hook_items(&mut loaded).last(), Some(&-2));
+        // The hook logs the reply's first word on each call.
+        assert_eq!(loaded.memory.read_u8(SF_TEST_HOOK_RECORD + 12), Some(good));
+        assert_eq!(loaded.memory.read_u8(SF_TEST_REPLY), Some(good));
+    }
+}
+
+#[test]
 fn custom_get_file_leaves_typing_to_the_application_s_text_field() {
     let mut loaded =
         custom_get_file_app_with_layout(SfTestLayout::ModernGetWithField, SF_TEST_HOOK, 0, 0);
@@ -940,7 +957,9 @@ fn oversized_dialog_items_are_not_used_as_the_file_list() {
             .map(|_| make_test_ditl_item_typed(0, 0, 0, 0, user, b""))
             .collect();
         for (top, left, bottom, right) in [list, scroll] {
-            items.push(make_test_ditl_item_typed(top, left, bottom, right, user, b""));
+            items.push(make_test_ditl_item_typed(
+                top, left, bottom, right, user, b"",
+            ));
         }
         let items = ppc_parse_dialog_items(&make_test_ditl(&items)).unwrap();
         ppc_sf_custom_rects(&items, mode, &[(42, b"Folder".to_vec())])

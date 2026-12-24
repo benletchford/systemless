@@ -1653,6 +1653,13 @@ fn ppc_sf_custom_run(
                 action
             }
             Some(PpcSfCustomStep::Hook { item, key }) => {
+                // The hook's last call can read the outcome in the reply.
+                if let Some(PpcSfCustomStep::Finish { accepted }) = state.steps.front() {
+                    if item == PPC_SF_HOOK_LAST_CALL && state.call.reply != 0 {
+                        let good = u8::from(*accepted);
+                        let _ = ctx.dialog.memory.write_u8(state.call.reply, good);
+                    }
+                }
                 let action = ppc_sf_custom_call_hook(ctx, &mut state, item, key);
                 if action.is_none() {
                     ppc_sf_custom_apply(ctx, &mut state, item, item, key);
