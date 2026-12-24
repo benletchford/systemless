@@ -6648,11 +6648,6 @@ fn ppc_modal_dialog(
                             start.min(left.min(i16::MAX as usize) as u16),
                             end.max(right.min(i16::MAX as usize) as u16),
                         );
-                        // Once tracking extends the selection, the mouse-down
-                        // belongs to a drag and cannot start a double-click.
-                        if range != (start, end) {
-                            let _ = memory.write_u32_be(ptr + PPC_TE_CLICK_TIME_OFFSET, 0);
-                        }
                         // TERec sorts the endpoints. Preserve the moving edge for
                         // Shift-arrows even when mouse-up repeats the last position.
                         if !tracking.mouse_button && range != (start, end) {
@@ -6667,6 +6662,9 @@ fn ppc_modal_dialog(
                         if (memory.read_u16_be(start_ptr)?, memory.read_u16_be(end_ptr)?) == range {
                             return Some(false);
                         }
+                        // Shift-click can select text on mouse-down alone.
+                        // Cancel the click pair only when tracking changes that selection.
+                        let _ = memory.write_u32_be(ptr + PPC_TE_CLICK_TIME_OFFSET, 0);
                         let _ = memory.write_u16_be(start_ptr, range.0);
                         let _ = memory.write_u16_be(end_ptr, range.1);
                         Some(true)
