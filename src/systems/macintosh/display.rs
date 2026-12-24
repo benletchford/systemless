@@ -12,8 +12,10 @@ const COMPACT_MAC_VIEWPORT_HEIGHT: usize = 342;
 const COMPACT_MAC_VIEWPORT_SIDE_PAD: usize = 1;
 const LETTERBOX_SAMPLE_STRIDE: usize = 8;
 const LETTERBOX_FLOOD_TOLERANCE: u8 = 4;
-const LETTERBOX_MIN_FLOOD_RATIO_NUM: usize = 3;
-const LETTERBOX_MIN_FLOOD_RATIO_DEN: usize = 4;
+// Rulers, palettes and scroll bars around a mostly white document window cover
+// about a tenth of the margins; a letterbox surround is uniform.
+const LETTERBOX_MIN_FLOOD_RATIO_NUM: usize = 19;
+const LETTERBOX_MIN_FLOOD_RATIO_DEN: usize = 20;
 const LETTERBOX_EDGE_TRIM_LIMIT: usize = 32;
 
 pub type RgbaPalette = [u32; 256];
@@ -2456,6 +2458,34 @@ mod tests {
                 pixels[idx..idx + 4].copy_from_slice(&[value, value, value, 0xFF]);
             }
         }
+        let before = pixels.clone();
+
+        assert!(!normalize_centered_compact_mac_viewport_margins_rgba(
+            &mut pixels,
+            width,
+            height
+        ));
+        assert_eq!(pixels, before);
+    }
+
+    #[test]
+    fn compact_viewport_normalizer_keeps_the_tools_around_a_white_document() {
+        // A page layout window: a detailed page spread fills the compact-Mac
+        // seed rect, and a tool palette and rulers sit in the white margins.
+        let width = 800usize;
+        let height = 600usize;
+        let mut pixels = vec![0xFFu8; width * height * 4];
+        let mut fill = |left: usize, top: usize, right: usize, bottom: usize| {
+            for y in top..bottom {
+                for x in left..right {
+                    let idx = (y * width + x) * 4;
+                    pixels[idx..idx + 3].copy_from_slice(&[(x & 0x7F) as u8, 0, (y & 0x7F) as u8]);
+                }
+            }
+        };
+        fill(143, 129, 657, 471);
+        fill(20, 56, 80, 264);
+        fill(0, 38, width, 54);
         let before = pixels.clone();
 
         assert!(!normalize_centered_compact_mac_viewport_margins_rgba(
