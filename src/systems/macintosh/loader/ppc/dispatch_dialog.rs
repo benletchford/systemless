@@ -7117,10 +7117,10 @@ fn ppc_modal_dialog(
                             _ if matches!(character, 0x1c | 0x1e) => (end, start),
                             _ => (start, end),
                         };
-                        // A double-click selects a word without a moving edge.
-                        // Mac OS 8.1 clears that selection even with
-                        // Shift held. Keep directed drags extensible.
-                        let extend = shift && (start == end || direction.is_some());
+                        // Mac OS 8.1 single-line fields move to the boundary
+                        // on Shift-Up/Down. Only horizontal arrows extend a
+                        // caret or a selection with a tracked moving edge.
+                        let extend = horizontal && shift && (start == end || direction.is_some());
                         let caret = match character {
                             0x1c => focus.saturating_sub(1),
                             0x1d => focus.saturating_add(1).min(length),

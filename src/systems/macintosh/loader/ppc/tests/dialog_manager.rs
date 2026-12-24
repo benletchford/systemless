@@ -2885,53 +2885,35 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
     assert_eq!(loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET), Some(7));
     assert_eq!(edge_probe(&mut loaded), white);
 
-    // Up and Down take the caret to the boundaries of a one-line field.
-    for (message, caret) in [(0x7e1e, 0), (0x7d1f, 7)] {
-        modal(
-            &mut loaded,
-            PpcQueuedEvent {
-                what: 3,
-                message,
-                when: 0,
-                where_v: 0,
-                where_h: 0,
-                modifiers: 0,
-            },
-        );
+    // Mac OS 8.1 Find File moves to a single-line boundary even with Shift
+    // held. Start in the middle so either unintended selection is visible.
+    let arrow = |message, modifiers| PpcQueuedEvent {
+        what: 3, message, when: 0, where_v: 0, where_h: 0, modifiers,
+    };
+    let shift = 0x0200;
+    for (message, modifiers, caret) in [
+        (0x7e1e, 0, 0),
+        (0x7d1f, 0, 7),
+        (0x7e1e, shift, 0),
+        (0x7d1f, shift, 7),
+    ] {
+        let _ = loaded.memory.write_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET, 3);
+        let _ = loaded.memory.write_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET, 3);
+        modal(&mut loaded, arrow(message, modifiers));
         assert_eq!(loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET), Some(caret));
         assert_eq!(loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET), Some(caret));
         let text = ppc_te_text_bytes(&mut loaded.memory, &test_handle_records!(loaded), te_handle);
         assert_eq!(text.as_deref(), Some(&b"Pilotx\x8e"[..]));
+        assert_eq!(edge_probe(&mut loaded), white);
     }
 
-    // Shift extends from the insertion point and redraws before typing.
-    let _ = loaded.memory.write_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET, 3);
-    let _ = loaded.memory.write_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET, 3);
-    for (message, start, end) in [
-        (0x7e1e, 0, 3),
-        (0x7e1e, 0, 3),
-        (0x7d1f, 3, 7),
-        (0x7e1e, 0, 3),
-    ] {
-        modal(
-            &mut loaded,
-            PpcQueuedEvent {
-                what: 3,
-                message,
-                when: 0,
-                where_v: 0,
-                where_h: 0,
-                modifiers: 0x0200,
-            },
-        );
-        assert_eq!(loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET), Some(start));
-        assert_eq!(loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET), Some(end));
-        assert_eq!(edge_probe(&mut loaded) != white, end == 7);
-    }
-    modal(
-        &mut loaded,
-        PpcQueuedEvent { what: 3, message: 0x7d1f, when: 0, where_v: 0, where_h: 0, modifiers: 0 },
-    );
+    // Shift-Left still selects the last letter. Shift-Up clears that
+    // directed selection and erases its highlight before the next edit.
+    modal(&mut loaded, arrow(0x7b1c, shift));
+    assert_ne!(edge_probe(&mut loaded), white);
+    modal(&mut loaded, arrow(0x7e1e, shift));
+    assert_eq!(loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET), Some(0));
+    assert_eq!(loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET), Some(0));
 
     // Command-A must show the selection before a replacement key arrives.
     assert_eq!(edge_probe(&mut loaded), white);
