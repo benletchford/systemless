@@ -2790,8 +2790,8 @@ impl super::TrapDispatcher {
                 // Draw thumb (fixed 16px height)
                 let track_len = track_bottom - track_top;
                 let thumb_h = 16i16.min(track_len);
-                let range = (max - min).max(1) as i32;
-                let val_clamped = (value - min).max(0).min(max - min) as i32;
+                let range = (i32::from(max) - i32::from(min)).max(1);
+                let val_clamped = (i32::from(value) - i32::from(min)).clamp(0, range);
                 let travel = (track_len - thumb_h) as i32;
                 let thumb_top = track_top + ((val_clamped * travel) / range) as i16;
                 let thumb_bottom = thumb_top + thumb_h;
@@ -2933,8 +2933,8 @@ impl super::TrapDispatcher {
                 // Draw thumb (fixed 16px width)
                 let track_len = track_right - track_left;
                 let thumb_w = 16i16.min(track_len);
-                let range = (max - min).max(1) as i32;
-                let val_clamped = (value - min).max(0).min(max - min) as i32;
+                let range = (i32::from(max) - i32::from(min)).max(1);
+                let val_clamped = (i32::from(value) - i32::from(min)).clamp(0, range);
                 let travel = (track_len - thumb_w) as i32;
                 let thumb_left = track_left + ((val_clamped * travel) / range) as i16;
                 let thumb_right = thumb_left + thumb_w;
@@ -4230,12 +4230,14 @@ impl super::TrapDispatcher {
                         let start_axis = if tracking.is_vertical { tracking.start_mouse.0 } else { tracking.start_mouse.1 };
                         let delta = mouse_axis.wrapping_sub(start_axis);
                         let final_pos = (tracking.start_thumb_pos + delta).clamp(tracking.track_start, tracking.track_start + tracking.travel);
-                        let range = (tracking.max - tracking.min) as i32;
+                        let range = i32::from(tracking.max) - i32::from(tracking.min);
                         // Mapping a value to a thumb pixel loses precision. Reuse the
                         // original value when the pointer returns to its starting axis position.
                         let new_value = if delta != 0 && tracking.travel > 0 && range > 0 {
                             let rel = (final_pos - tracking.track_start) as i32;
-                            tracking.min + ((rel * range + tracking.travel as i32 / 2) / tracking.travel as i32) as i16
+                            let travel = i32::from(tracking.travel);
+                            let offset = (rel * range + travel / 2) / travel;
+                            (i32::from(tracking.min) + offset) as i16
                         } else {
                             tracking.start_value
                         }.clamp(tracking.min, tracking.max);
@@ -4609,9 +4611,10 @@ impl super::TrapDispatcher {
                                             (scr_left + r_left + arrow_len, scr_left + r_right - arrow_len, scr_top + r_top, scr_top + r_bottom)
                                         };
                                         let travel = (track_end - track_start - thumb_size).max(0);
-                                        let range = (max - min) as i32;
+                                        let range = i32::from(max) - i32::from(min);
                                         let thumb_pos = if travel > 0 && range > 0 {
-                                            track_start + (((val - min) as i32 * travel as i32) / range) as i16
+                                            let offset = (i32::from(val) - i32::from(min)).clamp(0, range);
+                                            track_start + (offset * i32::from(travel) / range) as i16
                                         } else {
                                             track_start
                                         };

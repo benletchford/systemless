@@ -2028,21 +2028,23 @@ fn scrollbar_thumb_outline_survives_repaint_only_while_tracking_inside_slop() {
 #[test]
 fn scrollbar_thumb_ends_at_queued_release_before_later_input() {
     use crate::memory::globals::addr;
-    for (release, pointer, pressed_again, part, value) in [
+    for (release, pointer, pressed_again, part, value, min, max, start) in [
         // 40 maps to pixel 44 of 112, which rounds back to 39. A stationary
         // release must preserve the original value even if the mouse moves later.
-        (125, 188, false, 129, 40),
-        (200, 100, false, 129, 100),
-        (300, 188, false, 0, 40),
-        (200, 100, true, 129, 100),
+        (125, 188, false, 129, 40, 0, 100, 40),
+        (200, 100, false, 129, 100, 0, 100, 40),
+        (300, 188, false, 0, 40, 0, 100, 40),
+        (200, 100, true, 129, 100, 0, 100, 40),
+        // A signed control range can span more than i16::MAX units.
+        (200, 100, false, 129, 30000, -20000, 30000, 0),
     ] {
         let (mut disp, mut cpu, mut bus) = setup();
         let sp = 0x300000;
         let (handle, ptr) =
-            alloc_scrollbar_control(&mut disp, &mut bus, (60, 240, 220, 256), 255, 0, 40, 0, 100);
+            alloc_scrollbar_control(&mut disp, &mut bus, (60, 240, 220, 256), 255, 0, start, min, max);
         let dialog_item = (0x200000, 3);
         disp.dialog_control_handles.insert(handle, dialog_item);
-        disp.dialog_control_values.insert(dialog_item, 40);
+        disp.dialog_control_values.insert(dialog_item, start);
         cpu.write_reg(Register::A7, sp);
         bus.write_long(sp, 0);
         bus.write_word(sp + 4, 125);
