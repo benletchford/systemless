@@ -1915,6 +1915,99 @@ fn draw_dialog_uses_live_checkbox_control_instead_of_button_fallback() {
 }
 
 #[test]
+fn dialog_control_item_uses_the_loaded_control_resource() {
+    // An application may load a 'CNTL' resource and change it in memory
+    // before it opens the dialog that uses it, for example to give a pop-up
+    // control another menu. The Dialog Manager makes the control from the
+    // loaded resource, as GetNewControl does.
+    let pef = synthetic_pef_with_import(b"GetResource");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let mut dlog = vec![0; 22];
+    dlog[4..6].copy_from_slice(&180i16.to_be_bytes());
+    dlog[6..8].copy_from_slice(&320i16.to_be_bytes());
+    dlog[10] = 1;
+    dlog[18..20].copy_from_slice(&128i16.to_be_bytes());
+    let mut ditl = vec![0; 18];
+    ditl[6..8].copy_from_slice(&38i16.to_be_bytes());
+    ditl[8..10].copy_from_slice(&226i16.to_be_bytes());
+    ditl[10..12].copy_from_slice(&58i16.to_be_bytes());
+    ditl[12..14].copy_from_slice(&326i16.to_be_bytes());
+    ditl[14] = PPC_DIALOG_ITEM_RESOURCE_CONTROL;
+    ditl[15] = 2;
+    ditl[16..18].copy_from_slice(&200i16.to_be_bytes());
+    // The resource file names no menu for the pop-up control.
+    let mut cntl = vec![0; 23];
+    cntl[4..6].copy_from_slice(&20i16.to_be_bytes());
+    cntl[6..8].copy_from_slice(&100i16.to_be_bytes());
+    cntl[10] = 1;
+    cntl[16..18].copy_from_slice(&1008i16.to_be_bytes());
+    let mut menu = vec![0; 15];
+    menu[0..2].copy_from_slice(&300i16.to_be_bytes());
+    menu[10..14].copy_from_slice(&u32::MAX.to_be_bytes());
+    for title in [b"Red".as_slice(), b"Orange".as_slice()] {
+        menu.push(title.len() as u8);
+        menu.extend_from_slice(title);
+        menu.extend_from_slice(&[0; 4]);
+    }
+    menu.push(0);
+    for (res_type, res_id, data) in [
+        (*b"DLOG", 128, dlog),
+        (*b"DITL", 128, ditl),
+        (*b"CNTL", 200, cntl),
+        (*b"MENU", 300, menu),
+    ] {
+        let current_resource_refnum = *loaded.process_file_system.current_resource_file;
+        loaded
+            .process_file_system
+            .push_vfs_resource(PpcVfsResourceRecord {
+                ref_num: current_resource_refnum,
+                path: String::new(),
+                res_type: u32::from_be_bytes(res_type),
+                res_id,
+                name: Vec::new(),
+                data: data.into(),
+                raw_data: None,
+                raw_attrs: None,
+                attrs: 0,
+                handle: 0,
+            });
+    }
+    loaded.cpu.gpr[3] = u32::from_be_bytes(*b"CNTL");
+    loaded.cpu.gpr[4] = 200;
+    let probe = loaded.run_with_hle_imports(64);
+    assert_eq!(probe.unsupported_import_index, None);
+    let cntl_handle = loaded.cpu.gpr[3];
+    let cntl_ptr = loaded.memory.read_u32_be(cntl_handle).unwrap();
+    // contrlMin holds the menu ID of a pop-up control.
+    loaded.memory.write_u16_be(cntl_ptr + 14, 300).unwrap();
+
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::GetNewDialog;
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = 128;
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = u32::MAX;
+    let probe = loaded.run_with_hle_imports(128);
+
+    assert_eq!(probe.unsupported_import_index, None);
+    let dialog = loaded.cpu.gpr[3];
+    assert_ne!(dialog, 0);
+    assert_eq!(loaded.controls.records()[0].popup_menu_id, 300);
+    let items_handle = loaded
+        .memory
+        .read_u32_be(dialog + PPC_DIALOG_ITEMS_OFFSET)
+        .unwrap();
+    let items_ptr = loaded.memory.read_u32_be(items_handle).unwrap();
+    let control_handle = loaded.memory.read_u32_be(items_ptr + 2).unwrap();
+    let control = loaded.memory.read_u32_be(control_handle).unwrap();
+    // The control ranges over the two items of the menu it was given.
+    assert_eq!(
+        loaded.memory.read_u16_be(control + PPC_CONTROL_MAX_OFFSET),
+        Some(2)
+    );
+}
+
+#[test]
 fn dialog_popup_controls_use_ditl_bounds_and_menu_resource_items() {
     let pef = synthetic_pef_with_import(b"GetNewDialog");
     let mut loaded = load_pef_application(&pef).unwrap();

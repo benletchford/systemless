@@ -649,7 +649,7 @@ pub(super) fn ppc_dispatch_legacy_control(
                 *last_resource_error = PPC_RES_NOT_FOUND_ERR;
                 return Some(PpcImportAction::Return(0));
             };
-            let bytes = vfs_resources[index].data.clone();
+            let bytes = ppc_vfs_resource_current_bytes(memory, &vfs_resources[index]);
             let mut allocator = PpcProcessAllocatorView {
                 memory_manager: process_memory_manager,
             };
