@@ -2037,6 +2037,9 @@ fn scrollbar_thumb_ends_at_queued_release_before_later_input() {
         let sp = 0x300000;
         let (handle, ptr) =
             alloc_scrollbar_control(&mut disp, &mut bus, (60, 240, 220, 256), 255, 0, 40, 0, 100);
+        let dialog_item = (0x200000, 3);
+        disp.dialog_control_handles.insert(handle, dialog_item);
+        disp.dialog_control_values.insert(dialog_item, 40);
         cpu.write_reg(Register::A7, sp);
         bus.write_long(sp, 0);
         bus.write_word(sp + 4, 125);
@@ -2063,6 +2066,15 @@ fn scrollbar_thumb_ends_at_queued_release_before_later_input() {
         assert_eq!(cpu.read_reg(Register::A7), sp + 12);
         assert_eq!(bus.read_word(sp + 12), part);
         assert_eq!(bus.read_word(ptr + 18), value);
+
+        // Dialog clients read the result through GetCtlValue after TrackControl.
+        cpu.write_reg(Register::A7, sp);
+        bus.write_long(sp, handle);
+        bus.write_word(sp + 4, 0xffff);
+        disp.dispatch_control(true, 0x160, &mut cpu, &mut bus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bus.read_word(sp + 4), value);
         assert!(!disp.event_queue.iter().any(|event| event.what == 2));
         assert_eq!(disp.event_queue.iter().any(|event| event.what == 1), pressed_again);
     }
