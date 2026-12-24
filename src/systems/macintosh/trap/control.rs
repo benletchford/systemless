@@ -4238,7 +4238,7 @@ impl super::TrapDispatcher {
                             tracking.start_value
                         }.clamp(tracking.min, tracking.max);
 
-                        bus.write_word(tracking.ctrl_ptr + 18, new_value as u16);
+                        self.write_control_value(bus, tracking.ctrl_handle, new_value);
                         self.draw_control(cpu, bus, tracking.ctrl_ptr);
                         129u16
                     } else {
@@ -4629,7 +4629,7 @@ impl super::TrapDispatcher {
 
                                         let mouse = (pt_v + scr_top, pt_h + scr_left);
                                         self.scrollbar_thumb_tracking = Some(super::dispatch::ScrollbarThumbTrackingState {
-                                            _ctrl_handle: ctrl_handle,
+                                            ctrl_handle,
                                             ctrl_ptr,
                                             stack_ptr: sp,
                                             start_mouse: mouse,

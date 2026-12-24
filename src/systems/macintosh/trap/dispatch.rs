@@ -925,7 +925,7 @@ pub(crate) struct CustomControlTrackingState {
 /// Retained state for TrackControl while dragging a scrollbar indicator thumb.
 #[derive(Clone, Debug)]
 pub(crate) struct ScrollbarThumbTrackingState {
-    pub _ctrl_handle: u32,
+    pub ctrl_handle: u32,
     pub ctrl_ptr: u32,
     pub stack_ptr: u32,
     pub start_mouse: (i16, i16),
