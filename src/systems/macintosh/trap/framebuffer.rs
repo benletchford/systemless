@@ -5641,12 +5641,14 @@ impl super::TrapDispatcher {
         // each stroke so neither theme paints the menu bar or guest content.
         let (box_top, close_left, start, end) =
             Self::title_box_geometry(wind_top, wind_left, menu_bar_height);
-        let mut chrome = crate::window_manager::standard_window_chrome_with_controls(
+        let title_top = wind_top.saturating_sub(19);
+        let chrome = crate::window_manager::standard_window_chrome_with_controls(
             self.window_bounds,
             // When the entire title is behind the menu, keep its top stroke
             // at or above the last title row. The menu guard restores it.
             // Clamping to the desktop instead would paint over game content.
-            menu_bar_height.min(wind_top.saturating_sub(1)),
+            title_top.max(menu_bar_height.min(wind_top.saturating_sub(1))),
+            title_top,
             title_width,
             metrics.ascent,
             metrics.descent,
@@ -5659,18 +5661,6 @@ impl super::TrapDispatcher {
         );
         let (tb_top, tb_left, tb_bottom_exclusive, tb_right) = chrome.background;
         let tb_bottom = tb_bottom_exclusive.saturating_sub(1);
-
-        // The menu obscures the title without resizing it. Keep the text
-        // anchored to the window and let title_clip mask the covered rows.
-        let title_top = wind_top.saturating_sub(19);
-        if title_top < tb_top {
-            chrome.title_baseline = crate::window_manager::standard_title_baseline(
-                title_top,
-                tb_bottom,
-                metrics.ascent,
-                metrics.descent,
-            );
-        }
 
         if self.ui_theme_id() != UiThemeId::ClassicSystem7 {
             // Keep the canonical WDEF geometry and title metrics while
