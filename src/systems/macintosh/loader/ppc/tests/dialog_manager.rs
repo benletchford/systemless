@@ -3115,8 +3115,10 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
     }
 
     // Find File on Mac OS 8.1 steps past a double-clicked word.
-    // Moving left clamps at zero and moving right skips the space.
+    // Up and Down clear the selection even with Shift held.
     for (when, message, modifiers, edge) in [
+        (5424, 0x7e1e, 0x0200, 0),
+        (5436, 0x7d1f, 0x0200, 11),
         (5448, 0x7b1c, 0, 0),
         (5460, 0x7c1d, 0, 6),
         (5472, 0x7b1c, 0x0200, 0),
