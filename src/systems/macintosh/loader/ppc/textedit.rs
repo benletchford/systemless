@@ -1405,6 +1405,11 @@ pub(super) fn ppc_te_replace_selection(
     let Some(mut buffer) = ppc_te_edit_buffer(memory, handles, te_handle) else {
         return PPC_NIL_HANDLE_ERR;
     };
+    // An empty paste at the caret must preserve the previous click time.
+    // With a selection, the same paste still deletes the selected text.
+    if inserted.is_empty() && buffer.selection().is_empty() {
+        return PPC_NO_ERR;
+    }
     buffer.replace_selection(inserted);
     ppc_te_commit_edit_buffer(
         allocator,
