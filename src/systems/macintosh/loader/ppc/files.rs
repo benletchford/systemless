@@ -718,9 +718,12 @@ pub(super) fn ppc_pb_get_finfo(
     // name is input only, and callers go on using the same string. An
     // indexed lookup returns the name it found, as before. ioFRefNum is
     // cleared when the file is not open, so a block reused across calls
-    // cannot report a stale access path.
+    // cannot report a stale access path. A pathname is never replaced by
+    // the file's name: a caller that built the path and has the file open
+    // goes on passing the same string to later calls.
     let open_ref_num = ppc_open_fork_ref_num_for_path(files, resource_files, &path);
-    if (fdir_index > 0 || open_ref_num != 0)
+    let named_by_path = name_bytes.contains(&b':');
+    if (fdir_index > 0 || (open_ref_num != 0 && !named_by_path))
         && name_ptr != 0
         && !ppc_write_pstring_bytes(memory, name_ptr, &ppc_vfs_basename_bytes(&path))
     {
