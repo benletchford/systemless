@@ -411,6 +411,11 @@ impl super::TrapDispatcher {
         if width <= 0 || height <= 0 {
             return true;
         }
+        // Classic selection ink is black, just like the arrow. Reverse the
+        // normal button interior so the glyph stays visible while pressed.
+        let pressed_arrow = self.ui_theme_id() == UiThemeId::ClassicSystem7
+            && min < max
+            && matches!(hilite, 20 | 21);
         let bitmap = render_scrollbar_bitmap(
             self.ui_theme_id(),
             width,
@@ -418,8 +423,29 @@ impl super::TrapDispatcher {
             value,
             min,
             max,
-            hilite,
+            if pressed_arrow { 0 } else { hilite },
         );
+        if pressed_arrow {
+            let palette = self.ui_theme().palette();
+            let black = self.theme_pixel_index(bus, palette.frame_dark);
+            let white = self.theme_pixel_index(bus, palette.frame_light);
+            self.blit_theme_bitmap_with_ink(bus, top, left, &bitmap, |x, y, color, pixel| {
+                let (axis, length, cross, breadth) = if height > width {
+                    (y, bitmap.height(), x, bitmap.width())
+                } else {
+                    (x, bitmap.width(), y, bitmap.height())
+                };
+                let offset = if hilite == 20 { axis } else { length - 1 - axis };
+                if offset == 0 || offset + 1 >= length.min(16) || cross == 0 || cross + 1 >= breadth {
+                    pixel
+                } else if color == palette.frame_dark {
+                    white
+                } else {
+                    black
+                }
+            });
+            return true;
+        }
         // Classic 68K keeps the outer frame black but dims the arrows and
         // dividers when scrolling is unavailable. State 254 has a blank track.
         if self.ui_theme_id() == UiThemeId::ClassicSystem7

@@ -639,6 +639,8 @@ impl super::TrapDispatcher {
         let Some(tracking) = self.control_tracking.take() else {
             return;
         };
+        bus.write_byte(tracking.ctrl_ptr + 17, tracking.saved_hilite);
+        self.draw_control(cpu, bus, tracking.ctrl_ptr);
         let part = if current_part == tracking.scrollbar_part {
             current_part
         } else {
@@ -1134,7 +1136,7 @@ impl super::TrapDispatcher {
             return;
         };
         let ctrl_ptr = tracking.ctrl_ptr;
-        let hilite = match tracking.simple_part {
+        let hilite = match tracking.scrollbar_part {
             _ if !highlighted => tracking.saved_hilite,
             part @ 20..=23 => part as u8,
             _ => 1,
@@ -4283,6 +4285,10 @@ impl super::TrapDispatcher {
                             self.finish_scrollbar_control_tracking(cpu, bus, part);
                             return Some(Ok(()));
                         }
+                        let inside = part == tracking.scrollbar_part;
+                        if inside != highlighted {
+                            self.redraw_simple_control_tracking_state(cpu, bus, inside);
+                        }
                         part
                     };
 
@@ -4577,9 +4583,7 @@ impl super::TrapDispatcher {
                                                 scrollbar_idle_refires: 0,
                                                 scrollbar_callback_pending: !simple,
                                             });
-                                            if simple {
-                                                self.redraw_simple_control_tracking_state(cpu, bus, true);
-                                            }
+                                            self.redraw_simple_control_tracking_state(cpu, bus, true);
                                             return Some(Ok(()));
                                         }
                                     }
