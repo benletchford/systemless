@@ -341,7 +341,7 @@ pub(crate) fn standard_grow_icon(content: WindowRect, active: bool) -> StandardG
     }
 }
 
-pub(crate) fn standard_title_baseline(
+fn standard_title_baseline(
     tb_top: i16,
     tb_bottom: i16,
     title_ascent: i16,
@@ -369,9 +369,11 @@ pub(crate) fn standard_window_chrome(
     go_away: bool,
     zoom_box: bool,
 ) -> StandardWindowChrome {
+    let title_top = content.0.saturating_sub(19).max(menu_bar_height);
     standard_window_chrome_with_controls(
         content,
-        menu_bar_height,
+        title_top,
+        title_top,
         title_width,
         title_ascent,
         title_descent,
@@ -386,7 +388,8 @@ pub(crate) fn standard_window_chrome(
 
 pub(crate) fn standard_window_chrome_with_controls(
     content: WindowRect,
-    menu_bar_height: i16,
+    tb_top: i16,
+    layout_top: i16,
     title_width: i16,
     title_ascent: i16,
     title_descent: i16,
@@ -398,11 +401,11 @@ pub(crate) fn standard_window_chrome_with_controls(
     (box_top, clip_top, clip_bottom): (i16, i16, i16),
 ) -> StandardWindowChrome {
     let (top, left, bottom, right) = content;
-    let tb_top = top.saturating_sub(19).max(menu_bar_height);
     let tb_bottom = top.saturating_sub(1);
     let tb_left = left.saturating_sub(1);
     let tb_right = right.saturating_add(1);
-    let title_baseline = standard_title_baseline(tb_top, tb_bottom, title_ascent, title_descent);
+    let title_baseline =
+        standard_title_baseline(layout_top, tb_bottom, title_ascent, title_descent);
     let title_h =
         tb_left.saturating_add(tb_right.saturating_sub(tb_left).saturating_sub(title_width) / 2);
     let (title_clear_left, title_clear_right) = if has_title {
@@ -504,8 +507,10 @@ pub(crate) fn standard_window_chrome_with_controls(
         } else {
             (stripe_right, stripe_right)
         };
-        for y in tb_top.saturating_add(2)..=tb_bottom.saturating_sub(3) {
-            if (y - tb_top) % 2 != 0 {
+        // Lay out stripes relative to the window, then clip against the
+        // visible frame. Restarting at the menu edge reverses odd-offset rows.
+        for y in (layout_top.saturating_add(2)..=tb_bottom.saturating_sub(3)).step_by(2) {
+            if y <= tb_top {
                 continue;
             }
             let first_end = if has_close_box {
