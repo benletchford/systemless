@@ -9003,8 +9003,8 @@ fn trackgoaway_unhighlights_and_returns_false_after_dragging_out() {
 
 #[test]
 fn trackgoaway_clips_highlight_to_the_visible_title_interior() {
-    // Trist dragged under the menu leaves two interior rows above the board.
-    check_close_drag_out(24, 21, 110, 21..23);
+    // Trist dragged under the menu leaves three interior rows above the board.
+    check_close_drag_out(24, 20, 110, 20..23);
 }
 
 fn check_close_drag_out(
@@ -12370,7 +12370,7 @@ fn classic_close_box_stays_inside_a_shortened_title() {
             assert_eq!(bus.read_byte(base + stride * y + x), 42, "at ({x}, {y})");
         }
     }
-    for y in 21..23 {
+    for y in 20..23 {
         let pixel = |x| bus.read_byte(base + stride * y + x);
         assert_ne!(pixel(108), pixel(109));
         assert_eq!(pixel(108), pixel(117));
@@ -12416,7 +12416,7 @@ fn find_window_drag_starts_at_the_visible_title_edge() {
 fn zoom_box_fits_the_visible_title_without_painting_the_menu() {
     use crate::ui_theme::UiThemeId;
     for theme in [UiThemeId::ClassicSystem7, UiThemeId::SystemlessDefault] {
-        for (top, glyph_top) in [(33, 21), (30, 20), (40, 25)] {
+        for (top, glyph_top) in [(33, 20), (32, 20), (30, 19), (40, 25)] {
             let (mut disp, _, mut bus) = setup();
             disp.set_ui_theme_id(theme);
             bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
@@ -12432,7 +12432,7 @@ fn zoom_box_fits_the_visible_title_without_painting_the_menu() {
             let dark = pixel(360, 23);
             let light = pixel(346, 23);
             assert_ne!(dark, light);
-            let interior_top = (top - 19).max(20) as u32 + 1;
+            let interior_top = (top - 18).max(20) as u32;
             for row in interior_top..top as u32 - 1 {
                 let y = row.saturating_sub(glyph_top);
                 for x in 0..11 {
@@ -12546,9 +12546,9 @@ fn border_only_title_does_not_intercept_drags_with_invisible_controls() {
             window + super::super::TrapDispatcher::WINDOW_HILITED_OFFSET,
             0xFF,
         );
-        // One or two rows show only the frame. A third exposes one glyph row.
+        // One row shows only the frame. A second exposes one glyph row.
         for (x, control) in [(110, 6), (352, 8)] {
-            let expected = if top == 23 { control } else { 4 };
+            let expected = if top >= 22 { control } else { 4 };
             assert_eq!(
                 disp.standard_window_part(&bus, window, (top - 2).max(20), x, 20),
                 Some(expected),

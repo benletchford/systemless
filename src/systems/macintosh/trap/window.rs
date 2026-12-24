@@ -2881,9 +2881,10 @@ impl super::TrapDispatcher {
         left: i16,
         menu_bar_height: i16,
     ) -> (i16, i16, i16, i16) {
-        let chrome_top = top.saturating_sub(19).max(menu_bar_height);
+        // Inset the actual frame before clipping. When its top border is
+        // behind the menu, the first exposed row belongs to the controls.
+        let interior_top = top.saturating_sub(18).max(menu_bar_height);
         let chrome_bottom = top.saturating_sub(1);
-        let interior_top = chrome_top.saturating_add(1);
         let interior_height = chrome_bottom.saturating_sub(interior_top);
         let glyph_top = interior_top.saturating_add((interior_height - 11) / 2);
         let glyph_left = left.saturating_add(8);
