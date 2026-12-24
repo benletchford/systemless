@@ -1720,7 +1720,7 @@ fn ppc_param_text(
         let ptr = params.param(index);
         if ptr != 0 {
             let bytes = if c_strings {
-                ppc_read_bounded_c_string(memory, ptr)
+                ppc_read_c_string_argument(memory, ptr)
             } else {
                 ppc_read_pstring_bytes(memory, ptr)
             };

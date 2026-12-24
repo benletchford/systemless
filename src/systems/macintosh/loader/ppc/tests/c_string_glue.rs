@@ -173,7 +173,7 @@ fn getindstring_writes_a_c_string() {
 }
 
 #[test]
-fn appendmenu_appends_a_c_string_and_restores_it() {
+fn appendmenu_appends_a_c_string_without_changing_it() {
     let pef = synthetic_pef_with_import(b"appendmenu");
     let mut loaded = load_pef_application(&pef).unwrap();
     let menu = super::menu_manager::install_test_menu(&mut loaded, 0x60000, 201, b"Font", b"");
@@ -270,5 +270,34 @@ fn self_modifying_application_code_is_writable_and_others_stay_read_only() {
         let pc = loaded.entry_pc;
         let word = loaded.memory.read_u32_be(pc).unwrap();
         assert_eq!(loaded.memory.write_u32_be(pc, word).is_some(), writable);
+    }
+}
+
+#[test]
+fn appendmenu_leaves_long_and_unterminated_strings_intact() {
+    // 256 characters before the terminator, then a string whose memory ends
+    // before any terminator.
+    for (source, appended) in [
+        ([vec![b'a'; 256], vec![0]].concat(), 255),
+        (vec![b'b'; 40], 0),
+    ] {
+        let mut loaded = load_pef_application(&synthetic_pef_with_import(b"appendmenu")).unwrap();
+        let menu = super::menu_manager::install_test_menu(&mut loaded, 0x60000, 201, b"Font", b"");
+        let item = 0x7100_0000;
+        loaded.memory.add_region(item, source.clone());
+        loaded.cpu.gpr[3] = menu;
+        loaded.cpu.gpr[4] = item;
+        let probe = loaded.run_with_hle_imports(64);
+        assert_eq!(probe.unsupported_import_index, None);
+        let items = ppc_menu_items_from_memory(&mut loaded.memory, menu)
+            .unwrap()
+            .items;
+        assert_eq!(
+            items.iter().map(|item| item.text.len()).sum::<usize>(),
+            appended
+        );
+        let mut after = vec![0u8; source.len()];
+        loaded.memory.read_bytes_into(item, &mut after).unwrap();
+        assert_eq!(after, source);
     }
 }

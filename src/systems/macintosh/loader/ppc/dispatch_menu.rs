@@ -492,19 +492,19 @@ pub(super) fn dispatch_menu_import(context: PpcMenuDispatchContext<'_>) -> Optio
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::AppendMenu | PpcImportDispatcherTarget::AppendMenuCString => {
-            // appendmenu is the C glue for AppendMenu: it converts the caller's
-            // string to Pascal form in place for the call and back afterwards.
-            let c_string = (binding.dispatcher_target
-                == PpcImportDispatcherTarget::AppendMenuCString
-                && cpu.gpr[4] != 0)
-                .then_some(cpu.gpr[4]);
-            if let Some(data) = c_string {
-                let _ = ppc_c2pstr_at(memory, data);
-            }
             let result = if let Some(params) = crate::menu_manager::evaluate_append_menu_parameters(
                 cpu.gpr[3],
                 cpu.gpr[4],
             ) {
+                // appendmenu is the C glue for AppendMenu.
+                let c_string =
+                    binding.dispatcher_target == PpcImportDispatcherTarget::AppendMenuCString;
+                let data = if c_string {
+                    ppc_read_c_string_argument(memory, params.data_ptr())
+                } else {
+                    ppc_read_pascal_string(memory, params.data_ptr())
+                }
+                .unwrap_or_default();
                 let mut allocator = PpcProcessAllocatorView {
                     memory_manager: process_memory_manager,
                 };
@@ -516,15 +516,12 @@ pub(super) fn dispatch_menu_import(context: PpcMenuDispatchContext<'_>) -> Optio
                     last_mem_error,
                     handles,
                     params.menu_handle(),
-                    params.data_ptr(),
+                    &data,
                     i16::MAX,
                 )
             } else {
                 PPC_NIL_HANDLE_ERR
             };
-            if let Some(data) = c_string {
-                let _ = ppc_p2cstr_at(memory, data);
-            }
             *last_mem_error = result;
             Some(PpcImportAction::ReturnPreserve)
         }
@@ -535,6 +532,8 @@ pub(super) fn dispatch_menu_import(context: PpcMenuDispatchContext<'_>) -> Optio
                 cpu.gpr[5] as u16 as i16,
             ) {
                 let old_count = ppc_count_menu_items(memory, params.menu_handle());
+                let data =
+                    ppc_read_pascal_string(memory, params.data_ptr()).unwrap_or_default();
                 let mut allocator = PpcProcessAllocatorView {
                     memory_manager: process_memory_manager,
                 };
@@ -546,7 +545,7 @@ pub(super) fn dispatch_menu_import(context: PpcMenuDispatchContext<'_>) -> Optio
                     last_mem_error,
                     handles,
                     params.menu_handle(),
-                    params.data_ptr(),
+                    &data,
                     params.after_item(),
                 );
                 if res == PPC_NO_ERR {

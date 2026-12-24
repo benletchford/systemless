@@ -1795,15 +1795,14 @@ pub(super) fn ppc_p2cstr_at(memory: &mut PpcSectionMem, ptr: u32) -> Option<Vec<
     Some(bytes)
 }
 
-/// Converts the C string at `ptr` to a Pascal string in place, returning its
-/// text. At most 255 characters are kept.
-pub(super) fn ppc_c2pstr_at(memory: &mut PpcSectionMem, ptr: u32) -> Option<Vec<u8>> {
+pub(super) fn ppc_c2pstr(cpu: &PpcCpu, memory: &mut PpcSectionMem) {
+    let ptr = cpu.gpr[3];
     let mut len = 0u8;
     while len < u8::MAX {
         match memory.read_u8(ptr + u32::from(len)) {
             Some(0) => break,
             Some(_) => len = len.saturating_add(1),
-            None => return None,
+            None => return,
         }
     }
     let mut bytes = Vec::new();
@@ -1814,15 +1813,6 @@ pub(super) fn ppc_c2pstr_at(memory: &mut PpcSectionMem, ptr: u32) -> Option<Vec<
     }
     let _ = memory.write_u8(ptr, len);
     bytes.reverse();
-    Some(bytes)
-}
-
-pub(super) fn ppc_c2pstr(cpu: &PpcCpu, memory: &mut PpcSectionMem) {
-    let ptr = cpu.gpr[3];
-    let Some(bytes) = ppc_c2pstr_at(memory, ptr) else {
-        return;
-    };
-    let len = bytes.len();
     if ppc_hle_trace_enabled() {
         eprintln!(
             "[PPC-TRACE] c2pstr ptr=${:08X} lr=${:08X} len={} text=\"{}\"",

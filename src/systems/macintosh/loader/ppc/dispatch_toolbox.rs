@@ -299,6 +299,22 @@ pub(crate) fn ppc_read_bounded_c_string(memory: &mut PpcSectionMem, address: u32
     None
 }
 
+/// The text a C-string argument has once converted for a routine that takes a
+/// Pascal string: at most 255 characters. The caller's string is not changed.
+pub(crate) fn ppc_read_c_string_argument(
+    memory: &mut PpcSectionMem,
+    address: u32,
+) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while bytes.len() < usize::from(u8::MAX) {
+        match memory.read_u8(address.checked_add(bytes.len() as u32)?)? {
+            0 => break,
+            byte => bytes.push(byte),
+        }
+    }
+    Some(bytes)
+}
+
 /// `Boolean equalstring(const char *str1, const char *str2, Boolean caseSens,
 /// Boolean diacSens)`: the C-string glue for EqualString (Universal Interfaces
 /// 3.x, TextUtils.h). Comparison rules are EqualString's.
