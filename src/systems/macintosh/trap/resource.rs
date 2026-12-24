@@ -8162,6 +8162,13 @@ impl super::TrapDispatcher {
                     return Some(Ok(()));
                 }
 
+                if matches!(selector, 0x14..=0x16) {
+                    let result = self.perform_file_id_reference_call(bus, pb, selector, &filename);
+                    bus.write_word(pb + 16, result as u16);
+                    cpu.write_reg(Register::D0, result as i32 as u32);
+                    return Some(Ok(()));
+                }
+
                 // PBSetCatInfo (selector 10)
                 // Updates a file's Finder information and catalogue dates, or
                 // a directory's Finder information, using the named entry.
@@ -9233,6 +9240,83 @@ impl super::TrapDispatcher {
             }
         }
         None
+    }
+
+    /// PBCreateFileIDRef, PBDeleteFileIDRef and PBResolveFileIDRef ($A260,
+    /// selectors $0014 to $0016) on a FIDParam block. A file ID is the file's
+    /// catalog node ID, so it follows the file when it is renamed or moved.
+    /// Inside Macintosh: Files (1992), "File IDs" and "Manipulating File IDs".
+    fn perform_file_id_reference_call(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        pb: u32,
+        selector: u32,
+        filename: &str,
+    ) -> i16 {
+        const NSV_ERR: i16 = -35;
+        const FNF_ERR: i16 = -43;
+        const FID_NOT_FOUND: i16 = -1300;
+        const FID_EXISTS: i16 = -1301;
+        const NOT_A_FILE_ERR: i16 = -1302;
+        const IO_SRC_DIR_ID: u32 = 48;
+        const IO_FILE_ID: u32 = 54;
+
+        let vref = bus.read_word(pb + 22) as i16;
+        if vref != 0 && self.working_directory_info(vref).is_none() {
+            return NSV_ERR;
+        }
+        if selector == 0x14 {
+            let dir_id = bus.read_long(pb + IO_SRC_DIR_ID);
+            let Some(entry) = self.lookup_catalog_entry_for_hfs_lookup(vref, dir_id, filename, 0)
+            else {
+                return FNF_ERR;
+            };
+            if entry.is_directory {
+                return NOT_A_FILE_ERR;
+            }
+            let Some(metadata) = self.vfs_file_metadata(&entry.path) else {
+                return FNF_ERR;
+            };
+            if self.vfs_metadata.has_file_id_reference(metadata.file_id) {
+                bus.write_long(pb + IO_FILE_ID, metadata.file_id);
+                return FID_EXISTS;
+            }
+            if let Some(error) = self.vfs_path_lock_error(&entry.path) {
+                return error;
+            }
+            self.vfs_metadata.add_file_id_reference(metadata.file_id);
+            bus.write_long(pb + IO_FILE_ID, metadata.file_id);
+            return 0;
+        }
+
+        let file_id = bus.read_long(pb + IO_FILE_ID);
+        let volume = self.resolve_volume_ref_num(vref);
+        let path = self
+            .vfs_metadata
+            .has_file_id_reference(file_id)
+            .then(|| {
+                self.vfs_metadata
+                    .iter()
+                    .find(|(_, metadata)| metadata.file_id == file_id)
+                    .map(|(path, metadata)| (path.clone(), metadata.parent_dir_id))
+            })
+            .flatten()
+            .filter(|(path, _)| self.volume_ref_num_for_vfs_path(path) == volume);
+        let Some((path, parent_dir_id)) = path else {
+            return FID_NOT_FOUND;
+        };
+        if selector == 0x15 {
+            if let Some(error) = self.vfs_path_lock_error(&path) {
+                return error;
+            }
+            self.vfs_metadata.remove_file_id_reference(file_id);
+            return 0;
+        }
+        let name = Self::hfs_name_from_vfs_component(Self::vfs_basename(&path));
+        let name_ptr = bus.read_long(pb + 18);
+        Self::write_pstring(bus, name_ptr, &name);
+        bus.write_long(pb + IO_SRC_DIR_ID, self.hfs_dir_id(volume, parent_dir_id));
+        0
     }
 
     fn lookup_catalog_entry_for_hfs_lookup(

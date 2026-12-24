@@ -4002,6 +4002,8 @@ impl NativeCatalogMetadata<'_> {
 pub(crate) struct ProcessVfsMetadataMap {
     entries: HashMap<String, ProcessVfsMetadata>,
     revision: u64,
+    /// File IDs that PBCreateFileIDRef has made resolvable.
+    file_id_references: HashSet<u32>,
 }
 
 impl std::ops::Deref for ProcessVfsMetadataMap {
@@ -4047,6 +4049,18 @@ impl SharedProcessValue<ProcessVfsMetadataMap> {
             update(entry);
             true
         })
+    }
+
+    pub(crate) fn has_file_id_reference(&self, file_id: u32) -> bool {
+        self.with_ref(|metadata| metadata.file_id_references.contains(&file_id))
+    }
+
+    pub(crate) fn add_file_id_reference(&self, file_id: u32) {
+        self.with_mut(|metadata| metadata.file_id_references.insert(file_id));
+    }
+
+    pub(crate) fn remove_file_id_reference(&self, file_id: u32) {
+        self.with_mut(|metadata| metadata.file_id_references.remove(&file_id));
     }
 
     pub(crate) fn merge_missing(&self, source: HashMap<String, ProcessVfsMetadata>) {
