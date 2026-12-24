@@ -589,8 +589,8 @@ pub(super) fn ppc_standard_file_folder_popup_rect(
     .saturating_add(PPC_STANDARD_FILE_FOLDER_POPUP_CHROME)
     .min(list_width)
     .max(base.3 - base.1);
-    let left = list.1 + (list_width - width) / 2;
-    (base.0, left, base.2, left + width)
+    let left = list.1.saturating_add((list_width - width) / 2);
+    (base.0, left, base.2, left.saturating_add(width))
 }
 
 /// The popup's menu drops from the popup's bottom-left corner.

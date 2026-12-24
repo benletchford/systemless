@@ -193,6 +193,19 @@ fn ppc_sf_custom_cancel_item(mode: PpcStandardFileMode) -> i16 {
     }
 }
 
+/// Whether Standard File can draw in a rectangle of an application's item
+/// list: not empty, no wider or taller than a coordinate can express, and far
+/// enough from the coordinate limits for the folder menu beside it.
+fn ppc_sf_custom_rect_is_usable(rect: &(i16, i16, i16, i16)) -> bool {
+    const LIMIT: i16 = 30_000;
+    let (top, left, bottom, right) = *rect;
+    [top, left, bottom, right]
+        .iter()
+        .all(|edge| (-LIMIT..=LIMIT).contains(edge))
+        && bottom.checked_sub(top).is_some_and(|height| height > 0)
+        && right.checked_sub(left).is_some_and(|width| width > 0)
+}
+
 pub(super) fn ppc_sf_custom_rects(
     items: &[PpcDialogItemView],
     mode: PpcStandardFileMode,
@@ -203,7 +216,7 @@ pub(super) fn ppc_sf_custom_rects(
             .get(number - 1)
             .filter(|item| item.is_user_item())
             .map(|item| item.rect)
-            .filter(|rect| rect.2 > rect.0 && rect.3 > rect.1)
+            .filter(ppc_sf_custom_rect_is_usable)
     };
     let row_height = PPC_STANDARD_FILE_GET_ROW_HEIGHT;
     let tall_enough = |rect: &(i16, i16, i16, i16)| rect.2 - rect.0 >= row_height * 2 + 4;
@@ -222,7 +235,9 @@ pub(super) fn ppc_sf_custom_rects(
         ),
         (_, Some(list)) => (Some(list), None),
     };
-    let whole_list = list.map(|list| (list.0, list.1, list.2, scroll.map_or(list.3, |s| s.3)));
+    let whole_list = list
+        .map(|list| (list.0, list.1, list.2, scroll.map_or(list.3, |s| s.3)))
+        .filter(ppc_sf_custom_rect_is_usable);
     // The System 7 layouts give the folder popup its own item; older
     // layouts get it centred above the list, where System 7 draws it.
     let popup_base = if ppc_sf_custom_is_modern(mode) {

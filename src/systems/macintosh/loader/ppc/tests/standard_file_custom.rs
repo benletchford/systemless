@@ -928,3 +928,54 @@ fn original_get_dialog_with_an_empty_scroll_bar_item_keeps_the_bar_in_the_list()
         (Some((75, 10, 221, 187)), Some((75, 186, 221, 202)))
     );
 }
+
+#[test]
+fn oversized_dialog_items_are_not_used_as_the_file_list() {
+    use super::super::dispatch_dialog::ppc_parse_dialog_items;
+    use super::super::dispatch_standard_file::PpcStandardFileMode;
+    use super::super::dispatch_standard_file_custom::ppc_sf_custom_rects;
+    let user = PPC_DIALOG_ITEM_USER_ITEM;
+    let rects = |mode, list: (i16, i16, i16, i16), scroll: (i16, i16, i16, i16)| {
+        let mut items: Vec<_> = (0..6)
+            .map(|_| make_test_ditl_item_typed(0, 0, 0, 0, user, b""))
+            .collect();
+        for (top, left, bottom, right) in [list, scroll] {
+            items.push(make_test_ditl_item_typed(top, left, bottom, right, user, b""));
+        }
+        let items = ppc_parse_dialog_items(&make_test_ditl(&items)).unwrap();
+        ppc_sf_custom_rects(&items, mode, &[(42, b"Folder".to_vec())])
+    };
+    let list = (75, 10, 221, 202);
+    let bar = (75, 201, 221, 217);
+    let wide = (75, -20_000, 221, 20_000);
+    let tall = (-20_000, 10, 20_000, 202);
+    let far = (75, 32_700, 221, 32_760);
+    for mode in [
+        PpcStandardFileMode::GetLegacy,
+        PpcStandardFileMode::GetModern,
+        PpcStandardFileMode::PutModern,
+    ] {
+        for oversized in [wide, tall, far] {
+            assert_eq!(rects(mode, oversized, bar).list, None);
+        }
+    }
+    // Without a usable scroll bar item, the bar is drawn inside the list.
+    for oversized in [wide, tall, far] {
+        let rects = rects(PpcStandardFileMode::GetLegacy, list, oversized);
+        assert_eq!(rects.list, Some((75, 10, 221, 187)));
+        assert_eq!(rects.scroll, Some((75, 186, 221, 202)));
+    }
+    // Each item is usable, but a rectangle around both is not.
+    let apart = rects(
+        PpcStandardFileMode::GetLegacy,
+        (75, -20_000, 221, -19_800),
+        (75, 20_000, 221, 20_016),
+    );
+    assert!(apart.list.is_some() && apart.scroll.is_some());
+    // A folder popup much wider than a list near the left limit.
+    let _ = rects(
+        PpcStandardFileMode::GetModern,
+        (75, -30_000, 221, -29_800),
+        (40, -10_000, 60, 20_000),
+    );
+}
