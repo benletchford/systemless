@@ -2110,7 +2110,7 @@ fn track_control_scrollbar_arrow_calls_action_proc_with_part_code() {
     let trap_pc = 0x0012_3454;
     let action_proc = bus.alloc(2);
     bus.write_word(action_proc, 0x4E75); // RTS
-    let (ctrl_handle, _) =
+    let (ctrl_handle, ctrl_ptr) =
         alloc_scrollbar_control(&mut disp, &mut bus, (60, 240, 220, 256), 255, 0, 40, 0, 100);
 
     cpu.write_reg(Register::PC, trap_pc + 2);
@@ -2126,6 +2126,7 @@ fn track_control_scrollbar_arrow_calls_action_proc_with_part_code() {
         .unwrap();
 
     assert_eq!(bus.read_word(sp + 12), 21, "down arrow is inDownButton");
+    assert_eq!(bus.read_byte(ctrl_ptr + 17), 21, "highlight before the first callback");
     let trampoline = disp.control_def_trampoline;
     assert_ne!(trampoline, 0);
     assert_eq!(cpu.read_reg(Register::PC), trampoline);
@@ -2189,17 +2190,24 @@ fn track_control_scrollbar_arrow_calls_action_proc_with_part_code() {
         disp.dispatch_control(true, 0x168, &mut cpu, &mut bus).unwrap().unwrap();
         assert_eq!(cpu.read_reg(Register::PC), trampoline);
         assert_eq!(bus.read_word(trampoline + 12), 0);
+        assert_eq!(bus.read_byte(ctrl_ptr + 17), 0, "outside the armed arrow");
         cpu.write_reg(Register::PC, trap_pc + 2);
         cpu.write_reg(Register::A7, sp);
         disp.dispatch_control(true, 0x168, &mut cpu, &mut bus).unwrap().unwrap();
     }
     disp.input_state.set_mouse_position_for_test((210, 248));
+    cpu.write_reg(Register::PC, trap_pc + 2);
+    disp.dispatch_control(true, 0x168, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+    assert_eq!(bus.read_byte(ctrl_ptr + 17), 21, "reenter before repeat");
     disp.input_state.set_mouse_button_for_test(false);
     cpu.write_reg(Register::PC, trap_pc + 2);
     disp.dispatch_control(true, 0x168, &mut cpu, &mut bus)
         .unwrap()
         .unwrap();
     assert!(disp.control_tracking.is_none());
+    assert_eq!(bus.read_byte(ctrl_ptr + 17), 0, "restore on release");
     assert_eq!(cpu.read_reg(Register::A7), sp + 12);
     assert_eq!(bus.read_word(sp + 12), 21);
 }
@@ -5130,6 +5138,22 @@ fn classic_indexed_scrollbar_dims_only_inactive_interior() {
         assert_eq!(bus.read_byte(base + 25 * 128 + 14), ink, "divider");
         assert_eq!(bus.read_byte(base + 16 * 128 + 10), 255, "frame");
         assert_eq!(bus.read_byte(base + 16 * 128 + 12), 0, "background");
+    }
+}
+
+#[test]
+fn classic_pressed_scrollbar_arrows_reverse_only_the_interior() {
+    let (mut disp, _, mut bus) = setup_with_port();
+    let base = bus.alloc(128 * 128);
+    disp.set_screen_mode_for_test(base, 128, 128, 128, 8);
+    disp.device_clut.replace([[0xffff; 3]; 256]);
+    disp.device_clut.set_entry(255, [0; 3]);
+    for (bottom, right, part, x, y) in [(110, 26, 20, 10, 10), (26, 110, 21, 94, 10)] {
+        disp.draw_scroll_bar(&mut bus, 10, 10, bottom, right, 0, 0, 10, part);
+        let button = base + y * 128 + x;
+        assert_eq!(bus.read_byte(button + 8 * 128 + 8), 0, "white glyph");
+        assert_eq!(bus.read_byte(button + 2 * 128 + 2), 255, "black fill");
+        assert_eq!(bus.read_byte(button + 8), 255, "black frame");
     }
 }
 
