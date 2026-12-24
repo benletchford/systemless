@@ -7109,21 +7109,25 @@ fn ppc_modal_dialog(
                         let end = memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET).unwrap_or(0).min(length);
                         // TERec stores sorted endpoints. Reuse direction only
                         // while the guest still has the same selection.
-                        let (anchor, focus) = match previous_selection {
-                            Some((handle, a, f)) if handle == te_handle
-                                && (a.min(f), a.max(f)) == (start, end) => (a, f),
+                        let direction = previous_selection.filter(|&(handle, a, f)| {
+                            shift && handle == te_handle && (a.min(f), a.max(f)) == (start, end)
+                        });
+                        let (anchor, focus) = match direction {
+                            Some((_, a, f)) => (a, f),
                             _ if matches!(character, 0x1c | 0x1e) => (end, start),
                             _ => (start, end),
                         };
+                        // A double-click selects a word without a moving edge.
+                        // Mac OS 8.1 steps past the requested edge even with
+                        // Shift held. Keep directed drags extensible.
+                        let extend = shift && (!horizontal || start == end || direction.is_some());
                         let caret = match character {
-                            0x1c if !shift && start != end => start,
-                            0x1d if !shift && start != end => end,
                             0x1c => focus.saturating_sub(1),
                             0x1d => focus.saturating_add(1).min(length),
                             0x1e => 0,
                             _ => length,
                         };
-                        let anchor = if shift {
+                        let anchor = if extend {
                             startup.modal_shift_selection = Some((te_handle, anchor, caret));
                             anchor
                         } else {
