@@ -1172,28 +1172,9 @@ fn ppc_icon_id_region_storage(
             .as_slice()
             .get(plane..plane * 2)
             .ok_or(PPC_PARAM_ERR)?;
-        let (top, left, bottom, right) = rect;
-        let placed = PpcPlacedIconMask::new(mask, width, height, rect, alignment);
-        let rows: Vec<Vec<i16>> = (top..bottom)
-            .map(|v| {
-                let mut row = Vec::new();
-                let mut inside = false;
-                for h in left..right {
-                    let covered = placed
-                        .as_ref()
-                        .is_some_and(|mask| mask.covers(i32::from(v), i32::from(h)));
-                    if covered != inside {
-                        row.push(h);
-                        inside = covered;
-                    }
-                }
-                if inside {
-                    row.push(right);
-                }
-                row
-            })
-            .collect();
-        return ppc_region_storage_from_rows(top, &rows)
+        let rows = PpcPlacedIconMask::new(mask, width, height, rect, alignment)
+            .map_or_else(Vec::new, |placed| placed.rows(rect));
+        return ppc_region_storage_from_rows(rect.0, &rows)
             .filter(|storage| storage.len() <= usize::from(u16::MAX))
             .ok_or(PPC_RGN_TOO_BIG_ERR);
     }
@@ -1390,7 +1371,7 @@ fn ppc_plot_icon_suite(
 
 /// A one-bit icon mask stretched into a rectangle and then aligned by its
 /// inked edges, as PlotCIcon draws it.
-struct PpcPlacedIconMask<'a> {
+pub(super) struct PpcPlacedIconMask<'a> {
     mask: &'a [u8],
     mask_width: usize,
     mask_height: usize,
@@ -1403,7 +1384,7 @@ struct PpcPlacedIconMask<'a> {
 
 impl<'a> PpcPlacedIconMask<'a> {
     /// `None` when the rectangle or the mask is empty.
-    fn new(
+    pub(super) fn new(
         mask: &'a [u8],
         mask_width: usize,
         mask_height: usize,
@@ -1437,7 +1418,7 @@ impl<'a> PpcPlacedIconMask<'a> {
         }
         let (ink_top, ink_left, ink_bottom, ink_right) = ink?;
         let project = |value: usize, source: usize, start: i32, size: i32| {
-            start + ((value as i32 * size + source as i32 - 1) / source as i32)
+            start + Self::project(value, source, size)
         };
         let shift = |mode: u16, start: i32, end: i32, first: i32, last: i32| match mode {
             1 => (start + end - first - last) / 2,
@@ -1462,11 +1443,52 @@ impl<'a> PpcPlacedIconMask<'a> {
         Some(placed)
     }
 
+    /// The first of `size` destination pixels that shows source pixel `value`.
+    fn project(value: usize, source: usize, size: i32) -> i32 {
+        (value as i32 * size + source as i32 - 1) / source as i32
+    }
+
+    /// The horizontal inversion points of each row of `clip`.
+    pub(super) fn rows(&self, clip: (i16, i16, i16, i16)) -> Vec<Vec<i16>> {
+        let (top, left, bottom, right) = clip;
+        let source_rows: Vec<Vec<i16>> = (0..self.mask_height)
+            .map(|y| {
+                let mut row = Vec::new();
+                let mut x = 0;
+                while x < self.mask_width {
+                    let start = x;
+                    while x < self.mask_width && self.mask_at(x, y) {
+                        x += 1;
+                    }
+                    let [first, last] = [start, x].map(|x| {
+                        (self.left + Self::project(x, self.mask_width, self.width))
+                            .clamp(i32::from(left), i32::from(right)) as i16
+                    });
+                    if first < last {
+                        row.extend([first, last]);
+                    }
+                    x += 1;
+                }
+                row
+            })
+            .collect();
+        (top..bottom)
+            .map(|v| {
+                let v = i32::from(v) - self.top;
+                if (0..self.height).contains(&v) {
+                    source_rows[(v * self.mask_height as i32 / self.height) as usize].clone()
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect()
+    }
+
     fn mask_at(&self, x: usize, y: usize) -> bool {
         self.mask[y * self.mask_width / 8 + x / 8] & (0x80 >> (x % 8)) != 0
     }
 
-    fn covers(&self, v: i32, h: i32) -> bool {
+    pub(super) fn covers(&self, v: i32, h: i32) -> bool {
         let (v, h) = (v - self.top, h - self.left);
         if v < 0 || h < 0 || v >= self.height || h >= self.width {
             return false;

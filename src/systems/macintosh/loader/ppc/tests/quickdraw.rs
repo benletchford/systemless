@@ -7718,6 +7718,45 @@ fn hle_icon_id_to_rgn_returns_the_mask_plot_icon_id_would_draw() {
     // An empty mask gives an empty region, not an error.
     assert_eq!(run(square, 0, 701, region), (0, Some((0, 0, 0, 0))));
     assert_eq!(run(square, 0, 700, 0).0, i32::from(PPC_PARAM_ERR));
+    // The largest rectangle, plain and aligned at the bottom right.
+    let largest = (i16::MIN, i16::MIN, i16::MAX, i16::MAX);
+    assert_eq!(
+        run(largest, 0, 700, region),
+        (0, Some((-24576, -20480, -8192, 8192)))
+    );
+    assert_eq!(
+        run(largest, 0xf, 700, region),
+        (0, Some((16383, 4095, 32767, 32767)))
+    );
+    assert_eq!(run(largest, 0, 701, region), (0, Some((0, 0, 0, 0))));
+}
+
+#[test]
+fn icon_mask_rows_match_hit_testing_at_every_scale_and_alignment() {
+    use super::super::dispatch_cursor::PpcPlacedIconMask;
+    // Separate runs, single pixels and both edges of a 16 by 16 mask.
+    let mut mask = [0u8; 32];
+    let inked = [(0, 0x8001u16), (3, 0x5a5a), (4, 0xffff), (15, 0xc003)];
+    for (row, bits) in inked {
+        mask[row * 2..row * 2 + 2].copy_from_slice(&bits.to_be_bytes());
+    }
+    for clip in [(0, 0, 16, 16), (-7, 5, 4, 42), (3, -20, 40, -13)] {
+        for alignment in 0..16 {
+            let placed = PpcPlacedIconMask::new(&mask, 16, 16, clip, alignment).unwrap();
+            let rows = placed.rows(clip);
+            assert_eq!(rows.len(), (clip.2 - clip.0) as usize);
+            for (v, row) in (clip.0..clip.2).zip(&rows) {
+                for h in clip.1..clip.3 {
+                    let inside = row.iter().filter(|edge| **edge <= h).count() % 2 == 1;
+                    assert_eq!(
+                        inside,
+                        placed.covers(i32::from(v), i32::from(h)),
+                        "clip {clip:?}, alignment {alignment}, pixel ({v}, {h})"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]
