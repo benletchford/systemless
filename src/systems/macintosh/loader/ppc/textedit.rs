@@ -1947,7 +1947,9 @@ pub(super) fn ppc_te_click(
             {
                 usize::from(a)
             }
-            _ if offset < old_start => old_end,
+            // With no tracked direction, Shift-clicking the start of a
+            // selected word keeps its far edge anchored (Mac OS 8.1).
+            _ if offset <= old_start => old_end,
             _ => old_start,
         };
         (fixed.min(offset), fixed.max(offset), (fixed, fixed))

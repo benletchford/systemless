@@ -3093,6 +3093,18 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
     assert_eq!(selection(&mut loaded), (5, 6));
     assert_eq!(edge_probe(&mut loaded), white);
 
+    // Shift-clicking the start of a double-clicked word keeps it selected.
+    // Clicking inside a fresh word selection still selects its prefix.
+    for (when, h, expected) in [(5300, middle, (0, 5)), (5400, middle + 1, (0, 1))] {
+        modal(&mut loaded, PpcQueuedEvent { when, ..pointer(1, 86) });
+        modal(&mut loaded, PpcQueuedEvent { when: when + 5, ..pointer(1, 86) });
+        assert_eq!(selection(&mut loaded), (0, 5));
+        modal(&mut loaded, PpcQueuedEvent {
+            when: when + 45, modifiers: 0x0200, ..pointer(1, h)
+        });
+        assert_eq!(selection(&mut loaded), expected);
+    }
+
     // Horizontal arrows move the caret without cancelling the pair
     // or restarting DoubleTime when the key is pressed.
     for (when, key_time, second, expected) in [
