@@ -2193,6 +2193,28 @@ fn te_cal_text_takes_the_text_length_from_a_replaced_text_handle() {
 }
 
 #[test]
+fn ppc_te_word_bounds_include_control_symbols_before_nonbreaking_spaces() {
+    // Mac OS 8.1 Find File selects the symbol, Option-Space and letter
+    // together, without including a letter directly before the symbol.
+    for symbol in [0x0B, 0x11] {
+        let text = [b'a', symbol, 0xCA, b'b'];
+        assert_eq!(ppc_te_word_bounds(&text, 0), (0, 1));
+        for offset in 1..4 {
+            assert_eq!(ppc_te_word_bounds(&text, offset), (1, 4));
+        }
+        let bridged = [b'a', 0xCA, symbol, 0xCA, b'b'];
+        for offset in 0..5 {
+            assert_eq!(ppc_te_word_bounds(&bridged, offset), (0, 5));
+        }
+        assert_eq!(ppc_te_word_bounds(&[symbol, b' ', b'b'], 0), (0, 1));
+    }
+    for boundary in [0, b'\t', b'\n', b'\r'] {
+        assert_eq!(ppc_te_word_bounds(&[boundary, 0xCA, b'b'], 0), (0, 1));
+    }
+    assert_eq!(ppc_te_word_bounds_with_lf(b"\n\xCAb", 0, true), (0, 3));
+}
+
+#[test]
 fn ppc_te_word_bounds_include_control_symbols_after_nonbreaking_spaces() {
     for offset in 0..3 {
         assert_eq!(ppc_te_word_bounds_with_lf(b"a\xCA\nb", offset, true), (0, 3));
