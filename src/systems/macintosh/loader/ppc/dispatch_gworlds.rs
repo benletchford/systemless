@@ -106,9 +106,7 @@ pub(super) fn dispatch_gworld_import(
             // portRect and returns the caller's Rect pointer.
             let port = cpu.gpr[3];
             let out_rect = cpu.gpr[4];
-            let bounds = gworlds
-                .iter()
-                .any(|record| record.port == port)
+            let bounds = ppc_port_is_open(gworlds, port)
                 .then(|| ppc_read_rect(memory, port.wrapping_add(16)))
                 .flatten();
             let result = match bounds {

@@ -3952,7 +3952,7 @@ fn hle_import_runner_handles_get_gworld_outputs() {
 
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
-    assert_eq!(loaded.memory.read_u32_be(port_ptr), Some(PPC_MAIN_GWORLD));
+    assert_eq!(loaded.memory.read_u32_be(port_ptr), Some(PPC_WMGR_PORT));
 }
 
 #[test]

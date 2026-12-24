@@ -616,7 +616,7 @@ fn low_memory_driver_paging_and_printing_calls_report_the_runtime_state() {
     );
 
     run_test_import(&mut loaded, toolbox(PpcToolboxCompatOperation::WMgrPort));
-    assert_eq!(loaded.cpu.gpr[3], PPC_MAIN_GWORLD);
+    assert_eq!(loaded.cpu.gpr[3], PPC_WMGR_PORT);
     run_test_import(
         &mut loaded,
         toolbox(PpcToolboxCompatOperation::GetPageState),

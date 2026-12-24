@@ -180,7 +180,9 @@ pub(super) fn dispatch_palette_import(
             Some(PpcImportAction::Return(ppc_i16_result(updates as i16)))
         }
         PpcImportDispatcherTarget::NSetPalette => {
-            let window_ptr = cpu.gpr[3];
+            // A palette set on either Window Manager port belongs to the
+            // screen; WindowPtr(-1) and NIL pass through unchanged.
+            let window_ptr = ppc_screen_record_port(cpu.gpr[3]);
             let palette_handle = cpu.gpr[4];
             let updates = cpu.gpr[5] as u16;
             if palette_handle != 0 && window_ptr != 0 {

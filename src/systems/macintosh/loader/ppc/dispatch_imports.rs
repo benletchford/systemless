@@ -1015,7 +1015,8 @@ pub(crate) fn dispatch_supported_import(
         | PpcImportDispatcherTarget::FrontWindow | PpcImportDispatcherTarget::SetWinColor
         | PpcImportDispatcherTarget::PaintOne | PpcImportDispatcherTarget::PaintBehind
         | PpcImportDispatcherTarget::CalcVisBehind | PpcImportDispatcherTarget::SelectWindow
-        | PpcImportDispatcherTarget::GetWMgrPort | PpcImportDispatcherTarget::FindWindow
+        | PpcImportDispatcherTarget::GetWMgrPort | PpcImportDispatcherTarget::GetCWMgrPort
+        | PpcImportDispatcherTarget::FindWindow
         | PpcImportDispatcherTarget::PinRect | PpcImportDispatcherTarget::GetWVariant
         | PpcImportDispatcherTarget::ClipAbove | PpcImportDispatcherTarget::SaveOld
         | PpcImportDispatcherTarget::DrawNew | PpcImportDispatcherTarget::DragGrayRgn

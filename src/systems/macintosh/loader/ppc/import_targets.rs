@@ -368,6 +368,7 @@ pub enum PpcImportDispatcherTarget {
     GetPortBounds,
     GetPortBitMapForCopyBits,
     GetWMgrPort,
+    GetCWMgrPort,
     SetPort,
     GetGDevice,
     SetGDevice,
@@ -3933,9 +3934,8 @@ pub(crate) fn dispatcher_target_for_import(
         ("InterfaceLib" | "CarbonLib", "GetPortBitMapForCopyBits" | "getportbitmapforcopybits") => {
             PpcImportDispatcherTarget::GetPortBitMapForCopyBits
         }
-        ("InterfaceLib", "GetWMgrPort") | ("InterfaceLib", "GetCWMgrPort") => {
-            PpcImportDispatcherTarget::GetWMgrPort
-        }
+        ("InterfaceLib", "GetWMgrPort") => PpcImportDispatcherTarget::GetWMgrPort,
+        ("InterfaceLib", "GetCWMgrPort") => PpcImportDispatcherTarget::GetCWMgrPort,
         ("InterfaceLib", "SetPort") => PpcImportDispatcherTarget::SetPort,
         ("InterfaceLib", "GetGDevice" | "LMGetTheGDevice") => PpcImportDispatcherTarget::GetGDevice,
         ("InterfaceLib", "SetGDevice") => PpcImportDispatcherTarget::SetGDevice,

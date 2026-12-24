@@ -7,7 +7,8 @@ pub(crate) fn ppc_live_gworld_ctable_handle(
     gworlds: &[PpcGWorldRecord],
     gworld: u32,
 ) -> Option<u32> {
-    let record = gworlds.iter().find(|record| record.port == gworld)?;
+    let record_port = ppc_screen_record_port(gworld);
+    let record = gworlds.iter().find(|record| record.port == record_port)?;
     let is_color = gworld
         .checked_add(6)
         .and_then(|row_bytes| memory.read_u16_be(row_bytes))

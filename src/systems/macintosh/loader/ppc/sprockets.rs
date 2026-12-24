@@ -2075,6 +2075,17 @@ fn ppc_dsp_capture_desktop(
     if let Some(screen_bits) = screen_bits {
         screen_geometry.push((screen_bits, ppc_memory_read_bytes(memory, screen_bits, 14)?));
     }
+    // The basic Window Manager port's portBits, portRect and visRgn follow
+    // the display mode too.
+    if let Some(bytes) = ppc_memory_read_bytes(memory, PPC_WMGR_PORT + 2, 22) {
+        screen_geometry.push((PPC_WMGR_PORT + 2, bytes));
+    }
+    if let Some(ptr) = ppc_rgn_ptr(memory, PPC_WMGR_VIS_RGN_HANDLE) {
+        let size = u32::from(memory.read_u16_be(ptr).unwrap_or(10).max(10));
+        if let Some(bytes) = ppc_memory_read_bytes(memory, ptr, size) {
+            screen_geometry.push((ptr, bytes));
+        }
+    }
     Some(PpcDspDesktopSnapshot {
         screen_bytes,
         gdevice_bytes,

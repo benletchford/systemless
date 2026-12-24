@@ -7176,7 +7176,11 @@ fn window_invalidation_update_and_drawing_commands_dispatch_with_canonical_evalu
 }
 
 #[test]
-fn get_wmgr_port_writes_main_gworld() {
+fn get_wmgr_port_writes_the_basic_port_and_get_cwmgr_port_the_color_port() {
+    // GetWMgrPort returns the Window Manager port, a basic GrafPort, and
+    // GetCWMgrPort the colour Window Manager port, a CGrafPort. Inside
+    // Macintosh: Macintosh Toolbox Essentials (1992), Window Manager;
+    // Imaging With QuickDraw (1994) for the two port layouts.
     let pef = synthetic_pef_with_library_import(b"InterfaceLib", b"GetWMgrPort");
     let mut loaded = load_pef_application(&pef).unwrap();
     let port_out = PPC_DATA_BASE + 0x1000;
@@ -7189,9 +7193,77 @@ fn get_wmgr_port_writes_main_gworld() {
     let probe = loaded.run_with_hle_imports(64);
     assert_eq!(probe.handled_import_count, 1);
     assert_eq!(probe.unsupported_import_index, None);
-    assert_eq!(loaded.memory.read_u32_be(port_out), Some(PPC_MAIN_GWORLD));
+    assert_eq!(loaded.memory.read_u32_be(port_out), Some(PPC_WMGR_PORT));
+
+    loaded.cpu.gpr[3] = port_out + 4;
+    run_test_import(
+        &mut loaded,
+        dispatcher_target_for_import("InterfaceLib", "GetCWMgrPort"),
+    );
+    assert_eq!(
+        loaded.memory.read_u32_be(port_out + 4),
+        Some(PPC_MAIN_GWORLD)
+    );
+    assert_eq!(
+        loaded.memory.read_u16_be(PPC_MAIN_GWORLD + 6).unwrap() & 0xc000,
+        0xc000
+    );
+
+    // LMGetWMgrPort and the WMgrPort global name the same basic port.
+    run_test_import(
+        &mut loaded,
+        dispatcher_target_for_import("InterfaceLib", "LMGetWMgrPort"),
+    );
+    assert_eq!(loaded.cpu.gpr[3], PPC_WMGR_PORT);
+    assert_eq!(loaded.memory.read_u32_be(0x09DE), Some(PPC_WMGR_PORT));
+
+    // The basic port holds screenBits inline and OpenPort's defaults.
+    // Imaging With QuickDraw (1994), Table 2-2.
+    let port = PPC_WMGR_PORT;
+    let screen = (
+        0,
+        0,
+        ppc_main_screen_height() as i16,
+        ppc_main_screen_width() as i16,
+    );
+    assert_eq!(
+        loaded.memory.read_u32_be(port + 2),
+        Some(PPC_MAIN_SCREEN_BASE)
+    );
+    assert_eq!(
+        loaded.memory.read_u16_be(port + 6),
+        Some(ppc_main_screen_row_bytes() as u16)
+    );
+    assert_eq!(ppc_read_rect(&mut loaded.memory, port + 8), Some(screen));
+    assert_eq!(ppc_read_rect(&mut loaded.memory, port + 16), Some(screen));
+    let vis_rgn = loaded.memory.read_u32_be(port + 24).unwrap();
+    assert_ne!(vis_rgn, PPC_MAIN_VIS_RGN_HANDLE);
+    assert_eq!(ppc_read_rgn_bbox(&mut loaded.memory, vis_rgn), Some(screen));
+    assert_eq!(
+        loaded.memory.read_u32_be(port + 28),
+        Some(PPC_MAIN_CLIP_RGN_HANDLE)
+    );
+    assert_eq!(
+        ppc_memory_read_bytes(&mut loaded.memory, port + 32, 8),
+        Some(vec![0; 8])
+    );
+    assert_eq!(
+        ppc_memory_read_bytes(&mut loaded.memory, port + 40, 8),
+        Some(vec![0xff; 8])
+    );
+    assert_eq!(
+        ppc_memory_read_bytes(&mut loaded.memory, port + 52, 6),
+        Some(vec![0, 1, 0, 1, 0, 8])
+    );
+    assert_eq!(
+        ppc_memory_read_bytes(&mut loaded.memory, port + 58, 8),
+        Some(vec![0xff; 8])
+    );
+    assert_eq!(loaded.memory.read_u32_be(port + 104), Some(0));
 
     // Null pointer handles gracefully
+    loaded.imports[0].dispatcher_target =
+        dispatcher_target_for_import("InterfaceLib", "GetWMgrPort");
     loaded.cpu.pc = loaded.entry_pc;
     loaded.cpu.lr = PPC_HALT_PC;
     loaded.cpu.gpr[3] = 0;
@@ -13957,4 +14029,394 @@ fn ppc_occlusion_row_span_save_restore_preserves_8bpp_and_16bpp_pixels_and_kiosk
             );
         }
     }
+}
+
+#[test]
+fn window_definition_port_idiom_leaves_a_black_pen_and_a_white_background() {
+    // A window definition copies the pen and text fields of the basic
+    // Window Manager port into the colour one and installs its pnPat and
+    // bkPat there, reading both ports at basic GrafPort offsets.
+    use PpcImportDispatcherTarget as T;
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"GetWMgrPort")).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(scratch, vec![0; 0x40]);
+    let gray = scratch + 0x10;
+    loaded
+        .memory
+        .write_bytes(gray, &[0xaa, 0x55, 0xaa, 0x55, 0xaa, 0x55, 0xaa, 0x55])
+        .unwrap();
+    let pen_pat = T::QuickDrawCompatibility(PpcQuickDrawCompatibilityOperation::PenPat);
+    let back_pat = T::QuickDrawCompatibility(PpcQuickDrawCompatibilityOperation::BackPat);
+
+    loaded.cpu.gpr[3] = scratch;
+    run_test_import(&mut loaded, T::GetWMgrPort);
+    loaded.cpu.gpr[3] = scratch + 4;
+    run_test_import(&mut loaded, T::GetCWMgrPort);
+    let wmgr_port = loaded.memory.read_u32_be(scratch).unwrap();
+    let color_port = loaded.memory.read_u32_be(scratch + 4).unwrap();
+    assert_ne!(wmgr_port, color_port);
+
+    // The colour port starts with patterns and a pen of its own.
+    loaded.cpu.gpr[3] = color_port;
+    run_test_import(&mut loaded, T::SetPort);
+    loaded.cpu.gpr[3] = gray;
+    run_test_import(&mut loaded, pen_pat);
+    loaded.cpu.gpr[3] = gray;
+    run_test_import(&mut loaded, back_pat);
+    loaded
+        .memory
+        .write_bytes(color_port + 52, &[0, 3, 0, 3, 0, 10])
+        .unwrap();
+
+    for (offset, count) in [(0x30u32, 10u32), (0x42, 14)] {
+        loaded.cpu.gpr[3] = wmgr_port + offset;
+        loaded.cpu.gpr[4] = color_port + offset;
+        loaded.cpu.gpr[5] = count;
+        run_test_import(&mut loaded, T::BlockMove);
+    }
+    loaded.cpu.gpr[3] = wmgr_port + 0x3a;
+    run_test_import(&mut loaded, pen_pat);
+    loaded.cpu.gpr[3] = wmgr_port + 0x20;
+    run_test_import(&mut loaded, back_pat);
+
+    assert_eq!(
+        loaded.memory.read_u16_be(color_port + 6).unwrap() & 0xc000,
+        0xc000
+    );
+    assert_eq!(
+        ppc_port_pen_pattern(&mut loaded.memory, color_port),
+        [0xff; 8]
+    );
+    assert_eq!(loaded.toolbox_startup.quickdraw_back_pattern, [0; 8]);
+    assert_eq!(
+        ppc_memory_read_bytes(&mut loaded.memory, color_port + 52, 6),
+        Some(vec![0, 1, 0, 1, 0, 8])
+    );
+    assert_eq!(
+        loaded
+            .memory
+            .read_u16_be(color_port + PPC_CGRAF_PORT_TX_MODE_OFFSET),
+        Some(PPC_QD_TEXT_MODE_SRC_OR as u16)
+    );
+    // The basic port keeps its own patterns.
+    assert_eq!(
+        ppc_memory_read_bytes(&mut loaded.memory, wmgr_port + 58, 8),
+        Some(vec![0xff; 8])
+    );
+}
+
+#[test]
+fn drawing_through_the_basic_window_manager_port_reaches_the_screen_clipped() {
+    // The basic port's portBits addresses the screen, so drawing in it goes
+    // to the screen at the screen's depth (Imaging With QuickDraw (1994),
+    // pp. 2-38--2-40 and 4-5), through the port's visRgn and clipRgn. The
+    // port follows the screen through each depth change.
+    use PpcImportDispatcherTarget as T;
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"PaintRect")).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(scratch, vec![0; 0x40]);
+    let port = PPC_WMGR_PORT;
+    for depth in [8u32, 16, 8] {
+        loaded.cpu.gpr[3] = PPC_MAIN_GDEVICE;
+        loaded.cpu.gpr[4] = depth;
+        loaded.cpu.gpr[5] = 1;
+        loaded.cpu.gpr[6] = 1;
+        run_test_import(&mut loaded, T::SetDepth);
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+        assert_eq!(
+            loaded.memory.read_u32_be(port + 2),
+            Some(PPC_MAIN_SCREEN_BASE)
+        );
+        assert_eq!(
+            loaded.memory.read_u16_be(port + 6),
+            loaded
+                .memory
+                .read_u16_be(PPC_MAIN_PIXMAP + 4)
+                .map(|row_bytes| row_bytes & 0x3fff)
+        );
+        let surface =
+            ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, port).unwrap();
+        assert_eq!(surface.front_buffer.depth, depth);
+        let screen =
+            ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, PPC_MAIN_GWORLD)
+                .unwrap()
+                .front_buffer;
+        assert_eq!(surface.front_buffer.row_bytes, screen.row_bytes);
+
+        // Start from black rows: index 255 at 8 bits, zero at 16.
+        let black_byte = if depth == 8 { 0xff } else { 0 };
+        loaded
+            .memory
+            .write_bytes(
+                screen.base_addr,
+                &vec![black_byte; (screen.row_bytes * 40) as usize],
+            )
+            .unwrap();
+
+        loaded.cpu.gpr[3] = port;
+        run_test_import(&mut loaded, T::SetPort);
+        assert_eq!(*loaded.current_gworld, port);
+        assert_eq!(*loaded.current_gdevice, PPC_MAIN_GDEVICE);
+        loaded.cpu.gpr[3] = 30; // whiteColor
+        run_test_import(&mut loaded, T::ForeColor);
+        ppc_write_rect(&mut loaded.memory, scratch, 0, 0, 20, 40).unwrap();
+        loaded.cpu.gpr[3] = scratch;
+        run_test_import(&mut loaded, T::ClipRect);
+        ppc_write_rect(&mut loaded.memory, scratch + 8, 10, 20, 30, 60).unwrap();
+        loaded.cpu.gpr[3] = scratch + 8;
+        run_test_import(&mut loaded, T::PaintRect);
+
+        let (white, cleared) = if depth == 8 { (0, 0xff) } else { (0x7fff, 0) };
+        let mut pixel =
+            |x: i32, y: i32| ppc_quickdraw_read_pixel(&mut loaded.memory, screen, (x, y));
+        assert_eq!(pixel(25, 15), Some(white), "depth {depth}");
+        assert_eq!(pixel(39, 19), Some(white), "depth {depth}");
+        assert_eq!(
+            pixel(50, 15),
+            Some(cleared),
+            "right of the clip at depth {depth}"
+        );
+        assert_eq!(
+            pixel(25, 25),
+            Some(cleared),
+            "below the clip at depth {depth}"
+        );
+        assert_eq!(
+            pixel(19, 15),
+            Some(cleared),
+            "left of the rectangle at depth {depth}"
+        );
+
+        ppc_write_rect(
+            &mut loaded.memory,
+            scratch,
+            i16::MIN,
+            i16::MIN,
+            i16::MAX,
+            i16::MAX,
+        )
+        .unwrap();
+        loaded.cpu.gpr[3] = scratch;
+        run_test_import(&mut loaded, T::ClipRect);
+    }
+}
+
+#[test]
+fn basic_window_manager_port_keeps_its_origin_through_a_depth_change() {
+    use PpcImportDispatcherTarget as T;
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"SetDepth")).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(scratch, vec![0; 0x40]);
+    let port = PPC_WMGR_PORT;
+    let (width, height) = (
+        ppc_main_screen_width() as i16,
+        ppc_main_screen_height() as i16,
+    );
+    for depth in [8u32, 16] {
+        if depth == 16 {
+            ppc_set_port_origin(&mut loaded.memory, port, 5, 7).unwrap();
+        }
+        loaded.cpu.gpr[3] = PPC_MAIN_GDEVICE;
+        loaded.cpu.gpr[4] = depth;
+        loaded.cpu.gpr[5] = 1;
+        loaded.cpu.gpr[6] = 1;
+        run_test_import(&mut loaded, T::SetDepth);
+        assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    }
+    let moved = (7, 5, 7 + height, 5 + width);
+    assert_eq!(ppc_read_rect(&mut loaded.memory, port + 8), Some(moved));
+    assert_eq!(ppc_read_rect(&mut loaded.memory, port + 16), Some(moved));
+
+    // Local (5, 7) is still the screen's top left pixel.
+    loaded.cpu.gpr[3] = port;
+    run_test_import(&mut loaded, T::SetPort);
+    loaded.cpu.gpr[3] = 30; // whiteColor
+    run_test_import(&mut loaded, T::ForeColor);
+    ppc_write_rect(&mut loaded.memory, scratch, 7, 5, 8, 6).unwrap();
+    loaded.cpu.gpr[3] = scratch;
+    run_test_import(&mut loaded, T::PaintRect);
+    assert_eq!(
+        loaded.memory.read_u16_be(PPC_MAIN_SCREEN_BASE),
+        Some(0x7fff)
+    );
+    assert_eq!(loaded.memory.read_u16_be(PPC_MAIN_SCREEN_BASE + 2), Some(0));
+}
+
+#[test]
+fn basic_window_manager_port_is_not_a_window() {
+    // InvalRect in either Window Manager port has no window to invalidate.
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"InvalRect")).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(scratch, vec![0; 0x40]);
+    loaded.cpu.gpr[3] = PPC_WMGR_PORT;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetPort);
+    let before = ppc_memory_read_bytes(&mut loaded.memory, PPC_WMGR_PORT, 256);
+    ppc_write_rect(&mut loaded.memory, scratch, 10, 10, 50, 50).unwrap();
+    loaded.cpu.gpr[3] = scratch;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::InvalRect);
+    assert!(!loaded.event_queue.iter().any(|event| event.what == 6));
+    assert_eq!(
+        ppc_memory_read_bytes(&mut loaded.memory, PPC_WMGR_PORT, 256),
+        before
+    );
+
+    // GetPortBounds knows the port.
+    loaded.cpu.gpr[3] = PPC_WMGR_PORT;
+    loaded.cpu.gpr[4] = scratch + 8;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::GetPortBounds);
+    assert_eq!(loaded.cpu.gpr[3], scratch + 8);
+    assert_eq!(
+        ppc_read_rect(&mut loaded.memory, scratch + 8),
+        Some((
+            0,
+            0,
+            ppc_main_screen_height() as i16,
+            ppc_main_screen_width() as i16
+        ))
+    );
+}
+
+#[test]
+fn basic_window_manager_port_keeps_colors_of_its_own() {
+    // Each port has its own foreground and background colours. A basic
+    // GrafPort's fgColor and bkColor hold classic colour constants. Inside
+    // Macintosh Volume I (1985), QuickDraw.
+    use PpcImportDispatcherTarget as T;
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"PaintRect")).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(scratch, vec![0; 0x100]);
+    let port = PPC_WMGR_PORT;
+    loaded.cpu.gpr[3] = PPC_MAIN_GDEVICE;
+    loaded.cpu.gpr[4] = 16;
+    loaded.cpu.gpr[5] = 1;
+    loaded.cpu.gpr[6] = 1;
+    run_test_import(&mut loaded, T::SetDepth);
+    assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
+    let window = create_test_cwindow(
+        &mut loaded,
+        scratch,
+        (200, 200, 300, 400),
+        0,
+        false,
+        u32::MAX,
+    );
+    let color_port = ppc_memory_read_bytes(&mut loaded.memory, PPC_MAIN_GWORLD, 108);
+    let set_port = |loaded: &mut PpcLoadedApp, port: u32| {
+        loaded.cpu.gpr[3] = port;
+        run_test_import(loaded, T::SetPort);
+    };
+    let rgb = scratch + 0x40;
+    let set_rgb = |loaded: &mut PpcLoadedApp, target: T, color: PpcRgbColor| {
+        ppc_write_rgb_color(&mut loaded.memory, rgb, color).unwrap();
+        loaded.cpu.gpr[3] = rgb;
+        run_test_import(loaded, target);
+    };
+    let green = PpcRgbColor {
+        red: 0,
+        green: 0xffff,
+        blue: 0,
+    };
+    let orange = PpcRgbColor {
+        red: 0xffff,
+        green: 0x9000,
+        blue: 0x1000,
+    };
+
+    // A colour set in a window does not follow into the basic port, which
+    // starts black on white.
+    set_port(&mut loaded, window);
+    set_rgb(&mut loaded, T::RGBForeColor, green);
+    set_rgb(&mut loaded, T::RGBBackColor, orange);
+    let window_colors = ppc_port_rgb_colors(&mut loaded.memory, window);
+    assert_eq!(window_colors, Some((green, orange)));
+    set_port(&mut loaded, port);
+    assert_eq!(loaded.quickdraw_fore_color, PPC_RGB_BLACK);
+    assert_eq!(loaded.quickdraw_back_color, PPC_RGB_WHITE);
+    loaded
+        .memory
+        .write_bytes(PPC_MAIN_SCREEN_BASE, &[0xff; 8])
+        .unwrap();
+    ppc_write_rect(&mut loaded.memory, scratch + 0x50, 0, 0, 1, 2).unwrap();
+    loaded.cpu.gpr[3] = scratch + 0x50;
+    run_test_import(&mut loaded, T::PaintRect);
+    assert_eq!(loaded.memory.read_u32_be(PPC_MAIN_SCREEN_BASE), Some(0));
+    assert_eq!(
+        loaded.memory.read_u16_be(PPC_MAIN_SCREEN_BASE + 4),
+        Some(0xffff)
+    );
+
+    // Colours set in the basic port stay with it: fgColor and bkColor hold
+    // the nearest classic constants, and no other port changes.
+    loaded.cpu.gpr[3] = 205; // redColor
+    run_test_import(&mut loaded, T::ForeColor);
+    set_rgb(&mut loaded, T::RGBBackColor, orange);
+    let red = ppc_legacy_qd_color_to_rgb(205);
+    assert_eq!(loaded.memory.read_u32_be(port + 80), Some(205));
+    assert_eq!(loaded.memory.read_u32_be(port + 84), Some(69)); // yellowColor
+    assert_eq!(loaded.memory.read_u16_be(port + 6).unwrap() & 0xc000, 0);
+    loaded.cpu.gpr[3] = rgb;
+    run_test_import(&mut loaded, T::GetForeColor);
+    assert_eq!(ppc_read_rgb_color(&mut loaded.memory, rgb), Some(red));
+    set_port(&mut loaded, window);
+    assert_eq!(loaded.quickdraw_fore_color, green);
+    assert_eq!(loaded.quickdraw_back_color, orange);
+    set_port(&mut loaded, PPC_MAIN_GWORLD);
+    assert_eq!(loaded.quickdraw_fore_color, PPC_RGB_BLACK);
+    assert_eq!(loaded.quickdraw_back_color, PPC_RGB_WHITE);
+    set_port(&mut loaded, port);
+    assert_eq!(loaded.quickdraw_fore_color, red);
+    assert_eq!(loaded.quickdraw_back_color, orange);
+    loaded.cpu.gpr[3] = port;
+    loaded.cpu.gpr[4] = 0;
+    run_test_import(&mut loaded, T::SetGWorld);
+    assert_eq!(loaded.quickdraw_fore_color, red);
+    assert_eq!(loaded.quickdraw_back_color, orange);
+    assert_eq!(
+        ppc_port_rgb_colors(&mut loaded.memory, window),
+        window_colors
+    );
+    assert_eq!(
+        ppc_memory_read_bytes(&mut loaded.memory, PPC_MAIN_GWORLD, 108),
+        color_port
+    );
+
+    // A classic constant other code stores in fgColor is the port's colour.
+    loaded.memory.write_u32_be(port + 80, 409).unwrap(); // blueColor
+    set_port(&mut loaded, port);
+    assert_eq!(loaded.quickdraw_fore_color, ppc_legacy_qd_color_to_rgb(409));
+    assert_eq!(loaded.quickdraw_back_color, orange);
+}
+
+#[test]
+fn basic_window_manager_port_draw_state_reloads_pen_and_text_fields() {
+    // Other code drawing in the shared port changes pnLoc, txMode and txSize
+    // in the port record. Inside Macintosh Volume I (1985), QuickDraw.
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"PaintRect")).unwrap();
+    let port = PPC_WMGR_PORT;
+    loaded.memory.write_u16_be(port + 48, 30).unwrap(); // pnLoc.v
+    loaded.memory.write_u16_be(port + 50, 40).unwrap(); // pnLoc.h
+    loaded.memory.write_u16_be(port + 72, 2).unwrap(); // txMode = srcXor
+    loaded.memory.write_u16_be(port + 74, 14).unwrap(); // txSize
+    let other = PpcRgbColor {
+        red: 0x1234,
+        green: 0x5678,
+        blue: 0x9abc,
+    };
+    let (mut fore, mut back) = (other, other);
+    let (mut pen_h, mut pen_v, mut text_mode, mut text_size) = (0, 0, 0, 0);
+    ppc_restore_process_port_draw_state(
+        &mut loaded.memory,
+        port,
+        &mut fore,
+        &mut back,
+        &mut pen_h,
+        &mut pen_v,
+        &mut text_mode,
+        &mut text_size,
+    );
+    assert_eq!((pen_v, pen_h, text_mode, text_size), (30, 40, 2, 14));
+    assert_eq!(
+        (fore, back),
+        ppc_port_rgb_colors(&mut loaded.memory, port).unwrap()
+    );
 }

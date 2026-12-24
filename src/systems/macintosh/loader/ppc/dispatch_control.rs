@@ -3638,7 +3638,7 @@ pub(super) fn ppc_draw_control_into_open_picture(
             .read_u8(control + PPC_CONTROL_VISIBLE_OFFSET)
             .unwrap_or(0)
             == 0
-        || (!matches!(owner, PPC_MAIN_GWORLD | PPC_DSP_BACK_GWORLD)
+        || (!matches!(owner, PPC_MAIN_GWORLD | PPC_WMGR_PORT | PPC_DSP_BACK_GWORLD)
             && !ppc_window_is_visible(memory, owner))
         || controls
             .iter()
@@ -4835,7 +4835,7 @@ fn ppc_draw_control_with_pen_normal(
         .unwrap_or(0);
     // The screen ports are not windows and have no visibility flag.
     if owner != 0
-        && !matches!(owner, PPC_MAIN_GWORLD | PPC_DSP_BACK_GWORLD)
+        && !matches!(owner, PPC_MAIN_GWORLD | PPC_WMGR_PORT | PPC_DSP_BACK_GWORLD)
         && !ppc_window_is_visible(memory, owner)
     {
         // Controls in an invisible window draw nothing onscreen; ShowWindow

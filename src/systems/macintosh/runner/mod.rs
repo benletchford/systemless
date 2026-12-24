@@ -5626,16 +5626,23 @@ impl FixtureRunner {
             self.dispatcher.screen_mode = (scrn_base, rb, width, height, pixel_size);
         }
         // A PowerPC process's color Window Manager port is its main screen
-        // GWorld, which GetWMgrPort and GetCWMgrPort answer for PowerPC code.
-        // Classic code the process runs through Mixed Mode, such as an
-        // application window definition, draws in the same port through
-        // GetCWMgrPort (Macintosh Toolbox Essentials (1992), pp.
-        // 4-113--4-114). Classic GetWMgrPort returns a basic GrafPort, whose
-        // portBits.bounds callers read as the screen's bounds, so it gets its
-        // own port (Inside Macintosh Volume I (1985), p. I-282), which draws
-        // in the GWorld's pixMap through the GWorld's visRgn and clipRgn.
-        self.dispatcher.window_manager_port = 0;
+        // GWorld, which GetCWMgrPort answers for PowerPC code. Classic code
+        // the process runs through Mixed Mode, such as an application window
+        // definition, draws in the same port through GetCWMgrPort (Macintosh
+        // Toolbox Essentials (1992), pp. 4-113--4-114). GetWMgrPort returns
+        // a basic GrafPort, whose portBits.bounds callers read as the
+        // screen's bounds (Inside Macintosh Volume I (1985), p. I-282). The
+        // process has one, which PowerPC and classic code share; it draws in
+        // the GWorld's pixMap through a visRgn of its own and the GWorld's
+        // clipRgn.
+        self.dispatcher.window_manager_port = crate::loader::ppc::PPC_WMGR_PORT;
+        // The port already draws in the GWorld's pixMap, so the first
+        // classic GetWMgrPort leaves an origin PowerPC code set alone.
+        self.dispatcher.window_manager_port_geometry =
+            crate::loader::ppc::ppc_window_manager_port_geometry(&mut ppc_app.memory);
         self.dispatcher.window_manager_cport = crate::loader::ppc::PPC_MAIN_GWORLD;
+        self.bus
+            .write_long(0x09DE, crate::loader::ppc::PPC_WMGR_PORT); // WMgrPort
 
         self.halted = false;
         self.dispatcher.shutdown_request = None;

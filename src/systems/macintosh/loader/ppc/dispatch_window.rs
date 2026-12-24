@@ -1515,13 +1515,24 @@ pub(super) fn dispatch_window_import(
             }
             Some(PpcImportAction::ReturnPreserve)
         }
-        PpcImportDispatcherTarget::GetWMgrPort => {
+        PpcImportDispatcherTarget::GetWMgrPort | PpcImportDispatcherTarget::GetCWMgrPort => {
+            // GetWMgrPort returns the Window Manager port, a basic GrafPort,
+            // and GetCWMgrPort the colour Window Manager port, a CGrafPort.
+            // Window definitions read pen and pattern fields from the first
+            // at basic GrafPort offsets and draw in the second. Inside
+            // Macintosh: Macintosh Toolbox Essentials (1992), Window
+            // Manager; Imaging With QuickDraw (1994) for the two layouts.
+            let port = if binding.dispatcher_target == PpcImportDispatcherTarget::GetCWMgrPort {
+                PPC_MAIN_GWORLD
+            } else {
+                PPC_WMGR_PORT
+            };
             if let Some(params) =
                 crate::window_manager::evaluate_get_wmgr_port_parameters(cpu.gpr[3])
             {
                 let port_ptr = params.port_ptr();
                 if ppc_memory_can_write_bytes(memory, port_ptr, 4) {
-                    let _ = memory.write_u32_be(port_ptr, PPC_MAIN_GWORLD);
+                    let _ = memory.write_u32_be(port_ptr, port);
                 }
             }
             Some(PpcImportAction::ReturnPreserve)
@@ -1531,7 +1542,7 @@ pub(super) fn dispatch_window_import(
                 crate::window_manager::evaluate_inval_rect_parameters(cpu.gpr[3])
             {
                 let window = *current_gworld;
-                if window != PPC_MAIN_GWORLD {
+                if !ppc_is_window_manager_port(window) {
                     if let Some(rect) = ppc_read_rect(memory, params.rect_ptr()) {
                         toolbox_startup.recurring_update_poll.forget_window(window);
                         ppc_invalidate_window_local_rect(memory, window, rect);
@@ -1546,7 +1557,7 @@ pub(super) fn dispatch_window_import(
                 crate::window_manager::evaluate_inval_rgn_parameters(cpu.gpr[3])
             {
                 let window = *current_gworld;
-                if window != PPC_MAIN_GWORLD {
+                if !ppc_is_window_manager_port(window) {
                     if let Some(rect) = ppc_read_rgn_bbox(memory, params.rgn_ptr()) {
                         toolbox_startup.recurring_update_poll.forget_window(window);
                         ppc_invalidate_window_local_rect(memory, window, rect);
@@ -1561,7 +1572,7 @@ pub(super) fn dispatch_window_import(
                 crate::window_manager::evaluate_valid_rect_parameters(cpu.gpr[3])
             {
                 let window = *current_gworld;
-                if window != PPC_MAIN_GWORLD {
+                if !ppc_is_window_manager_port(window) {
                     if let Some(rect) = ppc_read_rect(memory, params.rect_ptr()) {
                         toolbox_startup.recurring_update_poll.forget_window(window);
                         ppc_validate_window_local_rect(memory, window, rect);
@@ -1575,7 +1586,7 @@ pub(super) fn dispatch_window_import(
                 crate::window_manager::evaluate_valid_rgn_parameters(cpu.gpr[3])
             {
                 let window = *current_gworld;
-                if window != PPC_MAIN_GWORLD {
+                if !ppc_is_window_manager_port(window) {
                     if let Some(rect) = ppc_read_rgn_bbox(memory, params.rgn_ptr()) {
                         toolbox_startup.recurring_update_poll.forget_window(window);
                         ppc_validate_window_local_rect(memory, window, rect);
@@ -6077,7 +6088,7 @@ pub(super) fn ppc_dispatch_legacy_window(
                 was_current,
                 previous_front,
             );
-            if *current_gworld != PPC_MAIN_GWORLD {
+            if !ppc_is_window_manager_port(*current_gworld) {
                 ppc_enqueue_window_update_event(event_queue, *current_gworld, when, input);
             }
             Some(PpcImportAction::ReturnPreserve)
@@ -8241,7 +8252,7 @@ pub(super) fn ppc_close_window(
                 ppc_front_visible_process_window(memory, window_list).unwrap_or(PPC_MAIN_GWORLD);
             *current_gdevice =
                 ppc_gworld_device(gworlds, *current_gworld).unwrap_or(PPC_MAIN_GDEVICE);
-            if *current_gworld != PPC_MAIN_GWORLD {
+            if !ppc_is_window_manager_port(*current_gworld) {
                 ppc_enqueue_window_update_event(event_queue, *current_gworld, tick_count, input);
             }
         }
