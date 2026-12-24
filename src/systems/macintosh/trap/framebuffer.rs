@@ -5780,18 +5780,20 @@ impl super::TrapDispatcher {
             // The title bar is part of the standard Window Manager frame and is
             // enclosed by the window outline. Macintosh Toolbox Essentials
             // (1992), Figure 4-2, pp. 4-5--4-6.
-            Self::fb_hline(
-                bus,
-                screen_base,
-                row_bytes,
-                pixel_size,
-                screen_width,
-                screen_height,
-                tb_top,
-                tb_left,
-                tb_right,
-                true,
-            );
+            if title_top == tb_top {
+                Self::fb_hline(
+                    bus,
+                    screen_base,
+                    row_bytes,
+                    pixel_size,
+                    screen_width,
+                    screen_height,
+                    tb_top,
+                    tb_left,
+                    tb_right,
+                    true,
+                );
+            }
             Self::fb_hline(
                 bus,
                 screen_base,

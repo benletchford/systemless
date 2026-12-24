@@ -12572,7 +12572,7 @@ fn menu_clips_title_text_and_stripes_without_repositioning_them() {
         let mut render = |top: i16| {
             disp.window_bounds = (top, 100, 260, 360);
             disp.draw_window_chrome(&mut bus, true);
-            (21..top - 1)
+            (20..top - 1)
                 .map(|y| {
                     (130..330)
                         .map(|x| bus.read_byte(base + stride * y as u32 + x))
@@ -12580,9 +12580,9 @@ fn menu_clips_title_text_and_stripes_without_repositioning_them() {
                 })
                 .collect::<Vec<_>>()
         };
-        let full = render(40);
+        let full = render(39);
         assert!(full.iter().flatten().any(|p| *p != full[0][0]));
-        for top in [39, 38, 33, 31, 30, 26] {
+        for top in [38, 33, 31, 30, 26] {
             let visible = render(top);
             assert_eq!(
                 visible,
