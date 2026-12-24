@@ -420,7 +420,13 @@ pub(crate) fn standard_window_chrome_with_controls(
     // window outline. Keep the title bar enclosed on all four sides.
     // Macintosh Toolbox Essentials (1992), Figure 4-2, pp. 4-5--4-6;
     // Macintosh Human Interface Guidelines (1992), Figures 5-2--5-4.
-    let mut ink = vec![(tb_top, tb_left, tb_top.saturating_add(1), tb_right)];
+    // A menu overlap clips the frame. Its first exposed row can already
+    // contain lettering or stripes, so only paint the actual top edge.
+    let interior_top = layout_top.saturating_add(1).max(tb_top);
+    let mut ink = Vec::new();
+    if layout_top == tb_top {
+        ink.push((tb_top, tb_left, interior_top, tb_right));
+    }
     ink.extend([
         (tb_bottom, tb_left, tb_bottom.saturating_add(1), tb_right),
         (
@@ -510,7 +516,7 @@ pub(crate) fn standard_window_chrome_with_controls(
         // Lay out stripes relative to the window, then clip against the
         // visible frame. Restarting at the menu edge reverses odd-offset rows.
         for y in (layout_top.saturating_add(2)..=tb_bottom.saturating_sub(3)).step_by(2) {
-            if y <= tb_top {
+            if y < interior_top {
                 continue;
             }
             let first_end = if has_close_box {
@@ -563,7 +569,7 @@ pub(crate) fn standard_window_chrome_with_controls(
         title_baseline,
         // Clip title glyphs to the full interior, excluding only the frame.
         title_clip: (
-            tb_top.saturating_add(1),
+            interior_top,
             tb_left.saturating_add(1),
             tb_bottom,
             tb_right.saturating_sub(1),
