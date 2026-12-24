@@ -176,6 +176,8 @@ pub(super) struct PpcDefinitionFrame {
     lent_clip: Option<(u32, u32, u32)>,
     /// Windows whose wDraw repaints a frame another window uncovered.
     clip_above: Vec<u32>,
+    /// The window whose definition last calculated its regions in this frame.
+    calculated: Option<u32>,
 }
 
 impl PpcDefinitionFrame {
@@ -278,6 +280,11 @@ fn ppc_lend_definition_clip(
     Some((own, clip))
 }
 
+/// Queued after the messages that show a window, in place of a definition
+/// message: PaintOne erases the content region the definition calculated once
+/// its frame is drawn (Macintosh Toolbox Essentials (1992), p. 4-115).
+const PPC_WINDOW_ERASE_CONTENT: i16 = -1;
+
 /// Queue the messages the Window Manager sends an application window
 /// definition for `event`; the definition continuation sends them once the
 /// import that queued them completes. Standard definitions are drawn natively.
@@ -309,6 +316,14 @@ pub(super) fn ppc_queue_window_definition(
             .iter()
             .map(|&(message, parameter)| (window, message, parameter)),
     );
+    if matches!(
+        event,
+        WindowDefinitionEvent::Create { draws_frame: true } | WindowDefinitionEvent::Reveal
+    ) {
+        startup
+            .window_definition_messages
+            .push_back((window, PPC_WINDOW_ERASE_CONTENT, 0));
+    }
 }
 
 /// The VFS resource of an application window definition the guest can call.
@@ -465,6 +480,11 @@ pub(super) fn ppc_definition_continuation(
                     hit.answer = Some(cpu.gpr[3]);
                 }
             }
+            Some((PpcDefinitionTarget::Window(window), message))
+                if message == window_definition::WCALC_RGNS as u16 =>
+            {
+                frame.calculated = Some(window);
+            }
             Some((
                 PpcDefinitionTarget::Control(control),
                 PPC_CONTROL_TEST_MSG | PPC_CONTROL_AUTO_TRACK_MSG,
@@ -580,6 +600,7 @@ pub(super) fn ppc_definition_continuation(
             in_flight: None,
             lent_clip: None,
             clip_above,
+            calculated: None,
         }
     } else {
         let closes_window = matches!(
@@ -654,6 +675,7 @@ pub(super) fn ppc_definition_continuation(
             in_flight: None,
             lent_clip: None,
             clip_above: Vec::new(),
+            calculated: None,
         }
     };
 
@@ -676,6 +698,22 @@ pub(super) fn ppc_definition_continuation(
                 )
             }
             PpcDefinitionTarget::Window(window) => {
+                if message == PPC_WINDOW_ERASE_CONTENT as u16 {
+                    // Without a definition to calculate it, the content
+                    // region is unknown.
+                    if frame.calculated == Some(window) {
+                        let handles = manager.native_handle_records().to_vec();
+                        ppc_erase_calculated_window_content(
+                            memory,
+                            gworlds,
+                            window_list,
+                            &handles,
+                            window,
+                            None,
+                        );
+                    }
+                    continue;
+                }
                 if message == window_definition::WDISPOSE as u16 {
                     let mut handles = manager.native_handle_records().to_vec();
                     let mut allocator = PpcProcessAllocatorView { memory_manager: manager };
