@@ -2193,6 +2193,30 @@ fn te_cal_text_takes_the_text_length_from_a_replaced_text_handle() {
 }
 
 #[test]
+fn ppc_te_word_bounds_include_control_symbols_after_nonbreaking_spaces() {
+    for offset in 0..3 {
+        assert_eq!(ppc_te_word_bounds_with_lf(b"a\xCA\nb", offset, true), (0, 3));
+    }
+    for boundary in [b'\t', b'\n', b'\r'] {
+        assert_eq!(ppc_te_word_bounds(&[b'a', 0xCA, boundary, b'b'], 0), (0, 1));
+    }
+
+    // Mac OS 8.1 Find File includes Home, Control-K and Control-Q with
+    // the preceding word across Option-Space, leaving the next letter out.
+    for symbol in [0x01, 0x0B, 0x11] {
+        let text = [b'a', 0xCA, symbol, b'b'];
+        for offset in 0..3 {
+            assert_eq!(ppc_te_word_bounds(&text, offset), (0, 3));
+        }
+        assert_eq!(ppc_te_word_bounds(&text, 3), (3, 4));
+
+        let spaced = [b'a', b' ', symbol, b'b'];
+        assert_eq!(ppc_te_word_bounds(&spaced, 0), (0, 1));
+        assert_eq!(ppc_te_word_bounds(&spaced, 2), (2, 3));
+    }
+}
+
+#[test]
 fn ppc_te_word_bounds_select_an_embedded_control_symbol() {
     // Mac OS 8.1 Find File selects just the Home or Control-Q glyph.
     for symbol in [0x01, 0x11] {
