@@ -4288,6 +4288,10 @@ fn ppc_te_create_for_dialog_item(
         handles,
         temporary_text_handle,
     );
+    // Rebinding an overflowing field after Tab must not wrap the borrowed
+    // text. Set the single-line width before building the line table, with
+    // the start visible for the initial selection or mouse hit test.
+    ppc_scroll_dialog_line(memory, handles, te_handle, te_ptr, 0);
     if ppc_te_recalculate_layout(
         allocator,
         memory,

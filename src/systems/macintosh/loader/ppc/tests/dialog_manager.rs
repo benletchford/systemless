@@ -2372,6 +2372,37 @@ fn modal_edit_fixture() -> (PpcLoadedApp, u32, u32, [u32; 2]) {
 }
 
 #[test]
+fn modal_tab_back_keeps_overflowing_text_on_one_line() {
+    let (mut loaded, dialog, hit, _) = modal_edit_fixture();
+    let mut press = |message| {
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = PPC_HALT_PC;
+        loaded.cpu.gpr[3] = 0;
+        loaded.cpu.gpr[4] = hit;
+        loaded.set_event_queue([PpcQueuedEvent {
+            what: 3, message, when: 0, where_v: 0, where_h: 0, modifiers: 0,
+        }]);
+        let probe = loaded.run_with_hle_imports(64);
+        assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+        let handle = loaded.memory.read_u32_be(dialog + PPC_DIALOG_TEXT_HANDLE_OFFSET).unwrap();
+        let ptr = loaded.memory.read_u32_be(handle).unwrap();
+        (
+            loaded.memory.read_u16_be(ptr + PPC_TE_N_LINES_OFFSET).unwrap(),
+            loaded.memory.read_u16_be(ptr + PPC_TE_SEL_START_OFFSET).unwrap(),
+            loaded.memory.read_u16_be(ptr + PPC_TE_SEL_END_OFFSET).unwrap(),
+            loaded.memory.read_u16_be(ptr + PPC_TE_LENGTH_OFFSET).unwrap(),
+        )
+    };
+    for _ in 0..24 {
+        press(0x0d77); // w
+    }
+    assert_eq!(press(0x3009), (1, 0, 5, 5)); // Tab to Alias
+    assert_eq!(press(0x3009), (1, 0, 24, 24)); // Tab back
+    assert_eq!(press(0x7d1f), (1, 24, 24, 24)); // Down to end
+    assert_eq!(press(0x067a), (1, 25, 25, 25)); // append z
+}
+
+#[test]
 fn modal_dialog_scrolls_single_line_text_with_the_caret() {
     let (mut loaded, dialog, hit, _) = modal_edit_fixture();
     let handle = loaded.memory.read_u32_be(dialog + PPC_DIALOG_TEXT_HANDLE_OFFSET).unwrap();
