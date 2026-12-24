@@ -1560,9 +1560,13 @@ pub(super) fn ppc_te_key(
     let Some(mut buffer) = ppc_te_edit_buffer(memory, handles, te_handle) else {
         return PPC_NIL_HANDLE_ERR;
     };
-    // At the start of the field Backspace has nothing to delete.
-    // Reinstalling the same text would discard the last click.
-    if key == 0x08 && buffer.selection() == (0..0) {
+    // A deletion at the corresponding boundary leaves the text unchanged.
+    // Reinstalling it would discard the first click of a double-click.
+    let selection = buffer.selection();
+    if selection.is_empty()
+        && ((key == 0x08 && selection.start == 0)
+            || (key == 0x7f && selection.end == buffer.text().len()))
+    {
         return PPC_NO_ERR;
     }
     if key == 0x7f {

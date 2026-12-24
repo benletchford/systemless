@@ -3125,6 +3125,16 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
         assert_eq!(selection(&mut loaded), (0, 5));
     }
 
+    // Forward Delete at the end leaves the second Pilot available for selection.
+    modal(&mut loaded, PpcQueuedEvent { when: 5950, ..pointer(1, 200) });
+    assert_eq!(selection(&mut loaded), (11, 11));
+    modal(&mut loaded, PpcQueuedEvent {
+        when: 5952, message: (0x75 << 8) | 0x7f, ..pointer(3, 200)
+    });
+    assert_eq!(selection(&mut loaded), (11, 11));
+    modal(&mut loaded, PpcQueuedEvent { when: 5955, ..pointer(1, 200) });
+    assert_eq!(selection(&mut loaded), (6, 11));
+
     // Typing breaks a double-click sequence even at the same insertion point.
     modal(&mut loaded, PpcQueuedEvent { when: 6000, ..pointer(1, 81) });
     assert_eq!(selection(&mut loaded), (0, 0));
