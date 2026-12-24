@@ -2442,6 +2442,12 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
     for (message, modifiers, expected_field, start, end) in [
         (tab, 0, 1usize, 0, 5),
         (right, 0, 1, 5, 5),
+        // Select All also has no moving edge. Collapse before extending
+        // from the resulting caret with the next Shift-arrow.
+        (0x0061, 0x0100, 1, 0, 5),
+        (left, shift, 1, 0, 0),
+        (0x0061, 0x0100, 1, 0, 5),
+        (right, shift, 1, 5, 5),
         // Paste the initially empty scrap over the last letter, then retype it.
         (left, shift, 1, 4, 5),
         (0x0956, 0x0100, 1, 4, 4),
@@ -2481,7 +2487,10 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
         (left, 0, 0, 1, 1),
         (left, shift, 0, 0, 1),
         (0x0843, 0x0100, 0, 0, 1),
-        (right, 0, 0, 1, 1),
+        // Right steps past the selected "i" and the adjacent "a".
+        // Return between the letters for the empty Cut.
+        (right, 0, 0, 2, 2),
+        (left, 0, 0, 1, 1),
         (0x0778, 0x0100, 0, 1, 1),
         // Command-Backspace and Command-Forward Delete leave both
         // neighbors of the insertion point intact.
@@ -3103,6 +3112,23 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
             when: when + 45, modifiers: 0x0200, ..pointer(1, h)
         });
         assert_eq!(selection(&mut loaded), expected);
+    }
+
+    // Find File on Mac OS 8.1 steps past a double-clicked word.
+    // Moving left clamps at zero and moving right skips the space.
+    for (when, message, modifiers, edge) in [
+        (5448, 0x7b1c, 0, 0),
+        (5460, 0x7c1d, 0, 6),
+        (5472, 0x7b1c, 0x0200, 0),
+        (5484, 0x7c1d, 0x0200, 6),
+    ] {
+        modal(&mut loaded, PpcQueuedEvent { when, ..pointer(1, 86) });
+        modal(&mut loaded, PpcQueuedEvent { when: when + 5, ..pointer(1, 86) });
+        assert_eq!(selection(&mut loaded), (0, 5));
+        modal(&mut loaded, PpcQueuedEvent {
+            when: when + 10, modifiers, message, ..pointer(3, 86)
+        });
+        assert_eq!(selection(&mut loaded), (edge, edge));
     }
 
     // A stationary Shift-click from the end selects the entire field.
