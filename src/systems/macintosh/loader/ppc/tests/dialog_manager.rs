@@ -3105,6 +3105,21 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
         assert_eq!(selection(&mut loaded), expected);
     }
 
+    // A stationary Shift-click from the end selects the entire field.
+    // A prompt plain click at the same point selects just the first word.
+    modal(&mut loaded, PpcQueuedEvent { when: 5500, ..pointer(1, 200) });
+    for (when, button, what) in [(5510, true, 1), (5512, true, 0), (5514, false, 2)] {
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_button: button, mouse_v: 62, mouse_h: 81, ..PpcInputSnapshot::default()
+        });
+        modal(&mut loaded, PpcQueuedEvent {
+            when, modifiers: 0x0200, ..pointer(what, 81)
+        });
+        assert_eq!(selection(&mut loaded), (0, 11));
+    }
+    modal(&mut loaded, PpcQueuedEvent { when: 5520, ..pointer(1, 81) });
+    assert_eq!(selection(&mut loaded), (0, 5));
+
     // Horizontal arrows move the caret without cancelling the pair
     // or restarting DoubleTime when the key is pressed.
     for (when, key_time, second, expected) in [
