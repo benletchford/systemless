@@ -4231,7 +4231,9 @@ impl super::TrapDispatcher {
                         let delta = mouse_axis.wrapping_sub(start_axis);
                         let final_pos = (tracking.start_thumb_pos + delta).clamp(tracking.track_start, tracking.track_start + tracking.travel);
                         let range = (tracking.max - tracking.min) as i32;
-                        let new_value = if tracking.travel > 0 && range > 0 {
+                        // Mapping a value to a thumb pixel loses precision. Reuse the
+                        // original value when the pointer returns to its starting axis position.
+                        let new_value = if delta != 0 && tracking.travel > 0 && range > 0 {
                             let rel = (final_pos - tracking.track_start) as i32;
                             tracking.min + ((rel * range + tracking.travel as i32 / 2) / tracking.travel as i32) as i16
                         } else {

@@ -2029,6 +2029,9 @@ fn scrollbar_thumb_outline_survives_repaint_only_while_tracking_inside_slop() {
 fn scrollbar_thumb_ends_at_queued_release_before_later_input() {
     use crate::memory::globals::addr;
     for (release, pointer, pressed_again, part, value) in [
+        // 40 maps to pixel 44 of 112, which rounds back to 39. A stationary
+        // release must preserve the original value even if the mouse moves later.
+        (125, 188, false, 129, 40),
         (200, 100, false, 129, 100),
         (300, 188, false, 0, 40),
         (200, 100, true, 129, 100),
