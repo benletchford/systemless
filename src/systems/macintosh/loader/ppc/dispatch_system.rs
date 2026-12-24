@@ -438,15 +438,32 @@ pub(crate) struct PpcPortTextMetrics {
     pub(crate) font: i16,
     pub(crate) size: i16,
     pub(crate) face: u8,
-    pub(crate) char_extra: i16,
+    pub(crate) extra: PpcTextExtra,
 }
 
 impl PpcPortTextMetrics {
-    /// Advance width QuickDraw gives one byte of text in this port.
-    pub(crate) fn byte_width(&self, byte: u8) -> i32 {
-        let bytes = [byte];
-        i32::from(ppc_text_width_bytes(self.font, self.size, self.face, &bytes))
-            + ppc_char_extra_width(self.char_extra, self.size, &bytes)
+    /// Returns a function giving the advance QuickDraw gives the byte at an
+    /// offset in the run of `text` that starts at `start`. The port's
+    /// fractional spacing accumulates over the run, as it does when the run is
+    /// drawn, so advances are measured in order and kept.
+    pub(crate) fn run_advances(self, text: &[u8], start: usize) -> impl FnMut(usize) -> i32 + '_ {
+        let mut advances = Vec::new();
+        let (mut spaces, mut nonspaces, mut extra) = (0, 0, 0);
+        move |offset| {
+            while advances.len() <= offset - start {
+                let byte = text[start + advances.len()];
+                if byte == b' ' {
+                    spaces += 1;
+                } else {
+                    nonspaces += 1;
+                }
+                let run_extra = self.extra.pixels(self.size, spaces, nonspaces);
+                let width = ppc_text_width_bytes(self.font, self.size, self.face, &[byte]);
+                advances.push(i32::from(width) + run_extra - extra);
+                extra = run_extra;
+            }
+            advances[offset - start]
+        }
     }
 }
 
@@ -703,7 +720,7 @@ pub(crate) fn ppc_dispatch_system_compatibility(
                 text_end,
                 available_pixels,
                 first_style_run_on_line,
-                |byte| port_text.byte_width(byte),
+                port_text.run_advances(&bytes, text_start as usize),
             );
 
             if offset_ptr != 0 {

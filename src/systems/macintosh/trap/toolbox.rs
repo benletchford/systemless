@@ -4078,7 +4078,7 @@ impl super::TrapDispatcher {
             text_end_arg,
             available,
             first_style_run_on_line,
-            |byte| self.scriptutil_text_byte_width(byte, font_scale),
+            |offset| self.scriptutil_text_byte_width(text_bytes[offset], font_scale),
         );
 
         if text_offset_ptr != 0 {

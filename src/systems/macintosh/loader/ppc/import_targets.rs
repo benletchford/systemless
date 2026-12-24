@@ -247,6 +247,7 @@ pub enum PpcImportDispatcherTarget {
     TextMode,
     TextSize,
     CharExtra,
+    SpaceExtra,
     PaintRect,
     EraseRect,
     InvertRect,
@@ -3739,6 +3740,7 @@ pub(crate) fn dispatcher_target_for_import(
         ("InterfaceLib", "TextMode") => PpcImportDispatcherTarget::TextMode,
         ("InterfaceLib", "TextSize") => PpcImportDispatcherTarget::TextSize,
         ("InterfaceLib", "CharExtra") => PpcImportDispatcherTarget::CharExtra,
+        ("InterfaceLib", "SpaceExtra") => PpcImportDispatcherTarget::SpaceExtra,
         ("InterfaceLib", "PaintRect") => PpcImportDispatcherTarget::PaintRect,
         ("InterfaceLib", "EraseRect") => PpcImportDispatcherTarget::EraseRect,
         ("InterfaceLib", "InvertRect") => PpcImportDispatcherTarget::InvertRect,
@@ -5422,7 +5424,7 @@ pub(crate) fn dispatcher_target_for_import(
         | ("Translation", "GetFileTranslationPaths") => PpcImportDispatcherTarget::ReturnNoErr,
         (
             "InterfaceLib",
-            "PicComment" | "SpaceExtra" | "SysBreakStr" | "DisposeMCInfo" | "ResizePalette"
+            "PicComment" | "SysBreakStr" | "DisposeMCInfo" | "ResizePalette"
             | "ColorBit",
         ) => PpcImportDispatcherTarget::NoOpPreserve,
         // void InitPack(short packID) / void InitAllPacks(void): Inside Macintosh

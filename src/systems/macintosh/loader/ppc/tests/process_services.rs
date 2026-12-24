@@ -2536,7 +2536,25 @@ fn run_ppc_styled_line_break(
     input: &[u8],
     available: i32,
 ) -> (u32, u32, u32) {
+    run_ppc_styled_line_break_with_space_extra(font, size, face, input, available, 0)
+}
+
+fn run_ppc_styled_line_break_with_space_extra(
+    font: i16,
+    size: i16,
+    face: u8,
+    input: &[u8],
+    available: i32,
+    space_extra: u32,
+) -> (u32, u32, u32) {
     let mut loaded = load_pef_application(&synthetic_pef_with_import(b"StyledLineBreak")).unwrap();
+    loaded
+        .memory
+        .write_u32_be(
+            PPC_MAIN_GWORLD + PPC_CGRAF_PORT_SP_EXTRA_OFFSET,
+            space_extra,
+        )
+        .unwrap();
     let text = PPC_DATA_BASE + 0x1000;
     let width_ptr = PPC_DATA_BASE + 0x1040;
     let offset_ptr = PPC_DATA_BASE + 0x1050;
@@ -2604,6 +2622,20 @@ fn ppc_styled_line_break_overflow_when_entire_run_fits() {
     assert_eq!(code, 2); // smBreakOverflow
     assert_eq!(offset, 5);
     assert_eq!(remaining, 10);
+}
+
+#[test]
+fn ppc_styled_line_break_accumulates_fractional_space_extra() {
+    // Two spaces of 2.5 extra pixels add five to the run, as when drawn.
+    let font = crate::quickdraw::fonts::FONT_GENEVA;
+    let input = b"A B C";
+    let drawn = i32::from(ppc_text_width_bytes(font, 12, 0, input)) + 5;
+    let line_break = |available| {
+        run_ppc_styled_line_break_with_space_extra(font, 12, 0, input, available, 0x0002_8000)
+    };
+
+    assert_eq!(line_break(drawn), (2, 5, 0)); // smBreakOverflow
+    assert_eq!(line_break(drawn - 1).0, 0); // smBreakWord
 }
 
 // Damage Incorporated's PPC briefings wrap Courier 12 runs, some bold, with

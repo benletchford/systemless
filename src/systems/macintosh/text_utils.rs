@@ -536,14 +536,14 @@ pub fn default_char_advance_measure(_byte: u8) -> i32 {
 /// - `text_end`: Ending byte offset of the style run.
 /// - `available_pixels`: Available width in pixels on the current line.
 /// - `first_style_run_on_line`: True if this style run begins the line.
-/// - `measure_char`: Closure measuring advance in pixels of a single character byte.
+/// - `measure_char`: Closure measuring advance in pixels of the character byte at an offset in `text`.
 pub fn evaluate_styled_line_break(
     text: &[u8],
     text_start: u32,
     text_end: u32,
     available_pixels: i32,
     first_style_run_on_line: bool,
-    mut measure_char: impl FnMut(u8) -> i32,
+    mut measure_char: impl FnMut(usize) -> i32,
 ) -> StyledLineBreakEvaluation {
     let len = text.len() as u32;
     let start = text_start.min(len) as usize;
@@ -564,7 +564,7 @@ pub fn evaluate_styled_line_break(
                 remaining_width: available.saturating_sub(run_width),
             };
         }
-        let byte_width = measure_char(text[offset]).max(0);
+        let byte_width = measure_char(offset).max(0);
         if run_width.saturating_add(byte_width) > available {
             break;
         }
@@ -584,7 +584,7 @@ pub fn evaluate_styled_line_break(
     if let Some(word_offset) = find_last_space_break(text, start, fit_offset, end) {
         let mut word_width = 0i32;
         for offset in start..word_offset {
-            word_width = word_width.saturating_add(measure_char(text[offset]).max(0));
+            word_width = word_width.saturating_add(measure_char(offset).max(0));
         }
         let remaining = available.saturating_sub(word_width).max(0);
         StyledLineBreakEvaluation {
@@ -600,7 +600,7 @@ pub fn evaluate_styled_line_break(
         };
         let mut char_width = 0i32;
         for offset in start..char_offset {
-            char_width = char_width.saturating_add(measure_char(text[offset]).max(0));
+            char_width = char_width.saturating_add(measure_char(offset).max(0));
         }
         let remaining = available.saturating_sub(char_width).max(0);
         StyledLineBreakEvaluation {
@@ -2582,14 +2582,9 @@ mod tests {
     fn test_styled_line_break_overflow_when_entire_run_fits() {
         let text = b"HELLO";
         // 5 chars * 6 px = 30 px. Available = 40 px.
-        let eval = evaluate_styled_line_break(
-            text,
-            0,
-            text.len() as u32,
-            40,
-            true,
-            default_char_advance_measure,
-        );
+        let eval = evaluate_styled_line_break(text, 0, text.len() as u32, 40, true, |offset| {
+            default_char_advance_measure(text[offset])
+        });
         assert_eq!(eval.code, SM_BREAK_OVERFLOW);
         assert_eq!(eval.output_offset, 5);
         assert_eq!(eval.remaining_width, 10);
@@ -2602,14 +2597,10 @@ mod tests {
         // "HELLO " is 6 chars * 6 px = 36 px.
         // "HELLO W" is 7 chars * 6 px = 42 px.
         let available = 42;
-        let eval = evaluate_styled_line_break(
-            text,
-            0,
-            text.len() as u32,
-            available,
-            true,
-            default_char_advance_measure,
-        );
+        let eval =
+            evaluate_styled_line_break(text, 0, text.len() as u32, available, true, |offset| {
+                default_char_advance_measure(text[offset])
+            });
         assert_eq!(eval.code, SM_BREAK_WORD);
         assert_eq!(eval.output_offset, 6);
         assert_eq!(eval.remaining_width, 6); // 42 - 36
@@ -2622,14 +2613,10 @@ mod tests {
         // "FOO" is 3 chars. Spaces at indices 3, 4, 5. "BAR" begins at 6.
         // Available width fits "FOO " (4 chars = 24 px).
         let available = 24;
-        let eval = evaluate_styled_line_break(
-            text,
-            0,
-            text.len() as u32,
-            available,
-            true,
-            default_char_advance_measure,
-        );
+        let eval =
+            evaluate_styled_line_break(text, 0, text.len() as u32, available, true, |offset| {
+                default_char_advance_measure(text[offset])
+            });
         assert_eq!(eval.code, SM_BREAK_WORD);
         // Break offset should advance past all spaces to index 6.
         assert_eq!(eval.output_offset, 6);
@@ -2641,14 +2628,10 @@ mod tests {
         let text = b"ABCDEFGHIJ";
         // Fits 3 chars (18 px).
         let available = 18;
-        let eval = evaluate_styled_line_break(
-            text,
-            0,
-            text.len() as u32,
-            available,
-            true,
-            default_char_advance_measure,
-        );
+        let eval =
+            evaluate_styled_line_break(text, 0, text.len() as u32, available, true, |offset| {
+                default_char_advance_measure(text[offset])
+            });
         assert_eq!(eval.code, SM_BREAK_CHAR);
         assert_eq!(eval.output_offset, 3);
         assert_eq!(eval.remaining_width, 0);
@@ -2660,14 +2643,10 @@ mod tests {
         let text = b"ABCDEFGHIJ";
         // If not first style run on line, cannot hyphenate/split character run:
         let available = 18;
-        let eval = evaluate_styled_line_break(
-            text,
-            0,
-            text.len() as u32,
-            available,
-            false,
-            default_char_advance_measure,
-        );
+        let eval =
+            evaluate_styled_line_break(text, 0, text.len() as u32, available, false, |offset| {
+                default_char_advance_measure(text[offset])
+            });
         assert_eq!(eval.code, SM_BREAK_WORD);
         assert_eq!(eval.output_offset, 0);
         assert_eq!(eval.remaining_width, available);
@@ -2677,27 +2656,17 @@ mod tests {
     #[test]
     fn test_styled_line_break_breaks_after_carriage_return() {
         let text = b"ORGANIZATION: White Paladins\rFIRST ENCOUNTERED";
-        let eval = evaluate_styled_line_break(
-            text,
-            0,
-            text.len() as u32,
-            400,
-            true,
-            default_char_advance_measure,
-        );
+        let eval = evaluate_styled_line_break(text, 0, text.len() as u32, 400, true, |offset| {
+            default_char_advance_measure(text[offset])
+        });
         assert_eq!(eval.code, SM_BREAK_WORD);
         assert_eq!(eval.output_offset, 29);
         assert_eq!(eval.remaining_width, 400 - 28 * 6);
 
         // A line that overflows before its CR still wraps at a space.
-        let eval = evaluate_styled_line_break(
-            text,
-            0,
-            text.len() as u32,
-            100,
-            true,
-            default_char_advance_measure,
-        );
+        let eval = evaluate_styled_line_break(text, 0, text.len() as u32, 100, true, |offset| {
+            default_char_advance_measure(text[offset])
+        });
         assert_eq!(eval.code, SM_BREAK_WORD);
         assert_eq!(eval.output_offset, 14);
     }
@@ -2705,14 +2674,9 @@ mod tests {
     #[test]
     fn test_styled_line_break_zero_width_first_style_run_makes_progress() {
         let text = b"HELLO";
-        let eval = evaluate_styled_line_break(
-            text,
-            0,
-            text.len() as u32,
-            0,
-            true,
-            default_char_advance_measure,
-        );
+        let eval = evaluate_styled_line_break(text, 0, text.len() as u32, 0, true, |offset| {
+            default_char_advance_measure(text[offset])
+        });
         // Zero available width on first style run must still break after at least 1 character.
         assert_eq!(eval.code, SM_BREAK_CHAR);
         assert_eq!(eval.output_offset, 1);

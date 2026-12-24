@@ -1359,7 +1359,8 @@ pub(crate) fn dispatch_supported_import(
         | PpcImportDispatcherTarget::DrawString | PpcImportDispatcherTarget::DrawCString
         | PpcImportDispatcherTarget::TextFont | PpcImportDispatcherTarget::TextFace
         | PpcImportDispatcherTarget::TextMode | PpcImportDispatcherTarget::TextSize
-        | PpcImportDispatcherTarget::CharExtra | PpcImportDispatcherTarget::GetSysFont
+        | PpcImportDispatcherTarget::CharExtra | PpcImportDispatcherTarget::SpaceExtra
+        | PpcImportDispatcherTarget::GetSysFont
         | PpcImportDispatcherTarget::GetAppFont | PpcImportDispatcherTarget::GetDefFontSize
         | PpcImportDispatcherTarget::GetFontName | PpcImportDispatcherTarget::GetFontNameCString
         | PpcImportDispatcherTarget::InitFonts | PpcImportDispatcherTarget::MeasureText
@@ -2614,7 +2615,7 @@ pub(crate) fn dispatch_supported_import(
                 font: ppc_current_text_font(memory, *current_gworld),
                 size: *quickdraw_text_size,
                 face: ppc_current_text_style(memory, *current_gworld),
-                char_extra: ppc_port_char_extra_packed(memory, *current_gworld),
+                extra: PpcTextExtra::of_port(memory, *current_gworld),
             };
             Some(dispatch_system::ppc_dispatch_system_compatibility(
                 operation,

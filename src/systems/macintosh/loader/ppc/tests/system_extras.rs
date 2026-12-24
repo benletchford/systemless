@@ -791,7 +791,7 @@ fn absent_manager_imports_return_their_documented_errors() {
         dispatcher_target_for_import("InterfaceLib", "SCSIGet"),
     );
     assert_eq!(loaded.cpu.gpr[3], ppc_i16_result(2));
-    for symbol in ["PicComment", "SpaceExtra", "ColorBit", "ResizePalette"] {
+    for symbol in ["PicComment", "ColorBit", "ResizePalette"] {
         assert_eq!(
             dispatcher_target_for_import("InterfaceLib", symbol),
             PpcImportDispatcherTarget::NoOpPreserve,
