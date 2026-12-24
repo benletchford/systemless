@@ -1280,7 +1280,7 @@ pub(super) fn dispatch_quickdraw_import(
                 PpcQuickDrawShapeOperation::EraseArc => Some(ppc_quickdraw_background_pattern(
                     memory,
                     current_gworld,
-                    toolbox_startup.quickdraw_back_pattern(current_gworld),
+                    toolbox_startup.port_back_pattern(current_gworld),
                 )),
                 PpcQuickDrawShapeOperation::FillArc => {
                     let mut pattern = [0u8; 8];
@@ -1921,7 +1921,7 @@ pub(super) fn ppc_erase_round_rect(
     let pattern = ppc_quickdraw_background_pattern(
         memory,
         current_gworld,
-        toolbox_startup.quickdraw_back_pattern(current_gworld),
+        toolbox_startup.port_back_pattern(current_gworld),
     );
     ppc_fill_round_rect(
         memory,
@@ -2959,7 +2959,7 @@ pub(super) fn ppc_dispatch_quickdraw_compatibility(
                     let background_pattern = ppc_quickdraw_background_pattern(
                         memory,
                         current_gworld,
-                        toolbox_startup.quickdraw_back_pattern(current_gworld),
+                        toolbox_startup.port_back_pattern(current_gworld),
                     );
                     let mut pixels = vec![0; width * height];
                     for y in rect.0..rect.2 {
@@ -3345,9 +3345,7 @@ pub(super) fn ppc_dispatch_quickdraw_compatibility(
                 // BackPat changes the legacy pattern used to fill exposed
                 // ScrollRect pixels. A prior PixPat must not continue to
                 // shadow the newly installed Pattern (IM:V V-72).
-                toolbox_startup
-                    .quickdraw_back_patterns
-                    .insert(current_gworld, pattern);
+                toolbox_startup.set_port_back_pattern(current_gworld, pattern);
                 if memory
                     .read_u16_be(current_gworld.wrapping_add(6))
                     .is_some_and(|v| v & 0xc000 == 0xc000)
@@ -3384,9 +3382,7 @@ pub(super) fn ppc_dispatch_quickdraw_compatibility(
                         .read_bytes_into(pattern_ptr.wrapping_add(20), &mut pattern)
                         .is_some()
                     {
-                        toolbox_startup
-                            .quickdraw_back_patterns
-                            .insert(current_gworld, pattern);
+                        toolbox_startup.set_port_back_pattern(current_gworld, pattern);
                     }
                 }
             }
@@ -3492,7 +3488,7 @@ impl crate::quickdraw::routines::QuickDrawRoutineContext for PpcQuickDrawRoutine
         } else {
             0
         };
-        let mut pattern = self.toolbox_startup.quickdraw_back_pattern(port);
+        let mut pattern = self.toolbox_startup.port_back_pattern(port);
         if !is_color {
             let _ = self
                 .memory

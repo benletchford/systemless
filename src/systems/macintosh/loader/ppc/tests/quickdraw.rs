@@ -4029,10 +4029,7 @@ fn hle_import_runner_scrollrect_clips_and_reports_exact_l_shape() {
         .memory
         .write_u32_be(PPC_MAIN_GWORLD + PPC_CGRAF_PORT_BK_PIXPAT_OFFSET, pixpat_handle)
         .unwrap();
-    loaded
-        .toolbox_startup
-        .quickdraw_back_patterns
-        .insert(PPC_MAIN_GWORLD, [0; 8]);
+    loaded.toolbox_startup.quickdraw_back_pattern = [0; 8];
     let region = {
         run_test_import(&mut loaded, PpcImportDispatcherTarget::NewRgn);
         loaded.cpu.gpr[3]
@@ -4084,7 +4081,7 @@ fn hle_import_runner_backpat_and_backpixpat_install_fill_patterns() {
             PpcQuickDrawCompatibilityOperation::BackPat,
         ),
     );
-    assert_eq!(loaded.toolbox_startup.quickdraw_back_pattern(PPC_MAIN_GWORLD), [0x80; 8]);
+    assert_eq!(loaded.toolbox_startup.quickdraw_back_pattern, [0x80; 8]);
     assert_eq!(
         loaded
             .memory
@@ -4118,7 +4115,7 @@ fn hle_import_runner_backpat_and_backpixpat_install_fill_patterns() {
         Some(pattern_handle)
     );
     assert_eq!(
-        loaded.toolbox_startup.quickdraw_back_pattern(PPC_MAIN_GWORLD),
+        loaded.toolbox_startup.quickdraw_back_pattern,
         [0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0]
     );
 }
@@ -4158,10 +4155,17 @@ fn back_pat_in_one_color_port_does_not_change_another_ports_background() {
     assert_ne!(background, 17);
     assert_ne!(background, patterned, "the other port's pattern was used");
 
+    // The public field sets the main port's pattern and no other's.
+    loaded.toolbox_startup.quickdraw_back_pattern = [0; 8];
+    assert_eq!(erased_pixel(&mut loaded), background);
+    assert_eq!(loaded.toolbox_startup.port_back_pattern(port), [0xff; 8]);
+    loaded.toolbox_startup.quickdraw_back_pattern = [0xff; 8];
+    assert_eq!(erased_pixel(&mut loaded), patterned);
+
     // Reopening the first port gives it a white background pattern again.
     loaded.cpu.gpr[3] = port;
     run_test_import(&mut loaded, PpcImportDispatcherTarget::OpenCPort);
-    assert_eq!(loaded.toolbox_startup.quickdraw_back_pattern(port), [0; 8]);
+    assert_eq!(loaded.toolbox_startup.port_back_pattern(port), [0; 8]);
 }
 
 #[test]
@@ -6476,10 +6480,7 @@ fn erase_round_rect_uses_background_pattern_and_original_curves_under_clipping()
             ppc_quickdraw_write_raw_pixel(&mut loaded.memory, front, (x, y), 17);
         }
     }
-    loaded
-        .toolbox_startup
-        .quickdraw_back_patterns
-        .insert(PPC_MAIN_GWORLD, [0xaa; 8]);
+    loaded.toolbox_startup.quickdraw_back_pattern = [0xaa; 8];
     loaded
         .toolbox_startup
         .quickdraw_back_indices
@@ -6528,10 +6529,7 @@ fn fill_round_rect_uses_supplied_pattern_and_original_curves_under_clipping() {
             ppc_quickdraw_write_raw_pixel(&mut loaded.memory, front, (x, y), 17);
         }
     }
-    loaded
-        .toolbox_startup
-        .quickdraw_back_patterns
-        .insert(PPC_MAIN_GWORLD, [0; 8]);
+    loaded.toolbox_startup.quickdraw_back_pattern = [0; 8];
     let pattern = rect + 16;
     loaded.memory.write_bytes(pattern, &[0xaa; 8]).unwrap();
     loaded
