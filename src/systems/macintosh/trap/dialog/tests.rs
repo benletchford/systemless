@@ -18081,11 +18081,11 @@
             ctrl_ptr,
             dialog_ptr,
             (10, 20, 30, 130),
-            b"",
+            b"Type",
             true,
             1,
             900,
-            0,
+            20,
             1009,
             0,
         );
@@ -18172,14 +18172,14 @@
             active_user_item: None,
         });
         disp.input_state.set_mouse_button_for_test(true);
-        disp.input_state.set_mouse_position_for_test((115, 125));
+        disp.input_state.set_mouse_position_for_test((115, 155));
         disp.event_queue
             .push_back(crate::trap::dispatch::QueuedEvent {
                 what: 1,
                 message: 0,
                 when: 0,
                 where_v: 115,
-                where_h: 125,
+                where_h: 155,
                 modifiers: 0,
             });
 
@@ -18197,12 +18197,14 @@
         tracking.rendered_pixels = stale_open_popup_pixels.clone();
         tracking.rendered_pixels_final = true;
 
-        let (dropdown_top, dropdown_left, _, _) = disp
+        let (dropdown_top, dropdown_left, _, dropdown_right) = disp
             .dialog_tracking
             .as_ref()
             .and_then(|tracking| tracking.active_popup.as_ref())
             .map(|popup| popup.dropdown_rect)
             .expect("popup tracking should expose the live dropdown rect");
+        // The label occupies x=120..140. Opening the menu must leave it visible.
+        assert_eq!((dropdown_left, dropdown_right), (140, 230));
         let hover_v = dropdown_top + if cancel { 18 } else { 2 };
         disp.input_state.set_mouse_position_for_test((hover_v, dropdown_left + 5));
         disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)

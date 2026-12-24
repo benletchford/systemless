@@ -881,9 +881,13 @@ impl super::TrapDispatcher {
         let selected_value = bus.read_word(ctrl_ptr + 18) as i16;
         let selected_index = selected_value.max(0) as usize;
         let abs_top = owner_top + r_top;
-        let abs_left = owner_left + r_left;
+        // The popup CDEF reserves the label column even while tracking.
+        // Use the saved CNTL title width, since contrlMax can change after creation.
+        let title_width = self.popup_control_title_width(ctrl_ptr, bus.read_word(ctrl_ptr + 22) as i16);
+        let box_left = r_left.saturating_add(title_width.max(0));
+        let abs_left = owner_left.saturating_add(box_left);
 
-        let mut width = (r_right - r_left).max(80);
+        let mut width = r_right.saturating_sub(box_left).max(80);
         if let Some(menu) = self.menus.get(menu_idx) {
             width = width.max(self.standard_menu_width(bus, &menu.items));
             // The standard popup CDEF opens the live menu with the current
@@ -914,7 +918,7 @@ impl super::TrapDispatcher {
             clamped_top,
             abs_left,
             clamped_top + height,
-            (abs_left + width).min(screen_width),
+            abs_left.saturating_add(width).min(screen_width),
         )
     }
 
