@@ -12558,3 +12558,37 @@ fn border_only_title_does_not_intercept_drags_with_invisible_controls() {
         }
     }
 }
+
+#[test]
+fn menu_clips_title_text_without_moving_its_baseline() {
+    use crate::ui_theme::UiThemeId;
+    for theme in [UiThemeId::ClassicSystem7, UiThemeId::SystemlessDefault] {
+        let (mut disp, _, mut bus) = setup();
+        disp.set_ui_theme_id(theme);
+        bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+        disp.window_proc_id = 12;
+        disp.window_title = "MaciGame v1.60E".into();
+        let (base, stride, _, _, _) = disp.screen_mode;
+        let mut render = |top: i16| {
+            disp.window_bounds = (top, 100, 260, 360);
+            disp.draw_window_chrome(&mut bus, true);
+            (21..top - 1)
+                .map(|y| {
+                    (190..270)
+                        .map(|x| bus.read_byte(base + stride * y as u32 + x))
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        let full = render(40);
+        assert!(full.iter().flatten().any(|p| *p != full[0][0]));
+        for top in [39, 33, 30, 26] {
+            let visible = render(top);
+            assert_eq!(
+                visible,
+                full[full.len() - visible.len()..],
+                "{theme:?} top {top}"
+            );
+        }
+    }
+}
