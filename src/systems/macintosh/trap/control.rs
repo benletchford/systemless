@@ -1008,17 +1008,20 @@ impl super::TrapDispatcher {
         cpu.write_reg(Register::A7, tracking.stack_ptr + 12);
     }
 
+    fn queued_control_release(&self) -> Option<(i16, i16)> {
+        self.event_queue
+            .iter()
+            .find(|event| matches!(event.what, 1 | 2))
+            .filter(|event| event.what == 2)
+            .map(|event| (event.where_v, event.where_h))
+    }
+
     fn control_tracking_sample(&self, bus: &MacMemoryBus) -> (bool, (i16, i16)) {
         // A second press can restore MBState before TrackControl resumes.
         // The first mouseUp still ends this click, at its own coordinates.
-        let release = self.event_queue
-            .iter()
-            .find(|event| matches!(event.what, 1 | 2))
-            .filter(|event| event.what == 2);
+        let release = self.queued_control_release();
         let down = release.is_none() && self.control_tracking_button_down(bus);
-        let mouse = release
-            .map(|event| (event.where_v, event.where_h))
-            .unwrap_or_else(|| self.control_tracking_mouse_pos(bus));
+        let mouse = release.unwrap_or_else(|| self.control_tracking_mouse_pos(bus));
         (down, mouse)
     }
 
@@ -4592,7 +4595,11 @@ impl super::TrapDispatcher {
                                             return Some(Ok(()));
                                         }
                                     }
-                                    if part == 129 && self.input_state.mouse_button_pressed() {
+                                    // The guest may enter TrackControl after mouseUp. Let the
+                                    // normal thumb path apply the queued drag or cancel it.
+                                    if part == 129 && (self.input_state.mouse_button_pressed()
+                                        || self.queued_control_release().is_some())
+                                    {
                                         let window_ptr = bus.read_long(ctrl_ptr + 4);
                                         let (scr_top, scr_left, _, _) =
                                             Self::dialog_screen_bounds(bus, window_ptr);

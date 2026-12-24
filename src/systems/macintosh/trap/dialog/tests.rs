@@ -19302,6 +19302,15 @@
 
     #[test]
     fn modal_dialog_plain_user_item_returns_on_mouse_down() {
+        check_plain_user_item_press(false);
+    }
+
+    #[test]
+    fn modal_dialog_leaves_queued_release_for_plain_user_item_tracking() {
+        check_plain_user_item_press(true);
+    }
+
+    fn check_plain_user_item_press(released: bool) {
         // A plain userItem's content and mouse tracking are application-owned
         // (IM:I I-405). ModalDialog returns the item on the initial press so
         // the application can run its own StillDown()/GetMouse() tracking loop
@@ -19350,17 +19359,10 @@
             active_button: None,
             active_user_item: None,
         });
-        disp.input_state.set_mouse_button_for_test(true);
-        disp.input_state.set_mouse_position_for_test((130, 240));
-        disp.event_queue
-            .push_back(crate::trap::dispatch::QueuedEvent {
-                what: 1,
-                message: 0,
-                when: 0,
-                where_v: 130,
-                where_h: 240,
-                modifiers: 0,
-            });
+        disp.push_mouse_down(130, 240);
+        if released {
+            disp.push_mouse_up(135, 290);
+        }
 
         let result = disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus);
         assert!(result.unwrap().is_ok());
@@ -19369,6 +19371,11 @@
         assert_eq!(cpu.read_reg(Register::A7), TEST_SP + 8);
         assert_eq!(bus.read_word(item_hit_ptr), 1);
         assert!(disp.dialog_tracking.is_none());
+        assert!(!disp.pending_modal_dialog_mouse_up);
+        if released {
+            let event = disp.event_queue.front().unwrap();
+            assert_eq!((event.what, event.where_v, event.where_h), (2, 135, 290));
+        }
     }
 
     #[test]
