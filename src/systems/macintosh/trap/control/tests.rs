@@ -2026,6 +2026,37 @@ fn scrollbar_thumb_outline_survives_repaint_only_while_tracking_inside_slop() {
 }
 
 #[test]
+fn scrollbar_thumb_tracks_release_already_queued_at_entry() {
+    for (release, expected_part, expected_value) in [(200, 129, 100), (300, 0, 40)] {
+        let (mut disp, mut cpu, mut bus) = setup();
+        let sp = 0x300000;
+        let (handle, ptr) =
+            alloc_scrollbar_control(&mut disp, &mut bus, (60, 240, 220, 256), 255, 0, 40, 0, 100);
+        cpu.write_reg(Register::A7, sp);
+        bus.write_long(sp, 0);
+        bus.write_long(sp + 4, (125 << 16) | 248);
+        bus.write_long(sp + 8, handle);
+        // The guest has received mouseDown, but the user has already released
+        // and moved away by the time the guest calls TrackControl.
+        disp.push_mouse_up(release, 248);
+        disp.input_state.set_mouse_position_for_test((65, 248));
+        bus.write_byte(crate::memory::globals::addr::MB_STATE, 0x80);
+        for _ in 0..2 {
+            disp.dispatch_control(true, 0x168, &mut cpu, &mut bus)
+                .unwrap()
+                .unwrap();
+            if disp.scrollbar_thumb_tracking.is_none() {
+                break;
+            }
+        }
+        assert_eq!(cpu.read_reg(Register::A7), sp + 12);
+        assert_eq!(bus.read_word(sp + 12), expected_part);
+        assert_eq!(bus.read_word(ptr + 18), expected_value);
+        assert!(!disp.event_queue.iter().any(|event| event.what == 2));
+    }
+}
+
+#[test]
 fn scrollbar_thumb_ends_at_queued_release_before_later_input() {
     use crate::memory::globals::addr;
     for (release, pointer, pressed_again, part, value, min, max, start) in [

@@ -14495,7 +14495,7 @@ impl super::TrapDispatcher {
                                                         tracking, hit, item,
                                                     )
                                                 },
-                                            ) && self.input_state.mouse_button_pressed() =>
+                                            ) =>
                                             {
                                                 self.flush_and_persist_modal_dialog_tracking(bus);
                                                 if item_hit_ptr != 0 {
