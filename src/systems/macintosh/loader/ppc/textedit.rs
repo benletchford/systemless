@@ -2001,6 +2001,10 @@ pub(super) fn ppc_te_click(
     let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_POINT_OFFSET + 2, h as u16);
     let _ = memory.write_u16_be(te_ptr + PPC_TE_CLICK_LOC_OFFSET, offset as u16);
     let _ = memory.write_u32_be(te_ptr + PPC_TE_CLICK_TIME_OFFSET, tick_count);
+    if matches!(mode, PpcCaretMode::Dialog) {
+        let (_, state) = crate::text_edit::restarted_caret(tick_count);
+        let _ = memory.write_u16_be(te_ptr + PPC_TE_CARET_STATE_OFFSET, state);
+    }
     let _ = memory.write_u32_be(te_ptr + PPC_TE_CARET_TIME_OFFSET, tick_count);
     Some((
         anchor.0.min(i16::MAX as usize) as u16,

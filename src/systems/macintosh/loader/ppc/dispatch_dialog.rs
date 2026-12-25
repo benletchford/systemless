@@ -7240,6 +7240,9 @@ fn ppc_modal_dialog(
                 }
                 if handled_edit_event {
                     if let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle) {
+                        let (time, state) = crate::text_edit::restarted_caret(tick_count);
+                        let _ = memory.write_u32_be(te_ptr + PPC_TE_CARET_TIME_OFFSET, time);
+                        let _ = memory.write_u16_be(te_ptr + PPC_TE_CARET_STATE_OFFSET, state);
                         // Committing text already clears clickTime. Selection-only
                         // actions keep the original double-click deadline.
                         let focus = startup.modal_shift_selection
@@ -7288,6 +7291,31 @@ fn ppc_modal_dialog(
                 startup.modal_shift_selection = previous_selection;
             }
             key_hit
+        }
+        // ModalDialog owns the event loop. Blink only after the application
+        // filter declines a null event, without repainting other dialog items.
+        None | Some(0) => {
+            let index = memory.read_u16_be(dialog + DIALOG_EDIT_FIELD_OFFSET).unwrap_or(u16::MAX);
+            let index = usize::from(index);
+            let handle = memory.read_u32_be(dialog + DIALOG_TEXT_HANDLE_OFFSET).unwrap_or(0);
+            if handle != 0 && items.get(index).is_some_and(|item| item.is_edit_text())
+                && super::dispatch_textedit::ppc_te_blink_if_due(memory, handle, tick_count)
+            {
+                let palette = ppc_ui_theme(gworlds).provider().palette();
+                ppc_with_dialog_edit_style(
+                    window_list, memory, handles, vfs_resources, dialog, index, handle,
+                    ppc_theme_rgb(palette.frame_dark),
+                    |memory, color| {
+                        if let Some(strip) = super::dispatch_textedit::ppc_te_caret_line_strip(memory, handles, handle) {
+                            let _ = ppc_paint_rect_bounds(
+                                memory, gworlds, dialog, strip, ppc_theme_rgb(palette.window_background), None,
+                            );
+                        }
+                        ppc_te_draw(memory, handles, gworlds, handle, dialog, color, &HashMap::new());
+                    },
+                );
+            }
+            None
         }
         Some(6) => {
             let _ = ppc_draw_dialog(
