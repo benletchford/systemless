@@ -385,12 +385,23 @@ fn ppc_sf_custom_resolve(
         .filter(|target| memory.read_u32_be(target.entry).is_some())
 }
 
+/// The size of the caller's StandardFileReply or SFReply record.
+/// Inside Macintosh: Files (1992), chapter 3, "Reply Records".
+fn ppc_sf_custom_reply_size(mode: PpcStandardFileMode) -> u32 {
+    if ppc_sf_custom_is_modern(mode) {
+        88
+    } else {
+        74
+    }
+}
+
 /// Build the application's dialog for a call that names one. Returns `None`,
 /// leaving the call to the standard dialog, when it names none or the
-/// template cannot be used.
+/// template cannot be used, and an error when the call cannot be answered
+/// because its reply record does not lie in writable memory.
 fn ppc_sf_custom_start(
     ctx: &mut PpcStandardFileCustomContext<'_>,
-) -> Option<PpcStandardFileCustomState> {
+) -> Option<Result<PpcStandardFileCustomState, PpcImportAction>> {
     let operation = ctx.operation;
     let mode = operation.mode();
     let arguments = ppc_sf_custom_arguments(operation, ctx.dialog.cpu, ctx.dialog.memory)?;
@@ -442,6 +453,12 @@ fn ppc_sf_custom_start(
         )?
     };
     let front = ppc_front_buffer_for_gworld(ctx.dialog.gworlds, PPC_MAIN_GWORLD)?;
+    let reply = ppc_standard_file_reply_ptr(mode, ctx.dialog.cpu);
+    if reply == 0
+        || !ppc_memory_can_write_bytes(ctx.dialog.memory, reply, ppc_sf_custom_reply_size(mode))
+    {
+        return Some(Err(PpcImportAction::ReturnPreserve));
+    }
     let requested_origin = operation.requested_origin(ctx.dialog.cpu, ctx.dialog.memory);
     let bounds = ppc_standard_file_centered_bounds(
         front,
@@ -552,7 +569,7 @@ fn ppc_sf_custom_start(
     let mut state = PpcStandardFileCustomState {
         call: PpcStandardFileCall {
             mode,
-            reply: ppc_standard_file_reply_ptr(mode, ctx.dialog.cpu),
+            reply,
             return_address: ctx.dialog.cpu.lr,
             c_strings: false,
         },
@@ -603,7 +620,7 @@ fn ppc_sf_custom_start(
             arguments.dialog_id, arguments.hook, arguments.modal_filter
         );
     }
-    Some(state)
+    Some(Ok(state))
 }
 
 /// List `dir_id`, then filter and redraw it.
@@ -669,9 +686,6 @@ fn ppc_sf_custom_write_selection(
         state.current_dir_id,
     );
     let reply = state.call.reply;
-    if reply == 0 {
-        return;
-    }
     let name = if ppc_sf_custom_is_put(state.call.mode) {
         ppc_sf_custom_name(ctx, state)
     } else {
@@ -1655,7 +1669,7 @@ fn ppc_sf_custom_run(
             Some(PpcSfCustomStep::Hook { item, key }) => {
                 // The hook's last call can read the outcome in the reply.
                 if let Some(PpcSfCustomStep::Finish { accepted }) = state.steps.front() {
-                    if item == PPC_SF_HOOK_LAST_CALL && state.call.reply != 0 {
+                    if item == PPC_SF_HOOK_LAST_CALL {
                         let good = u8::from(*accepted);
                         let _ = ctx.dialog.memory.write_u8(state.call.reply, good);
                     }
@@ -1708,7 +1722,10 @@ pub(super) fn dispatch_standard_file_custom(
             return None;
         }
         None if ctx.dialog.toolbox_startup.standard_file_active() => return None,
-        None => ppc_sf_custom_start(&mut ctx)?,
+        None => match ppc_sf_custom_start(&mut ctx)? {
+            Ok(state) => state,
+            Err(action) => return Some(action),
+        },
     };
     Some(ppc_sf_custom_run(&mut ctx, state))
 }

@@ -998,3 +998,61 @@ fn oversized_dialog_items_are_not_used_as_the_file_list() {
         (40, -10_000, 60, 20_000),
     );
 }
+
+#[test]
+fn custom_dialogs_need_a_whole_reply_record_in_writable_memory() {
+    const RECORD: u32 = 0x7000_0000;
+    // CustomGetFile takes a StandardFileReply, SFPGetFile an SFReply.
+    let calls: [(fn() -> PpcLoadedApp, usize, u32); 2] = [
+        (|| custom_get_file_app(SF_TEST_HOOK, 0, 0), 6, 88),
+        (
+            || {
+                sfp_get_file_app(
+                    Some(SfTestLayout::LegacyGet),
+                    SF_TEST_DIALOG_ID,
+                    SF_TEST_HOOK,
+                )
+            },
+            9,
+            74,
+        ),
+    ];
+    // What a reply that wraps around could reach, and CurDirStore.
+    let low_memory = |loaded: &mut PpcLoadedApp| -> Vec<Option<u8>> {
+        let cur_dir_store = crate::memory::globals::addr::CUR_DIR_STORE;
+        (0..0x100)
+            .chain(cur_dir_store..cur_dir_store + 4)
+            .map(|address| loaded.memory.read_u8(address))
+            .collect()
+    };
+    for (app, reply_register, size) in calls {
+        let run = |reply: u32, mapped: u32| {
+            let mut loaded = app();
+            loaded
+                .memory
+                .add_region(RECORD, vec![0xaa; mapped as usize]);
+            assert_eq!(loaded.memory.read_u8(RECORD + mapped), None);
+            install_sf_test_hook(&mut loaded, SF_TEST_REPLY);
+            loaded.cpu.gpr[reply_register] = reply;
+            loaded
+        };
+        for (reply, mapped) in [
+            (RECORD, size - 1),
+            (RECORD, 1),
+            (0, size),
+            (u32::MAX, size),
+            (u32::MAX - 40, size),
+        ] {
+            let mut loaded = run(reply, mapped);
+            let before = low_memory(&mut loaded);
+            sf_test_run_closed(&mut loaded, 0);
+            assert_eq!(low_memory(&mut loaded), before, "reply={reply:08x}");
+            assert_eq!(loaded.memory.read_u32_be(SF_TEST_HOOK_RECORD), Some(0));
+            for offset in 0..mapped {
+                assert_eq!(loaded.memory.read_u8(RECORD + offset), Some(0xaa));
+            }
+        }
+        let mut loaded = run(RECORD, size);
+        sf_test_run_open(&mut loaded);
+    }
+}
