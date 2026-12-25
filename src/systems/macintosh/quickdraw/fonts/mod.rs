@@ -254,6 +254,23 @@ pub static FONT_NAMES: &[(i16, &str)] = &[
     (24, "Mobile"),
 ];
 
+/// The built-in families, one entry each, as a System file lists its font
+/// family resources. The application font is a number that stands for another
+/// family and has no resource of its own, and a later entry that repeats a
+/// number or name is another spelling of the first.
+pub fn system_font_families() -> impl Iterator<Item = (i16, &'static str)> {
+    FONT_NAMES
+        .iter()
+        .enumerate()
+        .filter(|(index, (id, name))| {
+            *id != FONT_APPLICATION
+                && !FONT_NAMES[..*index].iter().any(|(earlier_id, earlier)| {
+                    earlier_id == id || earlier.eq_ignore_ascii_case(name)
+                })
+        })
+        .map(|(_, family)| *family)
+}
+
 pub fn font_name_for_id(font_id: i16) -> Option<&'static str> {
     FONT_NAMES
         .iter()
