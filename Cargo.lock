@@ -2587,9 +2587,9 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "m68k"
-version = "0.17.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c3da628f5c0a5a4832a2b303df4d6e5a531e8e36f47f72be9a6608d3bc2c383"
+checksum = "6c1080854de5f558043831bd930b150e7fb71e04faa4362760b5509e3351b088"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -3478,9 +3478,9 @@ checksum = "439ee305def115ba05938db6eb1644ff94165c5ab5e9420d1c1bcedbba909391"
 
 [[package]]
 name = "ppc"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df77462c39fe86c06fda399271fdcc7fbe4fcf9752799a52ebb96d87909f6440"
+checksum = "8449b9d6dfd4e9c640113ba98594090e4ce1a130258fb7e09977321b92e15b8a"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -4630,9 +4630,9 @@ dependencies = [
 
 [[package]]
 name = "stuffit"
-version = "0.3.0"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f980c19c60203496a51071b1493cb1ffcffded0ad646dad870577275e95b50c4"
+checksum = "3ec297658d5feb0654a8f05f7c547bd3466e01f480ca1071952cfd86225c4fba"
 dependencies = [
  "clap",
  "encoding_rs",
