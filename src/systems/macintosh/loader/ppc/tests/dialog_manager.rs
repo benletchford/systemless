@@ -3316,6 +3316,12 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
         assert_eq!(edge_probe(&mut loaded) != white, expected.1 == 11);
     }
 
+    // A rapid Shift-click back on the original word snaps to its end.
+    modal(&mut loaded, PpcQueuedEvent {
+        when: 110, modifiers: 0x0200, ..pointer(1, 86)
+    });
+    assert_eq!(selection(&mut loaded), (0, 5));
+
     // Drag back from the second Pilot. The trailing half of the first
     // word's final letter still leaves that word outside the selection.
     let last_width = ppc_text_byte_advance_for_font(b't', 3, 9);
@@ -3332,6 +3338,12 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
         modal(&mut loaded, PpcQueuedEvent { when: 155, ..pointer(what, h) });
         assert_eq!(selection(&mut loaded), expected);
     }
+
+    // At the first caret of the word, keep the ordinary Shift anchor.
+    modal(&mut loaded, PpcQueuedEvent {
+        when: 160, modifiers: 0x0200, ..pointer(1, next_middle)
+    });
+    assert_eq!(selection(&mut loaded), (5, 6));
 
     // Find File on Mac OS 8.1 anchors a new Shift-click at the left
     // endpoint even after selecting whole words from right to left.

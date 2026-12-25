@@ -1950,11 +1950,19 @@ pub(super) fn ppc_te_click(
     // must not turn a lone insertion point into a selected word.
     let word = (repeated && !text.is_empty())
         .then(|| ppc_te_record_word_bounds(memory, te_handle, te_ptr, &text, glyph))
-        .filter(|&(start, end)| {
-            !extend
-                || (matches!(mode, PpcCaretMode::Dialog)
-                    && memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET) == Some(start as u16)
-                    && memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET) == Some(end as u16))
+        .and_then(|(start, end)| {
+            if !extend {
+                return Some((start, end));
+            }
+            // At a word start, use the ordinary Shift-click anchor.
+            if !matches!(mode, PpcCaretMode::Dialog) || offset == start {
+                return None;
+            }
+            // A word drag can extend past the clicked word in either direction.
+            // Keep the selection's left edge and snap back to the word end.
+            let left = usize::from(memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET)?);
+            let right = usize::from(memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET)?);
+            (left <= start && start < end && end <= right).then_some((left, end))
         });
     let (selection_start, selection_end, anchor) = if let Some((start, end)) = word {
         (start, end, (start, end))
