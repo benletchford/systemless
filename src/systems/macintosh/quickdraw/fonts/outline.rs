@@ -1092,6 +1092,36 @@ mod tests {
     }
 
     #[test]
+    fn replacing_an_outline_replaces_its_drawn_faces_and_reuses_them() {
+        let family = 30021;
+        let mono = include_bytes!("urw/NimbusMonoPS-Regular.ttf");
+        let sans = include_bytes!("noto/NotoSansSymbols2-Regular.ttf");
+        assert!(register_resource_font_strike_for_family(
+            family,
+            9,
+            &super::super::tests::minimal_nfnt()
+        ));
+        let strike = get_font_face(family, 9).unwrap();
+        assert!(register_resource_outline_font(family, mono));
+        let first = get_font_face(family, 23).unwrap();
+        assert!(register_resource_outline_font(family, sans));
+        assert!(!std::ptr::eq(get_font_face(family, 23).unwrap(), first));
+        assert!(register_resource_outline_font(family, mono));
+        assert!(std::ptr::eq(get_font_face(family, 23).unwrap(), first));
+
+        unregister_resource_outline_font(family);
+        assert!(get_font_face(family, 23).is_none());
+        assert!(std::ptr::eq(get_font_face(family, 9).unwrap(), strike));
+        unregister_resource_font_strike(family, 9);
+        assert!(register_resource_font_strike_for_family(
+            family,
+            9,
+            &super::super::tests::minimal_nfnt()
+        ));
+        assert!(std::ptr::eq(get_font_face(family, 9).unwrap(), strike));
+    }
+
+    #[test]
     fn guest_bitmap_strike_wins_even_after_urw_is_cached() {
         super::face(FONT_COURIER, 19).unwrap();
         // Keep this family/size unique so parallel tests do not share a strike.

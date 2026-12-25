@@ -14,6 +14,99 @@ pub(super) static RESOURCE_MACROMAN_FACES: LazyLock<
 pub(super) static RESOURCE_OUTLINE_FONTS: LazyLock<Mutex<HashMap<i16, &'static [u8]>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+type DecodedFace = (&'static FontFace, Option<&'static MacRomanFace>);
+
+/// The most memory kept for fonts from resource files. Fonts stay allocated
+/// after their file closes, because drawing holds `'static` references to them.
+const FONT_STORAGE_LIMIT: usize = 128 << 20;
+
+static FONT_STORAGE: LazyLock<Mutex<FontStorage>> =
+    LazyLock::new(|| Mutex::new(FontStorage::new(FONT_STORAGE_LIMIT)));
+
+/// Every font loaded from a resource file so far, so that opening a file again
+/// reuses its fonts. A font that does not fit in `limit` is not loaded, and its
+/// family is drawn as if the file did not contain it.
+struct FontStorage {
+    limit: usize,
+    used: usize,
+    /// Bitmap strikes with their resource bytes, by family and size.
+    strikes: HashMap<(i16, i16), Vec<(Box<[u8]>, DecodedFace)>>,
+    outlines: HashSet<&'static [u8]>,
+    /// Faces rasterized from an outline, by its address, the family and the
+    /// size.
+    rasterized: HashMap<(usize, i16, i16), DecodedFace>,
+}
+
+impl FontStorage {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            used: 0,
+            strikes: HashMap::new(),
+            outlines: HashSet::new(),
+            rasterized: HashMap::new(),
+        }
+    }
+
+    /// Account for `size` more bytes if they fit.
+    fn reserve(&mut self, size: usize) -> bool {
+        let fits = size <= self.limit.saturating_sub(self.used);
+        if fits {
+            self.used += size;
+        }
+        fits
+    }
+}
+
+fn lock_storage(storage: &Mutex<FontStorage>) -> std::sync::MutexGuard<'_, FontStorage> {
+    storage.lock().expect("font storage poisoned")
+}
+
+/// The memory a decoded face with `glyphs` and `extended` glyphs and
+/// `coverage` bytes occupies.
+fn face_storage_size(glyphs: usize, extended: usize, coverage: usize) -> usize {
+    glyphs * size_of::<Glyph>()
+        + extended * size_of::<MacRomanGlyph>()
+        + coverage
+        + size_of::<FontFace>()
+        + size_of::<MacRomanFace>()
+}
+
+fn use_resource_face(family_id: i16, size: i16, (face, extended): DecodedFace) {
+    RESOURCE_FACES
+        .lock()
+        .expect("resource font cache poisoned")
+        .insert((family_id, size), face);
+    let mut extended_faces = RESOURCE_MACROMAN_FACES
+        .lock()
+        .expect("resource Mac Roman font cache poisoned");
+    match extended {
+        Some(extended) => extended_faces.insert((family_id, size), extended),
+        None => extended_faces.remove(&(family_id, size)),
+    };
+}
+
+/// Stop using the faces rasterized from any outline of a family, leaving its
+/// bitmap strikes.
+fn discard_rasterized_faces(storage: &Mutex<FontStorage>, family_id: i16) {
+    let rasterized = lock_storage(storage)
+        .rasterized
+        .iter()
+        .filter(|((_, family, _), _)| *family == family_id)
+        .map(|((_, _, size), (face, _))| (*size, *face))
+        .collect::<Vec<_>>();
+    for (size, face) in rasterized {
+        let in_use = RESOURCE_FACES
+            .lock()
+            .expect("resource font cache poisoned")
+            .get(&(family_id, size))
+            .is_some_and(|used| std::ptr::eq(*used, face));
+        if in_use {
+            unregister_resource_font_strike(family_id, size);
+        }
+    }
+}
+
 fn resource_word(data: &[u8], offset: usize) -> Option<u16> {
     Some(u16::from_be_bytes([
         *data.get(offset)?,
@@ -68,16 +161,19 @@ pub(crate) fn parse_fond_associations(
     Some(associations)
 }
 
+/// The font number and point size in the ID of a `FONT` resource. Size 0 marks
+/// the resource whose name is the family name. Numbers above 255 make the
+/// signed resource ID negative. *Inside Macintosh* Volume I (1985), p. I-234.
+pub(crate) fn font_resource_family_and_size(resource_id: i16) -> (i16, i16) {
+    ((resource_id as u16 >> 7) as i16, resource_id & 0x7F)
+}
+
 /// Decode a classic `FONT` bitmap strike whose resource ID uses the original
 /// `family * 128 + pointSize` encoding. `NFNT` resources normally use the
 /// arbitrary IDs recorded by a `FOND` association table and should call
 /// [`register_resource_font_strike_for_family`] instead.
 pub(crate) fn register_resource_font_strike(resource_id: i16, bytes: &[u8]) -> bool {
-    if resource_id <= 0 {
-        return false;
-    }
-    let family_id = resource_id / 128;
-    let size = resource_id % 128;
+    let (family_id, size) = font_resource_family_and_size(resource_id);
     if size <= 0 {
         return false;
     }
@@ -93,9 +189,22 @@ pub(crate) fn register_resource_font_strike_for_family(
     size: i16,
     bytes: &[u8],
 ) -> bool {
+    register_strike(&FONT_STORAGE, family_id, size, bytes)
+}
+
+fn register_strike(storage: &Mutex<FontStorage>, family_id: i16, size: i16, bytes: &[u8]) -> bool {
     const HEADER_LEN: usize = 26;
     if family_id < 0 || size <= 0 || bytes.len() < HEADER_LEN {
         return false;
+    }
+    let decoded = lock_storage(storage)
+        .strikes
+        .get(&(family_id, size))
+        .and_then(|strikes| strikes.iter().find(|(source, _)| **source == *bytes))
+        .map(|(_, decoded)| *decoded);
+    if let Some(decoded) = decoded {
+        use_resource_face(family_id, size, decoded);
+        return true;
     }
 
     let first_char = resource_word(bytes, 2)
@@ -236,9 +345,13 @@ pub(crate) fn register_resource_font_strike_for_family(
         }
     }
 
+    let stored = bytes.len() + face_storage_size(ascii.len(), macroman.len(), coverage.len());
+    if !lock_storage(storage).reserve(stored) {
+        return false;
+    }
     let coverage: &'static [u8] = Box::leak(coverage.into_boxed_slice());
     let ascii: &'static [Glyph] = Box::leak(ascii.into_boxed_slice());
-    let face = Box::leak(Box::new(FontFace {
+    let face: &'static FontFace = Box::leak(Box::new(FontFace {
         font_id: family_id,
         size,
         metrics: FontMetrics {
@@ -250,23 +363,20 @@ pub(crate) fn register_resource_font_strike_for_family(
         glyphs: ascii,
         data: coverage,
     }));
-    RESOURCE_FACES
-        .lock()
-        .expect("resource font cache poisoned")
-        .insert((family_id, size), face);
-    if !macroman.is_empty() {
-        let glyphs: &'static [MacRomanGlyph] = Box::leak(macroman.into_boxed_slice());
-        let face = Box::leak(Box::new(MacRomanFace {
+    let extended = (!macroman.is_empty()).then(|| {
+        &*Box::leak(Box::new(MacRomanFace {
             font_id: family_id,
             size,
-            glyphs,
+            glyphs: Box::leak(macroman.into_boxed_slice()),
             data: coverage,
-        }));
-        RESOURCE_MACROMAN_FACES
-            .lock()
-            .expect("resource Mac Roman font cache poisoned")
-            .insert((family_id, size), face);
-    }
+        }))
+    });
+    lock_storage(storage)
+        .strikes
+        .entry((family_id, size))
+        .or_default()
+        .push((bytes.into(), (face, extended)));
+    use_resource_face(family_id, size, (face, extended));
     true
 }
 
@@ -275,10 +385,28 @@ pub(crate) fn register_resource_font_strike_for_family(
 /// and 4-97–4-98, describes `sfnt` resources as the outline data associated
 /// with a FOND and specifies that the Font Manager scales outline fonts.
 pub(crate) fn register_resource_outline_font(family_id: i16, bytes: &[u8]) -> bool {
+    register_outline(&FONT_STORAGE, family_id, bytes)
+}
+
+fn register_outline(storage: &Mutex<FontStorage>, family_id: i16, bytes: &[u8]) -> bool {
     if family_id < 0 || skrifa::FontRef::new(bytes).is_err() {
         return false;
     }
-    let bytes = Box::leak(bytes.to_vec().into_boxed_slice());
+    let bytes = {
+        let mut storage = lock_storage(storage);
+        match storage.outlines.get(bytes) {
+            Some(bytes) => *bytes,
+            None => {
+                if !storage.reserve(bytes.len()) {
+                    return false;
+                }
+                let bytes: &'static [u8] = Box::leak(bytes.into());
+                storage.outlines.insert(bytes);
+                bytes
+            }
+        }
+    };
+    discard_rasterized_faces(storage, family_id);
     RESOURCE_OUTLINE_FONTS
         .lock()
         .expect("resource outline font cache poisoned")
@@ -286,7 +414,38 @@ pub(crate) fn register_resource_outline_font(family_id: i16, bytes: &[u8]) -> bo
     true
 }
 
+pub(crate) fn unregister_resource_font_strike(family_id: i16, size: i16) {
+    RESOURCE_FACES
+        .lock()
+        .expect("resource font cache poisoned")
+        .remove(&(family_id, size));
+    RESOURCE_MACROMAN_FACES
+        .lock()
+        .expect("resource Mac Roman font cache poisoned")
+        .remove(&(family_id, size));
+}
+
+pub(crate) fn unregister_resource_outline_font(family_id: i16) {
+    unregister_outline(&FONT_STORAGE, family_id);
+}
+
+fn unregister_outline(storage: &Mutex<FontStorage>, family_id: i16) {
+    discard_rasterized_faces(storage, family_id);
+    RESOURCE_OUTLINE_FONTS
+        .lock()
+        .expect("resource outline font cache poisoned")
+        .remove(&family_id);
+}
+
 pub(super) fn rasterize_resource_outline_face(
+    font_id: i16,
+    size: i16,
+) -> Option<&'static FontFace> {
+    rasterize_outline(&FONT_STORAGE, font_id, size)
+}
+
+fn rasterize_outline(
+    storage: &Mutex<FontStorage>,
     font_id: i16,
     size: i16,
 ) -> Option<&'static FontFace> {
@@ -298,14 +457,108 @@ pub(super) fn rasterize_resource_outline_face(
         .expect("resource outline font cache poisoned")
         .get(&font_id)
         .copied()?;
-    let (face, extended) = outline::rasterize(font_id, size, bytes, None, None)?;
-    RESOURCE_FACES
-        .lock()
-        .expect("resource font cache poisoned")
-        .insert((font_id, size), face);
-    RESOURCE_MACROMAN_FACES
-        .lock()
-        .expect("resource Mac Roman font cache poisoned")
-        .insert((font_id, size), extended);
+    let key = (bytes.as_ptr() as usize, font_id, size);
+    let known = {
+        let storage = lock_storage(storage);
+        let known = storage.rasterized.get(&key).copied();
+        // Rasterizing allocates the face, so its size is only known afterwards.
+        if known.is_none() && storage.used >= storage.limit {
+            return None;
+        }
+        known
+    };
+    let (face, extended) = match known {
+        Some(known) => known,
+        None => {
+            let (face, extended) = outline::rasterize(font_id, size, bytes, None, None)?;
+            let mut storage = lock_storage(storage);
+            storage.used = storage.used.saturating_add(face_storage_size(
+                face.glyphs.len(),
+                extended.glyphs.len(),
+                face.data.len(),
+            ));
+            storage.rasterized.insert(key, (face, Some(extended)));
+            (face, Some(extended))
+        }
+    };
+    use_resource_face(font_id, size, (face, extended));
     Some(face)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distinct_files_for_one_family_and_size_use_bounded_storage() {
+        let (family, size) = (30_022, 9);
+        let storage = Mutex::new(FontStorage::new(20_000));
+        // Each file has its own strike: the same glyphs with another ascent.
+        let strike = |file: u16| {
+            let mut bytes = super::super::tests::minimal_nfnt();
+            bytes[18..20].copy_from_slice(&file.to_be_bytes());
+            bytes
+        };
+        let in_use = || {
+            RESOURCE_FACES
+                .lock()
+                .unwrap()
+                .get(&(family, size))
+                .map(|face| face.metrics.ascent)
+        };
+        assert!(register_strike(&storage, family, size, &strike(1)));
+        let first = get_font_face(family, size).unwrap();
+
+        let mut loaded = 1;
+        for file in 2..200 {
+            let registered = register_strike(&storage, family, size, &strike(file));
+            loaded += usize::from(registered);
+            // Close the file, and use the font of the one still open again.
+            unregister_resource_font_strike(family, size);
+            assert_eq!(in_use(), None);
+            assert!(register_strike(&storage, family, size, &strike(1)));
+            assert!(std::ptr::eq(get_font_face(family, size).unwrap(), first));
+            let storage = lock_storage(&storage);
+            assert!(storage.used <= storage.limit);
+            assert_eq!(storage.strikes[&(family, size)].len(), loaded);
+        }
+        assert!((2..199).contains(&loaded), "{loaded} files were loaded");
+
+        // A font that does not fit leaves the font in use alone.
+        assert!(!register_strike(&storage, family, size, &strike(300)));
+        assert_eq!(in_use(), Some(1));
+        let used = lock_storage(&storage).used;
+        // The second file's font was kept, so it needs no more storage.
+        assert!(register_strike(&storage, family, size, &strike(2)));
+        assert_eq!(in_use(), Some(2));
+        assert_eq!(lock_storage(&storage).used, used);
+        unregister_resource_font_strike(family, size);
+    }
+
+    #[test]
+    fn outlines_and_their_faces_use_bounded_storage() {
+        let family = 30_023;
+        let mono = include_bytes!("urw/NimbusMonoPS-Regular.ttf").as_slice();
+        let sans = include_bytes!("noto/NotoSansSymbols2-Regular.ttf").as_slice();
+        // Room for one outline and little more.
+        let storage = Mutex::new(FontStorage::new(mono.len() + 1));
+        assert!(register_outline(&storage, family, mono));
+        assert!(!register_outline(&storage, family, sans));
+        let face = rasterize_outline(&storage, family, 12).unwrap();
+        // That face used up the storage; faces already drawn stay available.
+        assert!(rasterize_outline(&storage, family, 13).is_none());
+        assert!(std::ptr::eq(
+            rasterize_outline(&storage, family, 12).unwrap(),
+            face
+        ));
+        unregister_outline(&storage, family);
+        assert!(register_outline(&storage, family, mono));
+        assert!(std::ptr::eq(
+            rasterize_outline(&storage, family, 12).unwrap(),
+            face
+        ));
+        assert_eq!(lock_storage(&storage).outlines.len(), 1);
+        assert_eq!(lock_storage(&storage).rasterized.len(), 1);
+        unregister_outline(&storage, family);
+    }
 }

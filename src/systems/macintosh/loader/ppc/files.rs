@@ -2847,85 +2847,155 @@ pub(super) fn ppc_rebind_resources_for_path(
     }
 }
 
-pub(super) fn ppc_register_vfs_resource_fonts(resources: &[PpcVfsResourceRecord]) {
+/// The bitmap and outline fonts in `resources`, each with a family and point
+/// size it supplies the plain face of. `FOND` resources associate fonts in their
+/// own file.
+fn ppc_vfs_font_faces<'a>(
+    resources: impl Iterator<Item = &'a PpcVfsResourceRecord>,
+) -> Vec<(&'a PpcVfsResourceRecord, i16, i16)> {
     let fond_type = u32::from_be_bytes(*b"FOND");
     let font_type = u32::from_be_bytes(*b"FONT");
     let nfnt_type = u32::from_be_bytes(*b"NFNT");
     let sfnt_type = u32::from_be_bytes(*b"sfnt");
+    let (fonds, fonts): (Vec<_>, Vec<_>) = resources
+        .filter(|resource| {
+            [fond_type, font_type, nfnt_type, sfnt_type].contains(&resource.res_type)
+        })
+        .partition(|resource| resource.res_type == fond_type);
 
-    for font in resources.iter().filter(|resource| {
-        resource.res_type == font_type
-            || resource.res_type == nfnt_type
-            || resource.res_type == sfnt_type
-    }) {
-        let associations = resources
+    let mut faces = Vec::new();
+    for font in fonts {
+        let associations = fonds
             .iter()
-            .filter(|resource| {
-                resource.path.eq_ignore_ascii_case(&font.path) && resource.res_type == fond_type
-            })
+            .filter(|fond| fond.path.eq_ignore_ascii_case(&font.path))
             .filter_map(|fond| {
                 crate::quickdraw::fonts::parse_fond_associations(fond.res_id, &fond.data)
             })
             .flatten()
             .filter(|association| association.font_resource_id == font.res_id)
             .collect::<Vec<_>>();
-
-        if associations.is_empty() {
-            if font.res_type == font_type {
-                let _ =
-                    crate::quickdraw::fonts::register_resource_font_strike(font.res_id, &font.data);
-            }
-            continue;
+        if associations.is_empty() && font.res_type == font_type {
+            let (family, size) =
+                crate::quickdraw::fonts::font_resource_family_and_size(font.res_id);
+            faces.push((font, family, size));
         }
+        faces.extend(
+            associations
+                .iter()
+                .filter(|association| association.style & 0x00ff == 0)
+                .map(|association| (font, association.family_id, association.size)),
+        );
+    }
+    faces
+}
 
-        for association in associations {
-            if association.style & 0x00ff != 0 {
-                continue;
-            }
-            let registered = if font.res_type == sfnt_type {
-                crate::quickdraw::fonts::register_resource_outline_font(
-                    association.family_id,
-                    &font.data,
-                )
-            } else {
-                crate::quickdraw::fonts::register_resource_font_strike_for_family(
-                    association.family_id,
-                    association.size,
-                    &font.data,
-                )
-            };
-            if registered && std::env::var_os("SYSTEMLESS_TRACE_FONT_TRAPS").is_some() {
-                eprintln!(
-                    "[FONT] PPC FOND {} maps {}pt style ${:04X} to bitmap resource {}",
-                    association.family_id,
-                    association.size,
-                    association.style,
-                    association.font_resource_id,
-                );
-            }
+pub(super) fn ppc_register_vfs_resource_fonts<'a>(
+    resources: impl Iterator<Item = &'a PpcVfsResourceRecord>,
+) {
+    for (font, family, size) in ppc_vfs_font_faces(resources) {
+        let registered = if font.res_type == u32::from_be_bytes(*b"sfnt") {
+            crate::quickdraw::fonts::register_resource_outline_font(family, &font.data)
+        } else {
+            crate::quickdraw::fonts::register_resource_font_strike_for_family(
+                family, size, &font.data,
+            )
+        };
+        if registered && std::env::var_os("SYSTEMLESS_TRACE_FONT_TRAPS").is_some() {
+            eprintln!(
+                "[FONT] PPC family {} at {}pt uses font resource {}",
+                family, size, font.res_id
+            );
         }
     }
 }
 
-pub(super) fn ppc_vfs_font_id_for_name(resources: &[PpcVfsResourceRecord], name: &str) -> Option<i16> {
-    let fond_type = u32::from_be_bytes(*b"FOND");
-    resources
-        .iter()
-        .filter(|resource| resource.res_type == fond_type)
-        .find(|resource| {
+/// The Font Manager finds fonts through the Resource Manager, so those of the
+/// file opened as `ref_num` take precedence over the fonts already in use.
+pub(super) fn ppc_register_opened_file_fonts(resources: &[PpcVfsResourceRecord], ref_num: i16) {
+    ppc_register_vfs_resource_fonts(
+        resources
+            .iter()
+            .filter(|resource| resource.ref_num == ref_num),
+    );
+}
+
+/// Withdraw the fonts of the file bound to `ref_num`, then use those of the open
+/// files again in the order they were opened. `ref_num` is the closing file, or
+/// the map that survives the closing of another map of the same file.
+pub(super) fn ppc_restore_fonts_on_close(
+    resources: &[PpcVfsResourceRecord],
+    remaining_files: &[PpcResourceFileRecord],
+    ref_num: i16,
+) {
+    let closing = ppc_vfs_font_faces(
+        resources
+            .iter()
+            .filter(|resource| resource.ref_num == ref_num),
+    );
+    if closing.is_empty() {
+        return;
+    }
+    for (font, family, size) in closing {
+        if font.res_type == u32::from_be_bytes(*b"sfnt") {
+            crate::quickdraw::fonts::unregister_resource_outline_font(family);
+        } else {
+            crate::quickdraw::fonts::unregister_resource_font_strike(family, size);
+        }
+    }
+    // Resources seeded at launch need not belong to a file in the list.
+    ppc_register_vfs_resource_fonts(resources.iter().filter(|resource| {
+        resource.ref_num != ref_num
+            && resource.ref_num != PPC_CLOSED_RESOURCE_REF_NUM
+            && !remaining_files
+                .iter()
+                .any(|file| file.ref_num == resource.ref_num)
+    }));
+    for file in remaining_files {
+        ppc_register_opened_file_fonts(resources, file.ref_num);
+    }
+}
+
+/// The font number and resource of each available font family: `FOND` resources, then the
+/// `FONT` resources that name a family without one.
+fn ppc_vfs_font_families(
+    resources: &[PpcVfsResourceRecord],
+) -> impl Iterator<Item = (i16, &PpcVfsResourceRecord)> {
+    let of_type = move |res_type: [u8; 4]| {
+        resources.iter().filter(move |resource| {
+            resource.res_type == u32::from_be_bytes(res_type)
+                && resource.ref_num != PPC_CLOSED_RESOURCE_REF_NUM
+        })
+    };
+    let old_style = of_type(*b"FONT").filter_map(|resource| {
+        let (family, size) =
+            crate::quickdraw::fonts::font_resource_family_and_size(resource.res_id);
+        (size == 0 && !resource.name.is_empty()).then_some((family, resource))
+    });
+    of_type(*b"FOND")
+        .map(|resource| (resource.res_id, resource))
+        .chain(old_style)
+}
+
+pub(super) fn ppc_vfs_font_id_for_name(
+    resources: &[PpcVfsResourceRecord],
+    name: &str,
+) -> Option<i16> {
+    ppc_vfs_font_families(resources)
+        .find(|(_, resource)| {
             decode_mac_roman(&resource.name)
                 .trim()
                 .eq_ignore_ascii_case(name.trim())
         })
-        .map(|resource| resource.res_id)
+        .map(|(family, _)| family)
 }
 
-pub(super) fn ppc_vfs_font_name_for_id(resources: &[PpcVfsResourceRecord], font_id: i16) -> Option<String> {
-    let fond_type = u32::from_be_bytes(*b"FOND");
-    resources
-        .iter()
-        .find(|resource| resource.res_type == fond_type && resource.res_id == font_id)
-        .map(|resource| decode_mac_roman(&resource.name))
+pub(super) fn ppc_vfs_font_name_for_id(
+    resources: &[PpcVfsResourceRecord],
+    font_id: i16,
+) -> Option<String> {
+    ppc_vfs_font_families(resources)
+        .find(|(family, _)| *family == font_id)
+        .map(|(_, resource)| decode_mac_roman(&resource.name))
 }
 
 pub(super) fn ppc_materialize_resource_records_for_path(
@@ -4773,6 +4843,7 @@ pub(super) fn ppc_fsp_open_res_file(
         path: path.clone(),
     });
     ppc_rebind_resources_for_path(vfs_resources, &path, ref_num);
+    ppc_register_opened_file_fonts(vfs_resources, ref_num);
     ppc_set_current_resource_refnum(memory, current_resource_refnum, ref_num);
     *last_resource_error = PPC_NO_ERR;
     if ppc_hle_trace_enabled() {
@@ -5162,6 +5233,7 @@ pub(super) fn ppc_open_resource_path(
         path: path.clone(),
     });
     ppc_rebind_resources_for_path(vfs_resources, &path, ref_num);
+    ppc_register_opened_file_fonts(vfs_resources, ref_num);
     ppc_set_current_resource_refnum(memory, current_resource_refnum, ref_num);
     *last_resource_error = PPC_NO_ERR;
     if ppc_hle_trace_enabled() {
@@ -5237,7 +5309,9 @@ pub(super) fn ppc_close_res_file(
         {
             resource.ref_num = surviving_ref_num;
         }
+        ppc_restore_fonts_on_close(vfs_resources, resource_files, surviving_ref_num);
     } else {
+        ppc_restore_fonts_on_close(vfs_resources, resource_files, ref_num);
         // Inside Macintosh, Volume I (1985), p. I-115: CloseResFile updates
         // the file, then calls ReleaseResource for every resource in that
         // file. Detached resources have no associated record handle and

@@ -280,11 +280,11 @@ fn select_resource_font(
     for (index, font) in resources.iter().enumerate().filter(|(_, r)| {
         r.ref_num != PPC_CLOSED_RESOURCE_REF_NUM
             && r.res_type == u32::from_be_bytes(*b"FONT")
-            && r.res_id >= 0
-            && r.res_id / 128 == family
+            && crate::quickdraw::fonts::font_resource_family_and_size(r.res_id).0 == family
     }) {
         if let Some(metrics) = bitmap_metrics(&font.data) {
-            let strike_size = font.res_id % 128;
+            let (_, strike_size) =
+                crate::quickdraw::fonts::font_resource_family_and_size(font.res_id);
             if strike_size > 0 {
                 choices.push((
                     font.ref_num,
