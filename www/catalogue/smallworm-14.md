@@ -1,11 +1,11 @@
 ---
 id: smallworm-14
 kind: game
-title: SmallWorm 1.4
+title: "SmallWorm 1.4"
 summary: >-
-  1999 classic Macintosh 68K Tron-style worm arcade game by Lauri Heikkilä
-  where two ever-growing worms try to force each other to crash against a
-  human or computer opponent.
+  Classic Macintosh 68K arcade worm/lightcycle game by Lauri Heikkilä. Face
+  off against a computer AI or a second human player in a bordered arena where
+  two ever-growing worms try to force each other to crash.
 developer: Lauri Heikkilä
 publisher: Lauri Heikkilä
 year: 1999
@@ -14,24 +14,26 @@ architectures:
 default_architecture: 68k
 category: Arcade
 launch_enabled: true
+runtime:
+  executable_path: "SmallWorm ƒ/SmallWorm 1.4"
 compatibility:
   status: playable
   verified:
-  - date: "2026-12-24"
+  - date: "2026-12-25"
     tester: Catalogue maintainer
-    systemless_version: e060dc81e
+    systemless_version: ccd51cb5b
     architecture: 68k
     environment: >-
       Native headless ci-test replay of the unchanged small-worm-14.hqx
-      archive on 68K (SmallWorm ƒ/SmallWorm 1.4). Verifies booting to the
-      SmallWorm 1.4 playfield window, starting a 1-player vs. Computer round
-      with Return, completing the 3-2-1 countdown to Go!, and steering the
-      red player worm with Up/Left/Down arrow keys against the advancing blue
-      computer worm with zero budget-exhausted frames.
+      archive on Classic 68K (SmallWorm ƒ/SmallWorm 1.4). Boots cleanly to
+      the arena window, starts a 1-player match via Return through the
+      3-2-1-Go! countdown, steers Player one's red worm with Up, Left, and
+      Down arrow keys while the blue Computer AI worm navigates and dodges,
+      detects wall collision, increments Computer's score from 0 to 1, and
+      begins the next round countdown across 640 frontend ticks (1,240 guest
+      ticks) with zero budget-exhausted frames.
     status: playable
-    evidence: https://github.com/benletchford/systemless/issues/8834
-runtime:
-  executable_path: SmallWorm ƒ/SmallWorm 1.4
+    evidence: https://github.com/benletchford/systemless/issues/9068
 artifacts:
 - id: archive
   role: archive
@@ -47,15 +49,16 @@ artifacts:
     sources:
     - >-
       https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/small-worm-14.hqx
-    - https://github.com/benletchford/systemless/issues/8834
-    license: Freeware (freely redistributable)
+    - https://github.com/benletchford/systemless/issues/9068
+    license: Freeware (Lauri Heikkilä / Info-Mac)
     rights_holder: Lauri Heikkilä
     permission: >-
-      Submitted directly by the author Lauri Heikkilä (laurih@sci.fi) to the
-      Info-Mac archive as freely redistributable freeware.
+      Freely redistributable freeware release submitted by the author to the
+      Info-Mac archive.
     notes: >-
-      Original BinHex archive small-worm-14.hqx (10,241 bytes, SHA-256
-      9f13b8539fa59a0fe9a29d9eb51e1efba359ddd78003806a61119cdaa959efa4).
+      Original BinHex-encoded archive small-worm-14.hqx (10,241 bytes, SHA-256
+      9f13b8539fa59a0fe9a29d9eb51e1efba359ddd78003806a61119cdaa959efa4),
+      containing SmallWorm ƒ/SmallWorm 1.4.
 - id: gameplay-screenshot
   role: screenshot
   format: png
@@ -67,18 +70,23 @@ artifacts:
     original: true
     content_only: true
     sources:
-    - https://github.com/benletchford/systemless/issues/8834
-    license: Freeware (freely redistributable)
+    - https://github.com/benletchford/systemless/issues/9068
+    license: Freeware (Lauri Heikkilä / Info-Mac)
     rights_holder: Lauri Heikkilä
     permission: >-
       Captured from the unchanged small-worm-14.hqx archive running in
-      Systemless.
+      Systemless on Classic 68K.
+    notes: >-
+      Content-only 498x316 gameplay screenshot of SmallWorm 1.4 mid-round
+      with Player one (red) steering against the Computer AI (blue).
 ---
 
-![SmallWorm 1.4 gameplay](incoming/smallworm-14/screenshot.png)
+**SmallWorm 1.4** is a 1999 Classic Macintosh arcade worm game by Lauri
+Heikkilä.
 
-**SmallWorm 1.4** is a 1999 classic Macintosh 68K arcade game by Lauri
-Heikkilä. Pit two ever-growing worms against each other in one-player mode
-against the computer AI or two-player local mode, with configurable speed
-(0–9) and round count (-/+), and force your opponent to crash into the
-arena walls or a worm trail.
+Play against a computer opponent or a second human player in a bordered arena
+where two ever-growing worms try to outmanoeuvre each other and force a crash.
+Configure game speed (`0`–`9`), round count (`-`/`+`), and one- or two-player
+mode (`o`/`t`), then press Return to start.
+
+![SmallWorm 1.4 gameplay](incoming/smallworm-14/screenshot.png)
