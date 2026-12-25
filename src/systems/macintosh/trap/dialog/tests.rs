@@ -18205,7 +18205,8 @@
             .expect("popup tracking should expose the live dropdown rect");
         // The label occupies x=120..140. Opening the menu must leave it visible.
         assert_eq!((dropdown_left, dropdown_right), (140, 230));
-        let hover_v = dropdown_top + if cancel { 18 } else { 2 };
+        // The first 16-pixel row ends immediately before the next painted row.
+        let hover_v = dropdown_top + if cancel { 16 } else { 15 };
         disp.input_state.set_mouse_position_for_test((hover_v, dropdown_left + 5));
         disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)
             .unwrap()
@@ -18220,7 +18221,7 @@
 
         // Release on a different row (or outside), then move back before
         // the next dialog poll. Neither the hover nor the live point wins.
-        let release_v = if cancel { dropdown_top - 1 } else { dropdown_top + 18 };
+        let release_v = if cancel { dropdown_top - 1 } else { dropdown_top + 16 };
         disp.push_mouse_up(release_v, dropdown_left + 5);
         disp.input_state.set_mouse_position_for_test((hover_v, dropdown_left + 5));
         disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)
