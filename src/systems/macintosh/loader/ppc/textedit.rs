@@ -1943,13 +1943,20 @@ pub(super) fn ppc_te_click(
     let double_time = memory
         .read_u32_be(crate::memory::globals::addr::DOUBLE_TIME)
         .unwrap_or(PPC_DEFAULT_DOUBLE_TIME_TICKS);
-    // Shift extends from the anchor even on a rapid second press.
-    let is_double = !extend
-        && previous_time != 0
+    let repeated = previous_time != 0
         && previous_offset == offset as u16
         && tick_count.wrapping_sub(previous_time) <= double_time;
-    let (selection_start, selection_end, anchor) = if is_double && !text.is_empty() {
-        let (start, end) = ppc_te_record_word_bounds(memory, te_handle, te_ptr, &text, glyph);
+    // A prompt Shift-click can continue a whole-word selection, but
+    // must not turn a lone insertion point into a selected word.
+    let word = (repeated && !text.is_empty())
+        .then(|| ppc_te_record_word_bounds(memory, te_handle, te_ptr, &text, glyph))
+        .filter(|&(start, end)| {
+            !extend
+                || (matches!(mode, PpcCaretMode::Dialog)
+                    && memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET) == Some(start as u16)
+                    && memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET) == Some(end as u16))
+        });
+    let (selection_start, selection_end, anchor) = if let Some((start, end)) = word {
         (start, end, (start, end))
     } else if extend {
         let old_start = usize::from(
@@ -1980,7 +1987,7 @@ pub(super) fn ppc_te_click(
         (offset, offset, (offset, offset))
     };
     if let Some(direction) = direction {
-        *direction = extend.then_some((te_handle, anchor.0 as u16, offset as u16));
+        *direction = (extend && word.is_none()).then_some((te_handle, anchor.0 as u16, offset as u16));
     }
     let _ = memory.write_u16_be(
         te_ptr + PPC_TE_SEL_START_OFFSET,

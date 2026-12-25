@@ -3204,6 +3204,26 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
     assert_eq!(selection(&mut loaded), (5, 6));
     assert_eq!(edge_probe(&mut loaded), white);
 
+    // Mac OS 8.1 Find File keeps a double-clicked word intact on a
+    // prompt Shift-click at the same position. A lone click has no word
+    // to preserve, and after DoubleTime the same press selects a prefix.
+    for (when, clicks, delay, expected) in [
+        (5000, 1, 5, (1, 1)),
+        (5100, 2, 5, (0, 5)),
+        (5200, 2, 60, (0, 1)),
+    ] {
+        for step in 0..clicks {
+            modal(&mut loaded, PpcQueuedEvent {
+                when: when + step * 5, ..pointer(1, middle + 1)
+            });
+        }
+        modal(&mut loaded, PpcQueuedEvent {
+            when: when + (clicks - 1) * 5 + delay, modifiers: 0x0200,
+            ..pointer(1, middle + 1)
+        });
+        assert_eq!(selection(&mut loaded), expected, "clicks={clicks} delay={delay}");
+    }
+
     // Shift-clicking the start of a double-clicked word keeps it selected.
     // Clicking inside a fresh word selection still selects its prefix.
     for (when, h, expected) in [(5300, middle, (0, 5)), (5400, middle + 1, (0, 1))] {
