@@ -716,6 +716,341 @@ fn open_and_close_rgn_preserve_powerpc_curved_shape_rows() {
 }
 
 #[test]
+fn text_calls_record_into_an_open_picture_and_respect_a_hidden_pen() {
+    // PageMaker 7 draws the copied text with DrawText between OpenPicture and
+    // ClosePicture, in a color port that shares the screen's pixels.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum When {
+        Drawn,
+        PenHidden,
+        Recorded,
+    }
+    let run = |target: PpcImportDispatcherTarget, when: When, scale: u32| {
+        let mut loaded = load_pef_application(&synthetic_pef_with_import(b"DrawText")).unwrap();
+        let text = PPC_DATA_BASE + 0x1800;
+        loaded.memory.add_region(text, vec![0; 64]);
+        loaded.memory.write_bytes(text, b"\x02HH").unwrap();
+        loaded.cpu.gpr[3] = 12;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::TextSize);
+        loaded.cpu.gpr[3] = 30;
+        loaded.cpu.gpr[4] = 40;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::MoveTo);
+        let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+        for v in 20..50 {
+            for h in 25..80 {
+                ppc_quickdraw_write_raw_pixel(&mut loaded.memory, front, (h, v), 0);
+            }
+        }
+        match when {
+            When::Drawn => {}
+            When::PenHidden => run_test_import(&mut loaded, PpcImportDispatcherTarget::HidePen),
+            When::Recorded => {
+                loaded.toolbox_startup.open_picture =
+                    Some((1, PPC_MAIN_GWORLD, (0, 0, 60, 90), Vec::new()));
+            }
+        }
+        let (r3, r4, r5, r6) = match target {
+            PpcImportDispatcherTarget::DrawChar => (u32::from(b'H'), 0, 0, 0),
+            PpcImportDispatcherTarget::DrawText => (text, 1, 2, 0),
+            PpcImportDispatcherTarget::StdText => (2, text + 1, scale, 0x0001_0001),
+            _ => (text, 0, 0, 0),
+        };
+        loaded.cpu.gpr[3..7].copy_from_slice(&[r3, r4, r5, r6]);
+        run_test_import(&mut loaded, target);
+        let inked = (20..50).any(|v| {
+            (25..80).any(|h| ppc_quickdraw_read_pixel(&mut loaded.memory, front, (h, v)) != Some(0))
+        });
+        let open_picture = loaded.toolbox_startup.open_picture.take();
+        let commands = open_picture.map(|(_, _, _, commands)| commands);
+        (loaded.quickdraw_pen_h, inked, commands)
+    };
+    for target in [
+        PpcImportDispatcherTarget::DrawChar,
+        PpcImportDispatcherTarget::DrawText,
+        PpcImportDispatcherTarget::DrawString,
+        PpcImportDispatcherTarget::StdText,
+    ] {
+        let (pen, inked, _) = run(target, When::Drawn, 0x0001_0001);
+        assert!(inked && pen > 30, "{target:?}");
+        assert_eq!(
+            run(target, When::PenHidden, 0x0001_0001),
+            (pen, false, None),
+            "{target:?}"
+        );
+        let expected: &[u8] = if target == PpcImportDispatcherTarget::DrawChar {
+            &[0, 0x28, 0, 40, 0, 30, 1, b'H']
+        } else {
+            &[0, 0x28, 0, 40, 0, 30, 2, b'H', b'H', 0]
+        };
+        assert_eq!(
+            run(target, When::Recorded, 0x0001_0001),
+            (pen, false, Some(expected.to_vec())),
+            "{target:?}"
+        );
+    }
+
+    // Scaled text records its ratio and then restores the unit ratio.
+    let std_text = PpcImportDispatcherTarget::StdText;
+    let (pen, ..) = run(std_text, When::Drawn, 0x0002_0002);
+    let mut expected = vec![0, 0x10, 0, 2, 0, 2, 0, 1, 0, 1];
+    expected.extend([0, 0x28, 0, 40, 0, 30, 2, b'H', b'H', 0]);
+    expected.extend([0, 0x10, 0, 1, 0, 1, 0, 1, 0, 1]);
+    assert_eq!(
+        run(std_text, When::Recorded, 0x0002_0002),
+        (pen, false, Some(expected))
+    );
+}
+
+#[test]
+fn scaled_text_in_a_picture_replays_as_it_draws() {
+    // Doubled on both axes or on one, then unscaled. Sizes above 96 have no
+    // strike of their own, so 120 scales the 96-point one. srcXor (2) shows
+    // columns that a narrowed run puts on the same pixel. SpaceExtra and
+    // CharExtra amounts with a fraction add up within a run.
+    const UNIT: u32 = 0x0001_0001;
+    let std_text = PpcImportDispatcherTarget::StdText;
+    let [open, close] = [
+        PpcQuickDrawCompatibilityOperation::OpenPicture,
+        PpcQuickDrawCompatibilityOperation::ClosePicture,
+    ]
+    .map(PpcImportDispatcherTarget::QuickDrawCompatibility);
+    for (size, numer, mode, extra) in [
+        (12, 0x0002_0002, 1, (0, 0)),
+        (12, 0x0001_0002, 1, (0, 0)),
+        (12, 0x0002_0001, 1, (0, 0)),
+        (12, 0x0002_0001, 2, (0, 0)),
+        (60, 0x0002_0002, 1, (0, 0)),
+        (60, 0x0002_0001, 1, (0, 0)),
+        (12, UNIT, 1, (4 << 16, 0)),
+        (12, UNIT, 1, (0, 3 << 16)),
+        (12, UNIT, 1, (0x0004_8000, 0x0001_8000)),
+        (12, UNIT, 1, (-0x0001_8000, -0x0000_8000)),
+        (12, 0x0002_0002, 1, (0x0004_8000, 0x0001_8000)),
+        (12, 0x0001_0002, 1, (0x0004_8000, 0x0001_8000)),
+        (12, 0x0002_0001, 2, (0x0004_8000, 0x0001_8000)),
+        (60, 0x0002_0001, 1, (0x0004_8000, 0x0001_8000)),
+    ] {
+        let mut loaded = load_pef_application(&synthetic_pef_with_import(b"StdText")).unwrap();
+        let text = PPC_DATA_BASE + 0x1800;
+        let frame = text + 16;
+        loaded.memory.add_region(text, vec![0; 64]);
+        loaded.memory.write_bytes(text, b"H H").unwrap();
+        ppc_write_rect(&mut loaded.memory, frame, 0, 0, 150, 420).unwrap();
+        let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+        let run = |loaded: &mut PpcLoadedApp, calls: &[(PpcImportDispatcherTarget, [u32; 4])]| {
+            for (target, args) in calls {
+                loaded.cpu.gpr[3..7].copy_from_slice(args);
+                run_test_import(loaded, *target);
+            }
+        };
+        let set_text = |loaded: &mut PpcLoadedApp, font, size, mode, (space, ch): (i32, i32)| {
+            run(
+                loaded,
+                &[
+                    (PpcImportDispatcherTarget::TextFont, [font, 0, 0, 0]),
+                    (PpcImportDispatcherTarget::TextSize, [size, 0, 0, 0]),
+                    (PpcImportDispatcherTarget::TextMode, [mode, 0, 0, 0]),
+                    (
+                        PpcImportDispatcherTarget::SpaceExtra,
+                        [space as u32, 0, 0, 0],
+                    ),
+                    (PpcImportDispatcherTarget::CharExtra, [ch as u32, 0, 0, 0]),
+                ],
+            );
+        };
+        let draw = |loaded: &mut PpcLoadedApp| {
+            run(
+                loaded,
+                &[
+                    (PpcImportDispatcherTarget::MoveTo, [10, 110, 0, 0]),
+                    (std_text, [3, text, numer, UNIT]),
+                    (std_text, [3, text, UNIT, UNIT]),
+                ],
+            );
+        };
+        let clear = |loaded: &mut PpcLoadedApp| {
+            for v in 0..150 {
+                for h in 0..420 {
+                    ppc_quickdraw_write_raw_pixel(&mut loaded.memory, front, (h, v), 0);
+                }
+            }
+        };
+        let ink = |loaded: &mut PpcLoadedApp| {
+            let mut ink = Vec::new();
+            for v in 0..150 {
+                for h in 0..420 {
+                    if ppc_quickdraw_read_pixel(&mut loaded.memory, front, (h, v)) != Some(0) {
+                        ink.push((v, h));
+                    }
+                }
+            }
+            ink
+        };
+        let replay = |loaded: &mut PpcLoadedApp, picture: &[u8]| {
+            loaded.cpu.gpr[3] = 1;
+            loaded.cpu.gpr[4] = frame;
+            assert!(with_test_color_manager_clut!(
+                loaded,
+                |color_manager_clut| ppc_draw_picture_bytes(
+                    &mut loaded.cpu,
+                    &mut loaded.memory,
+                    &loaded.process_file_system.vfs_resources,
+                    &loaded.gworlds,
+                    *loaded.current_gworld,
+                    &loaded.screen_clut,
+                    color_manager_clut,
+                    picture,
+                )
+            ));
+        };
+        clear(&mut loaded);
+        set_text(&mut loaded, 3, size, mode, extra);
+        assert_eq!(
+            PpcTextExtra::of_port(&mut loaded.memory, PPC_MAIN_GWORLD),
+            PpcTextExtra {
+                char_extra: (extra.1 / (size as i32 * 16)) as i16,
+                space_extra: extra.0,
+            }
+        );
+        draw(&mut loaded);
+        let drawn = ink(&mut loaded);
+        assert!(!drawn.is_empty());
+
+        // The attributes may be set before the picture opens or while it is open.
+        let mut pictures = Vec::new();
+        for set_before in [true, false] {
+            clear(&mut loaded);
+            if !set_before {
+                set_text(&mut loaded, 4, 9, 1, (2 << 16, 1 << 16));
+            }
+            loaded.cpu.gpr[3] = frame;
+            run_test_import(&mut loaded, open);
+            let handle = loaded.cpu.gpr[3];
+            if !set_before {
+                set_text(&mut loaded, 3, size, mode, extra);
+            }
+            draw(&mut loaded);
+            run_test_import(&mut loaded, close);
+            assert_eq!(ink(&mut loaded), []);
+            let records = test_handle_records!(loaded);
+            let picture = ppc_handle_bytes(&mut loaded.memory, &records, handle).unwrap();
+            replay(&mut loaded, &picture);
+            assert_eq!(
+                ink(&mut loaded),
+                drawn,
+                "{size} {numer:08X} {mode} {extra:?}"
+            );
+            pictures.push(picture);
+        }
+        let picture = &pictures[0];
+
+        // A clip region recorded first cuts stretched columns at its edges.
+        let mut clipped = picture[..14].to_vec();
+        clipped.extend([0, 1, 0, 10, 0, 95, 0, 13, 0, 104, 0, 30]);
+        clipped.extend(&picture[14..]);
+        clear(&mut loaded);
+        replay(&mut loaded, &clipped);
+        let mut inside = drawn;
+        inside.retain(|(v, h)| (95..104).contains(v) && (13..30).contains(h));
+        assert!(!inside.is_empty());
+        let replayed = ink(&mut loaded);
+        assert_eq!(replayed, inside, "{size} {numer:08X} {mode} {extra:?}");
+    }
+}
+
+#[test]
+fn a_picture_starts_with_the_text_attributes_and_colors_of_its_port() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"OpenPicture")).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1800;
+    let color = scratch + 8;
+    loaded.memory.add_region(scratch, vec![0; 64]);
+    ppc_write_rect(&mut loaded.memory, scratch, 0, 0, 40, 40).unwrap();
+    let red = PpcRgbColor {
+        red: 0xDD6B,
+        green: 0x08C2,
+        blue: 0x06A2,
+    };
+    ppc_write_rgb_color(&mut loaded.memory, color, red).unwrap();
+    for (target, r3) in [
+        (PpcImportDispatcherTarget::TextFont, 4),
+        (PpcImportDispatcherTarget::TextFace, 1),
+        (PpcImportDispatcherTarget::TextMode, 2),
+        (PpcImportDispatcherTarget::TextSize, 9),
+        (PpcImportDispatcherTarget::SpaceExtra, 0x0004_8000),
+        (PpcImportDispatcherTarget::CharExtra, 0xFFFF_0000),
+        (PpcImportDispatcherTarget::RGBForeColor, color),
+        (
+            PpcImportDispatcherTarget::QuickDrawCompatibility(
+                PpcQuickDrawCompatibilityOperation::OpenPicture,
+            ),
+            scratch,
+        ),
+    ] {
+        loaded.cpu.gpr[3] = r3;
+        run_test_import(&mut loaded, target);
+    }
+    let (_, _, _, commands) = loaded.toolbox_startup.open_picture.take().unwrap();
+    let mut expected = vec![0, 3, 0, 4, 0, 4, 1, 0, 0, 5, 0, 2, 0, 0x0D, 0, 9];
+    // CharExtra(-1.0) at 9 points is -455 in 4.12 pixels per point.
+    expected.extend([0, 6, 0, 4, 0x80, 0, 0, 0x16, 0xFE, 0x39]);
+    expected.extend([0, 0x1A, 0xDD, 0x6B, 0x08, 0xC2, 0x06, 0xA2]);
+    assert_eq!(commands, expected);
+}
+
+#[test]
+fn long_scaled_text_records_each_run_where_the_text_before_it_ends() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"StdText")).unwrap();
+    let text = PPC_DATA_BASE + 0x1800;
+    loaded.memory.add_region(text, vec![b'i'; 1000]);
+    // Stretched by 8/7, so most widths have a fraction to round.
+    let (numer, denom) = (0x0001_0008, 0x0001_0007);
+    let std_text = PpcImportDispatcherTarget::StdText;
+    let mut record = |count: u32, h: i16, numer: u32, extra: u32| {
+        let h = u32::from(h as u16);
+        loaded.toolbox_startup.open_picture =
+            Some((1, PPC_MAIN_GWORLD, (0, 0, 40, 40), Vec::new()));
+        for (target, args) in [
+            (PpcImportDispatcherTarget::TextFont, [3, 0, 0, 0]),
+            (PpcImportDispatcherTarget::TextSize, [12, 0, 0, 0]),
+            (PpcImportDispatcherTarget::CharExtra, [extra, 0, 0, 0]),
+            (PpcImportDispatcherTarget::MoveTo, [h, 30, 0, 0]),
+            (std_text, [count, text, numer, denom]),
+        ] {
+            loaded.cpu.gpr[3..7].copy_from_slice(&args);
+            run_test_import(&mut loaded, target);
+        }
+        let (_, _, _, commands) = loaded.toolbox_startup.open_picture.take().unwrap();
+        (loaded.quickdraw_pen_h, commands)
+    };
+    // TxFont, TxSize, ChExtra and TxRatio come first: 4 + 4 + 4 + 10 bytes. A
+    // full run is 7 bytes of opcode, position and count, then its 255 bytes.
+    for extra in [0, 0x6000] {
+        let (_, commands) = record(1000, 10, numer, extra);
+        for run in 0..4 {
+            let at = 22 + run * 262;
+            assert_eq!(&commands[at..at + 4], [0, 0x28, 0, 30]);
+            let start = i16::from_be_bytes([commands[at + 4], commands[at + 5]]);
+            let (pen_h, _) = record(run as u32 * 255, 10, numer, extra);
+            assert_eq!(start, pen_h, "run {run} extra {extra:#x}");
+        }
+    }
+
+    // A run may start more than 32767 pixels from the pen.
+    let run_starts = |commands: &[u8]| -> Vec<i16> {
+        let runs = commands[22..].chunks(262);
+        runs.filter(|run| run.len() > 6 && run[..2] == [0, 0x28])
+            .map(|run| i16::from_be_bytes([run[4], run[5]]))
+            .collect()
+    };
+    let (_, commands) = record(1000, i16::MIN, 0x0001_0078, 0);
+    let starts = run_starts(&commands);
+    assert_eq!(starts.len(), 4);
+    let gap = i32::from(starts[1]) - i32::from(starts[0]);
+    assert!(gap * 3 > i32::from(i16::MAX), "gap {gap}");
+    assert!((i32::from(starts[3]) - i32::from(starts[0]) - gap * 3).abs() <= 3);
+}
+
+#[test]
 fn powerpc_openpicture_records_and_replays_dynamic_commands() {
     // Imaging With QuickDraw (1994), pp. 7-39--7-45: commands issued
     // between OpenPicture and ClosePicture are hidden, retained, and replayed.

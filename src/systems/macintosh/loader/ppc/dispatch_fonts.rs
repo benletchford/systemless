@@ -288,19 +288,19 @@ pub(super) fn dispatch_font_import(context: PpcFontDispatchContext<'_>) -> Optio
         }
         PpcImportDispatcherTarget::DrawChar => {
             let ch = (cpu.gpr[3] & 0xff) as u8;
-            let text_font = ppc_current_text_font(memory, current_gworld);
-            let text_style = ppc_current_text_style(memory, current_gworld);
-            let advance = ppc_draw_text_bytes_styled(
+            let advance = ppc_draw_port_text(
                 memory,
                 gworlds,
+                toolbox_startup,
                 current_gworld,
-                (*quickdraw_pen_h, *quickdraw_pen_v),
-                text_font,
-                *quickdraw_text_size,
-                *quickdraw_text_mode,
-                *quickdraw_fore_color,
-                quickdraw_fore_indices.get(&current_gworld).copied(),
-                text_style,
+                PpcPortText {
+                    pen: (*quickdraw_pen_h, *quickdraw_pen_v),
+                    size: *quickdraw_text_size,
+                    mode: *quickdraw_text_mode,
+                    color: *quickdraw_fore_color,
+                    index: quickdraw_fore_indices.get(&current_gworld).copied(),
+                    scale: (PPC_TEXT_UNIT_SCALE, PPC_TEXT_UNIT_SCALE),
+                },
                 &[ch],
             );
             *quickdraw_pen_h = (*quickdraw_pen_h).saturating_add(advance);
@@ -308,35 +308,30 @@ pub(super) fn dispatch_font_import(context: PpcFontDispatchContext<'_>) -> Optio
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::DrawText => {
-            let text_ptr = cpu.gpr[3];
-            let first_byte = cpu.gpr[4];
-            let byte_count = cpu.gpr[5];
-            let mut bytes = Vec::with_capacity(byte_count.min(i16::MAX as u32) as usize);
+            let (text, byte_count) = ppc_text_buffer_range(cpu);
+            let mut bytes = Vec::with_capacity(byte_count as usize);
             for offset in 0..byte_count {
-                let Some(addr) = text_ptr
-                    .checked_add(first_byte)
-                    .and_then(|base| base.checked_add(offset))
+                let Some(byte) = text
+                    .checked_add(offset)
+                    .and_then(|addr| memory.read_u8(addr))
                 else {
-                    break;
-                };
-                let Some(byte) = memory.read_u8(addr) else {
                     break;
                 };
                 bytes.push(byte);
             }
-            let text_font = ppc_current_text_font(memory, current_gworld);
-            let text_style = ppc_current_text_style(memory, current_gworld);
-            let advance = ppc_draw_text_bytes_styled(
+            let advance = ppc_draw_port_text(
                 memory,
                 gworlds,
+                toolbox_startup,
                 current_gworld,
-                (*quickdraw_pen_h, *quickdraw_pen_v),
-                text_font,
-                *quickdraw_text_size,
-                *quickdraw_text_mode,
-                *quickdraw_fore_color,
-                quickdraw_fore_indices.get(&current_gworld).copied(),
-                text_style,
+                PpcPortText {
+                    pen: (*quickdraw_pen_h, *quickdraw_pen_v),
+                    size: *quickdraw_text_size,
+                    mode: *quickdraw_text_mode,
+                    color: *quickdraw_fore_color,
+                    index: quickdraw_fore_indices.get(&current_gworld).copied(),
+                    scale: (PPC_TEXT_UNIT_SCALE, PPC_TEXT_UNIT_SCALE),
+                },
                 &bytes,
             );
             *quickdraw_pen_h = (*quickdraw_pen_h).saturating_add(advance);
@@ -349,24 +344,21 @@ pub(super) fn dispatch_font_import(context: PpcFontDispatchContext<'_>) -> Optio
             // numer/denom. Text is drawn at the vertically scaled size, and
             // what the horizontal ratio adds to or takes from that
             // stretches its columns and the pen advance.
-            let count = u32::from((cpu.gpr[3] as u16 as i16).max(0) as u16);
+            let count = ppc_text_byte_count(cpu.gpr[3]);
             let bytes = ppc_memory_read_bytes(memory, cpu.gpr[4], count).unwrap_or_default();
-            let (size, stretch) = ppc_std_text_scale(*quickdraw_text_size, cpu.gpr[5], cpu.gpr[6]);
-            let text_font = ppc_current_text_font(memory, current_gworld);
-            let text_style = ppc_current_text_style(memory, current_gworld);
-            let advance = ppc_draw_text_bytes_styled_stretched(
+            let advance = ppc_draw_port_text(
                 memory,
                 gworlds,
+                toolbox_startup,
                 current_gworld,
-                (*quickdraw_pen_h, *quickdraw_pen_v),
-                text_font,
-                size,
-                *quickdraw_text_mode,
-                *quickdraw_fore_color,
-                quickdraw_fore_indices.get(&current_gworld).copied(),
-                text_style,
-                None,
-                stretch,
+                PpcPortText {
+                    pen: (*quickdraw_pen_h, *quickdraw_pen_v),
+                    size: *quickdraw_text_size,
+                    mode: *quickdraw_text_mode,
+                    color: *quickdraw_fore_color,
+                    index: quickdraw_fore_indices.get(&current_gworld).copied(),
+                    scale: (cpu.gpr[5], cpu.gpr[6]),
+                },
                 &bytes,
             );
             *quickdraw_pen_h = (*quickdraw_pen_h).saturating_add(advance);
@@ -380,11 +372,11 @@ pub(super) fn dispatch_font_import(context: PpcFontDispatchContext<'_>) -> Optio
             // apply to both. None of it is applied here, so they are left
             // as passed: the width times numer.h/denom.h is the pen advance
             // of StdText with the same Points.
-            let (count, text, info) = (cpu.gpr[3] as u16 as i16, cpu.gpr[4], cpu.gpr[7]);
+            let (count, text, info) = (ppc_text_byte_count(cpu.gpr[3]), cpu.gpr[4], cpu.gpr[7]);
             let mut call = cpu.clone();
             call.gpr[3] = text;
             call.gpr[4] = 0;
-            call.gpr[5] = u32::from(count.max(0) as u16);
+            call.gpr[5] = count;
             let text_font = ppc_current_text_font(memory, current_gworld);
             let text_face = ppc_current_text_style(memory, current_gworld);
             let width = ppc_text_width(
@@ -417,47 +409,30 @@ pub(super) fn dispatch_font_import(context: PpcFontDispatchContext<'_>) -> Optio
                 ppc_c2pstr(cpu, memory);
             }
             if let Some(bytes) = ppc_read_pascal_string(memory, cpu.gpr[3]) {
-                let text_font = ppc_current_text_font(memory, current_gworld);
-                let text_style = ppc_current_text_style(memory, current_gworld);
                 if std::env::var_os("SYSTEMLESS_TRACE_FONT_TRAPS").is_some() {
                     eprintln!(
                         "[FONT] PPC DrawString port=${:08X} font={} size={} text={:?}",
                         current_gworld,
-                        text_font,
+                        ppc_current_text_font(memory, current_gworld),
                         *quickdraw_text_size,
                         decode_mac_roman(&bytes),
                     );
                 }
-                let advance = if let Some(commands) =
-                    ppc_open_picture_commands(toolbox_startup, current_gworld)
-                {
-                    pict::recording_push_long_text(
-                        commands,
-                        *quickdraw_pen_v,
-                        *quickdraw_pen_h,
-                        &bytes,
-                    );
-                    let base =
-                        ppc_text_width_bytes(text_font, *quickdraw_text_size, text_style, &bytes);
-                    (i32::from(base)
-                        + PpcTextExtra::of_port(memory, current_gworld)
-                            .width(*quickdraw_text_size, &bytes))
-                    .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
-                } else {
-                    ppc_draw_text_bytes_styled(
-                        memory,
-                        gworlds,
-                        current_gworld,
-                        (*quickdraw_pen_h, *quickdraw_pen_v),
-                        text_font,
-                        *quickdraw_text_size,
-                        *quickdraw_text_mode,
-                        *quickdraw_fore_color,
-                        quickdraw_fore_indices.get(&current_gworld).copied(),
-                        text_style,
-                        &bytes,
-                    )
-                };
+                let advance = ppc_draw_port_text(
+                    memory,
+                    gworlds,
+                    toolbox_startup,
+                    current_gworld,
+                    PpcPortText {
+                        pen: (*quickdraw_pen_h, *quickdraw_pen_v),
+                        size: *quickdraw_text_size,
+                        mode: *quickdraw_text_mode,
+                        color: *quickdraw_fore_color,
+                        index: quickdraw_fore_indices.get(&current_gworld).copied(),
+                        scale: (PPC_TEXT_UNIT_SCALE, PPC_TEXT_UNIT_SCALE),
+                    },
+                    &bytes,
+                );
                 *quickdraw_pen_h = (*quickdraw_pen_h).saturating_add(advance);
                 ppc_sync_gworld_pen(memory, current_gworld, *quickdraw_pen_h, *quickdraw_pen_v);
             }
@@ -553,6 +528,9 @@ pub(super) fn dispatch_font_import(context: PpcFontDispatchContext<'_>) -> Optio
                     current_gworld + PPC_CGRAF_PORT_CH_EXTRA_OFFSET,
                     packed as u16,
                 );
+                if let Some(commands) = ppc_open_picture_commands(toolbox_startup, current_gworld) {
+                    pict::recording_push_char_extra(commands, packed);
+                }
             }
             Some(PpcImportAction::ReturnPreserve)
         }
@@ -562,6 +540,9 @@ pub(super) fn dispatch_font_import(context: PpcFontDispatchContext<'_>) -> Optio
             if current_gworld != 0 {
                 let _ = memory
                     .write_u32_be(current_gworld + PPC_CGRAF_PORT_SP_EXTRA_OFFSET, cpu.gpr[3]);
+                if let Some(commands) = ppc_open_picture_commands(toolbox_startup, current_gworld) {
+                    pict::recording_push_space_extra(commands, cpu.gpr[3] as i32);
+                }
             }
             Some(PpcImportAction::ReturnPreserve)
         }
@@ -591,6 +572,22 @@ pub(super) fn dispatch_font_import(context: PpcFontDispatchContext<'_>) -> Optio
     }
 }
 
+/// The byteCount of a text call, a signed 16-bit integer. A negative count is
+/// no text.
+fn ppc_text_byte_count(register: u32) -> u32 {
+    u32::from((register as u16 as i16).max(0) as u16)
+}
+
+/// The address and length of the text DrawText and TextWidth take as textBuf,
+/// firstByte and byteCount.
+fn ppc_text_buffer_range(cpu: &PpcCpu) -> (u32, u32) {
+    let first_byte = i32::from(cpu.gpr[4] as u16 as i16);
+    (
+        cpu.gpr[3].wrapping_add_signed(first_byte),
+        ppc_text_byte_count(cpu.gpr[5]),
+    )
+}
+
 fn ppc_text_width(
     cpu: &mut PpcCpu,
     memory: &mut PpcSectionMem,
@@ -599,15 +596,10 @@ fn ppc_text_width(
     text_face: u8,
     current_gworld: u32,
 ) -> u32 {
-    let text_ptr = cpu.gpr[3];
-    let first_byte = cpu.gpr[4];
-    let byte_count = cpu.gpr[5];
-    let mut bytes = Vec::with_capacity(byte_count.min(i16::MAX as u32) as usize);
+    let (text, byte_count) = ppc_text_buffer_range(cpu);
+    let mut bytes = Vec::with_capacity(byte_count as usize);
     for offset in 0..byte_count {
-        let Some(addr) = text_ptr
-            .checked_add(first_byte)
-            .and_then(|base| base.checked_add(offset))
-        else {
+        let Some(addr) = text.checked_add(offset) else {
             break;
         };
         bytes.push(memory.read_u8(addr).unwrap_or(0));
@@ -658,6 +650,65 @@ fn ppc_reported_font_info(
         wid_max: scale(face.metrics.wid_max),
         leading: scale(face.metrics.leading),
     }
+}
+
+/// How the current port draws a run of text. `pen` is (h, v), and `scale` is
+/// numer and denom as StdText takes them.
+struct PpcPortText {
+    pen: (i16, i16),
+    size: i16,
+    mode: i16,
+    color: PpcRgbColor,
+    index: Option<u8>,
+    scale: (u32, u32),
+}
+
+/// Draws `bytes` at the pen and returns the pen advance. Text is recorded
+/// instead of drawn while the port has a picture open, and a hidden pen draws
+/// nothing; the pen moves in both cases (Inside Macintosh Volume I, 1985,
+/// pp. I-168 and I-189).
+fn ppc_draw_port_text(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    toolbox_startup: &mut PpcToolboxStartupState,
+    port: u32,
+    text: PpcPortText,
+    bytes: &[u8],
+) -> i16 {
+    if bytes.is_empty() {
+        return 0;
+    }
+    let font = ppc_current_text_font(memory, port);
+    let style = ppc_current_text_style(memory, port);
+    let (size, stretch) = ppc_std_text_scale(text.size, text.scale.0, text.scale.1);
+    let mut measure = PpcTextMeasure::new(memory, port, font, size, style, stretch);
+    if let Some(commands) = ppc_open_picture_commands(toolbox_startup, port) {
+        let scaled = size != text.size || !stretch.is_none();
+        if scaled {
+            pict::recording_push_text_ratio(commands, text.scale.0, text.scale.1);
+        }
+        // LongText holds at most 255 bytes. Each run starts where the text
+        // before it ends, so rounding does not add up from run to run.
+        let (pen_h, v) = text.pen;
+        for run in bytes.chunks(usize::from(u8::MAX)) {
+            // A run past the last QuickDraw coordinate cannot be recorded.
+            if let Ok(h) = i16::try_from(i64::from(pen_h) + measure.distance()) {
+                pict::recording_push_long_text(commands, v, h, run);
+            }
+            measure.add(run);
+        }
+        if scaled {
+            pict::recording_push_text_ratio(commands, PPC_TEXT_UNIT_SCALE, PPC_TEXT_UNIT_SCALE);
+        }
+    } else if !ppc_port_pen_hidden(memory, port) {
+        return ppc_draw_text_bytes_styled_stretched(
+            memory, gworlds, port, text.pen, font, size, text.mode, text.color, text.index, style,
+            None, stretch, bytes,
+        );
+    } else {
+        measure.add(bytes);
+    }
+    measure.advance()
 }
 
 /// The size StdText draws and the horizontal stretch left for its columns,
@@ -745,10 +796,8 @@ fn ppc_call_replaced_text_proc(
             vec![1, text, unit, unit, (cpu.gpr[3] & 0xff) << 24]
         }
         PpcImportDispatcherTarget::DrawText => {
-            let count = cpu.gpr[5] as u16 as i16;
-            let first_byte = cpu.gpr[4] as u16 as i16;
-            let text = cpu.gpr[3].wrapping_add(i32::from(first_byte) as u32);
-            vec![u32::from(count.max(0) as u16), text, unit, unit]
+            let (text, count) = ppc_text_buffer_range(cpu);
+            vec![count, text, unit, unit]
         }
         PpcImportDispatcherTarget::DrawString => {
             let count = memory.read_u8(cpu.gpr[3])?;

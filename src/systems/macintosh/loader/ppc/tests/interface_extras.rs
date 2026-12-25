@@ -646,6 +646,50 @@ fn text_drawing_calls_a_replaced_text_proc_with_unit_scale() {
     assert_eq!(text_proc_record(&mut loaded)[5], 4);
 }
 
+#[test]
+fn text_calls_with_a_negative_byte_count_draw_and_record_nothing() {
+    let mut loaded = text_app();
+    let text = SCRATCH + 0x20;
+    loaded.memory.write_bytes(text, b"Hello").unwrap();
+    let text_proc = install_recording_text_proc(&mut loaded);
+    let procs = SCRATCH + 0x180;
+    let port = *loaded.current_gworld;
+    let standard = loaded.memory.read_u32_be(procs).unwrap();
+    let count = 0xffff_ffff;
+    let commands = vec![0, 0x0D, 0, 12];
+    for proc in [standard, text_proc] {
+        loaded.memory.write_u32_be(procs, proc).unwrap();
+        for (target, arguments) in [
+            (PpcImportDispatcherTarget::DrawText, [text, 0, count, 0]),
+            (
+                PpcImportDispatcherTarget::StdText,
+                [count, text, 0x0002_0002, 0x0001_0001],
+            ),
+        ] {
+            for open in [true, false] {
+                loaded.toolbox_startup.open_picture =
+                    open.then(|| (1, port, (0, 0, 60, 90), commands.clone()));
+                let (drawn, advance) = changed_text_pixels(&mut loaded, |loaded| {
+                    loaded.cpu.gpr[3..7].copy_from_slice(&arguments);
+                    run_test_import(loaded, target);
+                });
+                assert!(drawn.is_empty() && advance == 0, "{target:?} {open}");
+                let picture = loaded.toolbox_startup.open_picture.take();
+                assert_eq!(
+                    picture.map(|(_, _, _, recorded)| recorded),
+                    open.then(|| commands.clone()),
+                    "{target:?}"
+                );
+            }
+        }
+    }
+    assert_eq!(text_proc_record(&mut loaded), [0; 6]);
+
+    loaded.cpu.gpr[3..6].copy_from_slice(&[text, 0, count]);
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::TextWidth);
+    assert_eq!(loaded.cpu.gpr[3], 0);
+}
+
 fn new_list(loaded: &mut PpcLoadedApp) -> u32 {
     let view = SCRATCH + 0x100;
     let bounds = SCRATCH + 0x108;

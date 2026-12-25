@@ -2696,12 +2696,11 @@ impl PpcTextStretch {
         self.numer == self.denom
     }
 
-    /// The pen advance of a run that advances `advance` unstretched.
-    pub(crate) fn advance(self, advance: i32) -> i16 {
+    /// The pen advance of a run that advances `advance` unstretched, not yet
+    /// limited to QuickDraw's coordinates.
+    fn distance(self, advance: i32) -> i64 {
         let (numer, denom) = (i64::from(self.numer), i64::from(self.denom));
-        (i64::from(advance) * numer + denom / 2)
-            .div_euclid(denom)
-            .clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16
+        (i64::from(advance) * numer + denom / 2).div_euclid(denom)
     }
 
     fn floor(self, distance: i32) -> i32 {
@@ -3354,6 +3353,76 @@ pub(crate) fn ppc_draw_text_bytes_styled_clipped(
     )
 }
 
+/// Measures a run of text piece by piece. Scaling and rounding apply to the
+/// totals, so a run measures the same however it is split.
+pub(crate) struct PpcTextMeasure {
+    text_font: i16,
+    text_size: i16,
+    style: QuickDrawTextStyle,
+    stretch: PpcTextStretch,
+    extra: PpcTextExtra,
+    /// In strike units.
+    base_advance: i32,
+    spaces: i32,
+    nonspaces: i32,
+}
+
+impl PpcTextMeasure {
+    pub(crate) fn new(
+        memory: &mut PpcSectionMem,
+        port: u32,
+        text_font: i16,
+        text_size: i16,
+        style: u8,
+        stretch: PpcTextStretch,
+    ) -> Self {
+        // A family's own bold face, where one stands in, replaces synthesized
+        // bold: its glyphs and widths, with no extra advance or second strike.
+        let (text_font, style) = crate::quickdraw::fonts::styled_face(text_font, text_size, style);
+        Self {
+            text_font,
+            text_size,
+            style: QuickDrawTextStyle::from_bits(style),
+            stretch,
+            extra: PpcTextExtra::of_port(memory, port),
+            base_advance: 0,
+            spaces: 0,
+            nonspaces: 0,
+        }
+    }
+
+    pub(crate) fn add(&mut self, bytes: &[u8]) {
+        let (face, ..) = get_font_face_scale_ratio(self.text_font, self.text_size);
+        for &byte in bytes {
+            let advance = get_glyph(self.text_font, face.size, char::from(byte))
+                .map_or(6, |(glyph, _)| i32::from(glyph.advance));
+            self.base_advance = self
+                .base_advance
+                .saturating_add(self.style.glyph_advance(advance));
+            self.spaces += i32::from(byte == b' ');
+            self.nonspaces += i32::from(byte != b' ');
+        }
+    }
+
+    /// The pen advance of the text so far, not yet limited to QuickDraw's
+    /// coordinates.
+    pub(crate) fn distance(&self) -> i64 {
+        let (_, numerator, denominator) = get_font_face_scale_ratio(self.text_font, self.text_size);
+        let extra = self
+            .extra
+            .pixels(self.text_size, self.spaces, self.nonspaces);
+        self.stretch.distance(
+            ppc_scale_font_distance(self.base_advance, numerator, denominator)
+                .saturating_add(extra),
+        )
+    }
+
+    pub(crate) fn advance(&self) -> i16 {
+        self.distance()
+            .clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16
+    }
+}
+
 /// [`ppc_draw_text_bytes_styled_clipped`] with the run and its pen advance
 /// stretched horizontally by `stretch`.
 #[allow(clippy::too_many_arguments)]
@@ -3372,21 +3441,10 @@ pub(crate) fn ppc_draw_text_bytes_styled_stretched(
     stretch: PpcTextStretch,
     bytes: &[u8],
 ) -> i16 {
-    // A family's own bold face, where one stands in, replaces synthesized
-    // bold: its glyphs and widths, with no extra advance or second strike.
-    let (text_font, style) = crate::quickdraw::fonts::styled_face(text_font, text_size, style);
-    let style = QuickDrawTextStyle::from_bits(style);
-    let (face, numerator, denominator) = get_font_face_scale_ratio(text_font, text_size);
-    let base_advance = bytes.iter().fold(0i32, |advance, ch| {
-        advance.saturating_add(
-            get_glyph(text_font, face.size, *ch as char)
-                .map(|(glyph, _)| style.glyph_advance(i32::from(glyph.advance)))
-                .unwrap_or_else(|| style.glyph_advance(6)),
-        )
-    });
-    let extra = PpcTextExtra::of_port(memory, current_gworld);
-    let advance = ppc_scale_font_distance(base_advance, numerator, denominator)
-        .saturating_add(extra.width(text_size, bytes));
+    let mut measure =
+        PpcTextMeasure::new(memory, current_gworld, text_font, text_size, style, stretch);
+    measure.add(bytes);
+    let (text_font, style) = (measure.text_font, measure.style);
     if style.is_plain() && !matches!(text_mode & 0x3f, 4..=7) {
         ppc_draw_text_chars_stretched(
             memory,
@@ -3414,13 +3472,13 @@ pub(crate) fn ppc_draw_text_bytes_styled_stretched(
             color,
             explicit_index,
             style,
-            base_advance,
+            measure.base_advance,
             clip_rect,
             stretch,
             bytes.iter().map(|byte| char::from(*byte)),
         );
     }
-    stretch.advance(advance)
+    measure.advance()
 }
 
 // srcCopy replaces the complete character cell, including a space's background.
