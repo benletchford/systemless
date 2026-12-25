@@ -4121,6 +4121,54 @@ fn hle_import_runner_backpat_and_backpixpat_install_fill_patterns() {
 }
 
 #[test]
+fn back_pat_in_one_color_port_does_not_change_another_ports_background() {
+    // BackPat changes the current port's bkPixPat only: Imaging With
+    // QuickDraw (1994), p. 3-48.
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"BackPat")).unwrap();
+    let port = PPC_DATA_BASE + 0x2000;
+    let scratch = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(port, vec![0; 256]);
+    loaded.memory.add_region(scratch, vec![0; 16]);
+    loaded.memory.write_bytes(scratch, &[0xff; 8]).unwrap();
+    ppc_write_rect(&mut loaded.memory, scratch + 8, 10, 10, 20, 20).unwrap();
+    let back_pat = PpcImportDispatcherTarget::QuickDrawCompatibility(
+        PpcQuickDrawCompatibilityOperation::BackPat,
+    );
+    loaded.cpu.gpr[3] = port;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::OpenCPort);
+    loaded.cpu.gpr[3] = scratch;
+    run_test_import(&mut loaded, back_pat);
+
+    loaded.cpu.gpr[3] = PPC_MAIN_GWORLD;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetPort);
+    let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+    let erased_pixel = |loaded: &mut PpcLoadedApp| {
+        ppc_quickdraw_write_raw_pixel(&mut loaded.memory, front, (15, 15), 17);
+        loaded.cpu.gpr[3] = scratch + 8;
+        run_test_import(loaded, PpcImportDispatcherTarget::EraseRect);
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (15, 15)).unwrap()
+    };
+    let background = erased_pixel(&mut loaded);
+    loaded.cpu.gpr[3] = scratch;
+    run_test_import(&mut loaded, back_pat);
+    let patterned = erased_pixel(&mut loaded);
+    assert_ne!(background, 17);
+    assert_ne!(background, patterned, "the other port's pattern was used");
+
+    // The public field sets the main port's pattern and no other's.
+    loaded.toolbox_startup.quickdraw_back_pattern = [0; 8];
+    assert_eq!(erased_pixel(&mut loaded), background);
+    assert_eq!(loaded.toolbox_startup.port_back_pattern(port), [0xff; 8]);
+    loaded.toolbox_startup.quickdraw_back_pattern = [0xff; 8];
+    assert_eq!(erased_pixel(&mut loaded), patterned);
+
+    // Reopening the first port gives it a white background pattern again.
+    loaded.cpu.gpr[3] = port;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::OpenCPort);
+    assert_eq!(loaded.toolbox_startup.port_back_pattern(port), [0; 8]);
+}
+
+#[test]
 fn rectangle_intersection_does_not_snapshot_unrelated_handles() {
     let pef = synthetic_pef_with_import(b"SectRect");
     let mut loaded = load_pef_application(&pef).unwrap();

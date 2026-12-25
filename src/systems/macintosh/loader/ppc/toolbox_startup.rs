@@ -179,10 +179,13 @@ pub struct PpcToolboxStartupState {
     /// The PixPat each colour port's PenPat installed, by port
     /// (`ppc_install_port_pen_pattern`).
     pub(crate) quickdraw_pen_pixpats: HashMap<u32, u32>,
-    /// Current Color QuickDraw background pattern. A set bit selects the
-    /// foreground color and a clear bit selects the background color, as in
-    /// the classic `Pattern` record used by BackPat.
+    /// The main port's Color QuickDraw background pattern. A set bit selects
+    /// the foreground color and a clear bit selects the background color, as
+    /// in the classic `Pattern` record used by BackPat.
     pub quickdraw_back_pattern: [u8; 8],
+    /// The background pattern of every other port, by port; a port without
+    /// one has a white pattern.
+    port_back_patterns: HashMap<u32, [u8; 8]>,
     pub ae_interaction_allowed: u8,
     pub(crate) stdc_signal_state: PpcStdSignalState,
     pub(crate) stdc_jmpbufs: HashMap<u32, dispatch_stdc::PpcStdJmpContext>,
@@ -196,6 +199,31 @@ pub struct PpcToolboxStartupState {
     pub(crate) windows_without_updates: HashSet<u32>,
     pub(crate) window_properties: HashMap<u32, Vec<crate::window_manager::ProcessWindowProperty>>,
     pub(crate) window_attributes: HashMap<u32, u32>,
+}
+
+impl PpcToolboxStartupState {
+    /// The background pattern BackPat or BackPixPat last set in `port`.
+    pub(crate) fn port_back_pattern(&self, port: u32) -> [u8; 8] {
+        if port == PPC_MAIN_GWORLD {
+            return self.quickdraw_back_pattern;
+        }
+        self.port_back_patterns
+            .get(&port)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Set the background pattern of `port`. The all-zero pattern is white,
+    /// which a new port starts with.
+    pub(crate) fn set_port_back_pattern(&mut self, port: u32, pattern: [u8; 8]) {
+        if port == PPC_MAIN_GWORLD {
+            self.quickdraw_back_pattern = pattern;
+        } else if pattern == [0; 8] {
+            self.port_back_patterns.remove(&port);
+        } else {
+            self.port_back_patterns.insert(port, pattern);
+        }
+    }
 }
 
 impl Default for PpcToolboxStartupState {
@@ -323,6 +351,7 @@ impl Default for PpcToolboxStartupState {
             clut_reserved_by_device: HashMap::new(),
             quickdraw_pen_pixpats: HashMap::new(),
             quickdraw_back_pattern: [0x00; 8],
+            port_back_patterns: HashMap::new(),
             ae_interaction_allowed: 1,
             stdc_signal_state: PpcStdSignalState::default(),
             stdc_jmpbufs: HashMap::new(),
