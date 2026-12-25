@@ -7511,15 +7511,16 @@ mod redraw_chrome_tests {
             disp.window_title = "Flipper".into();
             disp.window_bounds = (39, 8, 80, 120);
             disp.draw_window_chrome(&mut bus, true);
-            // Moving up four pixels shortens the interior by four and
-            // shifts the centred text up two. Compare all 13 visible rows.
-            let full = bus.read_bytes(base + 23 * 128, 13 * 128);
+            // Moving up four pixels shifts the anchored title up four rows
+            // while the menu bar clips the top four. Compare all 14 visible
+            // interior rows, including the descenders above the bottom border.
+            let full = bus.read_bytes(base + 24 * 128, 14 * 128);
             disp.window_bounds.0 = 35;
             disp.draw_window_chrome(&mut bus, true);
-            for row in 0..13 {
+            for row in 0..14 {
                 for x in 42..86 {
                     assert_eq!(
-                        bus.read_byte(base + (21 + row) * 128 + x),
+                        bus.read_byte(base + (20 + row) * 128 + x),
                         full[(row * 128 + x) as usize],
                         "{theme:?} row {row}, x {x}"
                     );
