@@ -1158,9 +1158,14 @@ pub(crate) fn ppc_paint_region(
     let Some((top, _, bottom, _)) = ppc_region_storage_bbox(&storage) else {
         return true;
     };
-    let Some(rows) = ppc_region_rows_for_band(&storage, top, bottom) else {
+    let Some(mut rows) = ppc_region_rows_for_band(&storage, top, bottom) else {
         return false;
     };
+    // Drawing is confined to the port's visRgn and clipRgn, so windows in
+    // front stay intact.
+    if ppc_clip_rows_to_port(memory, current_gworld, top, &mut rows).is_none() {
+        return false;
+    }
     let Some(surface) = ppc_live_quickdraw_surface(memory, gworlds, current_gworld) else {
         return false;
     };
@@ -1938,6 +1943,11 @@ pub(crate) fn ppc_frame_region(
     let Some(rows) = ppc_region_rows_for_band(&storage, top, bottom) else {
         return false;
     };
+    // The outline follows the whole region; only its visible part is drawn.
+    let mut visible_rows = rows.clone();
+    if ppc_clip_rows_to_port(memory, current_gworld, top, &mut visible_rows).is_none() {
+        return false;
+    }
     let Some(surface) = ppc_live_quickdraw_surface(memory, gworlds, current_gworld) else {
         return false;
     };
@@ -1984,7 +1994,7 @@ pub(crate) fn ppc_frame_region(
             .saturating_mul(2 * pen_height as u64 + 1);
         if work <= 64_000_000 {
             let mut frame_rows = vec![Vec::new(); rows.len()];
-            for (row_idx, endpoints) in rows.iter().enumerate() {
+            for (row_idx, endpoints) in visible_rows.iter().enumerate() {
                 let v = i32::from(top) + row_idx as i32;
                 if v < i32::from(surface.top)
                     || v >= i32::from(surface.top) + front_buffer.height as i32
@@ -2030,7 +2040,7 @@ pub(crate) fn ppc_frame_region(
         }
     }
     let mut wrote = false;
-    for (row_idx, endpoints) in rows.iter().enumerate() {
+    for (row_idx, endpoints) in visible_rows.iter().enumerate() {
         let v = i32::from(top) + row_idx as i32;
         let y = v - i32::from(surface.top);
         for interval in endpoints.chunks_exact(2) {
@@ -2093,7 +2103,9 @@ fn ppc_clip_rows_to_port(
     top: i16,
     rows: &mut [Vec<i16>],
 ) -> Option<()> {
-    let bottom = top.checked_add(i16::try_from(rows.len()).ok()?)?;
+    // A region can span more rows than an i16 counts.
+    let bottom = i32::from(top).checked_add(i32::try_from(rows.len()).ok()?)?;
+    let bottom = i16::try_from(bottom).ok()?;
     for offset in [PPC_CGRAF_PORT_VIS_RGN_OFFSET, PPC_CGRAF_PORT_CLIP_RGN_OFFSET] {
         let Some(storage) = memory
             .read_u32_be(current_gworld.wrapping_add(offset))

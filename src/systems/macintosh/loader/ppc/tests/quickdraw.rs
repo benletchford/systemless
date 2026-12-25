@@ -7320,6 +7320,89 @@ fn fillcrgn_clips_to_port_clip_and_vis_regions() {
 }
 
 #[test]
+fn paint_erase_and_frame_rgn_are_clipped_to_clip_and_visible_regions() {
+    for operation in [
+        PpcImportDispatcherTarget::PaintRgn,
+        PpcImportDispatcherTarget::EraseRgn,
+        PpcImportDispatcherTarget::FrameRgn,
+    ] {
+        let mut loaded = load_pef_application(&synthetic_pef_with_import(b"PaintRgn")).unwrap();
+        let scratch = PPC_DATA_BASE + 0x3000;
+        loaded.memory.add_region(scratch, vec![0; 0x400]);
+        let mut region = |offset: u32, top: i16, rows: &[Vec<i16>]| {
+            let handle = scratch + offset;
+            let storage = ppc_region_storage_from_rows(top, rows).unwrap();
+            loaded.memory.write_u32_be(handle, handle + 0x10).unwrap();
+            loaded.memory.write_bytes(handle + 0x10, &storage).unwrap();
+            handle
+        };
+        let shape = region(0, 0, &vec![vec![0, 6]; 6]);
+        // Row 2 of the visible region has a hole at x = 1.
+        let visible = region(
+            0x100,
+            0,
+            &[
+                vec![0, 4],
+                vec![0, 4],
+                vec![0, 1, 2, 4],
+                vec![0, 4],
+                vec![0, 4],
+                vec![0, 4],
+            ],
+        );
+        let clip = region(0x200, 1, &vec![vec![0, 6]; 5]);
+        for (offset, handle) in [
+            (PPC_CGRAF_PORT_VIS_RGN_OFFSET, visible),
+            (PPC_CGRAF_PORT_CLIP_RGN_OFFSET, clip),
+        ] {
+            loaded
+                .memory
+                .write_u32_be(PPC_MAIN_GWORLD + offset, handle)
+                .unwrap();
+        }
+        let front =
+            ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, PPC_MAIN_GWORLD)
+                .unwrap()
+                .front_buffer;
+        for y in 0..6 {
+            for x in 0..6 {
+                ppc_quickdraw_write_raw_pixel(&mut loaded.memory, front, (x, y), 7);
+            }
+        }
+        loaded.cpu.gpr[3] = shape;
+        run_test_import(&mut loaded, operation.clone());
+
+        let frame = operation == PpcImportDispatcherTarget::FrameRgn;
+        for y in 0..6 {
+            for x in 0..6 {
+                let inside = y >= 1 && x < 4 && (x, y) != (1, 2);
+                let outline = x == 0 || x == 5 || y == 0 || y == 5;
+                let drawn = inside && (!frame || outline);
+                let pixel = ppc_quickdraw_read_pixel(&mut loaded.memory, front, (x, y)).unwrap();
+                assert_eq!(pixel != 7, drawn, "{operation:?} at ({x}, {y})");
+            }
+        }
+    }
+}
+
+#[test]
+fn paint_rgn_draws_the_visible_part_of_a_region_taller_than_an_i16() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"PaintRgn")).unwrap();
+    let handle = PPC_DATA_BASE + 0x3000;
+    loaded.memory.add_region(handle, vec![0; 0x20]);
+    loaded.memory.write_u32_be(handle, handle + 0x10).unwrap();
+    loaded.memory.write_u16_be(handle + 0x10, 10).unwrap();
+    ppc_write_rect(&mut loaded.memory, handle + 0x12, -20000, 0, 20000, 4).unwrap();
+    let front = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, PPC_MAIN_GWORLD)
+        .unwrap()
+        .front_buffer;
+    ppc_quickdraw_write_raw_pixel(&mut loaded.memory, front, (2, 30), 7);
+    loaded.cpu.gpr[3] = handle;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::PaintRgn);
+    assert_ne!(ppc_quickdraw_read_pixel(&mut loaded.memory, front, (2, 30)), Some(7));
+}
+
+#[test]
 fn fillcrgn_records_into_open_region() {
     let mut loaded =
         load_pef_application(&synthetic_pef_with_import(b"FillCRgn")).unwrap();
