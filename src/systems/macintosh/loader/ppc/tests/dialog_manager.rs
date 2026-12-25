@@ -3293,9 +3293,17 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
     assert_eq!(selection(&mut loaded), (0, 0));
 
     // A genuine double-click still extends and reverses by whole words.
+    let edge = text_left + b"Pilot".iter()
+        .map(|&byte| ppc_text_byte_advance_for_font(byte, 3, 9))
+        .sum::<i16>();
+    let next_middle = edge + ppc_text_byte_advance_for_font(b' ', 3, 9)
+        + ppc_text_byte_advance_for_font(b'P', 3, 9) / 2;
     modal(&mut loaded, PpcQueuedEvent { when: 100, ..pointer(1, 86) });
     for (button, what, h, expected) in [
         (true, 1, 86, (0, 5)),
+        // Mac OS 8.1 keeps the second word out until the caret enters it.
+        (true, 0, next_middle, (0, 6)),
+        (true, 0, next_middle + 1, (0, 11)),
         (true, 0, 200, (0, 11)),
         (true, 0, 86, (0, 5)),
         (false, 2, 200, (0, 11)),
@@ -3308,11 +3316,25 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
         assert_eq!(edge_probe(&mut loaded) != white, expected.1 == 11);
     }
 
+    // Drag back from the second Pilot. The trailing half of the first
+    // word's final letter still leaves that word outside the selection.
+    let last_width = ppc_text_byte_advance_for_font(b't', 3, 9);
+    let last_middle = edge - last_width + last_width / 2;
+    modal(&mut loaded, PpcQueuedEvent { when: 150, ..pointer(1, next_middle) });
+    for (button, what, h, expected) in [
+        (true, 1, next_middle, (6, 11)),
+        (true, 0, last_middle, (0, 11)),
+        (false, 2, last_middle + 1, (5, 11)),
+    ] {
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_button: button, mouse_v: 62, mouse_h: h, ..PpcInputSnapshot::default()
+        });
+        modal(&mut loaded, PpcQueuedEvent { when: 155, ..pointer(what, h) });
+        assert_eq!(selection(&mut loaded), expected);
+    }
+
     // At the right edge of Pilot, a single click places the caret after
     // the word. A double-click still selects it until the next pixel.
-    let edge = text_left + b"Pilot".iter()
-        .map(|&byte| ppc_text_byte_advance_for_font(byte, 3, 9))
-        .sum::<i16>();
     for (when, h, expected) in [(200, edge, (0, 5)), (300, edge + 1, (5, 6))] {
         modal(&mut loaded, PpcQueuedEvent { when, ..pointer(1, h) });
         assert_eq!(selection(&mut loaded), (5, 5));

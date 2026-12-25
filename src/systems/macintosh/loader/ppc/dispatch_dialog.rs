@@ -6682,18 +6682,22 @@ fn ppc_modal_dialog(
                                 };
                             }
                         }
-                        let (offset, glyph) = ppc_te_hit_test(
+                        let (offset, _) = ppc_te_hit_test(
                             memory, handles, handle,
                             tracking.mouse_v.saturating_sub(bounds.0), h,
                             PpcCaretMode::Dialog,
                         )?;
-                        // Extend a double-click by whole words, keeping the
-                        // original word selected across direction changes.
+                        // Mac OS 8.1 extends a word drag by the characters
+                        // crossed by the caret. The initial double-click alone
+                        // targets the glyph directly under the pointer.
                         let (left, right) = if start == end {
                             (offset, offset)
-                        } else {
+                        } else if offset < usize::from(start) || offset > usize::from(end) {
                             let text = ppc_te_text_bytes(memory, handles, handle)?;
-                            ppc_te_record_word_bounds(memory, handle, ptr, &text, glyph)
+                            let crossed = if offset < usize::from(start) { offset } else { offset - 1 };
+                            ppc_te_record_word_bounds(memory, handle, ptr, &text, crossed)
+                        } else {
+                            (usize::from(start), usize::from(end))
                         };
                         let range = (
                             start.min(left.min(i16::MAX as usize) as u16),
