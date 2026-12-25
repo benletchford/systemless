@@ -6725,9 +6725,11 @@ fn ppc_modal_dialog(
                         if (memory.read_u16_be(start_ptr)?, memory.read_u16_be(end_ptr)?) == range {
                             return Some(scrolled);
                         }
-                        // Shift-click can select text on mouse-down alone.
-                        // Cancel the click pair only when tracking changes that selection.
-                        let _ = memory.write_u32_be(ptr + PPC_TE_CLICK_TIME_OFFSET, 0);
+                        // A word drag keeps the original double-click deadline for
+                        // a rapid Shift-click. A character drag breaks the pair.
+                        if start == end {
+                            let _ = memory.write_u32_be(ptr + PPC_TE_CLICK_TIME_OFFSET, 0);
+                        }
                         let _ = memory.write_u16_be(start_ptr, range.0);
                         let _ = memory.write_u16_be(end_ptr, range.1);
                         Some(true)
