@@ -18040,6 +18040,25 @@
                 assert_eq!(scroll, end_scroll);
             }
         }
+
+        // Double-click the middle word, move beyond its boundary, then type.
+        for (key, ch, caret, expected) in [
+            (0x7B, 0x1C, 2, "abz cd ef"),
+            (0x7C, 0x1D, 6, "ab cd zef"),
+        ] {
+            enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
+            let tracking = disp.dialog_tracking.as_mut().unwrap();
+            tracking.edit_text = "ab cd ef".to_owned();
+            tracking.items[0].text = tracking.edit_text.clone();
+            tracking.items[0].sel_start = 3;
+            tracking.items[0].sel_end = 5;
+            key_down(&mut disp, &mut cpu, &mut bus, item_hit_addr, key, ch, 0);
+            let item = &disp.dialog_items[&dialog_ptr][0];
+            assert_eq!((item.sel_start, item.sel_end), (caret, caret));
+            enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
+            key_down(&mut disp, &mut cpu, &mut bus, item_hit_addr, 6, b'z', 0);
+            assert_eq!(disp.dialog_items[&dialog_ptr][0].text, expected);
+        }
     }
 
     #[test]

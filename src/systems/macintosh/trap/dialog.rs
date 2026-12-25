@@ -5207,6 +5207,10 @@ impl super::TrapDispatcher {
             (0, text.len())
         };
         let caret = match (command, key) {
+            // Mac OS 8.1 ModalDialog steps past the selected edge.
+            // The shared TEKey handler only collapses to that edge.
+            (false, 0x1C) => start.min(end).min(text.len()).saturating_sub(1),
+            (false, 0x1D) => start.max(end).saturating_add(1).min(text.len()),
             (false, 0x1E) => 0,
             (false, 0x1F) => text.len(),
             _ => {
