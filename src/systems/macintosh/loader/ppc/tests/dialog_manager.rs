@@ -3530,6 +3530,25 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
         assert_eq!(selection(&mut loaded), expected, "tick {when}");
     }
 
+    // After dragging back over both words, a rapid Shift-drag from
+    // inside the second word can shrink the selection to the first.
+    for (when, button, what, h, expected) in [
+        (275, false, 1, inside, (7, 7)),
+        (280, true, 1, inside, (6, 11)),
+        (281, false, 2, 86, (0, 11)),
+        (285, true, 1, inside, (0, 11)),
+        (286, true, 0, 86, (0, 5)),
+        (287, false, 2, 86, (0, 5)),
+    ] {
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_button: button, mouse_v: 62, mouse_h: h, ..PpcInputSnapshot::default()
+        });
+        modal(&mut loaded, PpcQueuedEvent {
+            when, modifiers: if when >= 285 { 0x0200 } else { 0 }, ..pointer(what, h)
+        });
+        assert_eq!(selection(&mut loaded), expected, "tick {when}");
+    }
+
     // At the right edge of Pilot, a single click places the caret after
     // the word. A double-click still selects it until the next pixel.
     for (when, h, expected) in [(300, edge, (0, 5)), (400, edge + 1, (5, 6))] {
