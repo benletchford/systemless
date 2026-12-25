@@ -389,6 +389,33 @@ pub(super) fn ppc_application_list_definition(
     ppc_definition_resource_is_callable(memory, &resources[index]).then_some(index)
 }
 
+/// Whether an application definition draws the cells of `record`: the one LNew
+/// loaded, or one the application stored in listDefProc afterwards. Native
+/// applications store a 68K jump to a universal procedure pointer there.
+pub(super) fn ppc_list_has_application_definition(
+    memory: &mut PpcSectionMem,
+    record: &PpcListRecord,
+) -> bool {
+    const JMP_ABSOLUTE_LONG: u16 = 0x4EF9;
+    if record.definition != 0 {
+        return true;
+    }
+    let mut follow = |address: u32| memory.read_u32_be(address).filter(|&next| next != 0);
+    let Some(mut entry) = follow(record.handle)
+        .and_then(|list_ptr| follow(list_ptr.wrapping_add(PPC_LIST_DEF_PROC_OFFSET)))
+        .and_then(&mut follow)
+    else {
+        return false;
+    };
+    if memory.read_u16_be(entry) == Some(JMP_ABSOLUTE_LONG) {
+        entry = memory.read_u32_be(entry.wrapping_add(2)).unwrap_or(0);
+    }
+    memory.read_u16_be(entry).is_some_and(|word| {
+        word == PPC_MIXED_MODE_TRAP
+            || crate::guest_procedure::m68k_definition_entry_is_callable(word)
+    })
+}
+
 fn ppc_definition_resource_is_callable(
     memory: &mut PpcSectionMem,
     resource: &PpcVfsResourceRecord,

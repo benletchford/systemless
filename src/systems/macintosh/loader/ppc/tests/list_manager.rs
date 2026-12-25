@@ -912,6 +912,81 @@ fn run_list_import(loaded: &mut PpcLoadedApp, target: PpcImportDispatcherTarget,
 }
 
 #[test]
+fn definition_stored_in_a_standard_list_draws_its_cells() {
+    // Native applications create a standard list, then store a handle to a
+    // 68K jump to a universal procedure pointer in listDefProc.
+    let pef = synthetic_pef_with_import(b"LNew");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    install_logging_ldef(&mut loaded);
+    let scratch = PPC_DATA_BASE + 0x1000;
+    let (stub_handle, stub, descriptor) = (scratch + 0x20, scratch + 0x30, scratch + 0x40);
+    loaded.memory.add_region(scratch, vec![0; 0x100]);
+    ppc_write_rect(&mut loaded.memory, scratch, 10, 20, 50, 120).unwrap();
+    ppc_write_rect(&mut loaded.memory, scratch + 8, 0, 0, 2, 1).unwrap();
+    let bytes = loaded.process_file_system.vfs_resources[0].data.to_vec();
+    loaded.memory.write_bytes(descriptor, &bytes).unwrap();
+    loaded.memory.write_u32_be(stub_handle, stub).unwrap();
+    loaded.memory.write_u16_be(stub, 0x4EF9).unwrap();
+    // A transition vector, which 68K code cannot jump to.
+    loaded
+        .memory
+        .write_u32_be(stub + 2, LOGGING_LDEF_VECTOR)
+        .unwrap();
+    run_list_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::LNew,
+        &[
+            scratch,
+            scratch + 8,
+            (20 << 16) | 100,
+            0,
+            PPC_MAIN_GWORLD,
+            1,
+            0,
+            0,
+        ],
+    );
+    let list = loaded.cpu.gpr[3];
+    let list_ptr = loaded.memory.read_u32_be(list).unwrap();
+    loaded
+        .memory
+        .write_u32_be(list_ptr + 64, stub_handle)
+        .unwrap();
+    run_list_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::LSetDrawingMode,
+        &[1, list],
+    );
+    assert_eq!(logging_ldef_calls(&mut loaded, 0), vec![]);
+    let has_definition = |loaded: &mut PpcLoadedApp| {
+        let record = loaded.list_manager.get_record(list).unwrap();
+        super::super::dispatch_control_definition::ppc_list_has_application_definition(
+            &mut loaded.memory,
+            &record,
+        )
+    };
+    assert!(!has_definition(&mut loaded));
+
+    loaded.memory.write_u32_be(stub + 2, descriptor).unwrap();
+    assert!(has_definition(&mut loaded));
+
+    // A handle to the routine descriptor itself needs no 68K code to run.
+    loaded.memory.write_u32_be(stub_handle, descriptor).unwrap();
+    run_list_import(
+        &mut loaded,
+        PpcImportDispatcherTarget::LSetSelect,
+        &[1, 1 << 16, list],
+    );
+    assert_eq!(
+        logging_ldef_calls(&mut loaded, 0),
+        vec![
+            (1, 0, (0, 0), 0, 0, (10, 20, 30, 120)),
+            (1, 1, (1, 0), 0, 0, (30, 20, 50, 120)),
+        ]
+    );
+}
+
+#[test]
 fn application_ldef_draws_each_cell_with_its_selection_and_data() {
     // LNew with an application LDEF sends it lInitMsg, then the List
     // Manager sends lDrawMsg for each visible cell with the cell's rectangle,
