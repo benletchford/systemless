@@ -4474,14 +4474,18 @@ impl super::TrapDispatcher {
     /// ShowWindow calls SelectWindow, which unhighlights the previously
     /// active window and posts its deactivate event before activating the
     /// new one (boot3 WindowMgr.a ShowWindow/SelectWindow; IM:I I-285).
-    fn activate_shown_front_window(&mut self, bus: &mut MacMemoryBus, the_window: u32) {
-        if the_window == 0 {
-            return;
-        }
-        let old_front = self.front_window;
+    fn activate_shown_front_window(
+        &mut self,
+        bus: &mut MacMemoryBus,
+        the_window: u32,
+        old_front: u32,
+    ) {
         if old_front != 0 && old_front != the_window {
             bus.write_byte(old_front + Self::WINDOW_HILITED_OFFSET, 0x00);
             self.queue_window_activation_event(bus, old_front, false);
+            if Self::window_is_document_proc(self.window_proc_id(old_front)) {
+                self.draw_single_window_chrome_inline(bus, old_front, false);
+            }
         }
         self.front_window = the_window;
         self.sync_cached_front_window_render_state(bus);
@@ -6139,6 +6143,13 @@ impl super::TrapDispatcher {
                 if the_window != 0 {
                     let was_visible = self.window_visible(bus, the_window);
                     let was_front = self.frontmost_tracked_window(bus) == the_window;
+                    // GetNewDialog can cache a hidden dialog as front. Resolve
+                    // its visible predecessor before changing the visible byte.
+                    let old_front = if was_front && self.front_window == the_window {
+                        self.frontmost_visible_window_in_list(bus)
+                    } else {
+                        self.front_window
+                    };
                     // A hidden window may have had its portRect edited directly.
                     // The Window Manager derives its content region from the
                     // current port rectangle when revealing it (IM:I I-284, I-289).
@@ -6160,7 +6171,7 @@ impl super::TrapDispatcher {
                             // Inside Macintosh Volume I, I-285: ShowWindow
                             // of an invisible frontmost window highlights it
                             // and generates an activate event.
-                            self.activate_shown_front_window(bus, the_window);
+                            self.activate_shown_front_window(bus, the_window, old_front);
                         }
                         if let Some(content_rect) = self.window_content_global_rect(bus, the_window)
                         {
