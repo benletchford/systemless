@@ -5129,6 +5129,17 @@ pub(super) struct PpcDialogItemTextStyle {
     pub(super) background: Option<PpcRgbColor>,
 }
 
+fn ppc_default_dialog_text_style(foreground: PpcRgbColor) -> PpcDialogItemTextStyle {
+    PpcDialogItemTextStyle {
+        font: PPC_QD_TEXT_FONT_DEFAULT,
+        size: PPC_QD_TEXT_SIZE_SYSTEM,
+        face: 0,
+        mode: PPC_QD_TEXT_MODE_SRC_OR,
+        foreground,
+        background: None,
+    }
+}
+
 /// Without an item color table, the Dialog Manager draws statText and
 /// editText items through TextEdit in the dialog's own grafPort, so its
 /// txFont, txFace and txSize apply. SetDialogFont/SetDAFont seed txFont at
@@ -5299,6 +5310,7 @@ pub(super) fn ppc_draw_styled_dialog_text(
     rect: (i16, i16, i16, i16),
     bytes: &[u8],
     style: PpcDialogItemTextStyle,
+    item_type: u8,
     port: Option<u32>,
 ) {
     let (face, numerator, denominator) = get_font_face_scale_ratio(style.font, style.size);
@@ -5329,9 +5341,18 @@ pub(super) fn ppc_draw_styled_dialog_text(
     let (glyph_font, face_bits) =
         crate::quickdraw::fonts::styled_face(style.font, style.size, style.face);
     let text_style = QuickDrawTextStyle::from_bits(face_bits);
+    // Match the open editor's single-line layout when focus leaves an
+    // edit item. Keep the original clip rectangle and explicit line breaks.
+    let wrap_width = if item_type == DIALOG_ITEM_EDIT_TEXT
+        && rect.2.saturating_sub(rect.0) < line_height.saturating_mul(2)
+    {
+        i16::MAX
+    } else {
+        rect.3.saturating_sub(rect.1).max(1)
+    };
     let lines = crate::quickdraw::text::wrap_classic_text(
         bytes,
-        rect.3.saturating_sub(rect.1).max(1),
+        wrap_width,
         |_, byte| {
             let advance = get_glyph(glyph_font, face.size, byte as char)
                 .map(|(glyph, _)| text_style.glyph_advance(i32::from(glyph.advance)))
@@ -5781,14 +5802,7 @@ fn ppc_draw_dialog_items(
                     .or_else(|| {
                         ppc_dialog_port_text_style(memory, dialog, ppc_theme_rgb(palette.frame_dark))
                     })
-                    .unwrap_or(PpcDialogItemTextStyle {
-                        font: PPC_QD_TEXT_FONT_DEFAULT,
-                        size: PPC_QD_TEXT_SIZE_SYSTEM,
-                        face: 0,
-                        mode: PPC_QD_TEXT_MODE_SRC_OR,
-                        foreground: ppc_theme_rgb(palette.frame_dark),
-                        background: None,
-                    });
+                    .unwrap_or_else(|| ppc_default_dialog_text_style(ppc_theme_rgb(palette.frame_dark)));
                     let _ = ppc_paint_rect_bounds(
                         memory,
                         gworlds,
@@ -5806,6 +5820,7 @@ fn ppc_draw_dialog_items(
                         dialog_text_rect(item.rect),
                         &text,
                         style,
+                        base_type,
                         Some(dialog),
                     );
                     continue;
@@ -5920,12 +5935,19 @@ fn ppc_draw_dialog_items(
                 if let Some(mut style) =
                     ppc_dialog_item_text_style(window_list, memory, handles, vfs_resources, dialog, index, color)
                         .or_else(|| ppc_dialog_port_text_style(memory, dialog, color))
+                        .or_else(|| {
+                            (base_type == DIALOG_ITEM_EDIT_TEXT
+                                && text_rect.2.saturating_sub(text_rect.0) < 2 * 16)
+                                .then(|| ppc_default_dialog_text_style(color))
+                        })
                 {
                     if selected {
                         style.foreground = color;
                         style.background = None;
                     }
-                    ppc_draw_styled_dialog_text(memory, gworlds, text_rect, &text, style, None);
+                    ppc_draw_styled_dialog_text(
+                        memory, gworlds, text_rect, &text, style, base_type, None,
+                    );
                 } else {
                     ppc_draw_dialog_text(memory, gworlds, text_rect, &text, color);
                 }
