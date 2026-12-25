@@ -1052,14 +1052,17 @@ pub(super) fn dispatch_dialog_import(
             }
             Some(PpcImportAction::ReturnPreserve)
         }
-        PpcImportDispatcherTarget::ParamText => {
+        PpcImportDispatcherTarget::ParamText | PpcImportDispatcherTarget::ParamTextCString => {
             let params = evaluate_param_text_parameters(
                 cpu.gpr[3],
                 cpu.gpr[4],
                 cpu.gpr[5],
                 cpu.gpr[6],
             );
-            param_text.with_mut(|slots| ppc_param_text(memory, &params, slots));
+            // paramtext is the C glue for ParamText: its arguments are C strings.
+            let c_strings =
+                binding.dispatcher_target == PpcImportDispatcherTarget::ParamTextCString;
+            param_text.with_mut(|slots| ppc_param_text(memory, &params, c_strings, slots));
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::DialogCompatibility(operation) => {
@@ -1708,6 +1711,7 @@ fn ppc_release_dialog_storage(
 fn ppc_param_text(
     memory: &mut PpcSectionMem,
     params: &ParamTextParameters,
+    c_strings: bool,
     param_text: &mut [Vec<u8>; 4],
 ) {
     let mut storage: [Option<Vec<u8>>; crate::dialog_manager::PARAM_TEXT_SLOT_COUNT] =
@@ -1715,7 +1719,12 @@ fn ppc_param_text(
     for (index, slot_storage) in storage.iter_mut().enumerate() {
         let ptr = params.param(index);
         if ptr != 0 {
-            if let Some(bytes) = ppc_read_pstring_bytes(memory, ptr) {
+            let bytes = if c_strings {
+                ppc_read_c_string_argument(memory, ptr)
+            } else {
+                ppc_read_pstring_bytes(memory, ptr)
+            };
+            if let Some(bytes) = bytes {
                 *slot_storage = Some(bytes);
             }
         }

@@ -1766,16 +1766,10 @@ pub(super) fn ppc_dispatch_stdc_bsearch(
 
 pub(super) fn ppc_p2cstr(cpu: &PpcCpu, memory: &mut PpcSectionMem) {
     let ptr = cpu.gpr[3];
-    let Some(len) = memory.read_u8(ptr) else {
+    let Some(bytes) = ppc_p2cstr_at(memory, ptr) else {
         return;
     };
-    let mut bytes = Vec::new();
-    for offset in 0..u32::from(len) {
-        let byte = memory.read_u8(ptr + 1 + offset).unwrap_or(0);
-        bytes.push(byte);
-        let _ = memory.write_u8(ptr + offset, byte);
-    }
-    let _ = memory.write_u8(ptr + u32::from(len), 0);
+    let len = bytes.len();
     if ppc_hle_trace_enabled() {
         eprintln!(
             "[PPC-TRACE] p2cstr ptr=${:08X} lr=${:08X} len={} text=\"{}\"",
@@ -1785,6 +1779,20 @@ pub(super) fn ppc_p2cstr(cpu: &PpcCpu, memory: &mut PpcSectionMem) {
             decode_mac_roman(&bytes)
         );
     }
+}
+
+/// Converts the Pascal string at `ptr` to a C string in place, returning its
+/// text.
+pub(super) fn ppc_p2cstr_at(memory: &mut PpcSectionMem, ptr: u32) -> Option<Vec<u8>> {
+    let len = memory.read_u8(ptr)?;
+    let mut bytes = Vec::new();
+    for offset in 0..u32::from(len) {
+        let byte = memory.read_u8(ptr + 1 + offset).unwrap_or(0);
+        bytes.push(byte);
+        let _ = memory.write_u8(ptr + offset, byte);
+    }
+    let _ = memory.write_u8(ptr + u32::from(len), 0);
+    Some(bytes)
 }
 
 pub(super) fn ppc_c2pstr(cpu: &PpcCpu, memory: &mut PpcSectionMem) {

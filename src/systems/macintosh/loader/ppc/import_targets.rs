@@ -969,6 +969,12 @@ pub enum PpcImportDispatcherTarget {
     GetFontNameCString,
     /// stringwidth: StringWidth with a C-string argument.
     StringWidthCString,
+    /// getindstring: GetIndString writing a C string.
+    GetIndCString,
+    /// appendmenu: AppendMenu with a C-string item list.
+    AppendMenuCString,
+    /// paramtext: ParamText with C-string arguments.
+    ParamTextCString,
     /// ScreenRes: reports the display resolution in dots per inch.
     ScreenRes,
     RelString,
@@ -3281,9 +3287,8 @@ pub(crate) fn dispatcher_target_for_import(
         ("InterfaceLib", "SetResLoad" | "LMSetResLoad") => PpcImportDispatcherTarget::SetResLoad,
         ("InterfaceLib", "LMGetResLoad") => PpcImportDispatcherTarget::LMGetResLoad,
         ("InterfaceLib", "LoadResource") => PpcImportDispatcherTarget::LoadResource,
-        ("InterfaceLib", "GetIndString") | ("InterfaceLib", "getindstring") => {
-            PpcImportDispatcherTarget::GetIndString
-        }
+        ("InterfaceLib", "GetIndString") => PpcImportDispatcherTarget::GetIndString,
+        ("InterfaceLib", "getindstring") => PpcImportDispatcherTarget::GetIndCString,
         ("InterfaceLib", "GetString") => PpcImportDispatcherTarget::GetString,
         ("InterfaceLib", "GetResource") => PpcImportDispatcherTarget::GetResource,
         ("InterfaceLib", "Get1Resource") => PpcImportDispatcherTarget::Get1Resource,
@@ -3529,8 +3534,11 @@ pub(crate) fn dispatcher_target_for_import(
             "InterfaceLib" | "AppearanceLib" | "CarbonLib",
             "DeleteMenu" | "deletemenu" | "DelMenu" | "delmenu",
         ) => PpcImportDispatcherTarget::DeleteMenu,
-        ("InterfaceLib" | "AppearanceLib" | "CarbonLib", "AppendMenu" | "appendmenu") => {
+        ("InterfaceLib" | "AppearanceLib" | "CarbonLib", "AppendMenu") => {
             PpcImportDispatcherTarget::AppendMenu
+        }
+        ("InterfaceLib" | "AppearanceLib" | "CarbonLib", "appendmenu") => {
+            PpcImportDispatcherTarget::AppendMenuCString
         }
         (
             "InterfaceLib" | "AppearanceLib" | "CarbonLib",
@@ -5807,10 +5815,12 @@ pub(crate) fn dispatcher_target_for_import(
         ("QuickTimeLib", "ClearMoviesStickyError") => {
             PpcImportDispatcherTarget::QtClearMoviesStickyError
         }
-        (
-            "InterfaceLib" | "AppearanceLib" | "DialogsLib" | "CarbonLib",
-            "ParamText" | "paramtext",
-        ) => PpcImportDispatcherTarget::ParamText,
+        ("InterfaceLib" | "AppearanceLib" | "DialogsLib" | "CarbonLib", "ParamText") => {
+            PpcImportDispatcherTarget::ParamText
+        }
+        ("InterfaceLib" | "AppearanceLib" | "DialogsLib" | "CarbonLib", "paramtext") => {
+            PpcImportDispatcherTarget::ParamTextCString
+        }
         ("InterfaceLib", "X2Fix") => PpcImportDispatcherTarget::X2Fix,
         ("InterfaceLib" | "AppearanceLib" | "DialogsLib" | "CarbonLib", "Alert") => {
             PpcImportDispatcherTarget::AlertReturnDefault(crate::dialog_manager::AlertKind::Alert)

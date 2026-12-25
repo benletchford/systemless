@@ -671,6 +671,7 @@ pub(crate) fn dispatch_supported_import(
         | PpcImportDispatcherTarget::CalcMenuSize | PpcImportDispatcherTarget::PopUpMenuSelect
         | PpcImportDispatcherTarget::InsertMenu | PpcImportDispatcherTarget::DeleteMenu
         | PpcImportDispatcherTarget::AppendMenu | PpcImportDispatcherTarget::InsertMenuItem
+        | PpcImportDispatcherTarget::AppendMenuCString
         | PpcImportDispatcherTarget::AppendResMenu | PpcImportDispatcherTarget::InsertResMenu
         | PpcImportDispatcherTarget::EnableMenuItem | PpcImportDispatcherTarget::DisableMenuItem
         | PpcImportDispatcherTarget::IsMenuItemEnabled | PpcImportDispatcherTarget::SetItemMark
@@ -1221,6 +1222,7 @@ pub(crate) fn dispatch_supported_import(
         | PpcImportDispatcherTarget::UniqueID | PpcImportDispatcherTarget::Unique1ID
         | PpcImportDispatcherTarget::ReleaseResource | PpcImportDispatcherTarget::DetachResource
         | PpcImportDispatcherTarget::GetIndString | PpcImportDispatcherTarget::GetString
+        | PpcImportDispatcherTarget::GetIndCString
         | PpcImportDispatcherTarget::GetResAttrs | PpcImportDispatcherTarget::SetResAttrs
         | PpcImportDispatcherTarget::GetResInfo | PpcImportDispatcherTarget::GetResInfoCString
         | PpcImportDispatcherTarget::GetResourceSizeOnDisk | PpcImportDispatcherTarget::SetResInfo
@@ -1497,6 +1499,7 @@ pub(crate) fn dispatch_supported_import(
         | PpcImportDispatcherTarget::ModalDialog | PpcImportDispatcherTarget::SelectDialogItemText
         | PpcImportDispatcherTarget::InitDialogs | PpcImportDispatcherTarget::ErrorSound
         | PpcImportDispatcherTarget::ParamText | PpcImportDispatcherTarget::AlertReturnDefault(_)
+        | PpcImportDispatcherTarget::ParamTextCString
         | PpcImportDispatcherTarget::StandardAlert
         | PpcImportDispatcherTarget::DialogCompatibility(_) => {
             dispatch_dialog::dispatch_dialog_import(dispatch_dialog::PpcDialogDispatchContext {
