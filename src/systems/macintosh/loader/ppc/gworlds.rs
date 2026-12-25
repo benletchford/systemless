@@ -100,6 +100,7 @@ pub(crate) fn ppc_seed_main_gworld(memory: &mut PpcSectionMem) -> PpcGWorldRecor
         i16::MAX,
         i16::MAX,
     );
+    let _ = ppc_seed_window_manager_port(memory, row_bytes);
     let _ = memory.write_u32_be(PPC_MAIN_GDEVICE, PPC_MAIN_GDEVICE_RECORD);
     let _ = ppc_write_gdevice(
         memory,
@@ -176,6 +177,180 @@ pub(crate) fn ppc_seed_main_gworld(memory: &mut PpcSectionMem) -> PpcGWorldRecor
         }
     }
     record
+}
+
+/// Opens the basic Window Manager port on the main screen, as InitWindows
+/// does: portBits is screenBits and the other fields hold OpenPort's
+/// defaults, a white bkPat, black fillPat and pnPat, a 1-by-1 patCopy pen
+/// and no grafProcs (Imaging With QuickDraw (1994), Table 2-2). The port
+/// has a visRgn of its own and shares the colour port's clipRgn, so drawing
+/// through either Window Manager port is clipped the same way.
+fn ppc_seed_window_manager_port(memory: &mut PpcSectionMem, row_bytes: u32) -> Option<()> {
+    let port = PPC_WMGR_PORT;
+    let bottom = ppc_main_screen_height() as i16;
+    let right = ppc_main_screen_width() as i16;
+    memory.write_bytes(port, &[0; PPC_GRAF_PORT_SIZE as usize])?;
+    memory.write_u32_be(port + 2, PPC_MAIN_SCREEN_BASE)?;
+    memory.write_u16_be(port + 6, row_bytes as u16 & 0x3fff)?;
+    ppc_write_rect(memory, port + 8, 0, 0, bottom, right)?;
+    ppc_write_rect(memory, port + 16, 0, 0, bottom, right)?;
+    memory.write_u32_be(PPC_WMGR_VIS_RGN_HANDLE, PPC_WMGR_VIS_RGN)?;
+    memory.write_u32_be(
+        port + PPC_CGRAF_PORT_VIS_RGN_OFFSET,
+        PPC_WMGR_VIS_RGN_HANDLE,
+    )?;
+    memory.write_u32_be(
+        port + PPC_CGRAF_PORT_CLIP_RGN_OFFSET,
+        PPC_MAIN_CLIP_RGN_HANDLE,
+    )?;
+    ppc_write_rgn_bbox(memory, PPC_WMGR_VIS_RGN_HANDLE, 0, 0, bottom, right)?;
+    memory.write_bytes(port + 40, &[0xff; 8])?; // fillPat
+    memory.write_bytes(port + 58, &[0xff; 8])?; // pnPat
+    memory.write_u16_be(port + PPC_CGRAF_PORT_PN_SIZE_OFFSET, 1)?;
+    memory.write_u16_be(port + PPC_CGRAF_PORT_PN_SIZE_OFFSET + 2, 1)?;
+    memory.write_u16_be(
+        port + PPC_CGRAF_PORT_PN_MODE_OFFSET,
+        PPC_QD_PEN_MODE_PAT_COPY as u16,
+    )?;
+    memory.write_u16_be(
+        port + PPC_CGRAF_PORT_TX_MODE_OFFSET,
+        PPC_QD_TEXT_MODE_SRC_OR as u16,
+    )?;
+    memory.write_u32_be(port + 80, 0x0000_0021)?; // fgColor = blackColor
+    memory.write_u32_be(port + 84, 0x0000_001e)?; // bkColor = whiteColor
+    ppc_write_rgb_color(memory, PPC_WMGR_PORT_RGB_FG_COLOR, PPC_RGB_BLACK)?;
+    ppc_write_rgb_color(memory, PPC_WMGR_PORT_RGB_BK_COLOR, PPC_RGB_WHITE)?;
+    memory.write_u32_be(PPC_WMGR_PORT_ADDR, port)
+}
+
+/// The base address, rowBytes and bounds the basic Window Manager port
+/// takes from the main screen's PixMap, as the classic Window Manager
+/// caches them for the port it shares with PowerPC code.
+pub(crate) fn ppc_window_manager_port_geometry(
+    memory: &mut PpcSectionMem,
+) -> Option<(u32, u16, [u16; 4])> {
+    let base = memory.read_u32_be(PPC_MAIN_PIXMAP)?;
+    let row_bytes = memory.read_u16_be(PPC_MAIN_PIXMAP + 4)? & 0x3fff;
+    let mut bounds = [0u16; 4];
+    for (index, value) in bounds.iter_mut().enumerate() {
+        *value = memory.read_u16_be(PPC_MAIN_PIXMAP + 6 + index as u32 * 2)?;
+    }
+    Some((base, row_bytes, bounds))
+}
+
+/// The classic colour constants a basic GrafPort's fgColor and bkColor
+/// hold. Inside Macintosh Volume I (1985), QuickDraw.
+const PPC_CLASSIC_QD_COLORS: [u32; 8] = [33, 30, 205, 341, 409, 273, 137, 69];
+
+/// The classic colour constant nearest to `color`, for the fgColor and
+/// bkColor fields of a basic GrafPort.
+fn ppc_rgb_to_legacy_qd_color(color: PpcRgbColor) -> u32 {
+    let distance = |constant: u32| {
+        let classic = ppc_legacy_qd_color_to_rgb(constant);
+        [
+            (color.red, classic.red),
+            (color.green, classic.green),
+            (color.blue, classic.blue),
+        ]
+        .into_iter()
+        .map(|(a, b)| u64::from(a.abs_diff(b)).pow(2))
+        .sum::<u64>()
+    };
+    PPC_CLASSIC_QD_COLORS
+        .into_iter()
+        .min_by_key(|constant| distance(*constant))
+        .unwrap_or(33)
+}
+
+/// The basic Window Manager port's foreground or background colour. The
+/// port's fgColor and bkColor hold classic colour constants only, so the
+/// RGB colour last set there is kept after the port's record. A field that
+/// no longer holds the constant written with that colour was set by other
+/// code, classic code sharing the port included, and its constant is the
+/// colour.
+fn ppc_window_manager_port_color(memory: &mut PpcSectionMem, background: bool) -> PpcRgbColor {
+    let (field, storage, default) = if background {
+        (
+            PPC_WMGR_PORT + 84,
+            PPC_WMGR_PORT_RGB_BK_COLOR,
+            PPC_RGB_WHITE,
+        )
+    } else {
+        (
+            PPC_WMGR_PORT + 80,
+            PPC_WMGR_PORT_RGB_FG_COLOR,
+            PPC_RGB_BLACK,
+        )
+    };
+    let stored = ppc_read_rgb_color(memory, storage).unwrap_or(default);
+    match memory.read_u32_be(field) {
+        Some(constant)
+            if constant != ppc_rgb_to_legacy_qd_color(stored)
+                && PPC_CLASSIC_QD_COLORS.contains(&constant) =>
+        {
+            ppc_legacy_qd_color_to_rgb(constant)
+        }
+        _ => stored,
+    }
+}
+
+fn ppc_window_manager_port_colors(memory: &mut PpcSectionMem) -> (PpcRgbColor, PpcRgbColor) {
+    (
+        ppc_window_manager_port_color(memory, false),
+        ppc_window_manager_port_color(memory, true),
+    )
+}
+
+/// True for the two Window Manager ports, which cover the whole screen and
+/// are not windows: the colour port and the basic port.
+pub(crate) fn ppc_is_window_manager_port(port: u32) -> bool {
+    matches!(port, PPC_MAIN_GWORLD | PPC_WMGR_PORT)
+}
+
+/// The port whose GWorld record and palette describe `port`: the colour
+/// Window Manager port for the basic one, which has no record of its own,
+/// and `port` itself otherwise.
+pub(crate) fn ppc_screen_record_port(port: u32) -> u32 {
+    if port == PPC_WMGR_PORT {
+        PPC_MAIN_GWORLD
+    } else {
+        port
+    }
+}
+
+/// True when `port` is a port QuickDraw opened: one with a GWorld record,
+/// or the basic Window Manager port.
+pub(crate) fn ppc_port_is_open(gworlds: &[PpcGWorldRecord], port: u32) -> bool {
+    port == PPC_WMGR_PORT || gworlds.iter().any(|record| record.port == port)
+}
+
+/// Keeps the basic Window Manager port's portBits on the screen after a
+/// depth or size change, as QDGlobals.screenBits is kept. A depth-only
+/// change leaves the bounds, and so an origin the port's owner set, alone.
+fn ppc_write_window_manager_port_bits(
+    memory: &mut PpcSectionMem,
+    row_bytes: u32,
+    width: u32,
+    height: u32,
+) -> Option<()> {
+    let port = PPC_WMGR_PORT;
+    if memory.read_u16_be(port + 6)? & 0x8000 != 0 {
+        return None;
+    }
+    memory.write_u32_be(port + 2, PPC_MAIN_SCREEN_BASE)?;
+    memory.write_u16_be(port + 6, row_bytes as u16 & 0x3fff)?;
+    let (top, left, bottom, right) = ppc_read_rect(memory, port + 8)?;
+    if ppc_rect_dimensions(top, left, bottom, right) != (width, height) {
+        ppc_write_rect(
+            memory,
+            port + 8,
+            0,
+            0,
+            ppc_u32_to_i16_saturating(height),
+            ppc_u32_to_i16_saturating(width),
+        )?;
+    }
+    Some(())
 }
 
 pub(crate) fn ppc_init_graf(memory: &mut PpcSectionMem, gworlds: &[PpcGWorldRecord], global_ptr: u32) -> bool {
@@ -2152,6 +2327,7 @@ pub(crate) fn ppc_write_gworld_staged_pixel(
 }
 
 pub(crate) fn ppc_gworld_device(gworlds: &[PpcGWorldRecord], port: u32) -> Option<u32> {
+    let port = ppc_screen_record_port(port);
     gworlds
         .iter()
         .find(|gworld| gworld.port == port)
@@ -2159,7 +2335,8 @@ pub(crate) fn ppc_gworld_device(gworlds: &[PpcGWorldRecord], port: u32) -> Optio
 }
 
 pub(crate) fn ppc_gworld_pixmap(memory: &mut PpcSectionMem, gworlds: &[PpcGWorldRecord], gworld: u32) -> u32 {
-    if let Some(record) = gworlds.iter().find(|record| record.port == gworld) {
+    let record_port = ppc_screen_record_port(gworld);
+    if let Some(record) = gworlds.iter().find(|record| record.port == record_port) {
         return record.pixmap_handle;
     }
     if gworld == 0 {
@@ -2715,6 +2892,17 @@ pub(crate) fn ppc_write_screen_bounds(
     ppc_write_rect(memory, gdevice + 34, 0, 0, bottom, right)?;
     ppc_write_rect(memory, PPC_MAIN_GWORLD + 16, 0, 0, bottom, right)?;
     ppc_write_rgn_bbox(memory, PPC_MAIN_VIS_RGN_HANDLE, 0, 0, bottom, right)?;
+    // The basic Window Manager port covers the same screen. Storage built
+    // without it has nothing to update.
+    if ppc_memory_can_write_bytes(memory, PPC_WMGR_PORT, PPC_GRAF_PORT_SIZE) {
+        let _ = ppc_write_rect(memory, PPC_WMGR_PORT + 16, 0, 0, bottom, right);
+        if let Some(vis_rgn) = memory
+            .read_u32_be(PPC_WMGR_PORT + PPC_CGRAF_PORT_VIS_RGN_OFFSET)
+            .filter(|vis_rgn| *vis_rgn != 0)
+        {
+            let _ = ppc_write_rgn_bbox(memory, vis_rgn, 0, 0, bottom, right);
+        }
+    }
     // Macintosh Toolbox Essentials (1992), pp. 3-112 and 4-16: GrayRgn is
     // the desktop area below the menu bar, whose live height is MBarHeight.
     let menu_bar_height = i16::try_from(
@@ -2744,6 +2932,7 @@ pub(crate) fn ppc_write_screen_bits(
             ppc_u32_to_i16_saturating(width),
         )?;
     }
+    let _ = ppc_write_window_manager_port_bits(memory, row_bytes, width, height);
     Some(())
 }
 
@@ -3190,6 +3379,10 @@ pub(crate) fn ppc_port_rgb_colors(
     // Inside Macintosh: Imaging With QuickDraw (1994), pp. 2-9--2-10:
     // rgbFgColor and rgbBkColor belong to each CGrafPort. Port switches must
     // therefore restore them instead of leaking the previous port's colors.
+    // The basic Window Manager port keeps colours of its own too.
+    if port == PPC_WMGR_PORT {
+        return Some(ppc_window_manager_port_colors(memory));
+    }
     const HEADER_LEN: usize = (PPC_CGRAF_PORT_RGB_BK_COLOR_OFFSET as usize) + 6;
     let mut header = [0u8; HEADER_LEN];
     if memory.read_bytes_into(port, &mut header).is_some() {
@@ -3374,6 +3567,17 @@ pub(crate) fn ppc_write_port_rgb_color(
     offset: u32,
     color: PpcRgbColor,
 ) -> Option<()> {
+    // The basic Window Manager port keeps the colour after its record and
+    // the nearest classic colour constant in fgColor or bkColor.
+    if port == PPC_WMGR_PORT {
+        let (field, storage) = if offset == PPC_CGRAF_PORT_RGB_BK_COLOR_OFFSET {
+            (port + 84, PPC_WMGR_PORT_RGB_BK_COLOR)
+        } else {
+            (port + 80, PPC_WMGR_PORT_RGB_FG_COLOR)
+        };
+        memory.write_u32_be(field, ppc_rgb_to_legacy_qd_color(color))?;
+        return ppc_write_rgb_color(memory, storage, color);
+    }
     // A monochrome GrafPort has legacy fgColor/bkColor fields at these byte
     // positions rather than RGBColor records. Do not overwrite them.
     if memory.read_u16_be(port.checked_add(6)?)? & 0xc000 != 0xc000 {
@@ -3414,24 +3618,29 @@ pub(crate) fn ppc_restore_process_port_draw_state(
     let mut port_bytes = [0u8; DRAW_STATE_LEN];
     if memory.read_bytes_into(port, &mut port_bytes).is_some() {
         let port_version = u16::from_be_bytes([port_bytes[6], port_bytes[7]]);
-        if port_version & 0xc000 != 0xc000 {
+        if port == PPC_WMGR_PORT {
+            (*fore_color, *back_color) = ppc_window_manager_port_colors(memory);
+        } else if port_version & 0xc000 != 0xc000 {
             return;
+        } else {
+            let fg = PPC_CGRAF_PORT_RGB_FG_COLOR_OFFSET as usize;
+            let bk = PPC_CGRAF_PORT_RGB_BK_COLOR_OFFSET as usize;
+            *fore_color = PpcRgbColor {
+                red: u16::from_be_bytes([port_bytes[fg], port_bytes[fg + 1]]),
+                green: u16::from_be_bytes([port_bytes[fg + 2], port_bytes[fg + 3]]),
+                blue: u16::from_be_bytes([port_bytes[fg + 4], port_bytes[fg + 5]]),
+            };
+            *back_color = PpcRgbColor {
+                red: u16::from_be_bytes([port_bytes[bk], port_bytes[bk + 1]]),
+                green: u16::from_be_bytes([port_bytes[bk + 2], port_bytes[bk + 3]]),
+                blue: u16::from_be_bytes([port_bytes[bk + 4], port_bytes[bk + 5]]),
+            };
         }
-        let fg = PPC_CGRAF_PORT_RGB_FG_COLOR_OFFSET as usize;
-        let bk = PPC_CGRAF_PORT_RGB_BK_COLOR_OFFSET as usize;
+        // GrafPort and CGrafPort hold pnLoc, txMode and txSize at the same
+        // offsets.
         let pn = PPC_CGRAF_PORT_PN_LOC_OFFSET as usize;
         let tx_mode = PPC_CGRAF_PORT_TX_MODE_OFFSET as usize;
         let tx_size = PPC_CGRAF_PORT_TX_SIZE_OFFSET as usize;
-        *fore_color = PpcRgbColor {
-            red: u16::from_be_bytes([port_bytes[fg], port_bytes[fg + 1]]),
-            green: u16::from_be_bytes([port_bytes[fg + 2], port_bytes[fg + 3]]),
-            blue: u16::from_be_bytes([port_bytes[fg + 4], port_bytes[fg + 5]]),
-        };
-        *back_color = PpcRgbColor {
-            red: u16::from_be_bytes([port_bytes[bk], port_bytes[bk + 1]]),
-            green: u16::from_be_bytes([port_bytes[bk + 2], port_bytes[bk + 3]]),
-            blue: u16::from_be_bytes([port_bytes[bk + 4], port_bytes[bk + 5]]),
-        };
         *pen_v = u16::from_be_bytes([port_bytes[pn], port_bytes[pn + 1]]) as i16;
         *pen_h = u16::from_be_bytes([port_bytes[pn + 2], port_bytes[pn + 3]]) as i16;
         *text_mode = u16::from_be_bytes([port_bytes[tx_mode], port_bytes[tx_mode + 1]]) as i16;

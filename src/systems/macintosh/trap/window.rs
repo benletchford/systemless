@@ -2012,6 +2012,13 @@ impl super::TrapDispatcher {
         self.window_manager_port_geometry = Some(geometry);
         bus.write_long(port + 2, geometry.0); // portBits.baseAddr
         bus.write_word(port + 6, geometry.1); // portBits.rowBytes
+        let size = |rect: [u16; 4]| (rect[2].wrapping_sub(rect[0]), rect[3].wrapping_sub(rect[1]));
+        let current = [0, 2, 4, 6].map(|offset| bus.read_word(port + 8 + offset));
+        // A change of depth alone leaves the screen's size, and so the
+        // port's bounds and an origin its owner set, as they are.
+        if size(current) == size(bounds) {
+            return;
+        }
         for offset in [8, 16] {
             // portBits.bounds, then portRect.
             for (index, value) in bounds.iter().enumerate() {

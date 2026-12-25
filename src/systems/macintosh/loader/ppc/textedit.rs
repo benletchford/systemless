@@ -2620,7 +2620,7 @@ pub(super) fn ppc_te_draw(
     };
     let port = memory
         .read_u32_be(te_ptr + PPC_TE_IN_PORT_OFFSET)
-        .filter(|port| *port != 0 && gworlds.iter().any(|g| g.port == *port))
+        .filter(|port| *port != 0 && ppc_port_is_open(gworlds, *port))
         .unwrap_or(fallback_port);
     let explicit_index = (!styled)
         .then(|| fore_indices.get(&port).copied())

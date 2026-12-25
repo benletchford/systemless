@@ -861,7 +861,7 @@ pub(super) fn dispatch_textedit_import(
             if let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle).filter(|_| moved) {
                 let port = memory
                     .read_u32_be(te_ptr + PPC_TE_IN_PORT_OFFSET)
-                    .filter(|port| *port != 0 && gworlds.iter().any(|g| g.port == *port))
+                    .filter(|port| *port != 0 && ppc_port_is_open(gworlds, *port))
                     .unwrap_or(current_gworld);
                 if let Some(view) = ppc_read_rect(memory, te_ptr + PPC_TE_VIEW_RECT_OFFSET) {
                     let _ = ppc_paint_rect_bounds(
@@ -1421,7 +1421,7 @@ fn ppc_te_erase_update_lines(
         .unwrap_or(0);
     let port = memory
         .read_u32_be(te_ptr + PPC_TE_IN_PORT_OFFSET)
-        .filter(|port| *port != 0 && gworlds.iter().any(|g| g.port == *port))
+        .filter(|port| *port != 0 && ppc_port_is_open(gworlds, *port))
         .unwrap_or(current_gworld);
     // That EraseRect runs through the port's grafProcs.rectProc; a
     // replacement proc owns the erase (Imperialism draws its sales text over
@@ -1570,7 +1570,7 @@ fn ppc_te_redraw_caret_line(
     if let Some(strip) = ppc_te_caret_line_strip(memory, handles, te_handle) {
         let port = ppc_te_record_ptr(memory, te_handle)
             .and_then(|te_ptr| memory.read_u32_be(te_ptr + PPC_TE_IN_PORT_OFFSET))
-            .filter(|port| *port != 0 && gworlds.iter().any(|g| g.port == *port))
+            .filter(|port| *port != 0 && ppc_port_is_open(gworlds, *port))
             .unwrap_or(current_gworld);
         super::dispatch_quickdraw::ppc_fill_port_background(
             memory,
@@ -1614,7 +1614,7 @@ fn ppc_te_redraw(
     if let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle) {
         let port = memory
             .read_u32_be(te_ptr + PPC_TE_IN_PORT_OFFSET)
-            .filter(|port| *port != 0 && gworlds.iter().any(|g| g.port == *port))
+            .filter(|port| *port != 0 && ppc_port_is_open(gworlds, *port))
             .unwrap_or(current_gworld);
         if let Some(view) = ppc_read_rect(memory, te_ptr + PPC_TE_VIEW_RECT_OFFSET) {
             super::dispatch_quickdraw::ppc_fill_port_background(

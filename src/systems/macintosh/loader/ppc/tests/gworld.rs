@@ -2318,7 +2318,7 @@ fn import_bindings_classify_gworld_state_imports() {
     );
     assert_eq!(
         dispatcher_target_for_import("InterfaceLib", "GetCWMgrPort"),
-        PpcImportDispatcherTarget::GetWMgrPort
+        PpcImportDispatcherTarget::GetCWMgrPort
     );
     assert_eq!(
         dispatcher_target_for_import("InterfaceLib", "SetPort"),

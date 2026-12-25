@@ -5,6 +5,8 @@ use super::*;
 // Palettes live outside guest memory: a CWindowRecord ends at 156 bytes and
 // applications embed windows in larger structures.
 pub(crate) fn ppc_window_palette_handle(startup: &PpcToolboxStartupState, window: u32) -> u32 {
+    // A palette set on either Window Manager port belongs to the screen.
+    let window = ppc_screen_record_port(window);
     startup.port_palettes.get(&window).map_or(0, |entry| entry.0)
 }
 

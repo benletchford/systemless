@@ -3319,6 +3319,8 @@ fn m68k_code_in_a_powerpc_process_gets_a_basic_window_manager_port() {
     let port = native.memory.read_u32_be(PORT_SLOT).unwrap();
     assert_ne!(port, 0);
     assert_ne!(port, crate::loader::ppc::PPC_MAIN_GWORLD);
+    // It is the port GetWMgrPort gives the process's PowerPC code.
+    assert_eq!(port, crate::loader::ppc::PPC_WMGR_PORT);
     let bounds: Vec<u16> = (0..4)
         .map(|index| native.memory.read_u16_be(BOUNDS + index * 2).unwrap())
         .collect();

@@ -288,6 +288,18 @@ pub(crate) const PPC_MAIN_VIS_RGN_HANDLE: u32 = 0x02f0_0b00;
 pub(crate) const PPC_MAIN_VIS_RGN: u32 = 0x02f0_0c00;
 pub(crate) const PPC_MAIN_CLIP_RGN_HANDLE: u32 = 0x02f0_0d00;
 pub(crate) const PPC_MAIN_CLIP_RGN: u32 = 0x02f0_0e00;
+/// The Window Manager port GetWMgrPort and the WMgrPort global ($09DE)
+/// name: a basic GrafPort on the main screen. GetCWMgrPort returns the
+/// colour port, [`PPC_MAIN_GWORLD`]. Inside Macintosh: Macintosh Toolbox
+/// Essentials (1992), Window Manager.
+pub const PPC_WMGR_PORT: u32 = 0x02f0_0a00;
+pub(crate) const PPC_WMGR_VIS_RGN_HANDLE: u32 = 0x02f0_0f00;
+pub(crate) const PPC_WMGR_VIS_RGN: u32 = 0x02f0_1800;
+pub(crate) const PPC_WMGR_PORT_ADDR: u32 = 0x0000_09de;
+/// The RGB foreground and background colours of the basic Window Manager
+/// port, kept in its storage past the end of a WindowRecord.
+pub(crate) const PPC_WMGR_PORT_RGB_FG_COLOR: u32 = PPC_WMGR_PORT + 0xc0;
+pub(crate) const PPC_WMGR_PORT_RGB_BK_COLOR: u32 = PPC_WMGR_PORT + 0xc6;
 pub(crate) const PPC_MAIN_GAMMA_TABLE: u32 = 0x02f0_1000;
 pub(crate) const PPC_MAIN_GAMMA_TABLE_SIZE: u32 = 12 + 256;
 pub(crate) const PPC_PORT_LIST_HANDLE: u32 = 0x02f0_1300;
