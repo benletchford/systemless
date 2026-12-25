@@ -3532,6 +3532,45 @@ fn showwindow_new_front_window_deactivates_the_previous_front() {
 }
 
 #[test]
+fn showwindow_hidden_dialog_repaints_the_visible_document_as_inactive() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let board = bus.alloc(256);
+    let dialog = bus.alloc(256);
+    let screen = bus.alloc(640 * 480);
+    disp.set_screen_mode_for_test(screen, 640, 640, 480, 8);
+    bus.write_word(crate::memory::globals::addr::MBAR_HEIGHT, 20);
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, board, screen, 88, 65, 428, 573, "Board", 4, true, true, true, 0,
+    );
+    let stripes = |bus: &crate::memory::MacMemoryBus| {
+        (71..86)
+            .map(|y| bus.read_byte(screen + y * 640 + 100))
+            .collect::<Vec<_>>()
+    };
+    disp.draw_window_chrome(&mut bus, false);
+    let inactive = stripes(&bus);
+    disp.draw_window_chrome(&mut bus, true);
+    assert_ne!(stripes(&bus), inactive);
+
+    // Like Backgammon's GetNewDialog, cache the hidden dialog as front
+    // while the visible document still owns the highlight.
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, dialog, screen, 86, 228, 238, 411, "", 1, false, false, false, 0,
+    );
+    disp.window_list.replace(vec![dialog, board]);
+    bus.write_byte(board + 111, 0xFF);
+    assert_eq!(disp.front_window, dialog);
+    let sp = TEST_SP - 4;
+    cpu.write_reg(Register::A7, sp);
+    bus.write_long(sp, dialog);
+    dispatch(&mut disp, 0x115, &mut cpu, &mut bus).unwrap().unwrap();
+
+    assert_eq!(stripes(&bus), inactive);
+    assert_eq!(bus.read_byte(board + 111), 0);
+    assert_eq!(bus.read_byte(dialog + 111), 0xFF);
+}
+
+#[test]
 fn showwindow_hidden_window_sets_global_update_region() {
     let (mut disp, mut cpu, mut bus) = setup();
     let window = bus.alloc(256);
