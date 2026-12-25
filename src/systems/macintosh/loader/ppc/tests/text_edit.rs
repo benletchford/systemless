@@ -2240,8 +2240,9 @@ fn ppc_te_word_bounds_include_control_symbols_after_nonbreaking_spaces() {
 
 #[test]
 fn ppc_te_word_bounds_select_an_embedded_control_symbol() {
-    // Mac OS 8.1 Find File selects just the Home or Control-Q glyph.
-    for symbol in [0x01, 0x11] {
+    // Mac OS 8.1 Find File keeps both letters separate across a literal
+    // Forward Delete byte, as it does for Home and Control-Q.
+    for symbol in [0x01, 0x11, 0x7F] {
         let text = [b'a', symbol, b'b'];
         assert_eq!(ppc_te_word_bounds(&text, 1), (1, 2));
         assert_eq!(ppc_te_word_bounds(&text, 0), (0, 1));
