@@ -50,6 +50,8 @@ pub struct PpcToolboxStartupState {
     pub(super) tracked_button: Option<(u32, bool)>,
     /// Port-local outline currently inverted during a scroll box drag.
     pub(super) scroll_outline: Option<(i16, i16, i16, i16)>,
+    /// The LClick call that is tracking the mouse in a list's scroll bar.
+    pub(super) list_scroll_tracking: Option<dispatch_list::PpcListScrollTracking>,
     pub(super) modal_edit_drag: Option<ModalEditDrag>,
     /// TextEdit handle, fixed anchor and moving end of a Shift-arrow selection.
     pub(super) modal_shift_selection: Option<(u32, u16, u16)>,
@@ -272,6 +274,7 @@ impl Default for PpcToolboxStartupState {
             list_definition_rect: 0,
             tracked_button: None,
             scroll_outline: None,
+            list_scroll_tracking: None,
             modal_edit_drag: None,
             modal_shift_selection: None,
             modal_dialog_button: None,

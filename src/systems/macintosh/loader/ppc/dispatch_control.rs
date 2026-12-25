@@ -19,6 +19,46 @@ fn ppc_scroll_arrow_interior(
     (top + 1, left + 1, bottom - 1, right - 1)
 }
 
+/// Shows a scroll bar's arrow or page area as pressed or released.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn ppc_show_scroll_part(
+    memory: &mut PpcSectionMem,
+    handles: &[PpcHandleRecord],
+    controls: &[PpcControlRecord],
+    gworlds: &[PpcGWorldRecord],
+    vfs_resources: &[PpcVfsResourceRecord],
+    current_resource_refnum: i16,
+    handle: u32,
+    part: i16,
+    pressed: bool,
+) -> Option<()> {
+    let control = ppc_control_ptr(memory, handle)?;
+    let owner = memory.read_u32_be(control + PPC_CONTROL_OWNER_OFFSET)?;
+    // The scroll bar renderer uses contrlHilite to select
+    // the arrow or page. Leave the value to the caller.
+    let hilite = if pressed { part as u8 } else { 0 };
+    memory.write_u8(control + PPC_CONTROL_HILITE_OFFSET, hilite)?;
+    if matches!(part, 20 | 21) && ppc_ui_theme(gworlds) == UiThemeId::ClassicSystem7 {
+        // Invert the face and glyph together. The classic
+        // arrow and selection fill are both black.
+        let rect = ppc_read_rect(memory, control + PPC_CONTROL_RECT_OFFSET)?;
+        let face = ppc_scroll_arrow_interior(rect, part == 20);
+        let rows = ppc_round_rect_rows(face, 0, 0);
+        ppc_invert_rows(memory, gworlds, owner, face.0, rows);
+    } else {
+        let _ = ppc_draw_control(
+            memory,
+            handles,
+            controls,
+            gworlds,
+            vfs_resources,
+            current_resource_refnum,
+            handle,
+        );
+    }
+    Some(())
+}
+
 pub(super) fn ppc_button_feedback_rows(
     theme: UiThemeId,
     rect: (i16, i16, i16, i16),
@@ -1284,30 +1324,17 @@ pub(super) fn ppc_dispatch_legacy_control(
                     let pressed = input.mouse_button && inside;
                     if pressed != tracking.is_some_and(|(_, highlighted)| highlighted) {
                         if scroll_step {
-                            // The scroll bar renderer uses contrlHilite to select
-                            // the arrow or page. Leave the value to the caller.
-                            let hilite = if pressed { part as u8 } else { 0 };
-                            memory.write_u8(control + PPC_CONTROL_HILITE_OFFSET, hilite)?;
-                            if matches!(part, 20 | 21)
-                                && ppc_ui_theme(gworlds) == UiThemeId::ClassicSystem7
-                            {
-                                // Invert the face and glyph together. The classic
-                                // arrow and selection fill are both black.
-                                let rect = ppc_read_rect(memory, control + PPC_CONTROL_RECT_OFFSET)?;
-                                let face = ppc_scroll_arrow_interior(rect, part == 20);
-                                let rows = ppc_round_rect_rows(face, 0, 0);
-                                ppc_invert_rows(memory, gworlds, owner, face.0, rows);
-                            } else {
-                                let _ = ppc_draw_control(
-                                    memory,
-                                    handles,
-                                    controls,
-                                    gworlds,
-                                    vfs_resources,
-                                    current_resource_refnum,
-                                    handle,
-                                );
-                            }
+                            ppc_show_scroll_part(
+                                memory,
+                                handles,
+                                controls,
+                                gworlds,
+                                vfs_resources,
+                                current_resource_refnum,
+                                handle,
+                                part,
+                                pressed,
+                            )?;
                         } else {
                             let rect = ppc_read_rect(memory, control + PPC_CONTROL_RECT_OFFSET)?;
                             let (top, rows) = ppc_button_feedback_rows(ppc_ui_theme(gworlds), rect, kind);
