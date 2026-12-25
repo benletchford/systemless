@@ -3352,9 +3352,30 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
     });
     assert_eq!(selection(&mut loaded), (5, 7));
 
+    // A rapid Shift-drag after a double-click fixes the word start.
+    // Crossing it releases the original word, unlike the second press.
+    let inside = next_middle + 1;
+    for (when, button, what, h, expected) in [
+        (220, false, 1, inside, (7, 7)),
+        (225, false, 1, inside, (6, 11)),
+        (230, true, 1, inside, (6, 11)),
+        (231, true, 0, next_middle, (6, 6)),
+        (232, true, 0, 86, (0, 6)),
+        (233, true, 0, inside, (6, 11)),
+        (234, false, 2, 86, (0, 6)),
+    ] {
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_button: button, mouse_v: 62, mouse_h: h, ..PpcInputSnapshot::default()
+        });
+        modal(&mut loaded, PpcQueuedEvent {
+            when, modifiers: if when >= 230 { 0x0200 } else { 0 }, ..pointer(what, h)
+        });
+        assert_eq!(selection(&mut loaded), expected, "tick {when}");
+    }
+
     // At the right edge of Pilot, a single click places the caret after
     // the word. A double-click still selects it until the next pixel.
-    for (when, h, expected) in [(200, edge, (0, 5)), (300, edge + 1, (5, 6))] {
+    for (when, h, expected) in [(300, edge, (0, 5)), (400, edge + 1, (5, 6))] {
         modal(&mut loaded, PpcQueuedEvent { when, ..pointer(1, h) });
         assert_eq!(selection(&mut loaded), (5, 5));
         modal(&mut loaded, PpcQueuedEvent { when: when + 5, ..pointer(1, h) });

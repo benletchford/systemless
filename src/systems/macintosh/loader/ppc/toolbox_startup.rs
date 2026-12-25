@@ -3,6 +3,15 @@
 use super::dispatch_event::{PpcCarbonEventDispatchRecord, PpcCarbonEventHandlerRecord, PpcCarbonEventRecord, PpcEventLoopTimerRecord};
 use super::*;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ModalEditDrag {
+    pub dialog: u32,
+    pub item: usize,
+    pub handle: u32,
+    pub anchor: (u16, u16),
+    pub extend: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PpcToolboxStartupState {
     pub(super) default_aux_window_handle: u32,
@@ -41,8 +50,7 @@ pub struct PpcToolboxStartupState {
     pub(super) tracked_button: Option<(u32, bool)>,
     /// Port-local outline currently inverted during a scroll box drag.
     pub(super) scroll_outline: Option<(i16, i16, i16, i16)>,
-    /// Dialog, edit field index, TextEdit handle and original caret or word bounds.
-    pub(super) modal_edit_drag: Option<(u32, usize, u32, (u16, u16))>,
+    pub(super) modal_edit_drag: Option<ModalEditDrag>,
     /// TextEdit handle, fixed anchor and moving end of a Shift-arrow selection.
     pub(super) modal_shift_selection: Option<(u32, u16, u16)>,
     /// Dialog, DITL item number and current pressed appearance.
