@@ -1969,8 +1969,13 @@ pub(super) fn ppc_te_click(
                 .read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET)
                 .unwrap_or(0),
         );
-        // A repeated Shift-click moves the same edge as Shift-arrows.
-        // Ignore stale direction if the guest changed the field or selection.
+        // Mac OS 8.1 single-line dialogs anchor each new Shift-click
+        // from the sorted selection, even after a right-to-left drag.
+        // Multiline fields keep the moving edge used by Shift-arrows.
+        let previous = previous.filter(|_| {
+            !matches!(mode, PpcCaretMode::Dialog)
+                || memory.read_u16_be(te_ptr + PPC_TE_N_LINES_OFFSET).is_some_and(|n| n > 1)
+        });
         let fixed = match previous {
             Some((handle, a, f)) if handle == te_handle
                 && (usize::from(a.min(f)), usize::from(a.max(f))) == (old_start, old_end) =>

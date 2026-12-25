@@ -3333,6 +3333,13 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
         assert_eq!(selection(&mut loaded), expected);
     }
 
+    // Find File on Mac OS 8.1 anchors a new Shift-click at the left
+    // endpoint even after selecting whole words from right to left.
+    modal(&mut loaded, PpcQueuedEvent {
+        when: 195, modifiers: 0x0200, ..pointer(1, next_middle + 1)
+    });
+    assert_eq!(selection(&mut loaded), (5, 7));
+
     // At the right edge of Pilot, a single click places the caret after
     // the word. A double-click still selects it until the next pixel.
     for (when, h, expected) in [(200, edge, (0, 5)), (300, edge + 1, (5, 6))] {
@@ -3493,12 +3500,12 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
         });
         assert_eq!(selection(&mut loaded), (start, 12));
     }
-    // A second Shift-click inside the range retracts the moving edge.
-    for (when, h, start) in [(6230, 90, 1), (6235, 91, 2), (6240, 81, 0)] {
+    // Each new Shift-click uses the current selection, even after a backward drag.
+    for (when, h, end) in [(6230, 90, 1), (6235, 91, 2), (6240, 200, 12)] {
         modal(&mut loaded, PpcQueuedEvent {
             when, modifiers: 0x0200, ..pointer(1, h)
         });
-        assert_eq!(selection(&mut loaded), (start, 12));
+        assert_eq!(selection(&mut loaded), (0, end));
     }
     // Shift-Right steps from the right edge even after a backward drag.
     // Clicking outside the dialog leaves both selection endpoints in place.
