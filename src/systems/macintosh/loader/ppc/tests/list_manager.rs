@@ -798,6 +798,36 @@ fn lautoscroll_pins_the_origin_when_every_row_fits() {
     );
 }
 
+#[test]
+fn lautoscroll_moves_the_list_only_for_a_selection_out_of_view() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"LNew")).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(scratch, vec![0; 16]);
+    ppc_write_rect(&mut loaded.memory, scratch, 10, 20, 90, 220).unwrap();
+    ppc_write_rect(&mut loaded.memory, scratch + 8, 0, 0, 20, 1).unwrap();
+    loaded.cpu.gpr[3] = scratch;
+    loaded.cpu.gpr[4] = scratch + 8;
+    loaded.cpu.gpr[5] = (20u32 << 16) | 200;
+    loaded.cpu.gpr[6] = 0;
+    loaded.cpu.gpr[7] = PPC_MAIN_GWORLD;
+    loaded.cpu.gpr[8] = 0;
+    loaded.cpu.gpr[9] = 0;
+    loaded.cpu.gpr[10] = 0;
+    loaded.run_with_hle_imports(128);
+    let list = loaded.cpu.gpr[3];
+
+    // Four rows show: 0-3 at first, then 10-13.
+    for (selected, first_visible) in [(3, 0), (10, 10), (13, 10), (2, 2)] {
+        loaded.list_manager.with_record_mut(list, |record| {
+            record.selected = [(selected, 0)].into();
+        });
+        loaded.cpu.gpr[3] = list;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::LAutoScroll);
+        let record = loaded.list_manager.get_record(list).unwrap();
+        assert_eq!(record.visible.0, first_visible, "row {selected} selected");
+    }
+}
+
 const LOGGING_LDEF_VECTOR: u32 = 0x0180_0000;
 /// The logging LDEF's call count, then one 32-byte entry per call from +16:
 /// message, select, cell, data offset, data length and the lRect words.

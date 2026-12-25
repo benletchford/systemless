@@ -905,8 +905,14 @@ pub(super) fn dispatch_list_import(context: PpcListDispatchContext<'_>) -> Optio
         }
         PpcImportDispatcherTarget::LAutoScroll => {
             list_manager.with_record_mut(cpu.gpr[3], |record| {
-                // Like LScroll, the new origin is pinned to the scroll bar range.
-                if let Some(&(row, column)) = record.selected.iter().next() {
+                // Only a cell out of view is brought to the top left corner; Mac
+                // OS 9 leaves the list alone when the cell shows already. Like
+                // LScroll, the new origin is pinned to the scroll bar range.
+                let (top, left, bottom, right) = record.visible;
+                let hidden = |&(row, column): &(i16, i16)| {
+                    !(top..bottom).contains(&row) || !(left..right).contains(&column)
+                };
+                if let Some((row, column)) = record.selected.first().copied().filter(hidden) {
                     ppc_list_set_visible_origin(record, row, column);
                     *last_mem_error = ppc_list_sync_guest_visible(memory, record);
                     if record.draw_enabled {
