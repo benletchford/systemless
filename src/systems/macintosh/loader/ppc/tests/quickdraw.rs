@@ -2124,6 +2124,90 @@ fn paint_rect_in_a_basic_port_uses_that_ports_pen_pattern() {
     assert_eq!(at(&mut loaded, 1, 1), paper);
 }
 
+#[test]
+fn line_to_in_a_basic_port_draws_with_that_ports_pen_pattern() {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"LineTo")).unwrap();
+    let scratch = PPC_DATA_BASE + 0x1000;
+    let port = scratch;
+    let pixels = scratch + 0x200;
+    let pattern = scratch + 0x120;
+    loaded.memory.add_region(scratch, vec![0; 0x400]);
+    loaded.gworlds.push(PpcGWorldRecord {
+        ui_theme: crate::ui_theme::UiThemeId::ClassicSystem7,
+        port,
+        pixmap_handle: 0,
+        pixmap: 0,
+        base_addr: pixels,
+        gdevice: PPC_MAIN_GDEVICE,
+        width: 16,
+        height: 16,
+        depth: 8,
+        row_bytes: 16,
+        pixels_locked: false,
+        pixels_no_purge: false,
+        private_gdevice: false,
+    });
+    loaded.cpu.gpr[3] = port;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::SetPort);
+    loaded.quickdraw_fore_color = PPC_RGB_BLACK;
+    loaded.quickdraw_back_color = PPC_RGB_WHITE;
+    loaded.memory.write_bytes(pixels, &[0x5a; 256]).unwrap();
+    let draw =
+        |loaded: &mut PpcLoadedApp, bits: [u8; 8], mode: u16, pen: (u16, u16), to: (u32, u32)| {
+            loaded.memory.write_bytes(pattern, &bits).unwrap();
+            run_pen_pat(loaded, pattern);
+            for (offset, value) in [(0, pen.1), (2, pen.0)] {
+                loaded
+                    .memory
+                    .write_u16_be(port + PPC_CGRAF_PORT_PN_SIZE_OFFSET + offset, value)
+                    .unwrap();
+            }
+            loaded
+                .memory
+                .write_u16_be(port + PPC_CGRAF_PORT_PN_MODE_OFFSET, mode)
+                .unwrap();
+            for (target, h, v) in [
+                (PpcImportDispatcherTarget::MoveTo, 3, 0),
+                (PpcImportDispatcherTarget::LineTo, to.0, to.1),
+            ] {
+                loaded.cpu.gpr[3] = h;
+                loaded.cpu.gpr[4] = v;
+                run_test_import(loaded, target);
+            }
+        };
+    let column = |loaded: &mut PpcLoadedApp, x: u32| -> Vec<u8> {
+        (0..12)
+            .map(|y| loaded.memory.read_u8(pixels + y * 16 + x).unwrap())
+            .collect()
+    };
+    // Solid lines give the ink and paper pixels.
+    draw(&mut loaded, [0xff; 8], 8, (1, 12), (3, 0));
+    let ink = column(&mut loaded, 3)[0];
+    draw(&mut loaded, [0xff; 8], 12, (1, 12), (3, 0));
+    let paper = column(&mut loaded, 3)[0];
+    assert_ne!(ink, paper);
+    assert!(ink != 0x5a && paper != 0x5a);
+
+    // A 1-by-12 pen stamped once, as a dotted guide is drawn: column 3 of
+    // this pattern is set on every fourth row.
+    let dotted = [0x88, 0x44, 0x22, 0x11, 0x88, 0x44, 0x22, 0x11];
+    loaded.memory.write_bytes(pixels, &[0x5a; 256]).unwrap();
+    draw(&mut loaded, dotted, 9, (1, 12), (3, 0));
+    let expected: Vec<u8> = (0..12)
+        .map(|y| if y % 4 == 3 { ink } else { 0x5a })
+        .collect();
+    assert_eq!(column(&mut loaded, 3), expected);
+    assert_eq!(column(&mut loaded, 2), vec![0x5a; 12]);
+    assert_eq!(column(&mut loaded, 4), vec![0x5a; 12]);
+
+    // patCopy also paints the background where the pattern is clear.
+    draw(&mut loaded, dotted, 8, (1, 12), (3, 0));
+    let expected: Vec<u8> = (0..12)
+        .map(|y| if y % 4 == 3 { ink } else { paper })
+        .collect();
+    assert_eq!(column(&mut loaded, 3), expected);
+}
+
 /// A colour port with live pnPixPat and fillPixPat handles, a PixPat whose
 /// pat1Data is `0x33`, and an 18-byte PenState buffer.
 fn color_port_pen_state_fixture() -> (PpcLoadedApp, u32, u32, u32) {
