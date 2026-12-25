@@ -818,22 +818,18 @@ fn custom_get_file_leaves_typing_to_the_application_s_text_field() {
     assert_eq!(sf_test_reply_name(&mut loaded, 12), b"Beta");
 }
 
-#[test]
-fn custom_put_file_returns_the_name_typed_in_the_dialog_s_field() {
-    // CustomPutFile(prompt, defaultName, reply, dlgID, where, dlgHook,
-    // filterProc, activeList, activate, yourDataPtr).
+/// CustomPutFile(prompt, defaultName, reply, dlgID, where, dlgHook,
+/// filterProc, activeList, activate, yourDataPtr) with a hook that logs the
+/// word at `probe`.
+fn custom_put_file_app(default_name: &[u8], probe: u32) -> PpcLoadedApp {
     let mut loaded = sf_test_app(b"CustomPutFile", Some(SfTestLayout::ModernPut));
-    install_sf_test_hook(&mut loaded, SF_TEST_REPLY + 12);
-    assert!(ppc_write_pstring_bytes(
-        &mut loaded.memory,
-        SF_TEST_STRINGS,
-        b"Save as:"
-    ));
-    assert!(ppc_write_pstring_bytes(
-        &mut loaded.memory,
-        SF_TEST_STRINGS + 32,
-        b"Draft"
-    ));
+    install_sf_test_hook(&mut loaded, probe);
+    for (address, text) in [
+        (SF_TEST_STRINGS, b"Save as:".as_slice()),
+        (SF_TEST_STRINGS + 32, default_name),
+    ] {
+        assert!(ppc_write_pstring_bytes(&mut loaded.memory, address, text));
+    }
     loaded.cpu.gpr[3] = SF_TEST_STRINGS;
     loaded.cpu.gpr[4] = SF_TEST_STRINGS + 32;
     loaded.cpu.gpr[5] = SF_TEST_REPLY;
@@ -842,6 +838,28 @@ fn custom_put_file_returns_the_name_typed_in_the_dialog_s_field() {
     loaded.cpu.gpr[8] = SF_TEST_HOOK;
     loaded.cpu.gpr[9] = 0;
     loaded.cpu.gpr[10] = 0;
+    loaded
+}
+
+#[test]
+fn custom_put_file_tells_the_hook_s_last_call_whether_it_replaces_a_file() {
+    for (name, replacing) in [(b"Alpha", 1), (b"Draft", 0)] {
+        let mut loaded = custom_put_file_app(name, SF_TEST_REPLY);
+        let dialog = sf_test_run_open(&mut loaded);
+        loaded.set_event_queue([sf_test_key(0x0d)]);
+        sf_test_run_closed(&mut loaded, dialog);
+        assert_eq!(sf_test_hook_items(&mut loaded).last(), Some(&-2));
+        // The hook logs the reply's first word: sfGood, then sfReplacing.
+        for reply in [SF_TEST_HOOK_RECORD + 12, SF_TEST_REPLY] {
+            assert_eq!(loaded.memory.read_u8(reply), Some(1));
+            assert_eq!(loaded.memory.read_u8(reply + 1), Some(replacing));
+        }
+    }
+}
+
+#[test]
+fn custom_put_file_returns_the_name_typed_in_the_dialog_s_field() {
+    let mut loaded = custom_put_file_app(b"Draft", SF_TEST_REPLY + 12);
 
     let dialog = sf_test_run_open(&mut loaded);
     let items =

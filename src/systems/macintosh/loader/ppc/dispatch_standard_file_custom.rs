@@ -719,6 +719,27 @@ fn ppc_sf_custom_write_selection(
     }
 }
 
+/// Set sfGood and, for an accepted CustomPutFile, sfReplacing.
+fn ppc_sf_custom_write_outcome(
+    ctx: &mut PpcStandardFileCustomContext<'_>,
+    state: &PpcStandardFileCustomState,
+    accepted: bool,
+) {
+    let reply = state.call.reply;
+    let _ = ctx.dialog.memory.write_u8(reply, u8::from(accepted));
+    if accepted && state.call.mode == PpcStandardFileMode::PutModern {
+        let name = ppc_sf_custom_name(ctx, state);
+        let replacing = ppc_fsspec_target_exists(
+            ctx.vfs_directories,
+            ctx.vfs_files,
+            ctx.vfs_resource_files,
+            state.current_dir_id,
+            &name,
+        );
+        let _ = ctx.dialog.memory.write_u8(reply + 1, u8::from(replacing));
+    }
+}
+
 /// The stack pointer the dialog's hook and file filter are entered with.
 fn ppc_sf_custom_callback_sp(state: &PpcStandardFileCustomState) -> Option<u32> {
     Some(state.caller_sp.checked_sub(PPC_SF_CALLBACK_FRAME_SIZE)? & !0xF)
@@ -1668,10 +1689,9 @@ fn ppc_sf_custom_run(
             }
             Some(PpcSfCustomStep::Hook { item, key }) => {
                 // The hook's last call can read the outcome in the reply.
-                if let Some(PpcSfCustomStep::Finish { accepted }) = state.steps.front() {
+                if let Some(&PpcSfCustomStep::Finish { accepted }) = state.steps.front() {
                     if item == PPC_SF_HOOK_LAST_CALL {
-                        let good = u8::from(*accepted);
-                        let _ = ctx.dialog.memory.write_u8(state.call.reply, good);
+                        ppc_sf_custom_write_outcome(ctx, &state, accepted);
                     }
                 }
                 let action = ppc_sf_custom_call_hook(ctx, &mut state, item, key);
