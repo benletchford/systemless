@@ -359,7 +359,7 @@ pub(super) const PPC_STANDARD_FILE_PUT_SAVE_RECT: (i16, i16, i16, i16) = (220, 2
 /// Both Standard File lists show eight rows.
 const PPC_STANDARD_FILE_VISIBLE_ROWS: usize = 8;
 
-fn ppc_standard_file_reply_ptr(mode: PpcStandardFileMode, cpu: &PpcCpu) -> u32 {
+pub(super) fn ppc_standard_file_reply_ptr(mode: PpcStandardFileMode, cpu: &PpcCpu) -> u32 {
     match mode {
         PpcStandardFileMode::GetModern => cpu.gpr[6],
         PpcStandardFileMode::GetLegacy => cpu.gpr[9],
@@ -382,7 +382,7 @@ fn ppc_standard_file_call(
     }
 }
 
-fn ppc_standard_file_get_type_list(
+pub(super) fn ppc_standard_file_get_type_list(
     memory: &mut PpcSectionMem,
     num_types: i16,
     type_list_ptr: u32,
@@ -410,7 +410,7 @@ fn ppc_standard_file_get_type_list(
     Some(Some(result))
 }
 
-fn ppc_standard_file_get_entries(
+pub(super) fn ppc_standard_file_get_entries(
     vfs_directories: &[PpcVfsDirectory],
     vfs_files: &[PpcVfsFileRecord],
     vfs_resource_files: &[PpcVfsResourceFileRecord],
@@ -501,7 +501,7 @@ fn ppc_standard_file_get_entries(
 /// Standard File type-select: typed characters build a prefix that selects
 /// the first entry sorting at or after it; a pause longer than twice KeyThresh
 /// starts a new prefix. Inside Macintosh: Files (1992), p. 3-8.
-fn ppc_standard_file_type_select(
+pub(super) fn ppc_standard_file_type_select(
     state: &mut (Vec<u8>, u32),
     entries: &[PpcStandardFileEntry],
     character: u8,
@@ -525,7 +525,7 @@ fn ppc_standard_file_type_select(
     )
 }
 
-fn ppc_standard_file_folder_chain(
+pub(super) fn ppc_standard_file_folder_chain(
     vfs_directories: &[PpcVfsDirectory],
     dir_id: u32,
 ) -> Vec<(u32, Vec<u8>)> {
@@ -573,7 +573,8 @@ fn ppc_standard_file_folder_label(folder_chain: &[(u32, Vec<u8>)]) -> &[u8] {
 }
 
 /// The folder popup, sized to the folder's name and centred over the list:
-/// never narrower than the dialog's popup item, never wider than the list.
+/// as wide as its name needs up to the list's width, and never narrower than
+/// the dialog's popup item, which an application can make wider than its list.
 pub(super) fn ppc_standard_file_folder_popup_rect(
     base: (i16, i16, i16, i16),
     list: (i16, i16, i16, i16),
@@ -586,19 +587,22 @@ pub(super) fn ppc_standard_file_folder_popup_rect(
         PPC_QD_TEXT_SIZE_SYSTEM,
     )
     .saturating_add(PPC_STANDARD_FILE_FOLDER_POPUP_CHROME)
-    .clamp(base.3 - base.1, list_width);
-    let left = list.1 + (list_width - width) / 2;
-    (base.0, left, base.2, left + width)
+    .min(list_width)
+    .max(base.3 - base.1);
+    let left = list.1.saturating_add((list_width - width) / 2);
+    (base.0, left, base.2, left.saturating_add(width))
 }
 
 /// The popup's menu drops from the popup's bottom-left corner.
-fn ppc_standard_file_folder_menu_rect(popup: (i16, i16, i16, i16)) -> (i16, i16, i16, i16) {
+pub(super) fn ppc_standard_file_folder_menu_rect(
+    popup: (i16, i16, i16, i16),
+) -> (i16, i16, i16, i16) {
     let menu = PPC_STANDARD_FILE_GET_FOLDER_MENU_RECT;
     let width = (menu.3 - menu.1).max(popup.3 - popup.1);
     (popup.2, popup.1, popup.2 + (menu.2 - menu.0), popup.1 + width)
 }
 
-fn ppc_standard_file_folder_menu_row(
+pub(super) fn ppc_standard_file_folder_menu_row(
     folder_chain: &[(u32, Vec<u8>)],
     popup: (i16, i16, i16, i16),
     local: (i16, i16),
@@ -613,7 +617,7 @@ fn ppc_standard_file_folder_menu_row(
 
 /// The folder popup's menu, dropped below the popup button. The get and put
 /// dialogs place that button at the same spot.
-fn ppc_standard_file_draw_folder_menu(
+pub(super) fn ppc_standard_file_draw_folder_menu(
     memory: &mut PpcSectionMem,
     gworlds: &[PpcGWorldRecord],
     front: PpcFrontBuffer,
@@ -677,7 +681,7 @@ fn ppc_standard_file_draw_folder_menu(
 }
 
 /// The folder menu row under the current pointer (low-memory `Mouse`), if any.
-fn ppc_standard_file_folder_menu_hover(
+pub(super) fn ppc_standard_file_folder_menu_hover(
     memory: &mut PpcSectionMem,
     bounds: (i16, i16, i16, i16),
     folder_chain: &[(u32, Vec<u8>)],
@@ -742,7 +746,7 @@ fn ppc_standard_file_frame_bounds(bounds: (i16, i16, i16, i16)) -> (i16, i16, i1
     )
 }
 
-fn ppc_standard_file_save_pixels(
+pub(super) fn ppc_standard_file_save_pixels(
     memory: &mut PpcSectionMem,
     front: PpcFrontBuffer,
     bounds: (i16, i16, i16, i16),
@@ -768,7 +772,7 @@ fn ppc_standard_file_save_pixels(
     saved
 }
 
-fn ppc_standard_file_restore_pixels(
+pub(super) fn ppc_standard_file_restore_pixels(
     memory: &mut PpcSectionMem,
     pixels: &crate::memory::SavedPixels<(i32, i32, u16)>,
     front: PpcFrontBuffer,
@@ -779,11 +783,14 @@ fn ppc_standard_file_restore_pixels(
     }
 }
 
-fn ppc_standard_file_point_in_rect(point: (i16, i16), rect: (i16, i16, i16, i16)) -> bool {
+pub(super) fn ppc_standard_file_point_in_rect(
+    point: (i16, i16),
+    rect: (i16, i16, i16, i16),
+) -> bool {
     point.0 >= rect.0 && point.0 < rect.2 && point.1 >= rect.1 && point.1 < rect.3
 }
 
-fn ppc_standard_file_centered_bounds(
+pub(super) fn ppc_standard_file_centered_bounds(
     front: PpcFrontBuffer,
     width: i16,
     height: i16,
@@ -831,7 +838,7 @@ pub enum PpcStandardFileOperation {
 }
 
 impl PpcStandardFileOperation {
-    fn mode(self) -> PpcStandardFileMode {
+    pub(super) fn mode(self) -> PpcStandardFileMode {
         match self {
             Self::StandardGetFile | Self::CustomGetFile => PpcStandardFileMode::GetModern,
             Self::SfGetFile | Self::SfpGetFile => PpcStandardFileMode::GetLegacy,
@@ -843,7 +850,11 @@ impl PpcStandardFileOperation {
         }
     }
 
-    fn requested_origin(self, cpu: &PpcCpu, memory: &mut PpcSectionMem) -> Option<(i16, i16)> {
+    pub(super) fn requested_origin(
+        self,
+        cpu: &PpcCpu,
+        memory: &mut PpcSectionMem,
+    ) -> Option<(i16, i16)> {
         let point = match self {
             Self::SfPutFileCString => memory.read_u32_be(cpu.gpr[3]).unwrap_or(u32::MAX),
             Self::SfGetFile | Self::SfpGetFile | Self::SfpPutFile | Self::SfPutFile => cpu.gpr[3],
@@ -860,7 +871,7 @@ impl PpcStandardFileOperation {
         }
     }
 
-    fn filter_pointer(self, cpu: &PpcCpu) -> (u32, bool) {
+    pub(super) fn filter_pointer(self, cpu: &PpcCpu) -> (u32, bool) {
         match self {
             Self::StandardGetFile => (cpu.gpr[3], false),
             Self::CustomGetFile => (cpu.gpr[3], true),
@@ -874,7 +885,7 @@ impl PpcStandardFileOperation {
         }
     }
 
-    fn prompt_pointer(self, cpu: &PpcCpu) -> u32 {
+    pub(super) fn prompt_pointer(self, cpu: &PpcCpu) -> u32 {
         match self {
             Self::CustomPutFile | Self::StandardPutFile => cpu.gpr[3],
             Self::SfpPutFile | Self::SfPutFile | Self::SfPutFileCString => cpu.gpr[4],
@@ -888,7 +899,11 @@ impl PpcStandardFileOperation {
     }
 }
 
-fn ppc_standard_file_string(memory: &mut PpcSectionMem, ptr: u32, c_string: bool) -> Vec<u8> {
+pub(super) fn ppc_standard_file_string(
+    memory: &mut PpcSectionMem,
+    ptr: u32,
+    c_string: bool,
+) -> Vec<u8> {
     if c_string {
         ppc_std_c_string(memory, ptr, 255)
     } else {
@@ -912,10 +927,10 @@ fn ppc_standard_file_prompt(
     }
 }
 
-const PPC_STANDARD_FILE_FILTER_PB_SIZE: u32 = 256;
+pub(super) const PPC_STANDARD_FILE_FILTER_PB_SIZE: u32 = 256;
 const PPC_STANDARD_FILE_FILTER_NAME_OFFSET: u32 = 128;
 
-fn ppc_standard_file_write_filter_pb(
+pub(super) fn ppc_standard_file_write_filter_pb(
     memory: &mut PpcSectionMem,
     filter_pb: u32,
     entry: &PpcStandardFileEntry,
@@ -987,7 +1002,7 @@ fn ppc_standard_file_filter_next_action(
     .into_ppc_import_action()
 }
 
-fn ppc_standard_file_dispose_filter_pb(
+pub(super) fn ppc_standard_file_dispose_filter_pb(
     process_memory_manager: &mut ProcessNativeMemoryManager,
     memory: &mut PpcSectionMem,
     heap_cursor: &mut u32,
@@ -1375,9 +1390,18 @@ fn ppc_sf_dialog_frame(
 /// The first list row shown: the list scrolls just far enough to show the
 /// selection on its last row.
 fn ppc_standard_file_first_visible(selected: Option<usize>) -> usize {
+    ppc_standard_file_first_visible_row(selected, PPC_STANDARD_FILE_VISIBLE_ROWS)
+}
+
+/// The first row a list of `visible_rows` rows shows so that the selection
+/// is its last row at most.
+pub(super) fn ppc_standard_file_first_visible_row(
+    selected: Option<usize>,
+    visible_rows: usize,
+) -> usize {
     selected
         .unwrap_or(0)
-        .saturating_sub(PPC_STANDARD_FILE_VISIBLE_ROWS - 1)
+        .saturating_sub(visible_rows.saturating_sub(1))
 }
 
 fn ppc_standard_file_draw_scrollbar(
@@ -1388,8 +1412,29 @@ fn ppc_standard_file_draw_scrollbar(
     entry_count: usize,
     selected: Option<usize>,
 ) {
-    let max = entry_count.saturating_sub(PPC_STANDARD_FILE_VISIBLE_ROWS);
-    let first_visible = ppc_standard_file_first_visible(selected);
+    ppc_standard_file_draw_scrollbar_rows(
+        memory,
+        gworlds,
+        bounds,
+        scroll_rect,
+        entry_count,
+        selected,
+        PPC_STANDARD_FILE_VISIBLE_ROWS,
+    );
+}
+
+/// The list's scroll bar for a list of `visible_rows` rows.
+pub(super) fn ppc_standard_file_draw_scrollbar_rows(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    bounds: (i16, i16, i16, i16),
+    scroll_rect: (i16, i16, i16, i16),
+    entry_count: usize,
+    selected: Option<usize>,
+    visible_rows: usize,
+) {
+    let max = entry_count.saturating_sub(visible_rows);
+    let first_visible = ppc_standard_file_first_visible_row(selected, visible_rows);
     ppc_draw_retained_scrollbar_rect(
         memory,
         gworlds,
@@ -1401,7 +1446,7 @@ fn ppc_standard_file_draw_scrollbar(
     );
 }
 
-fn ppc_standard_file_global_rect(
+pub(super) fn ppc_standard_file_global_rect(
     bounds: (i16, i16, i16, i16),
     rect: (i16, i16, i16, i16),
 ) -> (i16, i16, i16, i16) {
@@ -1514,6 +1559,33 @@ fn ppc_standard_file_draw_list(
     selected: Option<usize>,
     dim_files: bool,
 ) {
+    ppc_standard_file_draw_list_rows(
+        memory,
+        gworlds,
+        front,
+        bounds,
+        list_rect,
+        entries,
+        selected,
+        dim_files,
+        PPC_STANDARD_FILE_VISIBLE_ROWS,
+    );
+}
+
+/// The Standard File list drawn with `visible_rows` rows, for a list whose
+/// height comes from a dialog item rather than the standard layout.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn ppc_standard_file_draw_list_rows(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    front: PpcFrontBuffer,
+    bounds: (i16, i16, i16, i16),
+    list_rect: (i16, i16, i16, i16),
+    entries: &[PpcStandardFileEntry],
+    selected: Option<usize>,
+    dim_files: bool,
+    visible_rows: usize,
+) {
     let (top, left, bottom, right) = ppc_standard_file_global_rect(bounds, list_rect);
     ppc_sf_fill(memory, front, (top, left, bottom, right), false);
     ppc_sf_fill(memory, front, (top, left, top + 1, right), true);
@@ -1521,8 +1593,8 @@ fn ppc_standard_file_draw_list(
     ppc_sf_fill(memory, front, (top, left, bottom, left + 1), true);
     ppc_sf_fill(memory, front, (top, right - 1, bottom, right), true);
     let selected = selected.filter(|_| !entries.is_empty()).map(|index| index.min(entries.len() - 1));
-    let first_visible = ppc_standard_file_first_visible(selected);
-    for row in 0..PPC_STANDARD_FILE_VISIBLE_ROWS {
+    let first_visible = ppc_standard_file_first_visible_row(selected, visible_rows);
+    for row in 0..visible_rows {
         let index = first_visible + row;
         let Some(entry) = entries.get(index) else {
             break;
@@ -1596,12 +1668,24 @@ fn ppc_sf_popup_title(title: &[u8], available_width: i16) -> Vec<u8> {
 /// frame, a drop shadow below and to the right, the downward triangle, and
 /// the folder name. Macintosh Toolbox Essentials (1992), pp. 5-26--5-27.
 /// The volume's name stands beside it as a static text item.
-fn ppc_standard_file_draw_folder_popup(
+pub(super) fn ppc_standard_file_draw_folder_popup(
     memory: &mut PpcSectionMem,
     gworlds: &[PpcGWorldRecord],
     bounds: (i16, i16, i16, i16),
     popup: (i16, i16, i16, i16),
     label_rect: (i16, i16, i16, i16),
+    folder_chain: &[(u32, Vec<u8>)],
+) {
+    ppc_standard_file_draw_folder_popup_button(memory, gworlds, bounds, popup, folder_chain);
+    ppc_standard_file_draw_volume_label(memory, gworlds, bounds, label_rect);
+}
+
+/// The folder popup button alone: its box, glyph and the folder's name.
+pub(super) fn ppc_standard_file_draw_folder_popup_button(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    bounds: (i16, i16, i16, i16),
+    popup: (i16, i16, i16, i16),
     folder_chain: &[(u32, Vec<u8>)],
 ) {
     let Some(front) = ppc_front_buffer_for_gworld(gworlds, PPC_MAIN_GWORLD) else {
@@ -1660,6 +1744,18 @@ fn ppc_standard_file_draw_folder_popup(
             Some((top, text_x, bottom, text_right)),
         );
     }
+}
+
+/// The volume's name in `label_rect`, with the disk's small icon before it.
+pub(super) fn ppc_standard_file_draw_volume_label(
+    memory: &mut PpcSectionMem,
+    gworlds: &[PpcGWorldRecord],
+    bounds: (i16, i16, i16, i16),
+    label_rect: (i16, i16, i16, i16),
+) {
+    let Some(front) = ppc_front_buffer_for_gworld(gworlds, PPC_MAIN_GWORLD) else {
+        return;
+    };
     // The disk's small icon stands just before the volume name.
     let label = ppc_standard_file_global_rect(bounds, label_rect);
     ppc_standard_file_draw_location_icon(
@@ -1921,7 +2017,7 @@ fn ppc_standard_file_draw_name_field(
     }
 }
 
-fn ppc_standard_file_write_cancel_reply(
+pub(super) fn ppc_standard_file_write_cancel_reply(
     memory: &mut PpcSectionMem,
     mode: PpcStandardFileMode,
     reply: u32,
@@ -1935,7 +2031,7 @@ fn ppc_standard_file_write_cancel_reply(
     let _ = mode;
 }
 
-fn ppc_standard_file_working_directory_ref(
+pub(super) fn ppc_standard_file_working_directory_ref(
     vref: i16,
     dir_id: u32,
     vfs_volumes: &[PpcVfsVolumeRecord],
@@ -1976,7 +2072,7 @@ fn ppc_standard_file_working_directory_ref(
     ref_num
 }
 
-fn ppc_standard_file_write_get_reply(
+pub(super) fn ppc_standard_file_write_get_reply(
     memory: &mut PpcSectionMem,
     mode: PpcStandardFileMode,
     reply: u32,
@@ -2023,7 +2119,7 @@ fn ppc_standard_file_write_get_reply(
     }
 }
 
-fn ppc_standard_file_write_put_reply(
+pub(super) fn ppc_standard_file_write_put_reply(
     memory: &mut PpcSectionMem,
     mode: PpcStandardFileMode,
     reply: u32,
@@ -2081,7 +2177,7 @@ fn ppc_standard_file_write_put_reply(
 /// CurDirStore as the File Manager default directory, so the folder is kept
 /// on the side and used only while CurDirStore is still the value seen when
 /// the dialog closed; an application that sets CurDirStore itself wins.
-fn ppc_standard_file_initial_dir(
+pub(super) fn ppc_standard_file_initial_dir(
     memory: &mut PpcSectionMem,
     startup: &PpcToolboxStartupState,
     vfs_directories: &[PpcVfsDirectory],
@@ -2101,7 +2197,7 @@ fn ppc_standard_file_initial_dir(
         .unwrap_or(PPC_ROOT_DIR_ID)
 }
 
-fn ppc_standard_file_remember_folder(
+pub(super) fn ppc_standard_file_remember_folder(
     memory: &mut PpcSectionMem,
     startup: &mut PpcToolboxStartupState,
     dir_id: u32,

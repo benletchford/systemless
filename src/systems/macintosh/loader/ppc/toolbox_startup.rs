@@ -102,6 +102,10 @@ pub struct PpcToolboxStartupState {
     pub(super) standard_file_get_filtering: Option<PpcStandardFileFilteringState>,
     pub(super) standard_file_get_tracking: Option<PpcStandardFileGetTrackingState>,
     pub(super) standard_file_put_tracking: Option<PpcStandardFilePutTrackingState>,
+    /// A Standard File call running a dialog built from the application's
+    /// own template.
+    pub(super) suspended_file_dialogs: Vec<PpcStandardFileCustomState>,
+    pub(super) standard_file_custom: Option<PpcStandardFileCustomState>,
     /// Folder the last Standard File dialog closed in, with the CurDirStore
     /// value seen at that moment. The next dialog reopens there unless the
     /// application has since changed CurDirStore itself.
@@ -297,6 +301,8 @@ impl Default for PpcToolboxStartupState {
             standard_file_get_filtering: None,
             standard_file_get_tracking: None,
             standard_file_put_tracking: None,
+            suspended_file_dialogs: Vec::new(),
+            standard_file_custom: None,
             standard_file_last_folder: None,
             text_edit_initialized: false,
             printing_error: 0,
@@ -384,6 +390,7 @@ impl PpcToolboxStartupState {
         self.standard_file_get_tracking.is_some()
             || self.standard_file_put_tracking.is_some()
             || self.standard_file_get_filtering.is_some()
+            || self.standard_file_custom.is_some()
     }
 
     pub(crate) fn window_default_button(&self, window: u32) -> u32 {

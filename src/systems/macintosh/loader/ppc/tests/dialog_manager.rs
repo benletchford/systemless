@@ -6156,7 +6156,7 @@ fn dialog_clipboard_editing_commands_dispatch_with_canonical_evaluation() {
     assert_eq!(probe.unsupported_import_index, None);
 }
 
-fn make_test_ditl_item_typed(
+pub(super) fn make_test_ditl_item_typed(
     top: i16,
     left: i16,
     bottom: i16,
@@ -6183,7 +6183,7 @@ fn make_test_ditl_item(top: i16, left: i16, bottom: i16, right: i16, title: &[u8
     make_test_ditl_item_typed(top, left, bottom, right, PPC_DIALOG_ITEM_BUTTON, title)
 }
 
-fn make_test_ditl(items: &[Vec<u8>]) -> Vec<u8> {
+pub(super) fn make_test_ditl(items: &[Vec<u8>]) -> Vec<u8> {
     let count_minus_one = items.len().saturating_sub(1) as i16;
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&count_minus_one.to_be_bytes());
