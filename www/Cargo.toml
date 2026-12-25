@@ -13,6 +13,9 @@ default-run = "systemless-org"
 name = "systemless-org"
 path = "src/main.rs"
 
+[features]
+m68k-jit-wasm = ["systemless/m68k-jit-wasm"]
+
 [dependencies]
 base64 = "0.22"
 gloo-net = { version = "0.6", features = ["http"] }

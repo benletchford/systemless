@@ -100,6 +100,8 @@ wgpu-compute = ["dep:wgpu", "dep:futures-channel"]
 # by executable-memory policy can omit this feature and use m68k's portable trace
 # executor and ppc's interpreter.
 jit = ["m68k/jit", "ppc/jit"]
+# Opt-in WebAssembly region JIT for 68K apps in browser workers.
+m68k-jit-wasm = ["m68k/jit-wasm"]
 # Exposes `scripted_traces`, deterministic trap-replay test scaffolding.
 # Off by default so it stays out of the published public API and docs.
 test-support = ["wgpu?/counters"]

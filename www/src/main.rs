@@ -13,6 +13,7 @@ mod gpu_proxy;
 mod gpu_wire;
 mod host_cursor;
 mod indexed_frame;
+mod m68k_wasm_jit;
 mod paths;
 mod popularity;
 mod presentation;

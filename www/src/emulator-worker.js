@@ -8,6 +8,180 @@ let stopping = false;
 let saveFilesVersion = null;
 let rendererLink = null;
 let gpuCompute = null;
+let m68kWasmJit = null;
+let m68kJitTableOwner = null;
+const m68kJitTableFreeSlots = [];
+
+// Fallback JS trampoline used only if Rust's `__indirect_function_table` is
+// unavailable; otherwise compiled 68K regions execute via Wasm `call_indirect`.
+self.systemlessM68kJitRun = (handle, statePtr, ctxPtr) => {
+  const fn = m68kWasmJit?.runs[handle];
+  return fn ? (fn(statePtr, ctxPtr) >>> 0) : 0;
+};
+
+function releaseM68kWasmJitSlot(state, slot) {
+  if (!state.table || !state.allocatedSlots.delete(slot)) return;
+  state.table.set(slot, null);
+  m68kJitTableFreeSlots.push(slot);
+}
+
+function allocM68kWasmJitSlot(table) {
+  let slot = m68kJitTableFreeSlots.length > 0 ? m68kJitTableFreeSlots.pop() : table.grow(1);
+  if (slot === 0) {
+    slot = table.grow(1);
+  }
+  return slot;
+}
+
+function stopM68kWasmJit() {
+  if (m68kWasmJit) {
+    m68kWasmJit.cancelled = true;
+    if (machine && !stopping) {
+      try {
+        machine.setM68kWasmJitEnabled?.(false);
+        machine.takeM68kWasmJitRetired?.();
+      } catch {
+        // Machine may already be torn down on fatal error paths.
+      }
+    }
+    if (m68kWasmJit.table) {
+      for (const slot of m68kWasmJit.allocatedSlots) {
+        m68kWasmJit.table.set(slot, null);
+        m68kJitTableFreeSlots.push(slot);
+      }
+      m68kWasmJit.allocatedSlots.clear();
+    }
+  }
+  if (m68kWasmJit) m68kWasmJit.runs = Object.create(null);
+  m68kWasmJit = null;
+}
+
+function startM68kWasmJit(wasmExports, enabled) {
+  stopM68kWasmJit();
+  if (!machine || typeof machine.setM68kWasmJitEnabled !== "function") return;
+  if (!enabled) {
+    machine.setM68kWasmJitEnabled(false);
+    return;
+  }
+  if (!wasmExports?.memory || typeof wasmExports.m68k_wasm_jit_read_u8 !== "function") return;
+  const rawTable = typeof machine.m68kWasmJitFunctionTable === "function"
+    ? machine.m68kWasmJitFunctionTable()
+    : wasmExports.__indirect_function_table;
+  let table = typeof WebAssembly !== "undefined"
+    && typeof WebAssembly.Table === "function"
+    && rawTable instanceof WebAssembly.Table
+    && typeof rawTable.grow === "function"
+    && typeof rawTable.set === "function"
+    && typeof machine.setM68kWasmJitTableDispatch === "function"
+    ? rawTable
+    : null;
+  if (table) {
+    if (m68kJitTableOwner !== table) {
+      m68kJitTableOwner = table;
+      m68kJitTableFreeSlots.length = 0;
+    }
+    if (m68kJitTableFreeSlots.length === 0) {
+      try {
+        m68kJitTableFreeSlots.push(allocM68kWasmJitSlot(table));
+      } catch {
+        // Table is not growable (built without --growable-table); fall back to JS trampoline.
+        table = null;
+      }
+    }
+  }
+  if (typeof machine.setM68kWasmJitTableDispatch === "function") {
+    machine.setM68kWasmJitTableDispatch(table !== null);
+  }
+  if (!machine.setM68kWasmJitEnabled(true)) return;
+  m68kWasmJit = {
+    cancelled: false,
+    table,
+    allocatedSlots: new Set(),
+    nextHandle: 1,
+    runs: Object.create(null),
+    imports: {
+      env: {
+        memory: wasmExports.memory,
+        read_u8: wasmExports.m68k_wasm_jit_read_u8,
+        read_u16: wasmExports.m68k_wasm_jit_read_u16,
+        read_u32: wasmExports.m68k_wasm_jit_read_u32,
+        write_u8: wasmExports.m68k_wasm_jit_write_u8,
+        write_u16: wasmExports.m68k_wasm_jit_write_u16,
+        write_u32: wasmExports.m68k_wasm_jit_write_u32,
+        code_changed: wasmExports.m68k_wasm_jit_code_changed,
+      },
+    },
+  };
+}
+
+function pumpM68kWasmJit() {
+  const state = m68kWasmJit;
+  if (!state || state.cancelled || !machine || stopping || failed) return;
+  const retired = machine.takeM68kWasmJitRetired();
+  if (retired) {
+    for (let i = 0; i < retired.length; i += 1) {
+      const handle = retired[i];
+      if (state.table) {
+        releaseM68kWasmJitSlot(state, handle);
+      } else {
+        delete state.runs[handle];
+      }
+    }
+  }
+  const jobs = machine.takeM68kWasmJitCompiles();
+  if (!jobs || jobs.length === 0) return;
+  for (const job of jobs) {
+    const bytes = job.wasmBytes;
+    const jobId = job.id;
+    WebAssembly.compile(bytes)
+      .then((module) => {
+        if (state.cancelled || m68kWasmJit !== state || !machine || stopping || failed) return null;
+        return WebAssembly.instantiate(module, state.imports);
+      })
+      .then((instance) => {
+        if (!instance || state.cancelled || m68kWasmJit !== state || !machine || stopping || failed) return;
+        // Link against the exact call_indirect ABI before publishing a handle.
+        // A funcref table accepts any signature, and JS arity misses i64 vs i32.
+        // This module imports env.run(i32, i32) -> i32 and never executes it.
+        state.runValidator ??= new WebAssembly.Module(new Uint8Array([
+          0, 97, 115, 109, 1, 0, 0, 0,
+          1, 7, 1, 96, 2, 127, 127, 1, 127,
+          2, 11, 1, 3, 101, 110, 118, 3, 114, 117, 110, 0, 0,
+        ]));
+        new WebAssembly.Instance(state.runValidator, { env: instance.exports });
+        if (state.table) {
+          const slot = allocM68kWasmJitSlot(state.table);
+          let installed = false;
+          try {
+            state.table.set(slot, instance.exports.run);
+            installed = !!machine.completeM68kWasmJitCompile(jobId, slot);
+          } catch (err) {
+            try { state.table.set(slot, null); } catch {}
+            m68kJitTableFreeSlots.push(slot);
+            throw err;
+          }
+          if (installed) {
+            state.allocatedSlots.add(slot);
+          } else {
+            state.table.set(slot, null);
+            m68kJitTableFreeSlots.push(slot);
+          }
+        } else {
+          const handle = state.nextHandle++;
+          if (machine.completeM68kWasmJitCompile(jobId, handle)) {
+            state.runs[handle] = instance.exports.run;
+          }
+        }
+      })
+      .catch(() => {
+        // Declined or failed module compilation releases the pending slot and
+        // leaves execution on the portable batch executor.
+        if (!state.cancelled && m68kWasmJit === state && machine && !stopping && !failed) {
+          machine.cancelM68kWasmJitCompile?.(jobId);
+        }
+      });
+  }
+}
 
 // Guest-visible QuickDraw/QD3D compute runs in a dedicated WebGPU worker. The
 // wasm proxy calls this global and blocks until the reply is published.
@@ -173,7 +347,7 @@ self.onmessage = async (event) => {
       startGpuCompute(message);
       reply({ type: "progress", progress: JSON.stringify("LoadingExecutable") });
       const bindings = await import(message.moduleUrl);
-      await bindings.default(message.wasmUrl);
+      const wasmExports = await bindings.default(message.wasmUrl);
       if (typeof bindings.WorkerMachine.runtimeProtocolVersion !== "function"
           || bindings.WorkerMachine.runtimeProtocolVersion() !== PROTOCOL_VERSION) {
         throw new Error("Runtime Wasm assets use an incompatible protocol");
@@ -186,6 +360,7 @@ self.onmessage = async (event) => {
       );
       booting = false;
       applyGpuCompute();
+      startM68kWasmJit(wasmExports, !!message.m68kWasmJit);
       publishSaveFiles("ready");
       return;
     }
@@ -198,6 +373,7 @@ self.onmessage = async (event) => {
     if (message.type === "shutdown") {
       disconnectRenderer();
       stopGpuCompute();
+      stopM68kWasmJit();
       stopping = true;
       await machine.flushSaves();
       machine.free();
@@ -237,6 +413,7 @@ self.onmessage = async (event) => {
         for (const draw of result.gpuFrame.draws) transfer.push(draw.vertices.buffer);
       }
       if (gpuCompute?.link) result.gpuComputeTiming = gpuCompute.link.timing();
+      pumpM68kWasmJit();
       publishSaveFiles();
       reply({ type: "frame", ...result, sequence: ++frameSequence }, transfer);
       return;
@@ -257,7 +434,7 @@ self.onmessage = async (event) => {
   } catch (error) {
     const fatal = !["importSave", "deleteSave"].includes(message.type);
     failed ||= fatal;
-    if (fatal) { disconnectRenderer(); stopGpuCompute(); }
+    if (fatal) { disconnectRenderer(); stopGpuCompute(); stopM68kWasmJit(); }
     reply({
       type: "error",
       fatal,
