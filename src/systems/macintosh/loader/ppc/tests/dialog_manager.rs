@@ -3510,6 +3510,26 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
         assert_eq!(selection(&mut loaded), expected, "tick {when}");
     }
 
+    // Repeating at the first caret of exactly the selected word fixes
+    // its end and still tracks whole words (Mac OS 8.1 Find File).
+    for (when, button, what, h, expected) in [
+        (250, false, 1, next_middle, (6, 6)),
+        (255, false, 1, next_middle, (6, 11)),
+        (260, true, 1, next_middle, (6, 11)),
+        (261, true, 0, inside, (6, 11)),
+        (262, true, 0, 86, (0, 11)),
+        (263, true, 0, next_middle, (6, 11)),
+        (264, false, 2, 200, (11, 11)),
+    ] {
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_button: button, mouse_v: 62, mouse_h: h, ..PpcInputSnapshot::default()
+        });
+        modal(&mut loaded, PpcQueuedEvent {
+            when, modifiers: if when >= 260 { 0x0200 } else { 0 }, ..pointer(what, h)
+        });
+        assert_eq!(selection(&mut loaded), expected, "tick {when}");
+    }
+
     // At the right edge of Pilot, a single click places the caret after
     // the word. A double-click still selects it until the next pixel.
     for (when, h, expected) in [(300, edge, (0, 5)), (400, edge + 1, (5, 6))] {

@@ -6991,15 +6991,22 @@ fn ppc_modal_dialog(
                         } else {
                             (usize::from(start), usize::from(end))
                         };
-                        // A double-click holds the entire word. A subsequent
-                        // Shift-press fixes only its start when tracking back
-                        // across that boundary (Mac OS 8.1 Find File).
-                        let selection_end = if extend && offset <= usize::from(start) {
-                            start
+                        // A repeated Shift-press at the first caret fixes the
+                        // word end. Inside the word it fixes the start instead.
+                        // Release the original word once the moving edge crosses
+                        // the fixed caret (Mac OS 8.1 Find File).
+                        let fixes_end = extend && start != end
+                            && memory.read_u16_be(ptr + PPC_TE_CLICK_LOC_OFFSET) == Some(start);
+                        let range = if fixes_end && offset >= usize::from(end) {
+                            (end, right.min(i16::MAX as usize) as u16)
+                        } else if extend && !fixes_end && offset <= usize::from(start) {
+                            (left.min(usize::from(start)) as u16, start)
                         } else {
-                            end.max(right.min(i16::MAX as usize) as u16)
+                            (
+                                left.min(usize::from(start)) as u16,
+                                end.max(right.min(i16::MAX as usize) as u16),
+                            )
                         };
-                        let range = (start.min(left.min(i16::MAX as usize) as u16), selection_end);
                         // TERec sorts the endpoints. Preserve the moving edge for
                         // Shift-arrows even when mouse-up repeats the last position.
                         if !tracking.mouse_button && range != (start, end) {
