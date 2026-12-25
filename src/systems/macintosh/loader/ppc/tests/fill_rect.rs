@@ -4227,3 +4227,100 @@ fn frame_rect_combines_a_solid_pen_with_each_boolean_mode() {
         assert!(*xor == !before || (xor == before && copy == before));
     }
 }
+
+/// Runs the PaintRect import over the whole port with a PenPat-style pnPixPat
+/// holding `pattern` and pen `mode`, and returns the pixels.
+fn paint_rect_with_pen(pixels: &[u8], depth: u32, pattern: [u8; 8], mode: u16) -> Vec<u8> {
+    paint_rect_with_pixpat(pixels, depth, mode, |memory| {
+        memory.write_bytes(PIXPAT + 20, &pattern).unwrap();
+    })
+}
+
+fn paint_rect_with_pixpat(
+    pixels: &[u8],
+    depth: u32,
+    mode: u16,
+    fill_pixpat: impl FnOnce(&mut PpcSectionMem),
+) -> Vec<u8> {
+    let fixture = fixture(pixels, WHOLE_PORT, WHOLE_PORT);
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"PaintRect")).unwrap();
+    install_port(&mut loaded, &fixture, depth);
+    let (top, left, bottom, right) = BOUNDS;
+    ppc_write_rect(&mut loaded.memory, RECT, top, left, bottom, right).unwrap();
+    let memory = &mut loaded.memory;
+    memory.write_u32_be(PIXPAT_HANDLE, PIXPAT).unwrap();
+    fill_pixpat(memory);
+    memory.write_u32_be(PORT + 58, PIXPAT_HANDLE).unwrap();
+    memory
+        .write_u16_be(PORT + PPC_CGRAF_PORT_PN_MODE_OFFSET, mode)
+        .unwrap();
+    loaded.cpu.gpr[3] = RECT;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::PaintRect);
+    read_pixels(&mut loaded, pixels.len())
+}
+
+#[test]
+fn paint_rect_applies_boolean_pen_modes_to_a_bit_pattern() {
+    // A solid pen in patOr mode over white paints the foreground colour.
+    let white = vec![0xff; usize::from(ROW_BYTES) * HEIGHT];
+    for depth in [8, 16] {
+        let solid = paint_rect_with_pen(&white, depth, [0xff; 8], 8);
+        assert_ne!(solid, white);
+        assert_eq!(paint_rect_with_pen(&white, depth, [0xff; 8], 9), solid);
+
+        let pixels = initial_pixels();
+        let fore = paint_rect_with_pen(&pixels, depth, [0xff; 8], 8);
+        let back = paint_rect_with_pen(&pixels, depth, [0; 8], 8);
+        let inverted = |i: usize| match (depth, i % 2) {
+            (16, 0) => pixels[i] ^ 0x7f,
+            _ => !pixels[i],
+        };
+        for mode in 9..=15 {
+            let drawn = paint_rect_with_pen(&pixels, depth, MIXED, mode);
+            for (i, &pixel) in drawn.iter().enumerate() {
+                let row = i / usize::from(ROW_BYTES);
+                let column = i % usize::from(ROW_BYTES) / (depth as usize / 8);
+                let (v, h) = (row as i16 + BOUNDS.0, column as i16 + BOUNDS.1);
+                let bit = (MIXED[v.rem_euclid(8) as usize] << h.rem_euclid(8)) & 0x80 != 0;
+                let expected = match (mode, bit != (mode >= 12)) {
+                    _ if h >= BOUNDS.3 => pixels[i],
+                    (9 | 12 | 13, true) => fore[i],
+                    (11 | 15, true) | (12, false) => back[i],
+                    (10 | 14, true) => inverted(i),
+                    _ => pixels[i],
+                };
+                assert_eq!(pixel, expected, "depth={depth},mode={mode},byte={i}");
+            }
+        }
+    }
+}
+
+#[test]
+fn paint_rect_combines_a_generated_rgb_pattern_by_pixel_value() {
+    // A MakeRGBPat pattern is a pixel image, so the Boolean modes combine its
+    // colour with the destination instead of applying a bit pattern.
+    let generated = |memory: &mut PpcSectionMem| {
+        let (map_handle, map) = (SCRATCH + 0x540, SCRATCH + 0x550);
+        let (table_handle, table) = (SCRATCH + 0x590, SCRATCH + 0x5a0);
+        memory.write_u16_be(PIXPAT, 2).unwrap();
+        memory.write_u32_be(PIXPAT + 2, map_handle).unwrap();
+        memory.write_u32_be(map_handle, map).unwrap();
+        memory.write_u32_be(map + 42, table_handle).unwrap();
+        memory.write_u32_be(table_handle, table).unwrap();
+        // One colorSpec holding green.
+        memory.write_u16_be(table + 6, 0).unwrap();
+        memory.write_u16_be(table + 12, 0xffff).unwrap();
+    };
+    let pixels = initial_pixels();
+    let word = |bytes: &[u8]| u16::from_be_bytes([bytes[0], bytes[1]]);
+    let green = word(&paint_rect_with_pixpat(&pixels, 16, 8, generated));
+    assert_eq!(green, 0x03e0);
+    for (mode, expected) in [
+        (9, word(&pixels) | green),
+        (10, word(&pixels) ^ green),
+        (11, word(&pixels) & !green),
+    ] {
+        let drawn = paint_rect_with_pixpat(&pixels, 16, mode, generated);
+        assert_eq!(word(&drawn), expected, "mode={mode}");
+    }
+}
