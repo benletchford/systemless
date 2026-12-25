@@ -5393,6 +5393,58 @@ fn copy_bits_boolean_modes_follow_color_quickdraw_table() {
 }
 
 #[test]
+fn copy_bits_xor_of_a_colored_pixel_draws_it_on_white_and_undoes_itself() {
+    // PageMaker 7 copies its red "more text" handle to the page with srcXor.
+    let (white16, red16) = (&[0x7f, 0xff][..], &[0x6c, 0x20][..]);
+    let (white32, red32) = (&[0, 0xff, 0xff, 0xff][..], &[0, 0xdd, 0x08, 0x06][..]);
+    // notSrcXor takes the complement, so cyan stands for red there.
+    let (cyan16, cyan32) = (&[0x13, 0xdf][..], &[0, 0x22, 0xf7, 0xf9][..]);
+    for (depth, mode, source, white, expected) in [
+        (16u32, 2u32, red16, white16, red16),
+        (16, 6, cyan16, white16, red16),
+        (32, 2, red32, white32, red32),
+        (32, 6, cyan32, white32, red32),
+    ] {
+        let mut loaded = load_pef_application(&synthetic_pef_with_import(b"CopyBits")).unwrap();
+        let base = PPC_HEAP_BASE + 0x18000;
+        loaded.memory.add_region(base, vec![0; 0x200]);
+        let (from, to, records) = (base, base + 0x40, base + 0x100);
+        loaded.memory.write_bytes(from, source).unwrap();
+        loaded.memory.write_bytes(to, white).unwrap();
+        for (record, pixels) in [(records, from), (records + 0x40, to)] {
+            let memory = &mut loaded.memory;
+            ppc_write_pixmap(memory, record, pixels, 4, 0, 0, 1, 1, depth).unwrap();
+        }
+        ppc_write_rect(&mut loaded.memory, records + 0x80, 0, 0, 1, 1).unwrap();
+        for result in [expected, white] {
+            loaded.cpu.gpr[3] = records;
+            loaded.cpu.gpr[4] = records + 0x40;
+            loaded.cpu.gpr[5] = records + 0x80;
+            loaded.cpu.gpr[6] = records + 0x80;
+            loaded.cpu.gpr[7] = mode;
+            loaded.cpu.gpr[8] = 0;
+            assert!(ppc_copy_bits(
+                &mut loaded.cpu,
+                &mut loaded.memory,
+                &[],
+                0,
+                0,
+                &loaded.toolbox_startup,
+                &[[0; 3]; 256],
+                PPC_RGB_BLACK,
+                None,
+                PPC_RGB_WHITE,
+                None,
+                PPC_RGB_BLACK,
+            ));
+            let mut pixel = vec![0; result.len()];
+            loaded.memory.read_bytes_into(to, &mut pixel).unwrap();
+            assert_eq!(pixel, result, "depth={depth} mode={mode}");
+        }
+    }
+}
+
+#[test]
 fn copy_bits_into_the_current_port_clips_to_vis_and_clip_regions() {
     // Imaging With QuickDraw (1994), p. 3-116: a copy whose destination is
     // the current port's pixel image is also clipped to its clipRgn and
