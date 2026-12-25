@@ -12042,25 +12042,15 @@ impl super::TrapDispatcher {
         else {
             return 0;
         };
-        let (top, left, bottom, right) = popup.dropdown_rect;
-        if mouse_x < left || mouse_x >= right || mouse_y < top || mouse_y >= bottom {
-            return 0;
-        }
         let Some(menu) = self.menus.get(popup.active_menu) else {
             return 0;
         };
-        let mut item_top = top + 1;
-        for (item_idx, item) in menu.items.iter().enumerate() {
-            let item_bottom = item_top + self.menu_item_height(bus, item);
-            if mouse_y >= item_top && mouse_y < item_bottom {
-                if item.text == "-" || !item.enabled {
-                    return 0;
-                }
-                return item_idx as i16 + 1;
-            }
-            item_top = item_bottom;
-        }
-        0
+        // draw_menu_dropdown starts the first dialog row at the dropdown top.
+        self.menu_rows(bus, &menu.items).tracking_item_at_point(
+            popup.dropdown_rect,
+            popup.dropdown_rect.0,
+            (mouse_y, mouse_x),
+        )
     }
 
     fn handle_dialog_popup_tracking<C: CpuOps>(&mut self, cpu: &mut C, bus: &mut MacMemoryBus) {
