@@ -181,6 +181,7 @@ pub enum PpcImportDispatcherTarget {
     PlotCIcon,
     PlotCIconHandle,
     PlotIconID,
+    IconIDToRgn,
     PlotIconSuite,
     PtInIconSuite,
     DisposeCIcon,
@@ -2939,8 +2940,6 @@ pub(crate) fn dispatcher_target_for_import(
         }
         ("InterfaceLib", "PPCOpenSync") => PpcImportDispatcherTarget::PPCOpenSync,
         ("InterfaceLib", "PPCCloseSync") => PpcImportDispatcherTarget::PPCCloseSync,
-        // Icon masks are not converted to regions.
-        ("InterfaceLib", "IconIDToRgn") => PpcImportDispatcherTarget::ReturnError(PPC_PARAM_ERR),
         // Multilingual Text Engine ships in CarbonLib, but TXNNewObject is not
         // modelled, so no valid TXNObject can reach these entry points. Leaving
         // the weak imports unbound made Jedi Knight II's event handler (which
@@ -3416,6 +3415,7 @@ pub(crate) fn dispatcher_target_for_import(
         ("InterfaceLib", "PlotCIcon") => PpcImportDispatcherTarget::PlotCIcon,
         ("InterfaceLib", "PlotCIconHandle") => PpcImportDispatcherTarget::PlotCIconHandle,
         ("InterfaceLib", "PlotIconID") => PpcImportDispatcherTarget::PlotIconID,
+        ("InterfaceLib", "IconIDToRgn") => PpcImportDispatcherTarget::IconIDToRgn,
         ("InterfaceLib", "PlotIconSuite") => PpcImportDispatcherTarget::PlotIconSuite,
         ("InterfaceLib", "PtInIconSuite") => PpcImportDispatcherTarget::PtInIconSuite,
         ("InterfaceLib", "DisposeCIcon") => PpcImportDispatcherTarget::DisposeCIcon,
