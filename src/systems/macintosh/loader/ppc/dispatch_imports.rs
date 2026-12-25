@@ -1969,6 +1969,37 @@ pub(crate) fn dispatch_supported_import(
         | PpcImportDispatcherTarget::LCellSize | PpcImportDispatcherTarget::LRect
         | PpcImportDispatcherTarget::LUpdate | PpcImportDispatcherTarget::LAutoScroll
         | PpcImportDispatcherTarget::LSearch | PpcImportDispatcherTarget::LLastClick => {
+            if matches!(binding.dispatcher_target, PpcImportDispatcherTarget::LClick) {
+                let action = dispatch_list::ppc_list_track_scroll_bar(
+                    dispatch_control::PpcControlDispatchContext {
+                        binding,
+                        cpu,
+                        memory,
+                        window_list,
+                        param_text,
+                        process_memory_manager,
+                        heap_cursor,
+                        heap_limit,
+                        last_mem_error,
+                        handles,
+                        controls,
+                        gworlds,
+                        screen_clut,
+                        current_gworld: *current_gworld,
+                        toolbox_startup,
+                        input,
+                        event_queue,
+                        vfs_resources,
+                        current_resource_refnum: *current_resource_refnum,
+                        last_resource_error,
+                    },
+                    list_manager,
+                    *tick_count,
+                );
+                if action.is_some() {
+                    return action;
+                }
+            }
             dispatch_list::dispatch_list_import(dispatch_list::PpcListDispatchContext {
                 binding,
                 cpu,

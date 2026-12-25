@@ -1297,3 +1297,173 @@ fn application_ldef_draws_each_cell_with_its_selection_and_data() {
         "the port's own clip region is restored"
     );
 }
+
+/// A drawn list of ten 20-pixel rows, four of them visible, with a vertical
+/// scroll bar at (9, 120, 91, 136).
+fn scrolling_test_list() -> (PpcLoadedApp, u32) {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"LNew")).unwrap();
+    let scratch = PPC_DATA_BASE + 0x2400;
+    loaded.memory.add_region(scratch, vec![0; 16]);
+    ppc_write_rect(&mut loaded.memory, scratch, 10, 20, 90, 120).unwrap();
+    ppc_write_rect(&mut loaded.memory, scratch + 8, 0, 0, 10, 1).unwrap();
+    loaded.cpu.gpr[3] = scratch;
+    loaded.cpu.gpr[4] = scratch + 8;
+    loaded.cpu.gpr[5] = (20u32 << 16) | 100;
+    loaded.cpu.gpr[6] = 0;
+    loaded.cpu.gpr[7] = PPC_MAIN_GWORLD;
+    loaded.cpu.gpr[8] = 1;
+    loaded.cpu.gpr[9] = 0;
+    loaded.cpu.gpr[10] = 0;
+    let vertical_scroll_argument =
+        ppc_parameter_area_slot_addr(loaded.cpu.gpr[1], PPC_NATIVE_PARAMETER_GPR_COUNT).unwrap();
+    loaded
+        .memory
+        .write_u32_be(vertical_scroll_argument, 1)
+        .unwrap();
+    loaded.run_with_hle_imports(128);
+    let list = loaded.cpu.gpr[3];
+    loaded.cpu.gpr[3] = 1;
+    loaded.cpu.gpr[4] = list;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::LSetDrawingMode);
+    loaded.list_manager.with_record_mut(list, |record| {
+        record.selected.insert((2, 0));
+    });
+    (loaded, list)
+}
+
+fn press_list(loaded: &mut PpcLoadedApp, list: u32, (v, h): (i16, i16), button: bool) {
+    loaded.set_input_snapshot(PpcInputSnapshot {
+        mouse_button: button,
+        mouse_v: v,
+        mouse_h: h,
+        ..PpcInputSnapshot::default()
+    });
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::LClick;
+    loaded.cpu.pc = loaded.entry_pc;
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = (u32::from(v as u16) << 16) | u32::from(h as u16);
+    loaded.cpu.gpr[4] = 0;
+    loaded.cpu.gpr[5] = list;
+    let probe = loaded.run_with_hle_imports(64);
+    assert_eq!(
+        matches!(probe.result, PpcRunResult::Halted { .. }),
+        !button,
+        "LClick keeps control exactly while the button is down",
+    );
+}
+
+fn release_list(loaded: &mut PpcLoadedApp, (v, h): (i16, i16)) {
+    loaded.set_input_snapshot(PpcInputSnapshot {
+        mouse_v: v,
+        mouse_h: h,
+        ..PpcInputSnapshot::default()
+    });
+    let probe = loaded.run_with_hle_imports(64);
+    assert!(matches!(probe.result, PpcRunResult::Halted { .. }));
+    assert_eq!(loaded.cpu.gpr[3], 0, "a scroll bar click is no double-click");
+}
+
+fn first_visible_row(loaded: &mut PpcLoadedApp, list: u32) -> i16 {
+    let record = loaded.list_manager.get_record(list).unwrap();
+    let list_ptr = loaded.memory.read_u32_be(list).unwrap();
+    let handle = loaded
+        .memory
+        .read_u32_be(list_ptr + PPC_LIST_VSCROLL_OFFSET)
+        .unwrap();
+    let control = ppc_control_ptr(&mut loaded.memory, handle).unwrap();
+    assert_eq!(
+        loaded.memory.read_u16_be(control + PPC_CONTROL_VALUE_OFFSET),
+        Some(record.visible.0 as u16),
+        "the scroll bar shows the first visible row",
+    );
+    assert_eq!(
+        ppc_read_rect(&mut loaded.memory, list_ptr + PPC_LIST_VISIBLE_OFFSET),
+        Some(record.visible)
+    );
+    assert_eq!(record.selected.iter().copied().collect::<Vec<_>>(), [(2, 0)]);
+    record.visible.0
+}
+
+#[test]
+fn list_click_in_the_scroll_bar_scrolls_until_the_button_is_released() {
+    let (mut loaded, list) = scrolling_test_list();
+    let (up, down, below, above) = ((14, 128), (86, 128), (70, 128), (28, 128));
+
+    // An arrow moves one row and a page moves the four visible rows.
+    press_list(&mut loaded, list, down, true);
+    assert_eq!(first_visible_row(&mut loaded, list), 1);
+    release_list(&mut loaded, down);
+    assert_eq!(first_visible_row(&mut loaded, list), 1);
+    press_list(&mut loaded, list, below, true);
+    release_list(&mut loaded, below);
+    assert_eq!(first_visible_row(&mut loaded, list), 5);
+    press_list(&mut loaded, list, up, true);
+    release_list(&mut loaded, up);
+    assert_eq!(first_visible_row(&mut loaded, list), 4);
+    press_list(&mut loaded, list, above, true);
+    release_list(&mut loaded, above);
+    assert_eq!(first_visible_row(&mut loaded, list), 0);
+
+    // A click that is already over still counts.
+    press_list(&mut loaded, list, down, false);
+    assert_eq!(loaded.cpu.gpr[3], 0);
+    assert_eq!(first_visible_row(&mut loaded, list), 1);
+}
+
+#[test]
+fn list_click_in_the_scroll_box_scrolls_to_where_it_is_dropped() {
+    let (mut loaded, list) = scrolling_test_list();
+    press_list(&mut loaded, list, (30, 128), true);
+    assert_eq!(first_visible_row(&mut loaded, list), 0);
+    release_list(&mut loaded, (88, 128));
+    assert_eq!(first_visible_row(&mut loaded, list), 6);
+}
+
+#[test]
+fn scrolling_to_the_end_clears_the_space_after_the_last_row() {
+    let (mut loaded, list) = scrolling_test_list();
+    // Rows of 30 pixels: two whole ones and part of a third fit.
+    loaded.cpu.gpr[3] = (30u32 << 16) | 100;
+    loaded.cpu.gpr[4] = list;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::LCellSize);
+    let front = ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, PPC_MAIN_GWORLD)
+        .unwrap()
+        .front_buffer;
+    // Black left by a row drawn before the scroll.
+    ppc_quickdraw_write_raw_pixel(&mut loaded.memory, front, (60, 85), 255);
+    loaded.cpu.gpr[3] = 0;
+    loaded.cpu.gpr[4] = 20;
+    loaded.cpu.gpr[5] = list;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::LScroll);
+    assert_eq!(loaded.list_manager.get_record(list).unwrap().visible.0, 8);
+    assert_eq!(
+        ppc_quickdraw_read_pixel(&mut loaded.memory, front, (60, 85)),
+        Some(0)
+    );
+}
+
+#[test]
+fn list_scroll_arrow_repeats_while_it_is_held() {
+    let (mut loaded, list) = scrolling_test_list();
+    let down = (86, 128);
+    loaded.set_clock_cycle_timing(1_000_000, 0);
+    loaded.set_tick_count(100);
+    press_list(&mut loaded, list, down, true);
+    assert_eq!(first_visible_row(&mut loaded, list), 1);
+    for (tick, row) in [(104, 1), (112, 2), (116, 3), (200, 4)] {
+        loaded.set_tick_count(tick);
+        loaded.run_with_hle_imports(64);
+        assert_eq!(first_visible_row(&mut loaded, list), row);
+    }
+    // Off the arrow the list stops.
+    loaded.set_input_snapshot(PpcInputSnapshot {
+        mouse_button: true,
+        mouse_v: 50,
+        mouse_h: 60,
+        ..PpcInputSnapshot::default()
+    });
+    loaded.set_tick_count(300);
+    loaded.run_with_hle_imports(64);
+    assert_eq!(first_visible_row(&mut loaded, list), 4);
+    release_list(&mut loaded, (50, 60));
+}
