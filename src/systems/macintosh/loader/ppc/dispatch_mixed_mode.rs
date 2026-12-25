@@ -885,9 +885,11 @@ pub(super) fn ppc_prepare_resource_for_m68k(
     }
 }
 
+/// Connect the fragment a RoutineDescriptor record embeds and describe the
+/// call that makes the record callable. Returns that call, the fragment's
+/// initialization routine, its length and its connection name.
 #[allow(clippy::too_many_arguments)]
-fn ppc_prepare_resource_fragment(
-    cpu: &mut PpcCpu,
+fn ppc_connect_resource_fragment(
     memory: &mut PpcSectionMem,
     manager: &mut ProcessNativeMemoryManager,
     calls: &SharedGuestCallStack,
@@ -897,29 +899,11 @@ fn ppc_prepare_resource_fragment(
     next_id: &mut u32,
     import_run_state: &mut PpcImportRunState,
     request: CfmResourcePreparation,
+    descriptor_header: [u8; 12],
+    original_record: [u8; 20],
     arguments: crate::execution_kernel::GuestArgumentValues,
     caller_proc_info: u32,
-) -> Result<(), i16> {
-    if calls.is_resource_preparation_pending(request.record) {
-        return Err(PPC_FRAG_INIT_LOOP);
-    }
-    let mut descriptor_header = [0; 12];
-    let mut original_record = [0; 20];
-    memory
-        .read_bytes_into(request.descriptor, &mut descriptor_header)
-        .ok_or(PPC_FRAG_CORRUPT_ERR)?;
-    memory
-        .read_bytes_into(request.record, &mut original_record)
-        .ok_or(PPC_FRAG_CORRUPT_ERR)?;
-    let parameter_start = cpu.gpr[1].checked_add(24).ok_or(PPC_PARAM_ERR)?;
-    if !memory.preflight_writable_range(
-        parameter_start,
-        arguments.as_slice().len().max(8) as u32 * 4,
-    ) || !memory.preflight_writable_range(request.record + 6, 2)
-        || !memory.preflight_writable_range(request.record + 8, 4)
-    {
-        return Err(PPC_PARAM_ERR);
-    }
+) -> Result<(CfmResourceCall, u32, u32, String), i16> {
     let available = if let Some(handle) = manager.handle_for_ptr(request.descriptor) {
         let saved_error = manager
             .native_heap_state()
@@ -985,8 +969,144 @@ fn ppc_prepare_resource_fragment(
         arguments,
         caller_proc_info,
     };
+    Ok((operation, prepared.init_addr, fragment.len() as u32, name))
+}
+
+/// A definition fragment's initialization routine, which runs before the
+/// fragment's RoutineDescriptor becomes callable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PpcDefinitionFragmentInit {
+    pub(super) operation: CfmResourceCall,
+    pub(super) init_addr: u32,
+    /// The initialization block, scratch storage to release afterwards.
+    pub(super) block: u32,
+}
+
+/// Prepare the fragment of a definition resource whose RoutineDescriptor
+/// still needs preparing, so that the Toolbox can call its main routine
+/// (PowerPC System Software (1994), pp. 2-27--2-28). A fragment with an
+/// initialization routine is connected and returned for the caller to run
+/// that routine and then complete the operation.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn ppc_prepare_definition_fragment(
+    memory: &mut PpcSectionMem,
+    manager: &mut ProcessNativeMemoryManager,
+    calls: &SharedGuestCallStack,
+    heap_cursor: &mut u32,
+    heap_limit: u32,
+    connections: &mut Vec<PpcCfmConnection>,
+    next_id: &mut u32,
+    import_run_state: &mut PpcImportRunState,
+    request: CfmResourcePreparation,
+) -> Result<Option<PpcDefinitionFragmentInit>, i16> {
+    if calls.is_resource_preparation_pending(request.record) {
+        return Err(PPC_FRAG_INIT_LOOP);
+    }
+    let mut descriptor_header = [0; 12];
+    let mut original_record = [0; 20];
+    memory
+        .read_bytes_into(request.descriptor, &mut descriptor_header)
+        .ok_or(PPC_FRAG_CORRUPT_ERR)?;
+    memory
+        .read_bytes_into(request.record, &mut original_record)
+        .ok_or(PPC_FRAG_CORRUPT_ERR)?;
+    let arguments =
+        crate::execution_kernel::GuestArgumentValues::from_slice(&[]).ok_or(PPC_PARAM_ERR)?;
+    let (operation, init_addr, fragment_len, name) = ppc_connect_resource_fragment(
+        memory,
+        manager,
+        calls,
+        heap_cursor,
+        heap_limit,
+        connections,
+        next_id,
+        import_run_state,
+        request,
+        descriptor_header,
+        original_record,
+        arguments,
+        request.proc_info,
+    )?;
+    if init_addr == 0 {
+        return operation
+            .complete(0, connections, memory)
+            .map(|_| None)
+            .map_err(|error| error.os_error());
+    }
+    let id = operation.id.0;
+    let block = ppc_create_mem_fragment_init_block(
+        Some(manager),
+        memory,
+        heap_cursor,
+        heap_limit,
+        id,
+        request.fragment_address,
+        fragment_len,
+        &name,
+    );
+    if block.is_err() {
+        connections.retain(|connection| connection.id != id);
+    }
+    Ok(Some(PpcDefinitionFragmentInit {
+        operation,
+        init_addr,
+        block: block?,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ppc_prepare_resource_fragment(
+    cpu: &mut PpcCpu,
+    memory: &mut PpcSectionMem,
+    manager: &mut ProcessNativeMemoryManager,
+    calls: &SharedGuestCallStack,
+    heap_cursor: &mut u32,
+    heap_limit: u32,
+    connections: &mut Vec<PpcCfmConnection>,
+    next_id: &mut u32,
+    import_run_state: &mut PpcImportRunState,
+    request: CfmResourcePreparation,
+    arguments: crate::execution_kernel::GuestArgumentValues,
+    caller_proc_info: u32,
+) -> Result<(), i16> {
+    if calls.is_resource_preparation_pending(request.record) {
+        return Err(PPC_FRAG_INIT_LOOP);
+    }
+    let mut descriptor_header = [0; 12];
+    let mut original_record = [0; 20];
+    memory
+        .read_bytes_into(request.descriptor, &mut descriptor_header)
+        .ok_or(PPC_FRAG_CORRUPT_ERR)?;
+    memory
+        .read_bytes_into(request.record, &mut original_record)
+        .ok_or(PPC_FRAG_CORRUPT_ERR)?;
+    let parameter_start = cpu.gpr[1].checked_add(24).ok_or(PPC_PARAM_ERR)?;
+    if !memory.preflight_writable_range(
+        parameter_start,
+        arguments.as_slice().len().max(8) as u32 * 4,
+    ) || !memory.preflight_writable_range(request.record + 6, 2)
+        || !memory.preflight_writable_range(request.record + 8, 4)
+    {
+        return Err(PPC_PARAM_ERR);
+    }
+    let (operation, init_addr, fragment_len, name) = ppc_connect_resource_fragment(
+        memory,
+        manager,
+        calls,
+        heap_cursor,
+        heap_limit,
+        connections,
+        next_id,
+        import_run_state,
+        request,
+        descriptor_header,
+        original_record,
+        arguments,
+        caller_proc_info,
+    )?;
+    let id = operation.id.0;
     let activate = (|| {
-        if prepared.init_addr == 0 {
+        if init_addr == 0 {
             let operation = operation
                 .complete(0, connections, memory)
                 .map_err(|error| error.os_error())?;
@@ -999,15 +1119,11 @@ fn ppc_prepare_resource_fragment(
             heap_limit,
             id,
             request.fragment_address,
-            fragment.len() as u32,
+            fragment_len,
             &name,
         )?;
-        let invocation = crate::cfm::initialization_invocation(
-            memory,
-            operation.task,
-            prepared.init_addr,
-            block,
-        );
+        let invocation =
+            crate::cfm::initialization_invocation(memory, operation.task, init_addr, block);
         let activated = invocation.is_ok_and(|invocation| {
             let effect = GuestCallEffect::call_guest(
                 GuestCallRequest::for_task(
@@ -1040,7 +1156,7 @@ fn ppc_prepare_resource_fragment(
             manager.release_native_scratch(block);
             return Err(PPC_FRAG_CORRUPT_ERR);
         }
-        cpu.gpr[12] = prepared.init_addr;
+        cpu.gpr[12] = init_addr;
         Ok(())
     })();
     if activate.is_err() {
