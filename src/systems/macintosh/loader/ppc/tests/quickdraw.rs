@@ -4068,6 +4068,106 @@ fn hle_import_runner_scrollrect_clips_and_reports_exact_l_shape() {
 }
 
 #[test]
+fn scroll_rect_leaves_covered_pixels_alone_and_reports_what_they_hid() {
+    let pef = synthetic_pef_with_import(b"ScrollRect");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let scratch = PPC_HEAP_BASE + 0x14000;
+    let rect_ptr = scratch + 0x80;
+    loaded.memory.add_region(scratch, vec![0; 0x300]);
+    ppc_write_pixmap(
+        &mut loaded.memory,
+        PPC_MAIN_PIXMAP,
+        scratch,
+        8,
+        0,
+        0,
+        8,
+        8,
+        8,
+    )
+    .unwrap();
+    for offset in 0..64u32 {
+        loaded
+            .memory
+            .write_u8(scratch + offset, (100 + offset) as u8)
+            .unwrap();
+    }
+    loaded.toolbox_startup.quickdraw_back_pattern = [0; 8];
+    let mut new_region = || {
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::NewRgn);
+        loaded.cpu.gpr[3]
+    };
+    let (update, clip) = (new_region(), new_region());
+    // A window covers columns 2-3 of rows 2-3, and the clip region leaves
+    // out the last column.
+    let mut rows = vec![vec![0i16, 8]; 8];
+    for row in &mut rows[2..4] {
+        *row = vec![0, 2, 4, 8];
+    }
+    let vis_storage = ppc_region_storage_from_rows(0, &rows).unwrap();
+    let vis = scratch + 0x200;
+    loaded.memory.write_u32_be(vis, vis + 4).unwrap();
+    loaded.memory.write_bytes(vis + 4, &vis_storage).unwrap();
+    ppc_set_rect_rgn(&mut loaded.memory, clip, 0, 0, 7, 8).unwrap();
+    for (offset, region) in [
+        (PPC_CGRAF_PORT_VIS_RGN_OFFSET, vis),
+        (PPC_CGRAF_PORT_CLIP_RGN_OFFSET, clip),
+    ] {
+        loaded
+            .memory
+            .write_u32_be(PPC_MAIN_GWORLD + offset, region)
+            .unwrap();
+    }
+    ppc_write_rect(&mut loaded.memory, rect_ptr, 0, 0, 8, 8).unwrap();
+    let scroll = |loaded: &mut PpcLoadedApp, dv: u32| {
+        loaded.cpu.gpr[3] = rect_ptr;
+        loaded.cpu.gpr[4] = 0;
+        loaded.cpu.gpr[5] = dv;
+        loaded.cpu.gpr[6] = update;
+        run_test_import(
+            loaded,
+            PpcImportDispatcherTarget::QuickDrawCompatibility(
+                PpcQuickDrawCompatibilityOperation::ScrollRect,
+            ),
+        );
+    };
+
+    scroll(&mut loaded, 2);
+
+    let storage = ppc_region_storage(&mut loaded.memory, update).unwrap();
+    for v in 0..8u32 {
+        for h in 0..8u32 {
+            let original = 100 + v * 8 + h;
+            let covered = (2..4).contains(&v) && (2..4).contains(&h);
+            let below_covered = (4..6).contains(&v) && (2..4).contains(&h);
+            let exposed = h < 7 && (v < 2 || below_covered);
+            let expected = if covered || h == 7 {
+                original
+            } else if exposed {
+                0
+            } else {
+                original - 16
+            };
+            assert_eq!(
+                loaded.memory.read_u8(scratch + v * 8 + h),
+                Some(expected as u8),
+                "pixel ({v}, {h})"
+            );
+            assert_eq!(
+                ppc_point_in_region_storage(&storage, v as i16, h as i16),
+                exposed,
+                "update region at ({v}, {h})"
+            );
+        }
+    }
+
+    // Scrolling by nothing exposes nothing.
+    scroll(&mut loaded, 0);
+    let storage = ppc_region_storage(&mut loaded.memory, update).unwrap();
+    assert_eq!(ppc_region_storage_bbox(&storage), None);
+}
+
+#[test]
 fn hle_import_runner_backpat_and_backpixpat_install_fill_patterns() {
     let backpat_pef = synthetic_pef_with_import(b"BackPat");
     let mut loaded = load_pef_application(&backpat_pef).unwrap();
