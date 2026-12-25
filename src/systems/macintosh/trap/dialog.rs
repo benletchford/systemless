@@ -5595,15 +5595,25 @@ impl super::TrapDispatcher {
             // time still count toward the next ordinary double-click.
             let (when, extend, allow_word) = match selection {
                 EditSelection::Click(when) => (when, false, true),
-                EditSelection::Extend(when) => (when, true, false),
+                EditSelection::Extend(when) => (when, true, true),
                 EditSelection::Caret(when) => (when, false, false),
             };
-            let word = self.modal_edit_click_is_double(bus, ModalEditClick {
+            let repeated = self.modal_edit_click_is_double(bus, ModalEditClick {
                 dialog: dialog_ptr,
                 item: edit_item,
                 caret,
                 when,
-            }) && allow_word;
+            });
+            // A rapid Shift-click continues a selected word on Mac OS 8.1,
+            // but must not promote a lone caret or partial selection to a word.
+            let word = (repeated && allow_word).then(|| {
+                let glyph = self.te_hit_test(bus, text_handle, point, TextHit::Glyph);
+                self.modal_word_bounds(bus, text_handle, glyph as usize)
+            }).filter(|&(start, end)| {
+                !extend || (start < end
+                    && bus.read_word(te_ptr + Self::TE_SEL_START_OFFSET) == start
+                    && bus.read_word(te_ptr + Self::TE_SEL_END_OFFSET) == end)
+            });
             // As in TEClick, Shift keeps the opposite end of the selection fixed.
             let anchor = if extend {
                 let start = bus.read_word(te_ptr + Self::TE_SEL_START_OFFSET) as i16;
@@ -5616,9 +5626,7 @@ impl super::TrapDispatcher {
             } else {
                 caret
             };
-            if word {
-                let glyph = self.te_hit_test(bus, text_handle, point, TextHit::Glyph);
-                let (start, end) = self.modal_word_bounds(bus, text_handle, glyph as usize);
+            if let Some((start, end)) = word {
                 item.sel_start = start as i16;
                 item.sel_end = end as i16;
                 drag_anchor = Some((item.sel_start, Some(item.sel_end)));
@@ -14208,11 +14216,6 @@ impl super::TrapDispatcher {
                             e.what = 1;
                             e.where_v = self.input_state.mouse_position().0;
                             e.where_h = self.input_state.mouse_position().1;
-                        }
-                        // Roman TextEdit compares mouseDown offsets and times even
-                        // when a key edits the text or moves the caret in between.
-                        if e.what == 1 && e.modifiers & 0x0200 != 0 {
-                            self.modal_edit_click = None;
                         }
                         match e.what {
                             // updateEvt — re-snapshot rendered_pixels.

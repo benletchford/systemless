@@ -6018,7 +6018,8 @@
         drag: Option<(i16, i16, i16)>,
         second_click: Option<(u32, i16)>,
     ) -> ModalDialogEditTextMouseSnapshot {
-        modal_edit_mouse_sequence(theme_id, click_h, active, modifiers, drag, second_click, false)
+        let next = second_click.map(|(when, h)| (when, h, 0));
+        modal_edit_mouse_sequence(theme_id, click_h, active, modifiers, drag, next.as_slice(), false)
     }
 
     fn modal_edit_mouse_sequence(
@@ -6027,7 +6028,7 @@
         active: i16,
         modifiers: u16,
         drag: Option<(i16, i16, i16)>,
-        second_click: Option<(u32, i16)>,
+        following: &[(u32, i16, u16)],
         tab_first: bool,
     ) -> ModalDialogEditTextMouseSnapshot {
         let (mut disp, mut cpu, mut bus) = setup();
@@ -6073,7 +6074,7 @@
         bus.write_long(item1_text_handle, item1_text_ptr);
         bus.write_bytes(item1_text_ptr, first.as_bytes());
         bus.write_long(item2_text_handle, item2_text_ptr);
-        let second = if second_click.is_some() { "ab cde" } else { "Second" };
+        let second = if following.is_empty() { "Second" } else { "ab cde" };
         bus.write_bytes(item2_text_ptr, second.as_bytes());
         disp.te_set_text_contents(&mut bus, text_h, first.as_bytes());
         let te_ptr = bus.read_long(text_h);
@@ -6160,10 +6161,10 @@
             assert_eq!(disp.dialog_edit_scroll.get(&(dialog_ptr, 1)), Some(&0));
         }
         bus.write_long(crate::memory::globals::addr::DOUBLE_TIME, 20);
-        for (when, click_h, modifiers) in [
-            Some((100, click_h, modifiers)),
-            second_click.map(|(when, h)| (when, h, 0)),
-        ].into_iter().flatten() {
+        for (index, (when, click_h, modifiers)) in std::iter::once((100, click_h, modifiers))
+            .chain(following.iter().copied())
+            .enumerate()
+        {
             if disp.dialog_tracking.is_none() {
                 let mut tracking = dialog_tracking_state_for_test(dialog_ptr);
                 tracking.bounds = (100, 200, 200, 360);
@@ -6187,7 +6188,7 @@
                     where_h: click_h,
                     modifiers,
                 });
-            if drag.is_none() || second_click.is_some_and(|(second_press, _)| when != second_press) {
+            if drag.is_none() || index < following.len() {
                 disp.push_mouse_up(150, click_h);
             }
 
@@ -6227,7 +6228,7 @@
             dialog: dialog_ptr,
             item: 2,
             caret: 1,
-            when: 115,
+            when: following.last().map_or(115, |&(when, _, _)| when + 1),
         });
         let item = &disp.dialog_items[&dialog_ptr][1];
 
@@ -8731,6 +8732,24 @@
     }
 
     #[test]
+    fn modal_shift_click_continues_only_a_recent_word_selection() {
+        // At the a|b caret in "ab cde", Mac OS 8.1 retains both letters
+        // on a rapid third press. After DoubleTime it selects only "a".
+        let shift = 0x0200;
+        for (clicks, expected) in [
+            (&[(107, 228, shift)][..], (1, 1)),
+            (&[(107, 228, 0), (114, 228, shift)][..], (0, 2)),
+            (&[(107, 228, 0), (128, 228, shift)][..], (0, 1)),
+        ] {
+            let result = modal_edit_mouse_sequence(
+                UiThemeId::ClassicSystem7, 228, 1, 0, None, clicks, false,
+            );
+            assert_eq!(result.item_selection, expected, "{clicks:?}");
+            assert_eq!(result.te_selection, (expected.0 as u16, expected.1 as u16));
+        }
+    }
+
+    #[test]
     fn modal_rapid_clicks_measure_double_time_from_the_previous_click() {
         let (mut disp, _, mut bus) = setup();
         bus.write_long(crate::memory::globals::addr::DOUBLE_TIME, 20);
@@ -9148,7 +9167,7 @@
     fn modal_shift_click_after_tab_extends_the_new_full_selection() {
         // Tab selects all of "Second", replacing the previous 2..4 selection.
         let result = modal_edit_mouse_sequence(
-            UiThemeId::ClassicSystem7, 310, 1, 0x0200, None, None, true,
+            UiThemeId::ClassicSystem7, 310, 1, 0x0200, None, &[], true,
         );
         assert_eq!(result.item_selection, (0, 6));
         assert_eq!(result.te_selection, (0, 6));
