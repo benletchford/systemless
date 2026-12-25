@@ -2372,6 +2372,42 @@ fn modal_edit_fixture() -> (PpcLoadedApp, u32, u32, [u32; 2]) {
 }
 
 #[test]
+fn modal_idle_blinks_the_insertion_point_and_typing_restarts_it() {
+    let (mut loaded, dialog, hit, _) = modal_edit_fixture();
+    loaded.set_clock_cycle_timing(1_000_000, 0);
+    loaded.memory.write_u32_be(crate::memory::globals::addr::CARET_TIME, 30).unwrap();
+    let handle = loaded.memory.read_u32_be(dialog + PPC_DIALOG_TEXT_HANDLE_OFFSET).unwrap();
+    let ptr = loaded.memory.read_u32_be(handle).unwrap();
+    let mut step = |when, key: Option<u32>, expected| {
+        loaded.set_tick_count(when);
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = PPC_HALT_PC;
+        loaded.cpu.gpr[3] = 0;
+        loaded.cpu.gpr[4] = hit;
+        loaded.set_event_queue(key.into_iter().map(|message| PpcQueuedEvent {
+            what: 3, message, when, where_v: 0, where_h: 0, modifiers: 0,
+        }));
+        let probe = loaded.run_with_hle_imports(64);
+        assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+        assert_eq!(loaded.memory.read_u16_be(ptr + PPC_TE_CARET_STATE_OFFSET), Some(expected), "tick {when}");
+        let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+        (12..32)
+            .flat_map(|y| (20..220).map(move |x| front.base_addr + y * front.row_bytes + x))
+            .map(|addr| loaded.memory.read_u8(addr).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let visible = step(100, Some(0x0061), 0);
+    assert_eq!(step(129, None, 0), visible);
+    let hidden = step(130, None, 1);
+    assert_ne!(visible, hidden);
+    assert_eq!(step(160, None, 0), visible);
+    assert_eq!(step(190, None, 1), hidden);
+    let edited = step(195, Some(0x0b62), 0);
+    assert_eq!(step(224, None, 0), edited);
+    assert_ne!(step(225, None, 1), edited);
+}
+
+#[test]
 fn modal_tab_clips_single_line_text_without_hiding_the_last_word() {
     fn inactive_field(count: usize) -> Vec<u8> {
         let (mut loaded, _, hit, _) = modal_edit_fixture();
