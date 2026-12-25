@@ -5433,11 +5433,20 @@ impl super::TrapDispatcher {
         );
     }
 
+    fn modal_literal_control(byte: u8) -> bool {
+        matches!(byte, 0x01 | 0x02 | 0x04..=0x07 | 0x0A..=0x0C | 0x0E | 0x0F | 0x11..=0x1A)
+    }
+
     fn modal_word_bounds(&self, bus: &MacMemoryBus, handle: u32, pos: usize) -> (u16, u16) {
         let text = Self::te_text_bytes(bus, handle);
         // A click past the text hits the end caret. For a double-click,
         // Roman TextEdit selects the word containing the last character.
         let pos = pos.min(text.len().saturating_sub(1));
+        // Roman ModalDialog displays literal control bytes as individual
+        // glyphs. The shared word finder returns an empty range at a break.
+        if text.get(pos).copied().is_some_and(Self::modal_literal_control) {
+            return (pos as u16, (pos + 1) as u16);
+        }
         // Classic TextEdit selects a contiguous run of spaces as one word.
         if text.get(pos) == Some(&b' ') {
             let mut start = pos;
@@ -14636,7 +14645,8 @@ impl super::TrapDispatcher {
                                         let key_code = ((e.message >> 8) & 0xFF) as u8;
                                         // Mac OS 8.1 inserts literal control bytes, including Control-J (0x0A).
                                         // Keep function-key events (0x10) out of the field.
-                                        if matches!(char_code, 0x01 | 0x02 | 0x04..=0x08 | 0x0A..=0x0C | 0x0E | 0x0F | 0x11..=0x1A | 0x1C | 0x1D)
+                                        if Self::modal_literal_control(char_code)
+                                            || matches!(char_code, 0x08 | 0x1C | 0x1D)
                                             || (matches!(char_code, 0x1E | 0x1F)
                                                 && self.modal_edit_is_single_line())
                                             || char_code >= 0x20
