@@ -8859,6 +8859,22 @@
     }
 
     #[test]
+    fn modal_word_selection_selects_one_literal_control_glyph_at_a_time() {
+        let (mut disp, _, mut bus) = setup();
+        for byte in [0x02, 0x0A, 0x0B, 0x0C] {
+            let handle = make_te_with_text(&mut disp, &mut bus, &[b'a', byte, byte, b'b']);
+            for pos in 0..4 {
+                let start = pos as u16;
+                assert_eq!(
+                    disp.modal_word_bounds(&bus, handle, pos),
+                    (start, start + 1),
+                    "byte {byte:#x} at {pos}",
+                );
+            }
+        }
+    }
+
+    #[test]
     fn modal_word_selection_isolates_the_literal_forward_delete_byte() {
         let (mut disp, _, mut bus) = setup();
         let handle = make_te_with_text(&mut disp, &mut bus, b"a\x7Fb");
