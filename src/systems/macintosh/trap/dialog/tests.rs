@@ -8752,6 +8752,19 @@
     }
 
     #[test]
+    fn modal_shift_word_drag_releases_the_word_when_crossing_its_start() {
+        // Double-click inside "cde" in "ab cde", then immediately Shift-drag.
+        for (release, expected) in [(220, (0, 3)), (243, (3, 3)), (250, (3, 6))] {
+            let result = modal_edit_mouse_sequence(
+                UiThemeId::ClassicSystem7, 250, 1, 0, Some((2, (250, release, 3))),
+                &[(107, 250, 0), (114, 250, 0x0200)], false,
+            );
+            assert_eq!(result.item_selection, expected, "release at {release}");
+            assert_eq!(result.te_selection, (expected.0 as u16, expected.1 as u16));
+        }
+    }
+
+    #[test]
     fn modal_shift_click_after_word_drag_keeps_the_fixed_end() {
         // Double-click in "ab cde" and drag over both words. A rapid
         // Shift-click at a word start uses the ordinary Shift anchor.
@@ -17782,6 +17795,7 @@
                 item: 1,
                 anchor,
                 word_end: None,
+                extend: false,
                 last: (130, 270),
                 release: Some((130, h)),
             });

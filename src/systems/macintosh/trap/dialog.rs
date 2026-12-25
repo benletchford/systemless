@@ -11822,7 +11822,6 @@ impl super::TrapDispatcher {
                 }
             }
             let end = self.te_hit_test(bus, handle, point, TextHit::DialogCaret);
-            // Keep the original word selected even when reversing direction.
             let (start, end) = if let Some(word_end) = drag.word_end {
                 // The moving caret is exclusive on the right. Expand the
                 // character inside the drag, including a run of spaces.
@@ -11831,7 +11830,11 @@ impl super::TrapDispatcher {
                     (drag.anchor, end.max(right as i16))
                 } else if end < drag.anchor {
                     let (left, _) = self.modal_word_bounds(bus, handle, end as usize);
-                    (left as i16, word_end)
+                    (left as i16, if drag.extend { drag.anchor } else { word_end })
+                } else if drag.extend && end == drag.anchor {
+                    // Shift extends from the fixed start. Keep word_end for
+                    // a reversal back into the original word.
+                    (drag.anchor, drag.anchor)
                 } else {
                     (drag.anchor, word_end)
                 }
@@ -14444,6 +14447,7 @@ impl super::TrapDispatcher {
                                                         item: hit,
                                                         anchor,
                                                         word_end,
+                                                        extend,
                                                         last: (e.where_v, e.where_h),
                                                         release: None,
                                                     });
