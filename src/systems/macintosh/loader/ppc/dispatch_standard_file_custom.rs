@@ -1735,17 +1735,29 @@ pub(super) fn dispatch_standard_file_custom(
         {
             state
         }
-        Some(state) => {
-            // A second Standard File call made while the dialog is up, as
-            // from its hook, gets the standard dialog.
-            ctx.dialog.toolbox_startup.standard_file_custom = Some(state);
-            return None;
+        outer => {
+            // Keep the outer hook and its selection intact if the nested call
+            // falls back to a standard dialog or fails before opening.
+            let standard_active = ctx.dialog.toolbox_startup.standard_file_active();
+            ctx.dialog.toolbox_startup.standard_file_custom = outer;
+            if standard_active {
+                return None;
+            }
+            let inner = match ppc_sf_custom_start(&mut ctx)? {
+                Ok(state) => state,
+                Err(action) => return Some(action),
+            };
+            let startup = &mut ctx.dialog.toolbox_startup;
+            if let Some(parent) = startup.standard_file_custom.take() {
+                startup.suspended_file_dialogs.push(parent);
+            }
+            inner
         }
-        None if ctx.dialog.toolbox_startup.standard_file_active() => return None,
-        None => match ppc_sf_custom_start(&mut ctx)? {
-            Ok(state) => state,
-            Err(action) => return Some(action),
-        },
     };
-    Some(ppc_sf_custom_run(&mut ctx, state))
+    let action = ppc_sf_custom_run(&mut ctx, state);
+    let startup = &mut ctx.dialog.toolbox_startup;
+    if startup.standard_file_custom.is_none() {
+        startup.standard_file_custom = startup.suspended_file_dialogs.pop();
+    }
+    Some(action)
 }

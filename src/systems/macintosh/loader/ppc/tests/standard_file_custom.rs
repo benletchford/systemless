@@ -510,8 +510,14 @@ fn sfp_get_file_hook_can_turn_its_own_item_into_open() {
 }
 
 /// Replace the callback at `code` with one that answers item 11 by calling
-/// SFPGetFile for a standard dialog, then returns `result`.
-fn install_sf_test_nested_call(loaded: &mut PpcLoadedApp, code: u32, reply: u32, result: u16) {
+/// SFPGetFile with the supplied template ID, then returns `result`.
+fn install_sf_test_nested_call(
+    loaded: &mut PpcLoadedApp,
+    code: u32,
+    reply: u32,
+    result: u16,
+    template: i16,
+) {
     // The import's address is the same in every application built from the
     // same fragment.
     let import_pc = {
@@ -530,13 +536,13 @@ fn install_sf_test_nested_call(loaded: &mut PpcLoadedApp, code: u32, reply: u32,
         d_form_u(36, 0, 1, 56),               // stw r0, 56(r1)
     ];
     words.extend([
-        d_form_u(14, 3, 0, 0),        // li r3, 0
-        d_form_u(14, 4, 0, 0),        // li r4, 0
-        d_form_u(14, 5, 0, 0),        // li r5, 0
-        d_form_u(14, 6, 0, u16::MAX), // li r6, -1
-        d_form_u(14, 7, 0, 0),        // li r7, 0
-        d_form_u(14, 8, 0, 0),        // li r8, 0
-        d_form_u(14, 10, 0, 0),       // li r10, 0
+        d_form_u(14, 3, 0, 0),                // li r3, 0
+        d_form_u(14, 4, 0, 0),                // li r4, 0
+        d_form_u(14, 5, 0, 0),                // li r5, 0
+        d_form_u(14, 6, 0, u16::MAX),         // li r6, -1
+        d_form_u(14, 7, 0, 0),                // li r7, 0
+        d_form_u(14, 8, 0, 0),                // li r8, 0
+        d_form_u(14, 10, 0, template as u16), // li r10, template
     ]);
     words.extend(sf_test_load_address(9, reply));
     words.extend(sf_test_load_address(12, import_pc));
@@ -554,6 +560,15 @@ fn install_sf_test_nested_call(loaded: &mut PpcLoadedApp, code: u32, reply: u32,
 
 #[test]
 fn sfp_get_file_hook_can_run_another_file_dialog() {
+    check_nested_dialog(0);
+}
+
+#[test]
+fn sfp_get_file_hook_can_run_another_named_dialog() {
+    check_nested_dialog(SF_TEST_DIALOG_ID);
+}
+
+fn check_nested_dialog(template: i16) {
     const NESTED_REPLY: u32 = PPC_DATA_BASE + 0x2000;
     let mut loaded = sfp_get_file_app(
         Some(SfTestLayout::LegacyGet),
@@ -561,22 +576,28 @@ fn sfp_get_file_hook_can_run_another_file_dialog() {
         SF_TEST_HOOK,
     );
     loaded.memory.add_region(NESTED_REPLY, vec![0xaa; 96]);
-    install_sf_test_nested_call(&mut loaded, SF_TEST_HOOK, NESTED_REPLY, 100);
+    install_sf_test_nested_call(&mut loaded, SF_TEST_HOOK, NESTED_REPLY, 100, template);
     let caller_sp = loaded.cpu.gpr[1];
     let dialog = sf_test_run_open(&mut loaded);
 
-    // The hook's own call shows the standard dialog and leaves this one up.
     loaded.set_event_queue([sf_test_mouse_down(sf_test_extra_button())]);
-    loaded.run_with_hle_imports(4096);
-    assert!(loaded.toolbox_startup.standard_file_get_tracking.is_some());
-    assert_eq!(
-        loaded
-            .toolbox_startup
-            .standard_file_custom
-            .as_ref()
-            .map(|state| state.dialog),
-        Some(dialog)
-    );
+    if template == 0 {
+        loaded.run_with_hle_imports(4096);
+        assert!(loaded.toolbox_startup.standard_file_get_tracking.is_some());
+        assert_eq!(
+            loaded
+                .toolbox_startup
+                .standard_file_custom
+                .as_ref()
+                .unwrap()
+                .dialog,
+            dialog
+        );
+    } else {
+        let inner = sf_test_run_open(&mut loaded);
+        assert_ne!(inner, dialog);
+        assert!(loaded.toolbox_startup.standard_file_get_tracking.is_none());
+    }
 
     // Cancelling it fills its own reply and resumes the hook.
     loaded.set_event_queue([sf_test_key(0x1b)]);
