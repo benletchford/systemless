@@ -1954,14 +1954,18 @@ pub(super) fn ppc_te_click(
             if !extend {
                 return Some((start, end));
             }
-            // At a word start, use the ordinary Shift-click anchor.
-            if !matches!(mode, PpcCaretMode::Dialog) || offset == start {
+            if !matches!(mode, PpcCaretMode::Dialog) {
                 return None;
             }
             // A word drag can extend past the clicked word in either direction.
             // Keep the selection's left edge and snap back to the word end.
             let left = usize::from(memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET)?);
             let right = usize::from(memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET)?);
+            // At the first caret, only an exact word selection can resume
+            // word tracking. A wider selection uses ordinary Shift-click.
+            if offset == start {
+                return ((left, right) == (start, end)).then_some((start, end));
+            }
             (left <= start && start < end && end <= right).then_some((left, end))
         });
     let (selection_start, selection_end, anchor) = if let Some((start, end)) = word {
