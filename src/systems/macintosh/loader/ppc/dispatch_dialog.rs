@@ -6615,11 +6615,12 @@ fn ppc_read_event_record(memory: &mut PpcSectionMem, event_ptr: u32) -> Option<P
 
 /// Whether a dialog's active editText item takes `character` as text or as
 /// an editing key. Return, Enter, Escape and Tab are handled before the
-/// item sees them; null and function-key characters are ignored.
+/// item sees them. Mac OS 8.1 displays 0x10 (Control-P or an unhandled
+/// function key) as a down arrow. Null is ignored.
 const fn ppc_dialog_edit_takes_character(character: u8) -> bool {
     matches!(
         character,
-        0x01..=0x02 | 0x04..=0x08 | 0x0a..=0x0c | 0x0e..=0x0f | 0x11..=0x1a | 0x1c..=0xff
+        0x01..=0x02 | 0x04..=0x08 | 0x0a..=0x0c | 0x0e..=0x1a | 0x1c..=0xff
     )
 }
 
