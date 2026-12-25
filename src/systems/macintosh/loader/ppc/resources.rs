@@ -919,9 +919,9 @@ pub(crate) fn ppc_update_res_file(
 
 /// Template bytes a routine that builds an object from a resource reads.
 ///
-/// GetNewWindow, GetNewDialog and Alert load their template as a resource
-/// (Inside Macintosh Volume I, p. I-283), and GetResource returns the
-/// existing handle for a resource that is already in memory (p. I-119). A
+/// GetNewWindow, GetNewControl, GetNewDialog and Alert load their template as
+/// a resource (Inside Macintosh Volume I, p. I-283), and GetResource returns
+/// the existing handle for a resource that is already in memory (p. I-119). A
 /// template the application loaded and edited in place, typically to centre
 /// its rectangle on the screen, is therefore used as edited. An unloaded or
 /// purged resource is read from its file.

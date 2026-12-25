@@ -3989,7 +3989,7 @@ fn ppc_initialize_dialog_items(
                     resource_id,
                     false,
                 ) {
-                    let bytes = &vfs_resources[index].data;
+                    let bytes = ppc_vfs_resource_current_bytes(memory, &vfs_resources[index]);
                     if bytes.len() < 23 {
                         *last_resource_error = PPC_PARAM_ERR;
                         return false;
