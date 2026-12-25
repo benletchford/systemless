@@ -60,6 +60,9 @@ pub struct PpcToolboxStartupState {
     /// A ModalDialog slider drag still in progress: the dialog, the item
     /// number, control handle and pointer offset from the thumb centre.
     pub(super) modal_dialog_slider: Option<(u32, u16, u32, (i16, i16))>,
+    /// The scroll box ModalDialog is dragging: dialog, item, control and the
+    /// dialog-local point it was grabbed at.
+    pub(super) modal_dialog_scroll_box: Option<(u32, u16, u32, (i16, i16))>,
     /// Clip region handles not lent to a window definition's wDraw. Each
     /// active draw has its own, because a definition may cause another
     /// exposure before it returns.
@@ -279,6 +282,7 @@ impl Default for PpcToolboxStartupState {
             modal_shift_selection: None,
             modal_dialog_button: None,
             modal_dialog_slider: None,
+            modal_dialog_scroll_box: None,
             definition_clips_free: Vec::new(),
             window_definition_messages: VecDeque::new(),
             control_definition_messages: VecDeque::new(),
