@@ -1,12 +1,11 @@
 ---
 id: landslide
 kind: game
-title: LandSlide
+title: "LandSlide"
 summary: >-
-  Classic 1993 68K Macintosh color strategy board game by John O'Fallon and Maxum
-  Development Corp., played on a 16x16 hexagonal grid where two players race to
-  connect opposite sides of the board.
-developer: John O'Fallon / Maxum Development Corp.
+  Classic Macintosh 68K Hex-style strategy board game by John O'Fallon (Maxum
+  Development Corp.) played on a 16x16 hexagonal grid.
+developer: John O'Fallon
 publisher: Maxum Development Corp.
 year: 1993
 architectures:
@@ -14,70 +13,78 @@ architectures:
 default_architecture: 68k
 category: Strategy
 launch_enabled: true
+runtime:
+  screen_size:
+  - 800
+  - 600
 compatibility:
   status: playable
   verified:
-  - date: "2026-12-17"
+  - date: "2026-12-26"
     tester: Catalogue maintainer
-    systemless_version: 2050f6211
+    systemless_version: d79753c99
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged LandSlide BinHex archive on 68K
-      (--prefer-classic-68k). Boots to the shareware splash screen, dismisses on click
-      to the 16x16 color hex board, and executes three alternating player moves (red,
-      green, red) with accurate hex placement, move count, timer, and turn transitions
-      across 534 frontend ticks with zero budget-exhausted frames.
+      Native headless ci-test replay of the unchanged land-slide.hqx archive on
+      Classic 68K at 800x600. Dismisses the shareware splash screen, places six
+      alternating red and green hex tiles on the 16x16 board, updates the turn
+      indicator, move counter (Moves: 6), and timer (Time: 2), and runs cleanly
+      across 385 frontend ticks (985 guest ticks) with zero budget-exhausted
+      frames.
     status: playable
-    evidence: https://github.com/benletchford/systemless/issues/8076
+    evidence: https://github.com/benletchford/systemless/issues/9125
 artifacts:
 - id: archive
   role: archive
   format: hqx
   source:
-    type: sha256
-    sha256: fda801739a67befb8dd6e65aabaf85560b058ed6b066d08cb3264e8bb583ad6f
-    size_bytes: 52438
+    type: url
+    url: https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/brd/land-slide.hqx
+    expected_sha256: fda801739a67befb8dd6e65aabaf85560b058ed6b066d08cb3264e8bb583ad6f
+    expected_size: 52438
   provenance:
     redistribution: permitted
     original: true
     sources:
-    - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/land-slide.hqx
-    - https://github.com/benletchford/systemless/issues/8076
-    license: Shareware
+    - https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/brd/land-slide.hqx
+    - https://github.com/benletchford/systemless/issues/9125
+    license: Shareware ($10.00, Info-Mac)
     rights_holder: Maxum Development Corp.
     permission: >-
-      Publicly distributed shareware ($10 registration) submitted to the Info-Mac
-      Archive (21 Feb 1994) for public redistribution.
+      Classic Macintosh shareware game by John O'Fallon / Maxum Development
+      Corp. distributed via the Info-Mac Archive with intact archive
+      redistribution permitted.
     notes: >-
-      Original BinHex-encoded StuffIt 3.0 archive containing the 68K LandSlide
-      application (52,438 bytes, SHA-256
-      fda801739a67befb8dd6e65aabaf85560b058ed6b066d08cb3264e8bb583ad6f).
+      Original BinHex-encoded StuffIt 3.0 archive land-slide.hqx (52,438 bytes,
+      SHA-256 fda801739a67befb8dd6e65aabaf85560b058ed6b066d08cb3264e8bb583ad6f)
+      containing the 68K Macintosh application LandSlide.
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: sha256
-    sha256: 11acefe243a5ddedcf75ec518afb2196bf4cebbfa0a288b7cb0efa095eda1e03
-    size_bytes: 3892
+    type: incoming
+    path: catalogue/incoming/landslide/screenshot.png
   provenance:
     redistribution: permitted
     original: true
     content_only: true
     sources:
-    - https://github.com/benletchford/systemless/issues/8076
+    - https://github.com/benletchford/systemless/issues/9125
+    license: Shareware ($10.00, Info-Mac)
     rights_holder: Maxum Development Corp.
     permission: >-
-      Fresh Systemless capture from the freely redistributable LandSlide shareware
-      distribution.
+      Captured from the unchanged land-slide.hqx archive running in Systemless
+      on Classic 68K.
+    notes: >-
+      Content-only 506x297 gameplay screenshot of LandSlide showing the 16x16
+      hexagonal board mid-game after six moves.
 ---
 
-**LandSlide** is a 1993 68K Macintosh strategy board game by John O'Fallon and
-Maxum Development Corp. Two players — human vs. human or human vs. computer —
-take turns placing red and green hexagonal tiles on a 16x16 grid to build an
-unbroken chain connecting their opposite sides of the board.
+**LandSlide** is a classic Macintosh 68K strategy board game by **John O'Fallon**
+of **Maxum Development Corp.** (1993), distributed through the Info-Mac Archive.
 
-![LandSlide gameplay](https://assets.systemless.org/catalogue/media/sha256/11/11acefe243a5ddedcf75ec518afb2196bf4cebbfa0a288b7cb0efa095eda1e03.png)
+Two players (human vs. human or human vs. computer) take turns placing colored
+tiles on a 16x16 hexagonal grid, competing to connect opposite sides of the
+board with an unbroken path of their own color.
 
-Click the splash screen to begin, then click any empty hex to claim it. Use the
-**Options** and **Opponent** menus to configure game settings and computer
-opponents.
+![LandSlide gameplay](incoming/landslide/screenshot.png)
