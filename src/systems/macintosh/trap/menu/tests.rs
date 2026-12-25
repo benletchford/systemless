@@ -6423,6 +6423,44 @@ fn draw_menu_dropdown_systemless_theme_routes_item_states_through_provider() {
 }
 
 #[test]
+fn dialog_popup_checkmark_follows_control_value_without_changing_menu() {
+    let (mut disp, mut cpu, mut bus) = setup_with_port();
+    let base = bus.alloc(64 * 342);
+    disp.set_screen_mode_for_test(base, 64, 512, 342, 1);
+    clear_1bpp_screen(&mut bus, base, 64, 342);
+    let menu = new_menu_with_title(&mut disp, &mut cpu, &mut bus, 618, 0x302B00, "Type");
+    append_menu_data(&mut disp, &mut cpu, &mut bus, menu, 0x302B40, "First;Second");
+    disp.menus[0].items[0].mark = 0x12;
+    let ctrl_ptr = bus.alloc(256);
+    let rect = (20, 20, 52, 140);
+    disp.dialog_tracking = Some(super::super::dispatch::DialogTrackingState {
+        active_popup: Some(super::super::dispatch::DialogPopupTrackingState {
+            item_no: 1,
+            ctrl_handle: 0,
+            ctrl_ptr,
+            active_menu: 0,
+            highlighted_item: 0,
+            saved_pixels: Default::default(),
+            dropdown_rect: rect,
+        }),
+        ..Default::default()
+    });
+
+    for value in [1, 2, 1] {
+        bus.write_word(ctrl_ptr + 18, value);
+        disp.draw_menu_dropdown(&mut bus, 0, rect);
+        let marked = |top: i16| {
+            (top + 2..top + 14).any(|y| {
+                (23..34).any(|x| screen_pixel_is_set(&bus, base, 64, x, y))
+            })
+        };
+        assert_eq!((marked(20), marked(36)), (value == 1, value == 2));
+        assert_eq!(disp.menus[0].items[0].mark, 0x12);
+        assert_eq!(disp.menus[0].items[1].mark, 0);
+    }
+}
+
+#[test]
 fn draw_menu_dropdown_systemless_theme_preserves_mark_and_command_indicators() {
     let rect = (20, 20, 56, 140);
     let row_top = rect.0 + 1;

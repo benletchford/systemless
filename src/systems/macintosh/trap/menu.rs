@@ -5433,6 +5433,11 @@ impl super::TrapDispatcher {
         let font_id: i16 = 0;
         let font_size: i16 = 12;
         let metrics = crate::quickdraw::text::get_font_metrics(font_id, font_size);
+        let dialog_popup = self
+            .dialog_tracking
+            .as_ref()
+            .and_then(|tracking| tracking.active_popup.as_ref())
+            .filter(|popup| popup.active_menu == menu_idx && popup.dropdown_rect == rect);
         let (highlighted_item, content_top) = self
             .menu_tracking
             .as_ref()
@@ -5457,14 +5462,14 @@ impl super::TrapDispatcher {
                     })
                     .map(|tracking| (tracking.highlighted_item, tracking.popup_content_top))
             })
-            .or_else(|| {
-                self.dialog_tracking
-                    .as_ref()
-                    .and_then(|tracking| tracking.active_popup.as_ref())
-                    .filter(|popup| popup.active_menu == menu_idx && popup.dropdown_rect == rect)
-                    .map(|popup| (popup.highlighted_item, top))
-            })
+            .or_else(|| dialog_popup.map(|popup| (popup.highlighted_item, top)))
             .unwrap_or((0, top));
+        // A dialog popup's control value can change independently of its MENU.
+        // Move the check only for this draw so shared menu marks stay intact.
+        let popup_value = dialog_popup
+            .filter(|popup| popup.ctrl_ptr != 0)
+            .map(|popup| bus.read_word(popup.ctrl_ptr + 18) as i16)
+            .filter(|&value| value > 0 && value as usize <= menu.items.len());
         let rows = self.menu_rows(bus, &menu.items);
         let (scroll_up, scroll_down) = rows.scroll_indicators(rect, content_top);
         let visible_item_top = top.saturating_add(if scroll_up { MENU_ROW_HEIGHT } else { 0 });
@@ -5551,6 +5556,17 @@ impl super::TrapDispatcher {
                 || small_icon_ptr.is_some()
                 || normal_icon_ptr.is_some();
             let has_command_key = Self::menu_item_has_command_key(item);
+            let is_hierarchical = Self::is_hierarchical_item(item);
+            let mark = match popup_value {
+                Some(value) if !is_hierarchical && matches!(item.mark, 0 | 0x12) => {
+                    if value == item_no {
+                        0x12
+                    } else {
+                        0
+                    }
+                }
+                _ => item.mark,
+            };
             // MTE 1992, 3-12: standard menu items can carry an icon,
             // mark, command-key equivalent, text style, and dimmed state.
             // Keep provider row paint inside the Menu Manager-owned frame so
@@ -5566,7 +5582,7 @@ impl super::TrapDispatcher {
                 highlighted_item == i as i16 + 1,
                 is_separator,
                 item.icon != 0 && !has_app_icon_resource,
-                item.mark != 0,
+                mark != 0,
                 has_command_key,
             );
             let provider_selected_foreground = (provider_row_chrome
@@ -5578,7 +5594,7 @@ impl super::TrapDispatcher {
                 (left, right),
                 (item_top, item_height),
                 icon_kind,
-                item.mark != 0,
+                mark != 0,
                 (metrics.ascent, metrics.descent),
                 attached_pulldown,
             );
@@ -5669,18 +5685,16 @@ impl super::TrapDispatcher {
                 continue;
             }
 
-            let is_hierarchical = Self::is_hierarchical_item(item);
-
             // Draw mark character if present (0x12 = checkmark, others rendered as-is).
             // Inside Macintosh Volume I, I-358
             let text_left = layout.text_left;
-            if item.mark != 0 && !is_hierarchical {
+            if mark != 0 && !is_hierarchical {
                 // Map Mac Roman mark byte to a renderable string.
                 // Mac character 0x12 (18) is the standard checkmark in Chicago.
-                let mark_str: std::borrow::Cow<str> = if item.mark == 0x12 {
+                let mark_str: std::borrow::Cow<str> = if mark == 0x12 {
                     "\u{2713}".into() // ✓
                 } else {
-                    let s = String::from(item.mark as char);
+                    let s = String::from(mark as char);
                     s.into()
                 };
                 if let Some(pixel_index) = content_index(mark_pixel_index) {
