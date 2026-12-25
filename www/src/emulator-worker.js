@@ -8,6 +8,182 @@ let stopping = false;
 let saveFilesVersion = null;
 let rendererLink = null;
 let gpuCompute = null;
+let ppcWasmJit = null;
+let ppcJitTableOwner = null;
+const ppcJitTableFreeSlots = [];
+
+// Fallback JS trampoline used only if Rust's `__indirect_function_table` is
+// unavailable; otherwise compiled PowerPC regions execute via Wasm `call_indirect`.
+self.systemlessPpcJitRun = (handle, statePtr, ctxPtr) => {
+  const fn = ppcWasmJit?.runs[handle];
+  return fn ? (fn(statePtr, ctxPtr) >>> 0) : 0;
+};
+
+function releasePpcWasmJitSlot(state, slot) {
+  if (!state.table || !state.allocatedSlots.delete(slot)) return;
+  state.table.set(slot, null);
+  ppcJitTableFreeSlots.push(slot);
+}
+
+function allocPpcWasmJitSlot(table) {
+  let slot = ppcJitTableFreeSlots.length > 0 ? ppcJitTableFreeSlots.pop() : table.grow(1);
+  if (slot === 0) {
+    slot = table.grow(1);
+  }
+  return slot;
+}
+
+function stopPpcWasmJit() {
+  if (ppcWasmJit) {
+    ppcWasmJit.cancelled = true;
+    if (machine && !stopping) {
+      try {
+        machine.setPpcWasmJitEnabled?.(false);
+        machine.takePpcWasmJitRetired?.();
+      } catch {
+        // Machine may already be torn down on fatal error paths.
+      }
+    }
+    if (ppcWasmJit.table) {
+      for (const slot of ppcWasmJit.allocatedSlots) {
+        ppcWasmJit.table.set(slot, null);
+        ppcJitTableFreeSlots.push(slot);
+      }
+      ppcWasmJit.allocatedSlots.clear();
+    }
+  }
+  if (ppcWasmJit) ppcWasmJit.runs = Object.create(null);
+  ppcWasmJit = null;
+}
+
+function startPpcWasmJit(wasmExports, enabled) {
+  stopPpcWasmJit();
+  if (!machine || typeof machine.setPpcWasmJitEnabled !== "function") return;
+  if (!enabled) {
+    machine.setPpcWasmJitEnabled(false);
+    return;
+  }
+  if (!wasmExports?.memory || typeof wasmExports.ppc_wasm_jit_lwz !== "function") return;
+  const rawTable = typeof machine.ppcWasmJitFunctionTable === "function"
+    ? machine.ppcWasmJitFunctionTable()
+    : wasmExports.__indirect_function_table;
+  let table = typeof WebAssembly !== "undefined"
+    && typeof WebAssembly.Table === "function"
+    && rawTable instanceof WebAssembly.Table
+    && typeof rawTable.grow === "function"
+    && typeof rawTable.set === "function"
+    && typeof machine.setPpcWasmJitTableDispatch === "function"
+    ? rawTable
+    : null;
+  if (table) {
+    if (ppcJitTableOwner !== table) {
+      ppcJitTableOwner = table;
+      ppcJitTableFreeSlots.length = 0;
+    }
+    if (ppcJitTableFreeSlots.length === 0) {
+      try {
+        ppcJitTableFreeSlots.push(allocPpcWasmJitSlot(table));
+      } catch {
+        // Table is not growable (built without --growable-table); fall back to JS trampoline.
+        table = null;
+      }
+    }
+  }
+  if (typeof machine.setPpcWasmJitTableDispatch === "function") {
+    machine.setPpcWasmJitTableDispatch(table !== null);
+  }
+  if (!machine.setPpcWasmJitEnabled(true)) return;
+  ppcWasmJit = {
+    cancelled: false,
+    table,
+    allocatedSlots: new Set(),
+    nextHandle: 1,
+    runs: Object.create(null),
+    imports: {
+      env: {
+        memory: wasmExports.memory,
+        lbz: wasmExports.ppc_wasm_jit_lbz,
+        lhz: wasmExports.ppc_wasm_jit_lhz,
+        lha: wasmExports.ppc_wasm_jit_lha,
+        lwz: wasmExports.ppc_wasm_jit_lwz,
+        stb: wasmExports.ppc_wasm_jit_stb,
+        sth: wasmExports.ppc_wasm_jit_sth,
+        stw: wasmExports.ppc_wasm_jit_stw,
+        step: wasmExports.ppc_wasm_jit_step,
+        code_changed: wasmExports.ppc_wasm_jit_code_changed,
+      },
+    },
+  };
+}
+
+function pumpPpcWasmJit() {
+  const state = ppcWasmJit;
+  if (!state || state.cancelled || !machine || stopping || failed) return;
+  const retired = machine.takePpcWasmJitRetired();
+  if (retired) {
+    for (let i = 0; i < retired.length; i += 1) {
+      const handle = retired[i];
+      if (state.table) {
+        releasePpcWasmJitSlot(state, handle);
+      } else {
+        delete state.runs[handle];
+      }
+    }
+  }
+  const jobs = machine.takePpcWasmJitCompiles();
+  if (!jobs || jobs.length === 0) return;
+  for (const job of jobs) {
+    const bytes = job.wasmBytes;
+    const jobId = job.id;
+    WebAssembly.compile(bytes)
+      .then((module) => {
+        if (state.cancelled || ppcWasmJit !== state || !machine || stopping || failed) return null;
+        return WebAssembly.instantiate(module, state.imports);
+      })
+      .then((instance) => {
+        if (!instance || state.cancelled || ppcWasmJit !== state || !machine || stopping || failed) return;
+        // Link against the exact call_indirect ABI before publishing a handle.
+        // A funcref table accepts any signature, and JS arity misses i64 vs i32.
+        // This module imports env.run(i32, i32) -> i32 and never executes it.
+        state.runValidator ??= new WebAssembly.Module(new Uint8Array([
+          0, 97, 115, 109, 1, 0, 0, 0,
+          1, 7, 1, 96, 2, 127, 127, 1, 127,
+          2, 11, 1, 3, 101, 110, 118, 3, 114, 117, 110, 0, 0,
+        ]));
+        new WebAssembly.Instance(state.runValidator, { env: instance.exports });
+        if (state.table) {
+          const slot = allocPpcWasmJitSlot(state.table);
+          let installed = false;
+          try {
+            state.table.set(slot, instance.exports.run);
+            installed = !!machine.completePpcWasmJitCompile(jobId, slot);
+          } catch (err) {
+            try { state.table.set(slot, null); } catch {}
+            ppcJitTableFreeSlots.push(slot);
+            throw err;
+          }
+          if (installed) {
+            state.allocatedSlots.add(slot);
+          } else {
+            state.table.set(slot, null);
+            ppcJitTableFreeSlots.push(slot);
+          }
+        } else {
+          const handle = state.nextHandle++;
+          if (machine.completePpcWasmJitCompile(jobId, handle)) {
+            state.runs[handle] = instance.exports.run;
+          }
+        }
+      })
+      .catch(() => {
+        // Declined or failed module compilation releases the pending slot and
+        // leaves execution on the interpreter.
+        if (!state.cancelled && ppcWasmJit === state && machine && !stopping && !failed) {
+          machine.cancelPpcWasmJitCompile?.(jobId);
+        }
+      });
+  }
+}
 
 // Guest-visible QuickDraw/QD3D compute runs in a dedicated WebGPU worker. The
 // wasm proxy calls this global and blocks until the reply is published.
@@ -173,7 +349,7 @@ self.onmessage = async (event) => {
       startGpuCompute(message);
       reply({ type: "progress", progress: JSON.stringify("LoadingExecutable") });
       const bindings = await import(message.moduleUrl);
-      await bindings.default(message.wasmUrl);
+      const wasmExports = await bindings.default(message.wasmUrl);
       if (typeof bindings.WorkerMachine.runtimeProtocolVersion !== "function"
           || bindings.WorkerMachine.runtimeProtocolVersion() !== PROTOCOL_VERSION) {
         throw new Error("Runtime Wasm assets use an incompatible protocol");
@@ -186,6 +362,7 @@ self.onmessage = async (event) => {
       );
       booting = false;
       applyGpuCompute();
+      startPpcWasmJit(wasmExports, !!message.ppcWasmJit);
       publishSaveFiles("ready");
       return;
     }
@@ -198,6 +375,7 @@ self.onmessage = async (event) => {
     if (message.type === "shutdown") {
       disconnectRenderer();
       stopGpuCompute();
+      stopPpcWasmJit();
       stopping = true;
       await machine.flushSaves();
       machine.free();
@@ -237,6 +415,7 @@ self.onmessage = async (event) => {
         for (const draw of result.gpuFrame.draws) transfer.push(draw.vertices.buffer);
       }
       if (gpuCompute?.link) result.gpuComputeTiming = gpuCompute.link.timing();
+      pumpPpcWasmJit();
       publishSaveFiles();
       reply({ type: "frame", ...result, sequence: ++frameSequence }, transfer);
       return;
@@ -257,7 +436,7 @@ self.onmessage = async (event) => {
   } catch (error) {
     const fatal = !["importSave", "deleteSave"].includes(message.type);
     failed ||= fatal;
-    if (fatal) { disconnectRenderer(); stopGpuCompute(); }
+    if (fatal) { disconnectRenderer(); stopGpuCompute(); stopPpcWasmJit(); }
     reply({
       type: "error",
       fatal,

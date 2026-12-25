@@ -425,3 +425,409 @@ test('a runtime without GPU compute support releases the compute worker', async 
   assert.deepEqual(w.messages.map(m => [m.type, m.state, m.message]),
     [['gpuCompute', 'failed', 'Runtime does not support GPU compute']]);
 });
+
+function fakePpcJitExports() {
+  const noop = () => 0;
+  return {
+    memory: new WebAssembly.Memory({ initial: 1 }),
+    ppc_wasm_jit_lbz: noop,
+    ppc_wasm_jit_lhz: noop,
+    ppc_wasm_jit_lha: noop,
+    ppc_wasm_jit_lwz: noop,
+    ppc_wasm_jit_stb: noop,
+    ppc_wasm_jit_sth: noop,
+    ppc_wasm_jit_stw: noop,
+    ppc_wasm_jit_step: noop,
+    ppc_wasm_jit_code_changed: noop,
+  };
+}
+
+// Minimal valid WebAssembly module exporting `run(i32, i32) -> i32` returning 42.
+const MINIMAL_RUN_42_WASM = new Uint8Array([
+  0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+  0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f,
+  0x03, 0x02, 0x01, 0x00,
+  0x07, 0x07, 0x01, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x00,
+  0x0a, 0x06, 0x01, 0x04, 0x00, 0x41, 0x2a, 0x0b,
+]);
+
+test('PPC wasm JIT compiles queued regions asynchronously and dispatches installed handles', async () => {
+  const w = worker(() => 1, 6, false, { globals: { WebAssembly } });
+  const installed = [];
+  let queued = [{ id: 7, wasmBytes: MINIMAL_RUN_42_WASM }];
+  let retired = [];
+  let enabled = false;
+  w.override({
+    setPpcWasmJitEnabled: v => { enabled = v; return true; },
+    takePpcWasmJitCompiles: () => { const out = queued; queued = []; return out; },
+    takePpcWasmJitRetired: () => { const out = retired; retired = []; return out; },
+    completePpcWasmJitCompile: (id, handle) => { installed.push([id, handle]); return true; },
+  });
+  w.context.__exports = fakePpcJitExports();
+  vm.runInContext('startPpcWasmJit(__exports, true)', w.context);
+  assert.equal(enabled, true);
+
+  await w.send('frame');
+  const deadline = Date.now() + 2000;
+  while (installed.length === 0 && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.deepEqual(installed, [[7, 1]]);
+  assert.equal(w.context.self.systemlessPpcJitRun(1, 0, 0), 42);
+
+  // Retiring the handle on the next frame releases its dispatch slot.
+  retired = [1];
+  queued = [{ id: 8, wasmBytes: MINIMAL_RUN_42_WASM }];
+  await w.send('frame');
+  assert.equal(w.context.self.systemlessPpcJitRun(1, 0, 0), 0);
+  const retryDeadline = Date.now() + 2000;
+  while (installed.length < 2 && Date.now() < retryDeadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.deepEqual(installed, [[7, 1], [8, 2]]);
+  assert.equal(vm.runInContext('Object.keys(ppcWasmJit.runs).filter(key => key !== \'0\').length', w.context), 1);
+});
+
+test('PPC wasm JIT discards stale compile results without installing dispatch handles', async () => {
+  const w = worker(() => 1, 6, false, { globals: { WebAssembly } });
+  let queued = [{ id: 9, wasmBytes: MINIMAL_RUN_42_WASM }];
+  let completed = 0;
+  w.override({
+    setPpcWasmJitEnabled: () => true,
+    takePpcWasmJitCompiles: () => { const out = queued; queued = []; return out; },
+    takePpcWasmJitRetired: () => [],
+    completePpcWasmJitCompile: () => { completed += 1; return false; },
+  });
+  w.context.__exports = fakePpcJitExports();
+  vm.runInContext('startPpcWasmJit(__exports, true)', w.context);
+  await w.send('frame');
+  const deadline = Date.now() + 2000;
+  while (completed === 0 && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.equal(completed, 1);
+  assert.equal(w.context.self.systemlessPpcJitRun(1, 0, 0), 0);
+});
+
+test('PPC wasm JIT cancels a valid module without a run export before installation', async () => {
+  const w = worker(() => 1, 6, false, { globals: { WebAssembly } });
+  // An empty module compiles and instantiates successfully.
+  const empty = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+  let queued = [{ id: 17, wasmBytes: empty }];
+  const calls = [];
+  w.override({
+    setPpcWasmJitEnabled: () => true,
+    takePpcWasmJitCompiles: () => queued.splice(0),
+    takePpcWasmJitRetired: () => [],
+    completePpcWasmJitCompile: id => { calls.push(['complete', id]); return true; },
+    cancelPpcWasmJitCompile: id => { calls.push(['cancel', id]); return true; },
+  });
+  w.context.__exports = fakePpcJitExports();
+  vm.runInContext('startPpcWasmJit(__exports, true)', w.context);
+  await w.send('frame');
+  const deadline = Date.now() + 2000;
+  while (!calls.length && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.deepEqual(calls, [['cancel', 17]]);
+});
+
+test('PPC wasm JIT cancels a valid module with an incompatible run signature before installation', async () => {
+  const w = worker(() => 1, 6, false, { globals: { WebAssembly } });
+  // Same arity, but the first pointer is i64 instead of i32.
+  const wrongType = MINIMAL_RUN_42_WASM.slice();
+  wrongType[13] = 0x7e;
+  assert.equal(WebAssembly.validate(wrongType), true);
+  let queued = [{ id: 17, wasmBytes: wrongType }];
+  const calls = [];
+  w.override({
+    setPpcWasmJitEnabled: () => true,
+    takePpcWasmJitCompiles: () => queued.splice(0),
+    takePpcWasmJitRetired: () => [],
+    completePpcWasmJitCompile: id => { calls.push(['complete', id]); return true; },
+    cancelPpcWasmJitCompile: id => { calls.push(['cancel', id]); return true; },
+  });
+  w.context.__exports = fakePpcJitExports();
+  vm.runInContext('startPpcWasmJit(__exports, true)', w.context);
+  await w.send('frame');
+  const deadline = Date.now() + 2000;
+  while (!calls.length && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.deepEqual(calls, [['cancel', 17]]);
+});
+
+test('PPC wasm JIT cancels pending compiles and clears handles on shutdown', async () => {
+  let resolveCompile;
+  const fakeWasm = {
+    compile: () => new Promise(resolve => { resolveCompile = resolve; }),
+    instantiate: async () => ({ exports: { run: () => 99 } }),
+  };
+  const w = worker(() => 1, 6, false, { globals: { WebAssembly: fakeWasm } });
+  let queued = [{ id: 11, wasmBytes: MINIMAL_RUN_42_WASM }];
+  let completed = 0;
+  w.override({
+    setPpcWasmJitEnabled: () => true,
+    takePpcWasmJitCompiles: () => { const out = queued; queued = []; return out; },
+    takePpcWasmJitRetired: () => [],
+    completePpcWasmJitCompile: () => { completed += 1; return true; },
+    flushSaves: async () => {},
+    free() {},
+  });
+  w.context.__exports = fakePpcJitExports();
+  vm.runInContext('startPpcWasmJit(__exports, true)', w.context);
+  await w.send('frame');
+  await w.send('shutdown');
+  resolveCompile({});
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(completed, 0);
+  assert.equal(w.context.self.systemlessPpcJitRun(1, 0, 0), 0);
+});
+
+test('PPC wasm JIT installs compiled regions into growable WebAssembly.Table before completeCompile and recycles retired slots', async () => {
+  const w = worker(() => 1, 6, false, { globals: { WebAssembly } });
+  const table = new WebAssembly.Table({ initial: 0, element: 'anyfunc' });
+  const events = [];
+  let queued = [{ id: 21, wasmBytes: MINIMAL_RUN_42_WASM }];
+  let retired = [];
+  let tableMode = null;
+  let enabledCalls = [];
+  w.override({
+    setPpcWasmJitTableDispatch: v => { tableMode = v; },
+    setPpcWasmJitEnabled: v => { enabledCalls.push(v); return true; },
+    takePpcWasmJitCompiles: () => { const out = queued; queued = []; return out; },
+    takePpcWasmJitRetired: () => { const out = retired; retired = []; return out; },
+    completePpcWasmJitCompile: (id, slot) => {
+      assert.ok(slot > 0, `expected non-zero slot, got ${slot}`);
+      const fn = table.get(slot);
+      assert.equal(typeof fn, 'function');
+      assert.equal(fn(0, 0), 42);
+      events.push([id, slot]);
+      return true;
+    },
+    cancelPpcWasmJitCompile: () => true,
+  });
+  w.context.__exports = { ...fakePpcJitExports(), __indirect_function_table: table };
+  vm.runInContext('startPpcWasmJit(__exports, true)', w.context);
+  assert.equal(tableMode, true);
+  assert.deepEqual(enabledCalls, [true]);
+
+  await w.send('frame');
+  const deadline = Date.now() + 2000;
+  while (events.length < 1 && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.equal(events.length, 1);
+  const firstSlot = events[0][1];
+  assert.equal(table.get(firstSlot)(0, 0), 42);
+
+  retired = [firstSlot, firstSlot];
+  queued = [{ id: 22, wasmBytes: MINIMAL_RUN_42_WASM }];
+  await w.send('frame');
+  while (events.length < 2 && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.equal(events[1][1], firstSlot, 'retired table slot must be recycled');
+  assert.equal(table.get(firstSlot)(0, 0), 42);
+
+  vm.runInContext('stopPpcWasmJit()', w.context);
+  assert.deepEqual(enabledCalls, [true, false]);
+  assert.equal(table.get(firstSlot), null);
+});
+
+test('PPC wasm JIT rolls back table slots on stale reject or completeCompile throw and falls back on non-growable table', async () => {
+  const w = worker(() => 1, 6, false, { globals: { WebAssembly } });
+  const fixedTable = new WebAssembly.Table({ initial: 1, maximum: 1, element: 'anyfunc' });
+  let tableMode = null;
+  w.override({
+    setPpcWasmJitTableDispatch: v => { tableMode = v; },
+    setPpcWasmJitEnabled: () => true,
+    takePpcWasmJitCompiles: () => [],
+    takePpcWasmJitRetired: () => [],
+    completePpcWasmJitCompile: () => false,
+    cancelPpcWasmJitCompile: () => true,
+  });
+  w.context.__exports = { ...fakePpcJitExports(), __indirect_function_table: fixedTable };
+  vm.runInContext('startPpcWasmJit(__exports, true)', w.context);
+  assert.equal(tableMode, false);
+
+  const growTable = new WebAssembly.Table({ initial: 1, element: 'anyfunc' });
+  let queued = [
+    { id: 31, wasmBytes: MINIMAL_RUN_42_WASM },
+    { id: 32, wasmBytes: MINIMAL_RUN_42_WASM },
+  ];
+  const cancelled = [];
+  let seen = 0;
+  w.override({
+    setPpcWasmJitTableDispatch: v => { tableMode = v; },
+    setPpcWasmJitEnabled: () => true,
+    takePpcWasmJitCompiles: () => { const out = queued; queued = []; return out; },
+    takePpcWasmJitRetired: () => [],
+    completePpcWasmJitCompile: (id) => {
+      seen += 1;
+      if (id === 31) return false;
+      throw new Error('simulated completeCompile failure');
+    },
+    cancelPpcWasmJitCompile: id => { cancelled.push(id); return true; },
+  });
+  w.context.__exports = { ...fakePpcJitExports(), __indirect_function_table: growTable };
+  vm.runInContext('startPpcWasmJit(__exports, true)', w.context);
+  assert.equal(tableMode, true);
+  await w.send('frame');
+  const deadline = Date.now() + 2000;
+  while ((seen < 2 || cancelled.length < 1) && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.equal(seen, 2);
+  assert.deepEqual(cancelled, [32]);
+  for (let i = 0; i < growTable.length; i += 1) {
+    assert.equal(growTable.get(i), null, `slot ${i} must be cleared after reject/throw rollback`);
+  }
+});
+
+function bootableWorker({ wasmExports, createMachine, globals = {} }) {
+  const messages = [];
+  const bindings = {
+    default: async () => wasmExports,
+    WorkerMachine: {
+      runtimeProtocolVersion: () => 8,
+      create: async (...args) => createMachine(...args),
+    },
+  };
+  const context = vm.createContext({
+    URL,
+    Uint8Array,
+    WebAssembly,
+    loadModule: async () => bindings,
+    ...globals,
+    self: {
+      location: { href: 'https://example.test/emulator-worker.js?runtime=test' },
+      postMessage(message) { messages.push(message); },
+    },
+    performance: { now: () => 0 },
+  });
+  vm.runInContext(
+    fs.readFileSync(path.join(__dirname, '../src/emulator-worker.js'), 'utf8')
+      .replace('await import(message.moduleUrl)', 'await loadModule(message.moduleUrl)'),
+    context,
+  );
+  return {
+    context,
+    messages,
+    send: (type, fields = {}) => context.self.onmessage({ data: { type, generation: 1, ...fields } }),
+    boot: (fields = {}) => context.self.onmessage({
+      data: {
+        type: 'boot',
+        generation: 1,
+        protocolVersion: 8,
+        moduleUrl: 'https://example.test/systemless.js',
+        wasmUrl: 'https://example.test/systemless_bg.wasm',
+        gameBytes: new ArrayBuffer(4),
+        config: '{}',
+        pluginForks: [],
+        ...fields,
+      },
+    }),
+  };
+}
+
+test('worker boot keeps PPC wasm JIT disabled when ppcWasmJit is omitted or false', async () => {
+  for (const bootFields of [{}, { ppcWasmJit: false }]) {
+    const enabledCalls = [];
+    let tableDispatchCalls = 0;
+    let takeCompilesCalls = 0;
+    const table = new WebAssembly.Table({ initial: 1, element: 'anyfunc' });
+    const w = bootableWorker({
+      wasmExports: { ...fakePpcJitExports(), __indirect_function_table: table },
+      createMachine: () => ({
+        saveFilesVersion: () => '0',
+        saveFiles: () => [],
+        setPpcWasmJitTableDispatch: () => { tableDispatchCalls += 1; },
+        setPpcWasmJitEnabled: v => { enabledCalls.push(v); return true; },
+        takePpcWasmJitCompiles: () => { takeCompilesCalls += 1; return []; },
+        takePpcWasmJitRetired: () => [],
+        completePpcWasmJitCompile: () => { throw new Error('must not compile when disabled'); },
+        cancelPpcWasmJitCompile: () => true,
+        runFrame: () => ({ lastSteps: 100, guestTick: 1, running: true, uiTracking: false }),
+        flushSaves: async () => {},
+        free() {},
+      }),
+    });
+
+    await w.boot(bootFields);
+    assert.ok(w.messages.some(m => m.type === 'ready'), 'boot must publish ready');
+    assert.deepEqual(enabledCalls, [false]);
+    assert.equal(tableDispatchCalls, 0);
+
+    await w.send('frame');
+    assert.equal(takeCompilesCalls, 0);
+
+    await w.send('shutdown');
+    assert.ok(w.messages.some(m => m.type === 'stopped'));
+  }
+});
+
+test('worker boot with ppcWasmJit enabled compiles, installs, executes a hot-loop region, and cleans up on shutdown', async () => {
+  const table = new WebAssembly.Table({ initial: 1, element: 'anyfunc' });
+  const enabledCalls = [];
+  let tableMode = null;
+  let queued = [{ id: 201, wasmBytes: MINIMAL_RUN_42_WASM }];
+  let installedSlot = null;
+  let regionRuns = 0;
+  let lastRegionResult = 0;
+
+  const w = bootableWorker({
+    wasmExports: { ...fakePpcJitExports(), __indirect_function_table: table },
+    createMachine: () => ({
+      saveFilesVersion: () => '0',
+      saveFiles: () => [],
+      ppcWasmJitFunctionTable: () => table,
+      setPpcWasmJitTableDispatch: v => { tableMode = v; },
+      setPpcWasmJitEnabled: v => { enabledCalls.push(v); return true; },
+      takePpcWasmJitCompiles: () => { const out = queued; queued = []; return out; },
+      takePpcWasmJitRetired: () => [],
+      completePpcWasmJitCompile: (id, slot) => {
+        assert.equal(id, 201);
+        assert.ok(slot > 0);
+        installedSlot = slot;
+        return true;
+      },
+      cancelPpcWasmJitCompile: () => true,
+      runFrame: () => {
+        if (installedSlot !== null) {
+          const fn = table.get(installedSlot);
+          assert.equal(typeof fn, 'function');
+          lastRegionResult = fn(0, 0);
+          regionRuns += 1;
+        }
+        return { lastSteps: 2048, guestTick: regionRuns + 1, running: true, uiTracking: false };
+      },
+      flushSaves: async () => {},
+      free() {},
+    }),
+  });
+
+  await w.boot({ ppcWasmJit: true });
+  assert.ok(w.messages.some(m => m.type === 'ready'));
+  assert.equal(tableMode, true);
+  assert.deepEqual(enabledCalls, [true]);
+
+  // Frame 1 pumps and asynchronously compiles + installs the queued region.
+  await w.send('frame');
+  const deadline = Date.now() + 2000;
+  while (installedSlot === null && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.ok(installedSlot !== null && installedSlot > 0, 'region must be installed into table');
+
+  // Frame 2 dispatches and executes the installed region from the function table.
+  await w.send('frame');
+  assert.equal(regionRuns, 1);
+  assert.equal(lastRegionResult, 42);
+
+  // Shutdown disables JIT before clearing the table slot.
+  await w.send('shutdown');
+  assert.deepEqual(enabledCalls, [true, false]);
+  assert.equal(table.get(installedSlot), null);
+  assert.ok(w.messages.some(m => m.type === 'stopped'));
+});

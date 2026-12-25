@@ -285,6 +285,8 @@ fn ppc_loaded_app_runs_through_fixture_runner() {
         rave: Default::default(),
         glm_page_free_all_queue: VecDeque::new(),
         glm_error: 0,
+        #[cfg(feature = "ppc-jit-wasm")]
+        wasm_jit: Default::default(),
         draw_sprocket: PpcDrawSprocketState::default(),
     });
     let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());

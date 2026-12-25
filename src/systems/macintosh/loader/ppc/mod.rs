@@ -208,6 +208,8 @@ pub use dispatch_system::PpcSystemCompatibilityOperation;
 pub(super) use dispatch_window::*;
 mod pef_dump;
 mod theme;
+#[cfg(feature = "ppc-jit-wasm")]
+pub mod wasm_jit;
 use dispatch_time::ppc_sync_vbl_task_links;
 #[cfg(test)]
 pub(crate) use dispatch_time::{

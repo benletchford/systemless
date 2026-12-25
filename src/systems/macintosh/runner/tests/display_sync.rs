@@ -188,6 +188,8 @@ fn ppc_gui_cpu_slice_defers_front_buffer_sync_until_composite() {
         rave: Default::default(),
         glm_page_free_all_queue: VecDeque::new(),
         glm_error: 0,
+        #[cfg(feature = "ppc-jit-wasm")]
+        wasm_jit: Default::default(),
         draw_sprocket: PpcDrawSprocketState {
             front_buffer_gworld: PPC_DSP_BACK_GWORLD,
             back_buffer_gworld: PPC_MAIN_GWORLD,
@@ -529,6 +531,8 @@ fn ppc_completed_q3_frame_renders_before_host_front_buffer_sync() {
         rave: Default::default(),
         glm_page_free_all_queue: VecDeque::new(),
         glm_error: 0,
+        #[cfg(feature = "ppc-jit-wasm")]
+        wasm_jit: Default::default(),
         draw_sprocket: PpcDrawSprocketState::default(),
     });
     let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());

@@ -2824,14 +2824,43 @@ impl PpcLoadedApp {
                             &mut handle_import,
                         )
                 } else {
-                    self.cpu.run_with_imports_and_cycle_handler(
-                        &mut self.memory,
-                        remaining_cycles,
-                        self.halt_pc,
-                        self.import_trap_base,
-                        PPC_IMPORT_SLOT_COUNT,
-                        &mut handle_import,
-                    )
+                    #[cfg(feature = "ppc-jit-wasm")]
+                    {
+                        if self.wasm_jit.is_enabled() {
+                            let wasm_jit = &mut self.wasm_jit;
+                            self.cpu.run_with_imports_and_cycle_handler_and_trace(
+                                &mut self.memory,
+                                remaining_cycles,
+                                self.halt_pc,
+                                self.import_trap_base,
+                                PPC_IMPORT_SLOT_COUNT,
+                                &mut handle_import,
+                                |cpu, mem, rem, halt, trap, imp| {
+                                    wasm_jit.trace_hook(cpu, mem, rem, halt, trap, imp)
+                                },
+                            )
+                        } else {
+                            self.cpu.run_with_imports_and_cycle_handler(
+                                &mut self.memory,
+                                remaining_cycles,
+                                self.halt_pc,
+                                self.import_trap_base,
+                                PPC_IMPORT_SLOT_COUNT,
+                                &mut handle_import,
+                            )
+                        }
+                    }
+                    #[cfg(not(feature = "ppc-jit-wasm"))]
+                    {
+                        self.cpu.run_with_imports_and_cycle_handler(
+                            &mut self.memory,
+                            remaining_cycles,
+                            self.halt_pc,
+                            self.import_trap_base,
+                            PPC_IMPORT_SLOT_COUNT,
+                            &mut handle_import,
+                        )
+                    }
                 };
                 presentation.set_guest_stores(false);
                 total_cycles = total_cycles.saturating_add(ppc_run_result_cycles(step_result));
