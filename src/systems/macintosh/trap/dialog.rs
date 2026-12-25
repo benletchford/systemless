@@ -5609,10 +5609,15 @@ impl super::TrapDispatcher {
             let word = (repeated && allow_word).then(|| {
                 let glyph = self.te_hit_test(bus, text_handle, point, TextHit::Glyph);
                 self.modal_word_bounds(bus, text_handle, glyph as usize)
-            }).filter(|&(start, end)| {
-                !extend || (start < end
-                    && bus.read_word(te_ptr + Self::TE_SEL_START_OFFSET) == start
-                    && bus.read_word(te_ptr + Self::TE_SEL_END_OFFSET) == end)
+            }).and_then(|(start, end)| {
+                if !extend {
+                    return Some((start, end));
+                }
+                // A word drag may have grown in either direction. Keep the
+                // fixed left edge and snap the moving edge to the hit word.
+                let left = bus.read_word(te_ptr + Self::TE_SEL_START_OFFSET);
+                let right = bus.read_word(te_ptr + Self::TE_SEL_END_OFFSET);
+                (left <= start && start < end && end <= right).then_some((left, end))
             });
             // As in TEClick, Shift keeps the opposite end of the selection fixed.
             let anchor = if extend {
