@@ -5434,7 +5434,7 @@ impl super::TrapDispatcher {
     }
 
     fn modal_literal_control(byte: u8) -> bool {
-        matches!(byte, 0x01 | 0x02 | 0x04..=0x07 | 0x0A..=0x0C | 0x0E | 0x0F | 0x11..=0x1A)
+        matches!(byte, 0x01 | 0x02 | 0x04..=0x07 | 0x0A..=0x0C | 0x0E..=0x1A)
     }
 
     fn modal_word_bounds(&self, bus: &MacMemoryBus, handle: u32, pos: usize) -> (u16, u16) {
@@ -14651,8 +14651,8 @@ impl super::TrapDispatcher {
                                     crate::dialog_manager::DialogFilterDecision::Unhandled => {
                                         let char_code = (e.message & 0xFF) as u8;
                                         let key_code = ((e.message >> 8) & 0xFF) as u8;
-                                        // Mac OS 8.1 inserts literal control bytes, including Control-J (0x0A).
-                                        // Keep function-key events (0x10) out of the field.
+                                        // Mac OS 8.1 inserts 0x10 from Control-P or an
+                                        // unhandled function key as a down arrow.
                                         if Self::modal_literal_control(char_code)
                                             || matches!(char_code, 0x08 | 0x1C | 0x1D)
                                             || (matches!(char_code, 0x1E | 0x1F)
