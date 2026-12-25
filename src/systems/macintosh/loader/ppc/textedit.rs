@@ -1766,11 +1766,11 @@ pub(super) fn ppc_te_word_bounds_with_lf(
     let is_space = |b: u8| matches!(b, b' ' | 0xCA); // MacRoman nonbreaking space
     // Roman TextEdit joins hyphenated letters, but splits numeric ranges
     // and repeated hyphens. Keep accented MacRoman letters eligible.
-    // Spacing acute and diaeresis (0xAB, 0xAC) also split words.
+    // A literal Forward Delete byte in stored text splits words like punctuation.
     let macroman_separator = |b: u8| {
         matches!(
             b,
-            0xA0..=0xA6 | 0xA8..=0xAD | 0xB0..=0xBD | 0xC0..=0xC9
+            0x7F | 0xA0..=0xA6 | 0xA8..=0xAD | 0xB0..=0xBD | 0xC0..=0xC9
                 | 0xD0..=0xD7 | 0xDA..=0xDD | 0xE0..=0xE4 | 0xF0
         )
     };
