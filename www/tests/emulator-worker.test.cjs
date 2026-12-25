@@ -15,6 +15,7 @@ function worker(steps = () => 1, frameTicks = 6, cloneTransfers = false, options
   let running = true;
   let uiTracking = false;
   const stub = {
+    takeDiscChanges: () => undefined,
     saveFilesVersion: () => "0",
     saveFiles: () => [],
     keyDown: key => keys.add(key),
@@ -717,7 +718,7 @@ function bootableWorker({ wasmExports, createMachine, globals = {} }) {
   const bindings = {
     default: async () => wasmExports,
     WorkerMachine: {
-      runtimeProtocolVersion: () => 8,
+      runtimeProtocolVersion: () => 9,
       create: async (...args) => createMachine(...args),
     },
   };
@@ -746,7 +747,7 @@ function bootableWorker({ wasmExports, createMachine, globals = {} }) {
       data: {
         type: 'boot',
         generation: 1,
-        protocolVersion: 8,
+        protocolVersion: 9,
         moduleUrl: 'https://example.test/systemless.js',
         wasmUrl: 'https://example.test/systemless_bg.wasm',
         gameBytes: new ArrayBuffer(4),
@@ -767,6 +768,7 @@ test('worker boot keeps m68k wasm JIT disabled when m68kWasmJit is omitted or fa
     const w = bootableWorker({
       wasmExports: { ...fakeM68kJitExports(), __indirect_function_table: table },
       createMachine: () => ({
+        takeDiscChanges: () => undefined,
         saveFilesVersion: () => '0',
         saveFiles: () => [],
         setM68kWasmJitTableDispatch: () => { tableDispatchCalls += 1; },
@@ -806,6 +808,7 @@ test('worker boot with m68kWasmJit enabled compiles, installs, executes a hot-lo
   const w = bootableWorker({
     wasmExports: { ...fakeM68kJitExports(), __indirect_function_table: table },
     createMachine: () => ({
+      takeDiscChanges: () => undefined,
       saveFilesVersion: () => '0',
       saveFiles: () => [],
       m68kWasmJitFunctionTable: () => table,
@@ -857,4 +860,58 @@ test('worker boot with m68kWasmJit enabled compiles, installs, executes a hot-lo
   assert.deepEqual(enabledCalls, [true, false]);
   assert.equal(table.get(installedSlot), null);
   assert.ok(w.messages.some(m => m.type === 'stopped'));
+});
+test('disc commands publish the mounted list and busy removal leaves the guest running', async () => {
+  const w = worker();
+  const mounted = [[-2, 'Disc 1']];
+  let changes;
+  w.override({
+    takeDiscChanges() { const result = changes; changes = undefined; return result; },
+    insertDisc(bytes) {
+      assert.deepEqual([...bytes], [10, 20]);
+      changes = JSON.stringify(mounted);
+    },
+    removeDisc(reference) { assert.equal(reference, -2); throw 'volume is busy'; },
+  });
+  await w.send('insertDisc', { bytes: new Uint8Array([10, 20]).buffer });
+  await w.send('removeDisc', { reference: -2 });
+  await w.send('frame');
+  assert.deepEqual(JSON.parse(w.messages[0].discs), mounted);
+  assert.equal(w.messages[0].completed, true);
+  assert.equal(w.messages[1].fatal, false);
+  assert.match(w.messages[1].message, /volume is busy$/);
+  assert.equal(w.messages[2].type, 'frame');
+
+  changes = '[]'; // The guest unmounts the disc between host requests.
+  await w.send('frame');
+  assert.deepEqual(JSON.parse(w.messages[3].discs), []);
+  assert.equal(w.messages[3].completed, undefined);
+  assert.equal(w.messages[4].type, 'frame');
+});
+
+test('a Wasm trap during a disc command stops further guest execution', async () => {
+  for (const operation of ['insertDisc', 'removeDisc']) {
+    const w = worker(() => 1, 6, false, { globals: { WebAssembly } });
+    w.override({
+      [operation]() { throw new WebAssembly.RuntimeError('unreachable'); },
+    });
+    await w.send(operation, { bytes: new ArrayBuffer(1), reference: -2 });
+    await w.send('frame');
+    assert.equal(w.messages[0].operation, operation);
+    assert.equal(w.messages[0].fatal, true);
+    assert.equal(w.frames.length, 0);
+  }
+});
+
+test('unexpected binding errors during disc changes stop the guest', async () => {
+  for (const operation of ['insertDisc', 'removeDisc']) {
+    const w = worker();
+    w.override({
+      [operation]() { throw new RangeError('Maximum call stack size exceeded'); },
+    });
+    await w.send(operation, { bytes: new ArrayBuffer(1), reference: -2 });
+    await w.send('frame');
+    assert.equal(w.messages[0].fatal, true);
+    assert.equal(w.frames.length, 0);
+  }
 });

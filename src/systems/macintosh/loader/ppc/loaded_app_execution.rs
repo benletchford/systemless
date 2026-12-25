@@ -2310,6 +2310,12 @@ impl PpcLoadedApp {
                     // may outlive this dispatch call or be retained in its
                     // returned action.
                     let action = process_file_system.with_mut(|file_system| {
+                        if let PpcImportDispatcherTarget::UnmountVolume { parameter_block } = binding.dispatcher_target {
+                            let result = event_queue.with_mut(|queue| {
+                                ppc_unmount_volume(cpu, memory, file_system, queue, parameter_block)
+                            });
+                            return Some(PpcImportAction::Return(ppc_i16_result(result)));
+                        }
                         let ProcessFileSystemState {
                             launched_app_path,
                             files,

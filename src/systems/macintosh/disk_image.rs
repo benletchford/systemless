@@ -83,13 +83,8 @@ pub fn looks_like_dc42_or_hfs(bytes: &[u8]) -> bool {
 }
 
 pub fn extract_dc42_or_hfs(bytes: &[u8]) -> Result<Option<DiskImageContents>, String> {
-    if udif::recognizes(bytes) {
-        let decoded = udif::decode(bytes)?;
-        return extract_uncompressed(&decoded, false)?
-            .map(|(contents, _)| Some(contents))
-            .ok_or_else(|| "UDIF image contains no supported HFS filesystem".to_owned());
-    }
-    extract_uncompressed(bytes, false).map(|image| image.map(|(contents, _)| contents))
+    extract_disk_image(bytes, false, HfsPlusRoot::LaunchPath)
+        .map(|image| image.map(|(contents, _)| contents))
 }
 
 /// Extract an image whose format may be described by its resource fork.
@@ -99,7 +94,7 @@ pub fn extract_forked_image(data: &[u8], rsrc: &[u8]) -> Result<Option<DiskImage
         return extract_dc42_or_hfs(data);
     };
     let decoded = ndif::decode(data, &bcem.data)?;
-    extract_uncompressed(&decoded, false)?
+    extract_uncompressed(&decoded, false, HfsPlusRoot::LaunchPath)?
         .map(|(contents, _)| Some(contents))
         .ok_or_else(|| "NDIF image contains no supported HFS filesystem".to_owned())
 }
@@ -115,20 +110,35 @@ pub type DeferredDataRanges = Vec<Option<std::ops::Range<usize>>>;
 pub fn extract_dc42_or_hfs_deferring_data(
     bytes: &[u8],
 ) -> Result<Option<(DiskImageContents, DeferredDataRanges)>, String> {
+    extract_disk_image(bytes, true, HfsPlusRoot::LaunchPath)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum HfsPlusRoot {
+    /// Stable prefix used by existing executable paths and web packs.
+    LaunchPath,
+    /// File Manager volume name for an image inserted while the guest runs.
+    VolumeName,
+}
+
+pub(crate) fn extract_disk_image(
+    bytes: &[u8],
+    defer_data: bool,
+    root: HfsPlusRoot,
+) -> Result<Option<(DiskImageContents, DeferredDataRanges)>, String> {
     if udif::recognizes(bytes) {
-        return extract_dc42_or_hfs(bytes).map(|image| {
-            image.map(|contents| {
-                let ranges = vec![None; contents.files.len()];
-                (contents, ranges)
-            })
-        });
+        let decoded = udif::decode(bytes)?;
+        return extract_uncompressed(&decoded, false, root)?
+            .map(Some)
+            .ok_or_else(|| "UDIF image contains no supported HFS filesystem".to_owned());
     }
-    extract_uncompressed(bytes, true)
+    extract_uncompressed(bytes, defer_data, root)
 }
 
 fn extract_uncompressed(
     bytes: &[u8],
     defer_data: bool,
+    root: HfsPlusRoot,
 ) -> Result<Option<(DiskImageContents, DeferredDataRanges)>, String> {
     if !looks_like_dc42_or_hfs(bytes) {
         return Ok(None);
@@ -137,7 +147,7 @@ fn extract_uncompressed(
     let filesystem = filesystem_payload(bytes);
     match raw_filesystem_signature(filesystem) {
         Some(HFS_PLUS_SIGNATURE | HFSX_SIGNATURE) => {
-            return extract_hfsplus(filesystem).map(|contents| {
+            return extract_hfsplus(filesystem, root).map(|contents| {
                 let ranges = vec![None; contents.files.len()];
                 Some((contents, ranges))
             });
@@ -398,7 +408,7 @@ fn dc42_data_range(bytes: &[u8]) -> Option<(usize, usize)> {
     (data_end <= bytes.len()).then_some((DC42_HEADER_LEN, data_end))
 }
 
-fn extract_hfsplus(bytes: &[u8]) -> Result<DiskImageContents, String> {
+fn extract_hfsplus(bytes: &[u8], root: HfsPlusRoot) -> Result<DiskImageContents, String> {
     let mut reader = std::io::Cursor::new(bytes);
     let volume = hfsplus::volume::VolumeHeader::parse(&mut reader)
         .map_err(|e| format!("failed to parse HFS+ image: {e}"))?;
@@ -414,10 +424,18 @@ fn extract_hfsplus(bytes: &[u8]) -> Result<DiskImageContents, String> {
         )
     };
 
-    // HFS+ stores the volume name in catalog thread records rather than the
-    // volume header. Keep the same deterministic VFS mount shape as nameless
-    // disk-image payloads instead of guessing from optional catalog metadata.
-    let volume_name = "HFS+ Disk Image".to_string();
+    let catalog_name = match root {
+        HfsPlusRoot::LaunchPath => None,
+        HfsPlusRoot::VolumeName => {
+            use hfsplus::catalog::{list_directory, CNID_ROOT_FOLDER, CNID_ROOT_PARENT};
+            list_directory(&mut reader, &volume, &catalog, CNID_ROOT_PARENT)
+                .map_err(|e| format!("failed to read HFS+ root folder: {e}"))?
+                .into_iter()
+                .find(|entry| entry.cnid == CNID_ROOT_FOLDER && entry.kind == hfsplus::EntryKind::Directory)
+                .and_then(|entry| clean_component(&entry.name))
+        }
+    };
+    let volume_name = catalog_name.unwrap_or_else(|| "HFS+ Disk Image".to_string());
     let mut dirs = vec![volume_name.clone()];
     let mut files = Vec::new();
     collect_hfsplus_directory(
@@ -426,9 +444,6 @@ fn extract_hfsplus(bytes: &[u8]) -> Result<DiskImageContents, String> {
         &catalog,
         extents.as_ref(),
         &volume_name,
-        hfsplus::catalog::CNID_ROOT_FOLDER,
-        "",
-        "",
         &mut dirs,
         &mut files,
     )?;
@@ -456,44 +471,44 @@ fn extract_hfsplus(bytes: &[u8]) -> Result<DiskImageContents, String> {
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn collect_hfsplus_directory<R: Read + Seek>(
     reader: &mut R,
     volume: &hfsplus::volume::VolumeHeader,
     catalog: &hfsplus::btree::BTreeHeaderRecord,
     extents: Option<&hfsplus::btree::BTreeHeaderRecord>,
     volume_name: &str,
-    parent_cnid: u32,
-    raw_dir: &str,
-    vfs_dir: &str,
     dirs: &mut Vec<String>,
     files: &mut Vec<DiskImageFile>,
 ) -> Result<(), String> {
-    let entries = hfsplus::catalog::list_directory(reader, volume, catalog, parent_cnid)
-        .map_err(|e| format!("failed to list HFS+ directory {vfs_dir}: {e}"))?;
-
-    for entry in entries {
+    // Preserve depth-first file order without using one call frame per
+    // directory. Files and folders share one catalog ID namespace, including
+    // the root. File IDs also identify overflow extents for both forks.
+    let root = hfsplus::catalog::CNID_ROOT_FOLDER;
+    let mut seen = std::collections::HashSet::from([root]);
+    let entries = hfsplus::catalog::list_directory(reader, volume, catalog, root)
+        .map_err(|e| format!("failed to list HFS+ root: {e}"))?;
+    let mut stack = vec![(root, String::new(), String::new(), entries.into_iter())];
+    while let Some((parent, raw_dir, vfs_dir, entries)) = stack.last_mut() {
+        let Some(entry) = entries.next() else {
+            stack.pop();
+            continue;
+        };
+        let parent_cnid = *parent;
         let Some(cleaned_name) = clean_component(&entry.name) else {
             continue;
         };
         let raw_path = join_path(raw_dir, &entry.name);
         let vfs_path = join_path(vfs_dir, &cleaned_name);
 
+        if !seen.insert(entry.cnid) {
+            return Err(format!("repeated HFS+ catalog ID {}", entry.cnid));
+        }
         match entry.kind {
             hfsplus::EntryKind::Directory => {
+                let children = hfsplus::catalog::list_directory(reader, volume, catalog, entry.cnid)
+                    .map_err(|e| format!("failed to list HFS+ directory {vfs_path}: {e}"))?;
                 dirs.push(prefixed_path(volume_name, &vfs_path));
-                collect_hfsplus_directory(
-                    reader,
-                    volume,
-                    catalog,
-                    extents,
-                    volume_name,
-                    entry.cnid,
-                    &raw_path,
-                    &vfs_path,
-                    dirs,
-                    files,
-                )?;
+                stack.push((entry.cnid, raw_path, vfs_path, children.into_iter()));
             }
             hfsplus::EntryKind::File | hfsplus::EntryKind::Symlink => {
                 let lookup_path = format!("/{raw_path}");

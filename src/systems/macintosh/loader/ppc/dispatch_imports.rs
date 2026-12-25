@@ -2561,6 +2561,9 @@ pub(crate) fn dispatch_supported_import(
         PpcImportDispatcherTarget::CloseComponent => Some(PpcImportAction::Return(ppc_i16_result(
             ppc_close_component(cpu, quicktime),
         ))),
+        PpcImportDispatcherTarget::UnmountVolume { .. } => {
+            unreachable!("unmount dispatch runs before borrowing catalog records")
+        }
         PpcImportDispatcherTarget::TrapAvailable => {
             // MPW's one-argument query infers the table from the trap word.
             // Apple TN NW13 (GestaltAvailable), citing IM:VI 3-8; the
