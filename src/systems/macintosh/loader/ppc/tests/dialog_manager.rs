@@ -2442,6 +2442,51 @@ fn modal_tab_back_keeps_overflowing_text_on_one_line() {
 }
 
 #[test]
+fn modal_drag_reveals_both_ends_of_overflowing_text() {
+    let (mut loaded, dialog, hit, _) = modal_edit_fixture();
+    let handle = loaded.memory.read_u32_be(dialog + PPC_DIALOG_TEXT_HANDLE_OFFSET).unwrap();
+    let mut step = |what, h, mouse_button| {
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = PPC_HALT_PC;
+        loaded.cpu.gpr[3] = 0;
+        loaded.cpu.gpr[4] = hit;
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_button, mouse_v: 18, mouse_h: h, ..PpcInputSnapshot::default()
+        });
+        loaded.set_event_queue([PpcQueuedEvent {
+            what, message: if what == 3 { 0x0d77 } else { 0 },
+            when: 70, where_v: 18, where_h: h, modifiers: 0,
+        }]);
+        let probe = loaded.run_with_hle_imports(64);
+        assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+        let ptr = loaded.memory.read_u32_be(handle).unwrap();
+        (
+            ppc_read_rect(&mut loaded.memory, ptr + PPC_TE_DEST_RECT_OFFSET).unwrap().1,
+            loaded.memory.read_u16_be(ptr + PPC_TE_SEL_START_OFFSET).unwrap(),
+            loaded.memory.read_u16_be(ptr + PPC_TE_SEL_END_OFFSET).unwrap(),
+        )
+    };
+    let mut tail = 20;
+    for _ in 0..40 {
+        tail = step(3, 100, false).0;
+    }
+    assert!(tail < 0);
+    let (_, anchor, end) = step(1, 120, true);
+    assert_eq!(anchor, end);
+    assert!(anchor > 0 && anchor < 40);
+    assert_eq!(step(0, 80, true).0, tail);
+    // Hold just outside each edge for up to one pass per character.
+    for _ in 0..40 {
+        step(0, 19, true);
+    }
+    assert_eq!(step(0, 19, true), (20, 0, anchor));
+    for _ in 0..40 {
+        step(0, 220, true);
+    }
+    assert_eq!(step(2, 220, false), (tail, anchor, 40));
+}
+
+#[test]
 fn modal_dialog_scrolls_single_line_text_with_the_caret() {
     let (mut loaded, dialog, hit, _) = modal_edit_fixture();
     let handle = loaded.memory.read_u32_be(dialog + PPC_DIALOG_TEXT_HANDLE_OFFSET).unwrap();

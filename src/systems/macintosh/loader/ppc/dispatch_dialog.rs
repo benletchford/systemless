@@ -6655,13 +6655,29 @@ fn ppc_modal_dialog(
                 let changed = ppc_with_dialog_edit_style(
                     window_list, memory, handles, vfs_resources, dialog, index, handle, fore_color,
                     |memory, _| {
+                        let ptr = ppc_te_record_ptr(memory, handle)?;
+                        let mut h = tracking.mouse_h.saturating_sub(bounds.1);
+                        // A horizontally scrolling field has an unbounded destination.
+                        // Probe a line height past the edge on each tracking pass so
+                        // even a pointer just outside the edge advances the selection.
+                        let mut scroll = false;
+                        if let Some((_, _, _, i16::MAX)) = ppc_read_rect(memory, ptr + PPC_TE_DEST_RECT_OFFSET) {
+                            let (_, left, _, right) = ppc_read_rect(memory, ptr + PPC_TE_VIEW_RECT_OFFSET)?;
+                            if h < left || h >= right {
+                                let (_, _, height, _) = ppc_te_metrics(memory, ptr);
+                                scroll = true;
+                                h = if h < left {
+                                    left.saturating_sub(height)
+                                } else {
+                                    right.saturating_add(height)
+                                };
+                            }
+                        }
                         let (offset, glyph) = ppc_te_hit_test(
                             memory, handles, handle,
-                            tracking.mouse_v.saturating_sub(bounds.0),
-                            tracking.mouse_h.saturating_sub(bounds.1),
+                            tracking.mouse_v.saturating_sub(bounds.0), h,
                             PpcCaretMode::Dialog,
                         )?;
-                        let ptr = ppc_te_record_ptr(memory, handle)?;
                         // Extend a double-click by whole words, keeping the
                         // original word selected across direction changes.
                         let (left, right) = if start == end {
@@ -6685,8 +6701,16 @@ fn ppc_modal_dialog(
                         }
                         let start_ptr = ptr + PPC_TE_SEL_START_OFFSET;
                         let end_ptr = ptr + PPC_TE_SEL_END_OFFSET;
+                        // Whole-word selection can stay unchanged while the
+                        // pointer tracks through a word wider than the field.
+                        let dest = ptr + PPC_TE_DEST_RECT_OFFSET;
+                        let scrolled = scroll && {
+                            let before = ppc_read_rect(memory, dest);
+                            ppc_scroll_dialog_line(memory, handles, handle, ptr, offset as u16);
+                            before != ppc_read_rect(memory, dest)
+                        };
                         if (memory.read_u16_be(start_ptr)?, memory.read_u16_be(end_ptr)?) == range {
-                            return Some(false);
+                            return Some(scrolled);
                         }
                         // Shift-click can select text on mouse-down alone.
                         // Cancel the click pair only when tracking changes that selection.
