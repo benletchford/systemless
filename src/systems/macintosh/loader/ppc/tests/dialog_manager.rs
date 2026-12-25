@@ -2810,6 +2810,63 @@ fn dialog_select_tab_arrows_and_typing_edit_the_active_field_and_redraw() {
 }
 
 #[test]
+fn modal_help_toggles_balloons_once_per_press_without_replacing_selected_text() {
+    let (mut loaded, dialog, item_hit_ptr, _) = modal_edit_fixture();
+    let handle = loaded
+        .memory
+        .read_u32_be(dialog + PPC_DIALOG_TEXT_HANDLE_OFFSET)
+        .unwrap();
+    let ptr = loaded.memory.read_u32_be(handle).unwrap();
+    let original =
+        ppc_te_text_bytes(&mut loaded.memory, &test_handle_records!(loaded), handle).unwrap();
+    loaded
+        .memory
+        .write_u16_be(ptr + PPC_TE_SEL_START_OFFSET, 1)
+        .unwrap();
+    loaded
+        .memory
+        .write_u16_be(ptr + PPC_TE_SEL_END_OFFSET, 3)
+        .unwrap();
+
+    for (what, message, modifiers, enabled) in [
+        (3, 0x0e05, 0x1000, true), // Control-E
+        (5, 0x0e05, 0x1000, true), // auto-key
+        (3, 0x7205, 0x0100, true), // Command-Help
+        (3, 0x7205, 0, false),     // Help
+        (5, 0x7205, 0, false),
+    ] {
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = PPC_HALT_PC;
+        loaded.cpu.gpr[3] = 0;
+        loaded.cpu.gpr[4] = item_hit_ptr;
+        loaded.set_event_queue([PpcQueuedEvent {
+            what,
+            message,
+            modifiers,
+            when: 0,
+            where_v: 0,
+            where_h: 0,
+        }]);
+        let probe = loaded.run_with_hle_imports(64);
+        assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+        assert_eq!(loaded.toolbox_startup.help_balloons_enabled, enabled);
+        assert_eq!(loaded.memory.read_u16_be(item_hit_ptr), Some(0));
+        assert_eq!(
+            loaded.memory.read_u16_be(ptr + PPC_TE_SEL_START_OFFSET),
+            Some(1)
+        );
+        assert_eq!(
+            loaded.memory.read_u16_be(ptr + PPC_TE_SEL_END_OFFSET),
+            Some(3)
+        );
+        assert_eq!(
+            ppc_te_text_bytes(&mut loaded.memory, &test_handle_records!(loaded), handle).unwrap(),
+            original
+        );
+    }
+}
+
+#[test]
 fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
     let (mut loaded, dialog, item_hit_ptr, item_text_handles) = modal_edit_fixture();
     // Macintosh Toolbox Essentials (1992), p. 6-88: Tab selects the whole
@@ -2906,11 +2963,6 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
         (0x7704, 0x0100, 0, 1, 1),
         (0x7704, 0, 0, 2, 2),
         (0x3308, 0, 0, 1, 1),
-        (0x0e05, 0x1000, 0, 2, 2),
-        (0x3308, 0, 0, 1, 1),
-        (0x7205, 0x0100, 0, 1, 1),
-        (0x7205, 0, 0, 2, 2),
-        (0x3308, 0, 0, 1, 1),
         (0x280b, 0x1000, 0, 2, 2),
         (0x3308, 0, 0, 1, 1),
         (0x250c, 0x1000, 0, 2, 2),
@@ -2997,8 +3049,6 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
                 | 0x0001
                 | 0x0204
                 | 0x7704
-                | 0x0e05
-                | 0x7205
                 | 0x280b
                 | 0x250c
                 | 0x740b
@@ -3013,7 +3063,6 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
                 0x1f0f => &b"i\x0failot"[..],
                 0x0001 | 0x7301 if modifiers & 0x0100 == 0 => &b"i\x01ailot"[..],
                 0x0204 | 0x7704 if modifiers & 0x0100 == 0 => &b"i\x04ailot"[..],
-                0x0e05 | 0x7205 if modifiers & 0x0100 == 0 => &b"i\x05ailot"[..],
                 0x280b | 0x740b if modifiers & 0x0100 == 0 => &b"i\x0bailot"[..],
                 0x250c => &b"i\x0cailot"[..],
                 0x790c if modifiers == 0 => &b"i\x0b\x0cailot"[..],
