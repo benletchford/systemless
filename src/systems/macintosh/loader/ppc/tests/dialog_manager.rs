@@ -2372,6 +2372,45 @@ fn modal_edit_fixture() -> (PpcLoadedApp, u32, u32, [u32; 2]) {
 }
 
 #[test]
+fn modal_tab_clips_single_line_text_without_hiding_the_last_word() {
+    fn inactive_field(count: usize) -> Vec<u8> {
+        let (mut loaded, _, hit, _) = modal_edit_fixture();
+        for message in [0x0061, 0x3120].into_iter()
+            .chain(std::iter::repeat_n(0x0d77, count))
+            .chain([0x3009])
+        {
+            loaded.cpu.pc = loaded.entry_pc;
+            loaded.cpu.lr = PPC_HALT_PC;
+            loaded.cpu.gpr[3] = 0;
+            loaded.cpu.gpr[4] = hit;
+            loaded.set_event_queue([PpcQueuedEvent {
+                what: 3, message, when: 0, where_v: 0, where_h: 0, modifiers: 0,
+            }]);
+            let probe = loaded.run_with_hle_imports(64);
+            assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
+        }
+        let front = ppc_front_buffer_for_gworld(&loaded.gworlds, PPC_MAIN_GWORLD).unwrap();
+        (0..100)
+            .flat_map(|y| (0..260).map(move |x| front.base_addr + y * front.row_bytes + x))
+            .map(|addr| loaded.memory.read_u8(addr).unwrap())
+            .collect()
+    }
+
+    // Extending the second word past the right edge must preserve its prefix.
+    let short = inactive_field(5);
+    let long = inactive_field(32);
+    let empty = inactive_field(0);
+    let mut ink = 0;
+    for (i, pixel) in short.iter().enumerate() {
+        if *pixel != empty[i] {
+            ink += 1;
+            assert_eq!(long[i], *pixel, "lost visible glyph at byte {i}");
+        }
+    }
+    assert!(ink > 0);
+}
+
+#[test]
 fn modal_tab_back_keeps_overflowing_text_on_one_line() {
     let (mut loaded, dialog, hit, _) = modal_edit_fixture();
     let mut press = |message| {
@@ -11122,7 +11161,7 @@ fn styled_dialog_text_lines_are_spaced_by_the_fonts_classic_line_height() {
         foreground: PpcRgbColor { red: 0, green: 0, blue: 0 },
         background: None,
     };
-    ppc_draw_styled_dialog_text(&mut loaded.memory, &loaded.gworlds, rect, b"H\rH", style, None);
+    ppc_draw_styled_dialog_text(&mut loaded.memory, &loaded.gworlds, rect, b"H\rH", style, PPC_DIALOG_ITEM_STATIC_TEXT, None);
     let mut first_ink = |rows: std::ops::Range<u32>| {
         rows.into_iter().find(|&row| {
             (0..100u32).any(|x| {
