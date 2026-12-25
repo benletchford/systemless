@@ -3517,12 +3517,18 @@ impl super::TrapDispatcher {
             .window_content_rect(bus, the_window)
             .unwrap_or_else(|| self.window_port_rect(bus, the_window));
         let old_update_rect = self.window_update_rect(bus, the_window);
-        // The menu bar covers the top of a partially hidden title. Its
-        // pixels must stay on the desktop when the window moves away.
+        let delta_v = v_global.wrapping_sub(old_port_rect.0);
+        // The structure region includes title rows behind the menu bar.
+        // Clip both the vacated area and the copy to the desktop without
+        // changing the guest region used for the next drag.
+        let desktop_top = if self.menu_bar_hidden {
+            0
+        } else {
+            self.desktop_gray_region_rect(bus).0
+        };
         let moved_pixels = old_structure.and_then(|mut rect| {
-            if !self.menu_bar_hidden {
-                rect.0 = rect.0.max(self.desktop_gray_region_rect(bus).0);
-            }
+            // On upward moves also skip rows whose destination is covered.
+            rect.0 = rect.0.max(desktop_top).max(desktop_top.saturating_sub(delta_v));
             self.save_screen_rect_pixels(bus, rect)
         });
         // A dialog's saved background belongs to screen coordinates, not
@@ -3542,7 +3548,6 @@ impl super::TrapDispatcher {
                 self.restore_dialog_pixels(bus, old_port_rect, background);
             }
         }
-        let delta_v = v_global.wrapping_sub(old_port_rect.0);
         let delta_h = h_global.wrapping_sub(old_port_rect.1);
         if delta_v != 0 || delta_h != 0 {
             // The save-under snapshot holds the screen beneath the window's
@@ -3648,7 +3653,9 @@ impl super::TrapDispatcher {
                 // structure would overwrite a background window with the
                 // desktop pattern. The windows behind are repainted below.
                 // Inside Macintosh Volume I (1985), I-296--I-297.
-                let mut desktop = vec![old_structure];
+                let mut exposed = old_structure;
+                exposed.0 = exposed.0.max(desktop_top);
+                let mut desktop = vec![exposed];
                 for window in self.window_list.windows() {
                     if !self.window_visible(bus, window) {
                         continue;

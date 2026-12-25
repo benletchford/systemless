@@ -8346,6 +8346,7 @@ fn move_window_keeps_the_full_title_in_the_guest_structure_region() {
     let sp = TEST_SP - 30;
     cpu.write_reg(Register::A7, sp);
     bus.write_bytes(sp, &[0; 30]);
+    bus.write_word(sp + 12, 0x0100); // visible
     bus.write_long(sp + 6, u32::MAX);
     bus.write_word(sp + 10, 4);
     bus.write_long(sp + 18, bounds);
@@ -8355,10 +8356,15 @@ fn move_window_keeps_the_full_title_in_the_guest_structure_region() {
 
     // Six title rows are behind the menu bar. DragGrayRgn must still
     // receive those rows so a return drag previews the actual drop.
+    let (screen, stride, _, _, _) = disp.screen_mode;
+    let menu = screen + 16 * stride + 150;
+    bus.write_byte(menu, 42);
     disp.move_window_to_global(&mut bus, &mut cpu, window, 106, 33, false);
+    assert_eq!(bus.read_byte(menu), 42, "title copy overwrote the menu bar");
     let rect = super::super::TrapDispatcher::region_handle_rect(&bus, structure).unwrap();
     assert_eq!(rect, (14, 105, 293, 374));
     disp.move_window_to_global(&mut bus, &mut cpu, window, 266, 189, false);
+    assert_eq!(bus.read_byte(menu), 42, "desktop erase overwrote the menu bar");
     let restored = super::super::TrapDispatcher::region_handle_rect(&bus, structure).unwrap();
     assert_eq!(restored.0, rect.0 + 156);
 }
