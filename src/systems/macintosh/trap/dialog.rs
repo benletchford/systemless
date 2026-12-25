@@ -5613,8 +5613,11 @@ impl super::TrapDispatcher {
                 if !extend {
                     return Some((start, end));
                 }
-                // A word drag may have grown in either direction. Keep the
-                // fixed left edge and snap the moving edge to the hit word.
+                // At the first caret of a word, Mac OS 8.1 uses the ordinary
+                // Shift anchor, even when the glyph belongs to a selected word.
+                if caret == start as i16 {
+                    return None;
+                }
                 let left = bus.read_word(te_ptr + Self::TE_SEL_START_OFFSET);
                 let right = bus.read_word(te_ptr + Self::TE_SEL_END_OFFSET);
                 (left <= start && start < end && end <= right).then_some((left, end))

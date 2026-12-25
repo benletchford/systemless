@@ -8754,13 +8754,16 @@
     #[test]
     fn modal_shift_click_after_word_drag_keeps_the_fixed_end() {
         // Double-click in "ab cde" and drag over both words. A rapid
-        // Shift-click back at the press snaps to the end of the hit word.
+        // Shift-click at a word start uses the ordinary Shift anchor.
+        // Inside the word it snaps to the end of the hit word.
         for (press, when, expected) in [
+            (224, 114, (0, 6)),
+            (243, 114, (0, 3)),
             (228, 114, (0, 2)),
             (250, 114, (0, 6)),
             (228, 128, (0, 1)),
         ] {
-            let release = if press == 228 { 310 } else { 220 };
+            let release = if press <= 228 { 310 } else { 220 };
             let result = modal_edit_mouse_sequence(
                 UiThemeId::ClassicSystem7, press, 1, 0, Some((1, (release, release, 0))),
                 &[(107, press, 0), (when, press, 0x0200)], false,
