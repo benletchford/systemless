@@ -200,6 +200,452 @@ fn std_tx_meas_matches_text_width_and_fills_font_info() {
     assert_ne!(loaded.memory.read_u16_be(info), Some(0), "ascent");
 }
 
+const TEXT_PEN: (i32, i32) = (40, 24);
+const TEXT_FILL: u16 = 0x55;
+const TEXT_PROC_RESULTS: u32 = SCRATCH + 0x300;
+
+/// An application with a 12-point port and room for text and callbacks.
+fn text_app() -> PpcLoadedApp {
+    let mut loaded = loaded_with(b"StdText");
+    loaded.quickdraw_text_size = 12;
+    loaded.quickdraw_text_mode = PPC_QD_TEXT_MODE_SRC_OR;
+    let port = *loaded.current_gworld;
+    loaded.quickdraw_fore_indices.insert(port, 255);
+    loaded
+}
+
+fn set_text_face(loaded: &mut PpcLoadedApp, face: u8) {
+    let port = *loaded.current_gworld;
+    loaded
+        .memory
+        .write_u8(port + PPC_CGRAF_PORT_TX_FACE_OFFSET, face)
+        .unwrap();
+}
+
+fn text_pen(loaded: &PpcLoadedApp) -> (i32, i32) {
+    (
+        i32::from(loaded.quickdraw_pen_h),
+        i32::from(loaded.quickdraw_pen_v),
+    )
+}
+
+/// Fill the canvas, move the pen to `TEXT_PEN`, run `draw` and return the
+/// pixels it changed with the pen advance.
+fn changed_text_pixels(
+    loaded: &mut PpcLoadedApp,
+    draw: impl FnOnce(&mut PpcLoadedApp),
+) -> (std::collections::BTreeMap<(i32, i32), u16>, i32) {
+    let port = *loaded.current_gworld;
+    let front =
+        ppc_live_front_buffer_for_gworld(&mut loaded.memory, &loaded.gworlds, port).unwrap();
+    let canvas = || (0..48).flat_map(|y| (0..240).map(move |x| (x, y)));
+    for point in canvas() {
+        assert!(ppc_quickdraw_write_raw_pixel(
+            &mut loaded.memory,
+            front,
+            point,
+            TEXT_FILL
+        ));
+    }
+    loaded.cpu.gpr[3] = TEXT_PEN.0 as u32;
+    loaded.cpu.gpr[4] = TEXT_PEN.1 as u32;
+    run_test_import(loaded, PpcImportDispatcherTarget::MoveTo);
+    draw(loaded);
+    let changed = canvas()
+        .filter_map(|point| {
+            let pixel = ppc_quickdraw_read_pixel(&mut loaded.memory, front, point)?;
+            (pixel != TEXT_FILL).then_some((point, pixel))
+        })
+        .collect();
+    (changed, text_pen(loaded).0 - TEXT_PEN.0)
+}
+
+/// StdText(byteCount, textAddr, numer, denom) with each Point as (v, h).
+fn std_text(
+    loaded: &mut PpcLoadedApp,
+    text: &[u8],
+    numer: (u16, u16),
+    denom: (u16, u16),
+) -> (std::collections::BTreeMap<(i32, i32), u16>, i32) {
+    loaded.memory.write_bytes(SCRATCH, text).unwrap();
+    changed_text_pixels(loaded, |loaded| {
+        loaded.cpu.gpr[3] = text.len() as u32;
+        loaded.cpu.gpr[4] = SCRATCH;
+        loaded.cpu.gpr[5] = (u32::from(numer.0) << 16) | u32::from(numer.1);
+        loaded.cpu.gpr[6] = (u32::from(denom.0) << 16) | u32::from(denom.1);
+        run_test_import(loaded, PpcImportDispatcherTarget::StdText);
+    })
+}
+
+/// `pixels` with each column mapped to the columns `numer/denom` gives it,
+/// measured from the pen.
+fn stretched_columns(
+    pixels: &std::collections::BTreeMap<(i32, i32), u16>,
+    numer: i32,
+    denom: i32,
+) -> std::collections::BTreeMap<(i32, i32), u16> {
+    let map = |x: i32| TEXT_PEN.0 + ((x - TEXT_PEN.0) * numer).div_euclid(denom);
+    pixels
+        .iter()
+        .flat_map(|(&(x, y), &pixel)| {
+            (map(x)..map(x + 1).max(map(x) + 1)).map(move |column| ((column, y), pixel))
+        })
+        .collect()
+}
+
+#[test]
+fn std_text_scales_columns_and_pen_advance_by_the_horizontal_ratio() {
+    // Inside Macintosh: Imaging With QuickDraw (1994), StdText: the text is
+    // drawn scaled by numer/denom, horizontally and vertically.
+    for mode in [0, 1, 2, 4] {
+        for face in [0, 1, 6, 0x10] {
+            if mode == 2 && face != 0 {
+                continue;
+            }
+            let mut loaded = text_app();
+            loaded.quickdraw_text_mode = mode;
+            set_text_face(&mut loaded, face);
+            let (plain, advance) = std_text(&mut loaded, b"Wide gap", (1, 1), (1, 1));
+            assert!(advance > 0 && !plain.is_empty());
+            let (wide, wide_advance) = std_text(&mut loaded, b"Wide gap", (1, 2), (1, 1));
+            assert_eq!(wide_advance, advance * 2, "mode={mode} face={face}");
+            assert_eq!(
+                wide,
+                stretched_columns(&plain, 2, 1),
+                "mode={mode} face={face}"
+            );
+            let (narrow, narrow_advance) = std_text(&mut loaded, b"Wide gap", (1, 1), (1, 2));
+            assert_eq!(narrow_advance, (advance + 1) / 2, "mode={mode} face={face}");
+            // Columns that share a pixel merge; the copying modes also
+            // paint the cell, which ends with the halved advance.
+            if matches!(mode, 1 | 2) {
+                assert_eq!(
+                    narrow.keys().collect::<Vec<_>>(),
+                    stretched_columns(&plain, 1, 2).keys().collect::<Vec<_>>(),
+                    "mode={mode} face={face}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn std_text_keeps_the_strike_of_the_vertically_scaled_size() {
+    let mut loaded = text_app();
+    loaded.quickdraw_text_size = 24;
+    let (large, large_advance) = std_text(&mut loaded, b"Tall", (1, 1), (1, 1));
+    loaded.quickdraw_text_size = 12;
+    // Equal ratios select the larger size and leave nothing to stretch.
+    assert_eq!(
+        std_text(&mut loaded, b"Tall", (2, 2), (1, 1)),
+        (large.clone(), large_advance)
+    );
+    // Twice as tall and no wider: that strike at half its width.
+    let (tall, tall_advance) = std_text(&mut loaded, b"Tall", (2, 1), (1, 1));
+    assert_eq!(tall_advance, (large_advance + 1) / 2);
+    assert_eq!(
+        tall.keys().collect::<Vec<_>>(),
+        stretched_columns(&large, 1, 2).keys().collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn std_text_vertical_scale_that_rounds_does_not_widen_the_text() {
+    let mut loaded = text_app();
+    // Half of one point still draws the one-point strike, at its own width.
+    loaded.quickdraw_text_size = 1;
+    let plain = std_text(&mut loaded, b"Tall", (1, 1), (1, 1));
+    assert_eq!(std_text(&mut loaded, b"Tall", (1, 1), (2, 1)), plain);
+    // 9 points at 3/2 is the 13-point strike, narrowed by 9/13.
+    loaded.quickdraw_text_size = 13;
+    let (_, strike_advance) = std_text(&mut loaded, b"Tall", (1, 1), (1, 1));
+    loaded.quickdraw_text_size = 9;
+    let (_, advance) = std_text(&mut loaded, b"Tall", (3, 1), (2, 1));
+    assert_eq!(advance, (strike_advance * 9 + 6) / 13);
+}
+
+#[test]
+fn std_text_narrowed_xor_inverts_each_pixel_once() {
+    for face in [0, 1, 4] {
+        let mut loaded = text_app();
+        set_text_face(&mut loaded, face);
+        loaded.quickdraw_text_mode = 1;
+        let (or, _) = std_text(&mut loaded, b"Minimum fill", (1, 2), (1, 5));
+        loaded.quickdraw_text_mode = 2;
+        let (xor, _) = std_text(&mut loaded, b"Minimum fill", (1, 2), (1, 5));
+        assert!(!or.is_empty());
+        assert_eq!(
+            xor.keys().collect::<Vec<_>>(),
+            or.keys().collect::<Vec<_>>(),
+            "face={face}"
+        );
+    }
+}
+
+#[test]
+fn std_text_scaled_ink_stays_inside_the_clip() {
+    let mut loaded = text_app();
+    let (unclipped, _) = std_text(&mut loaded, b"Clipped", (1, 3), (1, 2));
+    let rect = SCRATCH + 0x80;
+    let (left, right) = (TEXT_PEN.0 + 9, TEXT_PEN.0 + 31);
+    ppc_write_rect(&mut loaded.memory, rect, 0, left as i16, 48, right as i16).unwrap();
+    loaded.cpu.gpr[3] = rect;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::ClipRect);
+    let (clipped, _) = std_text(&mut loaded, b"Clipped", (1, 3), (1, 2));
+    let expected: std::collections::BTreeMap<_, _> = unclipped
+        .into_iter()
+        .filter(|((x, _), _)| (left..right).contains(x))
+        .collect();
+    assert!(!expected.is_empty());
+    assert_eq!(clipped, expected);
+}
+
+#[test]
+fn std_text_with_a_huge_ratio_draws_only_the_visible_columns() {
+    // At this ratio every unstretched column is wider than the port, so the
+    // column at the pen fills each row to the right of it, and visiting the
+    // rest of the run would take far too long to finish.
+    for mode in [1, 2, 4] {
+        for face in [0, 1, 4] {
+            let mut loaded = text_app();
+            loaded.quickdraw_text_mode = mode;
+            set_text_face(&mut loaded, face);
+            let text = [b'W'; 255];
+            let (plain, _) = std_text(&mut loaded, &text, (1, 1), (1, 1));
+            let (wide, advance) = std_text(&mut loaded, &text, (1, 0x7FFF), (1, 1));
+            let expected: std::collections::BTreeMap<_, _> = plain
+                .iter()
+                .filter(|((x, _), _)| *x == TEXT_PEN.0)
+                .flat_map(|(&(_, y), &pixel)| (TEXT_PEN.0..240).map(move |x| ((x, y), pixel)))
+                .collect();
+            // The underline starts at the pen.
+            assert!(face != 4 || !expected.is_empty(), "mode={mode}");
+            assert_eq!(wide, expected, "mode={mode},face={face}");
+            assert_eq!(advance, i32::from(i16::MAX) - TEXT_PEN.0);
+        }
+    }
+}
+
+#[test]
+fn std_text_narrows_a_run_wider_than_the_coordinate_plane_before_limiting_its_advance() {
+    const LONG_TEXT: u32 = 0x0190_0000;
+    let mut loaded = text_app();
+    let (_, unit) = std_text(&mut loaded, b"WWWWWWWWWW", (1, 1), (1, 1));
+    let count = 400_000 / unit;
+    let width = count * unit / 10;
+    assert!(width > i32::from(i16::MAX));
+    loaded
+        .memory
+        .add_region(LONG_TEXT, vec![b'W'; count as usize]);
+    loaded.quickdraw_pen_h = 0;
+    loaded.cpu.gpr[3] = count as u32;
+    loaded.cpu.gpr[4] = LONG_TEXT;
+    loaded.cpu.gpr[5] = 0x0001_0001;
+    loaded.cpu.gpr[6] = 0x0001_0002;
+    run_test_import(&mut loaded, PpcImportDispatcherTarget::StdText);
+    assert_eq!(text_pen(&loaded).0, (width + 1) / 2);
+}
+
+#[test]
+fn std_text_advance_is_std_tx_meas_width_times_the_returned_scale() {
+    // Inside Macintosh: Imaging With QuickDraw (1994), StdTxMeas: the
+    // function result is the unscaled width, and numer and denom return the
+    // scaling the caller still applies to it and to the FontInfo.
+    let text = b"Set width, 1 2 3";
+    for face in [0, 1, 3] {
+        for char_extra in [0u16, 0x0155, 0xff00] {
+            let mut loaded = text_app();
+            let port = *loaded.current_gworld;
+            set_text_face(&mut loaded, face);
+            loaded
+                .memory
+                .write_u16_be(port + PPC_CGRAF_PORT_CH_EXTRA_OFFSET, char_extra)
+                .unwrap();
+            loaded.memory.write_bytes(SCRATCH, text).unwrap();
+            loaded.cpu.gpr[3] = SCRATCH;
+            loaded.cpu.gpr[4] = 0;
+            loaded.cpu.gpr[5] = text.len() as u32;
+            run_test_import(&mut loaded, PpcImportDispatcherTarget::TextWidth);
+            let width = loaded.cpu.gpr[3] as i32;
+            loaded.cpu.gpr[3] = SCRATCH + 0x60;
+            run_test_import(&mut loaded, PpcImportDispatcherTarget::GetFontInfo);
+            let font_info = ppc_memory_read_bytes(&mut loaded.memory, SCRATCH + 0x60, 8);
+            for (numer, denom) in [(3u16, 2u16), (7, 10), (13, 10), (2, 1), (1, 1)] {
+                let (numer_ptr, denom_ptr, info) = (SCRATCH + 0x40, SCRATCH + 0x44, SCRATCH + 0x48);
+                loaded.memory.write_u16_be(numer_ptr, 1).unwrap();
+                loaded.memory.write_u16_be(numer_ptr + 2, numer).unwrap();
+                loaded.memory.write_u16_be(denom_ptr, 1).unwrap();
+                loaded.memory.write_u16_be(denom_ptr + 2, denom).unwrap();
+                loaded.cpu.gpr[3] = text.len() as u32;
+                loaded.cpu.gpr[4] = SCRATCH;
+                loaded.cpu.gpr[5] = numer_ptr;
+                loaded.cpu.gpr[6] = denom_ptr;
+                loaded.cpu.gpr[7] = info;
+                run_test_import(&mut loaded, PpcImportDispatcherTarget::StdTxMeas);
+                assert_eq!(loaded.cpu.gpr[3] as i32, width);
+                assert_eq!(
+                    ppc_memory_read_bytes(&mut loaded.memory, info, 8),
+                    font_info
+                );
+                let out = (
+                    loaded.memory.read_u16_be(numer_ptr).unwrap(),
+                    loaded.memory.read_u16_be(numer_ptr + 2).unwrap(),
+                    loaded.memory.read_u16_be(denom_ptr).unwrap(),
+                    loaded.memory.read_u16_be(denom_ptr + 2).unwrap(),
+                );
+                assert_eq!(out, (1, numer, 1, denom));
+                let (_, advance) = std_text(&mut loaded, text, (out.0, out.1), (out.2, out.3));
+                let (numer, denom) = (i32::from(numer), i32::from(denom));
+                assert_eq!(
+                    advance,
+                    (width * numer + denom / 2) / denom,
+                    "face={face} char_extra={char_extra:#x} scale={numer}/{denom}"
+                );
+            }
+        }
+    }
+}
+
+/// Give the port standard procs at `SCRATCH + 0x180` and return the
+/// transition vector of a textProc that records its arguments and the first
+/// text byte in `TEXT_PROC_RESULTS` and counts its calls.
+fn install_recording_text_proc(loaded: &mut PpcLoadedApp) -> u32 {
+    let (procs, vector, code) = (SCRATCH + 0x180, SCRATCH + 0x1e0, SCRATCH + 0x200);
+    loaded.memory.write_u32_be(vector, code).unwrap();
+    loaded.memory.write_u32_be(vector + 4, 0).unwrap();
+    loaded.cpu.gpr[3] = procs;
+    run_test_import(
+        loaded,
+        PpcImportDispatcherTarget::QuickDrawCompatibility(
+            PpcQuickDrawCompatibilityOperation::SetStdCProcs,
+        ),
+    );
+    for (index, instruction) in [
+        0x3ce0_0000 | (TEXT_PROC_RESULTS >> 16), // lis r7, results@h
+        0x60e7_0000 | (TEXT_PROC_RESULTS & 0xffff), // ori r7, r7, results@l
+        0x9067_0000,                             // stw r3, 0(r7): byteCount
+        0x9087_0004,                             // stw r4, 4(r7): textAddr
+        0x90a7_0008,                             // stw r5, 8(r7): numer
+        0x90c7_000c,                             // stw r6, 12(r7): denom
+        0x8904_0000,                             // lbz r8, 0(r4)
+        0x9107_0010,                             // stw r8, 16(r7): first byte
+        0x8107_0014,                             // lwz r8, 20(r7)
+        0x3908_0001,                             // addi r8, r8, 1
+        0x9107_0014,                             // stw r8, 20(r7): calls
+        0x4e80_0020,                             // blr
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        loaded
+            .memory
+            .write_u32_be(code + index as u32 * 4, instruction)
+            .unwrap();
+    }
+    let port = *loaded.current_gworld;
+    loaded.memory.write_u32_be(port + 0x68, procs).unwrap();
+    vector
+}
+
+fn text_proc_record(loaded: &mut PpcLoadedApp) -> [u32; 6] {
+    std::array::from_fn(|index| {
+        loaded
+            .memory
+            .read_u32_be(TEXT_PROC_RESULTS + index as u32 * 4)
+            .unwrap()
+    })
+}
+
+#[test]
+fn text_drawing_calls_a_replaced_text_proc_with_unit_scale() {
+    // Inside Macintosh: Imaging With QuickDraw (1994), QDProcs: DrawText,
+    // DrawString and DrawChar draw through the port's textProc.
+    const UNIT: u32 = 0x0001_0001;
+    let mut loaded = text_app();
+    let text = SCRATCH + 0x20;
+    loaded.memory.write_bytes(text, b"\x05Hello\0").unwrap();
+    let text_proc = install_recording_text_proc(&mut loaded);
+    let procs = SCRATCH + 0x180;
+
+    // The standard textProc that SetStdCProcs installed draws as before.
+    let draw_text = |loaded: &mut PpcLoadedApp| {
+        loaded.cpu.gpr[3] = text;
+        loaded.cpu.gpr[4] = 2;
+        loaded.cpu.gpr[5] = 3;
+        run_test_import(loaded, PpcImportDispatcherTarget::DrawText);
+    };
+    let (standard, standard_advance) = changed_text_pixels(&mut loaded, draw_text);
+    assert!(standard_advance > 0 && !standard.is_empty());
+    assert_eq!(text_proc_record(&mut loaded), [0; 6]);
+
+    loaded.memory.write_u32_be(procs, text_proc).unwrap();
+    let (drawn, advance) = changed_text_pixels(&mut loaded, draw_text);
+    assert!(
+        drawn.is_empty() && advance == 0,
+        "the textProc owns the drawing"
+    );
+    assert_eq!(
+        text_proc_record(&mut loaded),
+        [3, text + 2, UNIT, UNIT, u32::from(b'e'), 1]
+    );
+
+    // The proc may pass the call on to StdText, here with its own scale.
+    let (scaled, scaled_advance) = changed_text_pixels(&mut loaded, |loaded| {
+        loaded.cpu.gpr[3] = 3;
+        loaded.cpu.gpr[4] = text + 2;
+        loaded.cpu.gpr[5] = 0x0001_0002;
+        loaded.cpu.gpr[6] = UNIT;
+        run_test_import(loaded, PpcImportDispatcherTarget::StdText);
+    });
+    assert_eq!(scaled_advance, standard_advance * 2);
+    assert_eq!(scaled, stretched_columns(&standard, 2, 1));
+    assert_eq!(text_proc_record(&mut loaded)[5], 1);
+
+    let (drawn, advance) = changed_text_pixels(&mut loaded, |loaded| {
+        loaded.cpu.gpr[3] = text;
+        run_test_import(loaded, PpcImportDispatcherTarget::DrawString);
+    });
+    assert!(drawn.is_empty() && advance == 0);
+    assert_eq!(
+        text_proc_record(&mut loaded),
+        [5, text + 1, UNIT, UNIT, u32::from(b'H'), 2]
+    );
+
+    let (drawn, advance) = changed_text_pixels(&mut loaded, |loaded| {
+        loaded.cpu.gpr[3] = text + 1;
+        run_test_import(loaded, PpcImportDispatcherTarget::DrawCString);
+    });
+    assert!(drawn.is_empty() && advance == 0);
+    assert_eq!(
+        text_proc_record(&mut loaded),
+        [5, text + 1, UNIT, UNIT, u32::from(b'H'), 3]
+    );
+    assert_eq!(
+        ppc_memory_read_bytes(&mut loaded.memory, text, 7),
+        Some(b"\x05Hello\0".to_vec())
+    );
+
+    let (drawn, advance) = changed_text_pixels(&mut loaded, |loaded| {
+        loaded.cpu.gpr[3] = u32::from(b'Q');
+        run_test_import(loaded, PpcImportDispatcherTarget::DrawChar);
+    });
+    assert!(drawn.is_empty() && advance == 0);
+    let record = text_proc_record(&mut loaded);
+    assert_eq!(
+        (record[0], record[2], record[3], record[4], record[5]),
+        (1, UNIT, UNIT, u32::from(b'Q'), 4)
+    );
+
+    // A port without replaced procs is unaffected.
+    let port = *loaded.current_gworld;
+    loaded.memory.write_u32_be(port + 0x68, 0).unwrap();
+    assert_eq!(
+        changed_text_pixels(&mut loaded, draw_text),
+        (standard, standard_advance)
+    );
+    assert_eq!(text_proc_record(&mut loaded)[5], 4);
+}
+
 fn new_list(loaded: &mut PpcLoadedApp) -> u32 {
     let view = SCRATCH + 0x100;
     let bounds = SCRATCH + 0x108;
