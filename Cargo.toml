@@ -37,8 +37,8 @@ resolver = "2"
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
-m68k = { version = "0.17.0" }
-ppc = "0.9.0"
+m68k = { version = "0.20.0" }
+ppc = "0.10.0"
 thiserror = "2"
 tracing = "0.1"
 serde = { version = "1", features = ["derive"] }
@@ -53,7 +53,7 @@ winit = { version = "0.30", optional = true }
 softbuffer = { version = "0.4", optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "gif", "tga", "jpeg", "tiff"] }
 cpal = { version = "0.15", optional = true }
-stuffit = "0.3.0"
+stuffit = "0.4.2"
 hfsplus = "0.2.4"
 # Pure-Rust backend also supports browser archive loading.
 bzip2 = "0.6.1"
