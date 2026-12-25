@@ -11887,6 +11887,169 @@ fn modal_dialog_slider_thumb_follows_the_held_mouse_to_the_release_point() {
     assert_eq!(value(&mut loaded), Some(10));
 }
 
+/// A visible dialog whose only item is a horizontal scroll bar: 16-pixel
+/// arrows, a 100-pixel track, range 0 to 100 and value 50. Its box covers
+/// local h 78..94 and travels 84 pixels.
+fn scroll_bar_dialog_fixture() -> (PpcLoadedApp, u32, u32) {
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"GetNewDialog")).unwrap();
+    let mut dlog = vec![0; 22];
+    for (offset, value) in [(0, 60i16), (2, 80), (4, 240), (6, 400)] {
+        dlog[offset..offset + 2].copy_from_slice(&value.to_be_bytes());
+    }
+    dlog[10] = 1;
+    dlog[18..20].copy_from_slice(&128i16.to_be_bytes());
+    let mut ditl = vec![0; 18];
+    for (offset, value) in [(6, 40i16), (8, 20), (10, 56), (12, 152)] {
+        ditl[offset..offset + 2].copy_from_slice(&value.to_be_bytes());
+    }
+    ditl[14] = PPC_DIALOG_ITEM_RESOURCE_CONTROL;
+    ditl[15] = 2;
+    ditl[16..18].copy_from_slice(&200i16.to_be_bytes());
+    let mut cntl = vec![0; 23];
+    for (offset, value) in [(4, 16i16), (6, 132), (8, 50), (12, 100), (16, 16)] {
+        cntl[offset..offset + 2].copy_from_slice(&value.to_be_bytes());
+    }
+    cntl[10] = 1;
+    for (res_type, res_id, data) in [
+        (*b"DLOG", 128, dlog),
+        (*b"DITL", 128, ditl),
+        (*b"CNTL", 200, cntl),
+    ] {
+        let ref_num = *loaded.process_file_system.current_resource_file;
+        loaded
+            .process_file_system
+            .push_vfs_resource(PpcVfsResourceRecord {
+                ref_num,
+                path: String::new(),
+                res_type: u32::from_be_bytes(res_type),
+                res_id,
+                name: Vec::new(),
+                data: data.into(),
+                raw_data: None,
+                raw_attrs: None,
+                attrs: 0,
+                handle: 0,
+            });
+    }
+    loaded.cpu.gpr[3] = 128;
+    loaded.run_with_hle_imports(128);
+    let dialog = loaded.cpu.gpr[3];
+    let items_handle = loaded
+        .memory
+        .read_u32_be(dialog + PPC_DIALOG_ITEMS_OFFSET)
+        .unwrap();
+    let items_ptr = loaded.memory.read_u32_be(items_handle).unwrap();
+    let control_handle = loaded.memory.read_u32_be(items_ptr + 2).unwrap();
+    let control = loaded.memory.read_u32_be(control_handle).unwrap();
+    loaded
+        .current_gworld
+        .with_mut(|current_gworld| *current_gworld = dialog);
+    (loaded, dialog, control)
+}
+
+fn scroll_bar_value(loaded: &mut PpcLoadedApp, control: u32) -> Option<u16> {
+    loaded
+        .memory
+        .read_u16_be(control + PPC_CONTROL_VALUE_OFFSET)
+}
+
+#[test]
+fn modal_dialog_drags_a_scroll_box_until_release() {
+    let (mut loaded, dialog, control) = scroll_bar_dialog_fixture();
+    assert_eq!(scroll_bar_value(&mut loaded, control), Some(50));
+    let bounds = ppc_dialog_global_bounds(&mut loaded.memory, &loaded.gworlds, dialog).unwrap();
+    let press = (bounds.0 + 48, bounds.1 + 85);
+    let item_hit_ptr = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(item_hit_ptr, vec![0; 2]);
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::ModalDialog;
+    let run_modal = |loaded: &mut PpcLoadedApp, button: bool, (v, h): (i16, i16)| {
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_button: button,
+            mouse_v: v,
+            mouse_h: h,
+            ..PpcInputSnapshot::default()
+        });
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = PPC_HALT_PC;
+        loaded.cpu.gpr[3] = 0;
+        loaded.cpu.gpr[4] = item_hit_ptr;
+        let probe = loaded.run_with_hle_imports(64);
+        matches!(probe.result, PpcRunResult::Halted { .. })
+    };
+
+    // Held, the bar keeps its value; a quarter of the travel is 21 pixels.
+    loaded.set_event_queue([modal_filter_mouse_down(press.0, press.1)]);
+    assert!(!run_modal(&mut loaded, true, press));
+    assert!(!run_modal(&mut loaded, true, (press.0, press.1 + 21)));
+    assert_eq!(scroll_bar_value(&mut loaded, control), Some(50));
+    assert_eq!(loaded.memory.read_u16_be(item_hit_ptr), Some(0));
+    assert!(loaded.toolbox_startup.scroll_outline.is_some());
+
+    // Dropped, it takes the new value and ModalDialog reports the item.
+    assert!(run_modal(&mut loaded, false, (press.0, press.1 + 21)));
+    assert_eq!(scroll_bar_value(&mut loaded, control), Some(75));
+    assert_eq!(loaded.memory.read_u16_be(item_hit_ptr), Some(1));
+    assert!(loaded.toolbox_startup.scroll_outline.is_none());
+
+    // Released far from the bar, nothing changes and nothing is reported.
+    loaded.memory.write_u16_be(item_hit_ptr, 0).unwrap();
+    let press = (press.0, press.1 + 21);
+    loaded.set_event_queue([modal_filter_mouse_down(press.0, press.1)]);
+    assert!(!run_modal(&mut loaded, true, press));
+    assert!(!run_modal(&mut loaded, false, (press.0 + 80, press.1 - 21)));
+    assert_eq!(scroll_bar_value(&mut loaded, control), Some(75));
+    assert_eq!(loaded.memory.read_u16_be(item_hit_ptr), Some(0));
+    assert!(loaded.toolbox_startup.scroll_outline.is_none());
+    assert!(loaded.toolbox_startup.modal_dialog_scroll_box.is_none());
+}
+
+#[test]
+fn dialog_select_drags_a_scroll_box_until_release() {
+    let (mut loaded, dialog, control) = scroll_bar_dialog_fixture();
+    let bounds = ppc_dialog_global_bounds(&mut loaded.memory, &loaded.gworlds, dialog).unwrap();
+    let press = (bounds.0 + 48, bounds.1 + 85);
+    let event_ptr = PPC_DATA_BASE + 0x1000;
+    let dialog_out = event_ptr + 0x20;
+    let item_hit_ptr = event_ptr + 0x24;
+    loaded.memory.add_region(event_ptr, vec![0; 0x28]);
+    ppc_write_event_record(&mut loaded.memory, event_ptr, 1, 0, 0, press.0, press.1, 0);
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::DialogCompatibility(
+        PpcDialogCompatibilityOperation::DialogSelect,
+    );
+    let run_select = |loaded: &mut PpcLoadedApp, button: bool, (v, h): (i16, i16)| {
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_button: button,
+            mouse_v: v,
+            mouse_h: h,
+            ..PpcInputSnapshot::default()
+        });
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = PPC_HALT_PC;
+        loaded.cpu.gpr[3] = event_ptr;
+        loaded.cpu.gpr[4] = dialog_out;
+        loaded.cpu.gpr[5] = item_hit_ptr;
+        let probe = loaded.run_with_hle_imports(64);
+        matches!(probe.result, PpcRunResult::Halted { .. })
+    };
+
+    assert!(!run_select(&mut loaded, true, press));
+    assert!(!run_select(&mut loaded, true, (press.0, press.1 + 21)));
+    assert_eq!(scroll_bar_value(&mut loaded, control), Some(50));
+    assert!(run_select(&mut loaded, false, (press.0, press.1 + 21)));
+    assert_eq!(loaded.cpu.gpr[3], 1);
+    assert_eq!(loaded.memory.read_u16_be(item_hit_ptr), Some(1));
+    assert_eq!(scroll_bar_value(&mut loaded, control), Some(75));
+
+    // Released far from the bar, nothing changes and nothing is reported.
+    let press = (press.0, press.1 + 21);
+    ppc_write_event_record(&mut loaded.memory, event_ptr, 1, 0, 0, press.0, press.1, 0);
+    assert!(!run_select(&mut loaded, true, press));
+    assert!(run_select(&mut loaded, false, (press.0 + 80, press.1)));
+    assert_eq!(loaded.cpu.gpr[3], 0);
+    assert_eq!(loaded.memory.read_u16_be(item_hit_ptr), Some(0));
+    assert_eq!(scroll_bar_value(&mut loaded, control), Some(75));
+}
+
 #[test]
 fn modal_dialog_tracks_popup_control_menu_until_release() {
     // StarCraft's Startup Options and other PPC dialogs leave pop-up controls

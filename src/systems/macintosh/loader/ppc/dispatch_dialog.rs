@@ -2108,6 +2108,43 @@ fn ppc_dispatch_dialog_compatibility(
                                     };
                                 }
                             }
+                            // A scroll box is dragged from the mouse-down
+                            // point, which the re-read event still holds.
+                            let start = (
+                                event.where_v.saturating_sub(bounds.0),
+                                event.where_h.saturating_sub(bounds.1),
+                            );
+                            if event.what == 1
+                                && ppc_point_in_scroll_box(memory, controls, item.handle, start)
+                            {
+                                let input = ppc_button_tracking_input(event_queue, input);
+                                let tracking = ppc_track_scroll_box(
+                                    memory,
+                                    handles,
+                                    controls,
+                                    gworlds,
+                                    vfs_resources,
+                                    current_resource_refnum,
+                                    &mut toolbox_startup.scroll_outline,
+                                    item.handle,
+                                    start,
+                                    input,
+                                );
+                                return match tracking {
+                                    Some(PpcScrollBoxTracking::Held) => {
+                                        PpcImportAction::Yield(u64::MAX)
+                                    }
+                                    Some(PpcScrollBoxTracking::Cancelled) => {
+                                        if params.has_item_hit_out() {
+                                            let _ = memory.write_u16_be(params.item_hit_ptr(), 0);
+                                        }
+                                        PpcImportAction::Return(0)
+                                    }
+                                    Some(PpcScrollBoxTracking::Dropped) | None => {
+                                        PpcImportAction::Return(1)
+                                    }
+                                };
+                            }
                             // A slider thumb follows the mouse until the
                             // button is released and settles at the release
                             // point (Mac OS 8 Control Manager Reference,
@@ -7131,6 +7168,42 @@ pub(super) fn ppc_modal_dialog(
         ) {
             return Done(action);
         }
+        // So does a scroll box, which is reported once it is dropped.
+        if let Some((scroll_dialog, item_no, handle, start)) =
+            startup.modal_dialog_scroll_box.take()
+        {
+            if scroll_dialog == dialog {
+                let input = ppc_button_tracking_input(event_queue, input);
+                let tracking = ppc_track_scroll_box(
+                    memory,
+                    handles,
+                    controls,
+                    gworlds,
+                    vfs_resources,
+                    current_resource_refnum,
+                    &mut startup.scroll_outline,
+                    handle,
+                    start,
+                    input,
+                );
+                match tracking {
+                    Some(PpcScrollBoxTracking::Held) => {
+                        startup.modal_dialog_scroll_box =
+                            Some((scroll_dialog, item_no, handle, start));
+                        return Done(PpcImportAction::Yield(u64::MAX));
+                    }
+                    Some(PpcScrollBoxTracking::Dropped) => {
+                        let _ = memory.write_u16_be(params.item_hit_ptr(), item_no);
+                        return Done(PpcImportAction::ReturnPreserve);
+                    }
+                    Some(PpcScrollBoxTracking::Cancelled) => {
+                        return Done(PpcImportAction::Yield(u64::MAX));
+                    }
+                    None => {}
+                }
+            }
+            startup.scroll_outline = None;
+        }
         // A slider thumb dragged by an earlier mouse-down keeps following
         // the mouse; the item is reported once the button is released.
         if let Some((slider_dialog, item_no, handle, grab)) = startup.modal_dialog_slider.take() {
@@ -7360,6 +7433,38 @@ pub(super) fn ppc_modal_dialog(
                     ) {
                         popup_action = Some(PpcImportAction::Continue);
                         return None;
+                    }
+                }
+                // So does a scroll box, whose value is set when it is dropped.
+                let start = global_to_dialog_local_point(bounds, event.where_v, event.where_h);
+                if item.is_resource_control()
+                    && ppc_point_in_scroll_box(memory, controls, item.handle, start)
+                {
+                    let input = ppc_button_tracking_input(event_queue, input);
+                    startup.scroll_outline = None;
+                    match ppc_track_scroll_box(
+                        memory,
+                        handles,
+                        controls,
+                        gworlds,
+                        vfs_resources,
+                        current_resource_refnum,
+                        &mut startup.scroll_outline,
+                        item.handle,
+                        start,
+                        input,
+                    ) {
+                        Some(PpcScrollBoxTracking::Held) => {
+                            startup.modal_dialog_scroll_box =
+                                Some((dialog, hit, item.handle, start));
+                            popup_action = Some(PpcImportAction::Yield(u64::MAX));
+                            return None;
+                        }
+                        Some(PpcScrollBoxTracking::Cancelled) => {
+                            popup_action = Some(PpcImportAction::Yield(u64::MAX));
+                            return None;
+                        }
+                        Some(PpcScrollBoxTracking::Dropped) | None => return Some(hit),
                     }
                 }
                 // ModalDialog tracks a slider with TrackControl too: the
