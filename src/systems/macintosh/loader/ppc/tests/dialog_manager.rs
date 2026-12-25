@@ -2673,6 +2673,143 @@ fn modal_home_uses_the_chicago_missing_character_box() {
 }
 
 #[test]
+fn dialog_select_tab_arrows_and_typing_edit_the_active_field_and_redraw() {
+    // A filter function that passes key-down events to DialogSelect gets
+    // the editing ModalDialog itself would do: Tab moves to the next
+    // editText item and selects its text, the arrow keys move the
+    // insertion point, and typed characters are drawn at once.
+    // Macintosh Toolbox Essentials (1992), Dialog Manager, "DialogSelect".
+    let (mut loaded, dialog, _, item_text_handles) = modal_edit_fixture();
+    loaded.imports[0].dispatcher_target = PpcImportDispatcherTarget::DialogCompatibility(
+        PpcDialogCompatibilityOperation::DialogSelect,
+    );
+    let scratch = PPC_DATA_BASE + 0x2000;
+    let dialog_out_ptr = scratch + 16;
+    let item_hit_ptr = scratch + 20;
+    loaded.memory.add_region(scratch, vec![0; 32]);
+    let bounds = ppc_dialog_global_bounds(&mut loaded.memory, &loaded.gworlds, dialog).unwrap();
+    let dialog_pixels = |loaded: &mut PpcLoadedApp| {
+        let surface =
+            ppc_live_quickdraw_surface(&mut loaded.memory, &loaded.gworlds, dialog).unwrap();
+        let mut pixels = Vec::new();
+        for y in bounds.0..bounds.2 {
+            for x in bounds.1..bounds.3 {
+                pixels.push(ppc_quickdraw_read_pixel(
+                    &mut loaded.memory,
+                    surface.front_buffer,
+                    (i32::from(x), i32::from(y)),
+                ));
+            }
+        }
+        pixels
+    };
+    let tab = (0x30 << 8) | 0x09;
+    let left = (0x7b << 8) | 0x1c;
+    let right = (0x7c << 8) | 0x1d;
+    for (message, field, start, end, text) in [
+        (tab, 1u16, 0, 5, &b"Alias"[..]),
+        (right, 1, 5, 5, b"Alias"),
+        (left, 1, 4, 4, b"Alias"),
+        (0x0778, 1, 5, 5, b"Aliaxs"),
+        (0x3308, 1, 4, 4, b"Alias"),
+        (tab, 0, 0, 5, b"Pilot"),
+        (0x0679, 0, 1, 1, b"y"),
+    ] {
+        let before = dialog_pixels(&mut loaded);
+        // Every key shows the insertion point again, even when it arrives in
+        // the hidden half of the blink.
+        let te_handle = loaded
+            .memory
+            .read_u32_be(dialog + PPC_DIALOG_TEXT_HANDLE_OFFSET)
+            .unwrap();
+        let te_ptr = loaded.memory.read_u32_be(te_handle).unwrap();
+        loaded
+            .memory
+            .write_u16_be(te_ptr + PPC_TE_CARET_STATE_OFFSET, 1)
+            .unwrap();
+        ppc_write_event_record(&mut loaded.memory, scratch, 3, message, 0, 0, 0, 0);
+        loaded.memory.write_u32_be(dialog_out_ptr, 0).unwrap();
+        loaded.memory.write_u16_be(item_hit_ptr, 0).unwrap();
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = PPC_HALT_PC;
+        loaded.cpu.gpr[3] = scratch;
+        loaded.cpu.gpr[4] = dialog_out_ptr;
+        loaded.cpu.gpr[5] = item_hit_ptr;
+
+        let probe = loaded.run_with_hle_imports(64);
+
+        assert_eq!(probe.unsupported_import_index, None);
+        assert_eq!(loaded.cpu.gpr[3], 1, "message {message:#06x}");
+        assert_eq!(loaded.memory.read_u32_be(dialog_out_ptr), Some(dialog));
+        assert_eq!(loaded.memory.read_u16_be(item_hit_ptr), Some(field + 1));
+        assert_eq!(
+            loaded
+                .memory
+                .read_u16_be(dialog + PPC_DIALOG_EDIT_FIELD_OFFSET),
+            Some(field),
+            "message {message:#06x}"
+        );
+        let te_handle = loaded
+            .memory
+            .read_u32_be(dialog + PPC_DIALOG_TEXT_HANDLE_OFFSET)
+            .unwrap();
+        let te_ptr = loaded.memory.read_u32_be(te_handle).unwrap();
+        assert_eq!(
+            loaded.memory.read_u32_be(te_ptr + PPC_TE_HTEXT_OFFSET),
+            Some(item_text_handles[usize::from(field)])
+        );
+        assert_eq!(
+            ppc_te_text_bytes(&mut loaded.memory, &test_handle_records!(loaded), te_handle),
+            Some(text.to_vec()),
+            "message {message:#06x}"
+        );
+        assert_eq!(
+            (
+                loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET),
+                loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET),
+            ),
+            (Some(start), Some(end)),
+            "message {message:#06x}"
+        );
+        assert_eq!(
+            loaded
+                .memory
+                .read_u16_be(te_ptr + PPC_TE_CARET_STATE_OFFSET),
+            Some(0),
+            "message {message:#06x}"
+        );
+        assert_ne!(
+            dialog_pixels(&mut loaded),
+            before,
+            "message {message:#06x} is drawn"
+        );
+    }
+
+    // Return is not an editing key, and a key TextEdit cannot apply is not
+    // handled: neither reports an item.
+    let text_handle = loaded
+        .memory
+        .read_u32_be(dialog + PPC_DIALOG_TEXT_HANDLE_OFFSET)
+        .unwrap();
+    for (message, handle) in [(0x240d, text_handle), (0x0778, 0)] {
+        loaded
+            .memory
+            .write_u32_be(dialog + PPC_DIALOG_TEXT_HANDLE_OFFSET, handle)
+            .unwrap();
+        ppc_write_event_record(&mut loaded.memory, scratch, 3, message, 0, 0, 0, 0);
+        loaded.memory.write_u16_be(item_hit_ptr, 0).unwrap();
+        loaded.cpu.pc = loaded.entry_pc;
+        loaded.cpu.lr = PPC_HALT_PC;
+        loaded.cpu.gpr[3] = scratch;
+        loaded.cpu.gpr[4] = dialog_out_ptr;
+        loaded.cpu.gpr[5] = item_hit_ptr;
+        loaded.run_with_hle_imports(64);
+        assert_eq!(loaded.cpu.gpr[3], 0, "message {message:#06x}");
+        assert_eq!(loaded.memory.read_u16_be(item_hit_ptr), Some(0));
+    }
+}
+
+#[test]
 fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
     let (mut loaded, dialog, item_hit_ptr, item_text_handles) = modal_edit_fixture();
     // Macintosh Toolbox Essentials (1992), p. 6-88: Tab selects the whole

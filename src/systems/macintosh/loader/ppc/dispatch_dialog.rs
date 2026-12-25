@@ -1091,6 +1091,7 @@ pub(super) fn dispatch_dialog_import(
                 tick_count,
                 input,
                 toolbox_startup,
+                *quickdraw_fore_color,
             ))
         }
         _ => None,
@@ -1865,6 +1866,7 @@ fn ppc_dispatch_dialog_compatibility(
     tick_count: u32,
     input: PpcInputSnapshot,
     toolbox_startup: &mut PpcToolboxStartupState,
+    fore_color: PpcRgbColor,
 ) -> PpcImportAction {
     let dialog = cpu.gpr[3];
     match operation {
@@ -1915,6 +1917,69 @@ fn ppc_dispatch_dialog_compatibility(
                     None
                 }
             };
+
+            // DialogSelect gives a key-down or auto-key event for an enabled
+            // editText item the handling ModalDialog gives it: Tab moves to
+            // the next editText item, the arrow keys move the insertion
+            // point, TextEdit takes the other characters, and the item is
+            // redrawn. Macintosh Toolbox Essentials (1992), Dialog Manager,
+            // "DialogSelect".
+            let character = event.message as u8;
+            if let Some((edit_item, _)) = active_edit.filter(|&(edit_item, item_type)| {
+                matches!(event.what, 3 | 5)
+                    && edit_item > 0
+                    && crate::dialog_manager::is_dialog_item_enabled(item_type)
+                    && crate::dialog_manager::is_dialog_item_edit_text(item_type)
+                    && (character == 0x09 || ppc_dialog_edit_takes_character(character))
+            }) {
+                let previous_selection = toolbox_startup.modal_shift_selection.take();
+                let edit = ppc_dialog_edit_key(
+                    window_list,
+                    param_text,
+                    process_memory_manager,
+                    memory,
+                    heap_cursor,
+                    heap_limit,
+                    last_mem_error,
+                    handles,
+                    controls,
+                    gworlds,
+                    screen_clut,
+                    fore_color,
+                    vfs_resources,
+                    current_resource_refnum,
+                    toolbox_startup,
+                    dialog,
+                    &items,
+                    &PpcQueuedEvent {
+                        what: event.what,
+                        message: event.message,
+                        when: event.when,
+                        where_v: event.where_v,
+                        where_h: event.where_h,
+                        modifiers: event.modifiers,
+                    },
+                    tick_count,
+                    previous_selection,
+                );
+                if edit != Ok(true) {
+                    toolbox_startup.modal_shift_selection = previous_selection;
+                }
+                if edit.is_err() {
+                    return PpcImportAction::Return(0);
+                }
+                if params.has_dialog_out() {
+                    let _ = memory.write_u32_be(params.dialog_out_ptr(), dialog);
+                }
+                if params.has_item_hit_out() {
+                    // Tab makes another item the active one.
+                    let item_hit = memory
+                        .read_u16_be(dialog + DIALOG_EDIT_FIELD_OFFSET)
+                        .map_or(edit_item as u16, |field| field.wrapping_add(1));
+                    let _ = memory.write_u16_be(params.item_hit_ptr(), item_hit);
+                }
+                return PpcImportAction::Return(1);
+            }
 
             let action = evaluate_dialog_select(
                 event.what,
@@ -2076,31 +2141,6 @@ fn ppc_dispatch_dialog_compatibility(
                                 return PpcImportAction::Yield(u64::MAX);
                             }
                         }
-                    }
-                    PpcImportAction::Return(1)
-                }
-                crate::dialog_manager::DialogSelectAction::KeyStroke {
-                    character, ..
-                } => {
-                    let te_handle = memory
-                        .read_u32_be(dialog + DIALOG_TEXT_HANDLE_OFFSET)
-                        .unwrap_or(0);
-                    let mut allocator = PpcProcessAllocatorView {
-                        memory_manager: process_memory_manager,
-                    };
-                    let result = ppc_te_key(
-                        Some(&mut allocator),
-                        memory,
-                        heap_cursor,
-                        heap_limit,
-                        last_mem_error,
-                        handles,
-                        te_handle,
-                        character,
-                    );
-                    *last_mem_error = result;
-                    if *last_mem_error != PPC_NO_ERR {
-                        return PpcImportAction::Return(0);
                     }
                     PpcImportAction::Return(1)
                 }
@@ -6525,6 +6565,254 @@ fn ppc_read_event_record(memory: &mut PpcSectionMem, event_ptr: u32) -> Option<P
     })
 }
 
+/// Whether a dialog's active editText item takes `character` as text or as
+/// an editing key. Return, Enter, Escape and Tab are handled before the
+/// item sees them; null and function-key characters are ignored.
+const fn ppc_dialog_edit_takes_character(character: u8) -> bool {
+    matches!(
+        character,
+        0x01..=0x02 | 0x04..=0x08 | 0x0a..=0x0c | 0x0e..=0x0f | 0x11..=0x1a | 0x1c..=0xff
+    )
+}
+
+/// Offers a key-down or auto-key event to the active editText item of
+/// `dialog`: Tab moves to the next editText item, the arrow keys move the
+/// insertion point, and other characters go to TextEdit, after which the
+/// dialog is redrawn. ModalDialog and DialogSelect share this handling
+/// (Macintosh Toolbox Essentials (1992), Dialog Manager, "ModalDialog" and
+/// "DialogSelect"). `previous_selection` is the shift-selection state taken
+/// before the event. Returns whether the event changed the text, the
+/// selection or the active item, or the error when TextEdit could not apply
+/// it.
+#[allow(clippy::too_many_arguments)]
+fn ppc_dialog_edit_key(
+    window_list: &SharedProcessWindowList,
+    param_text: &SharedProcessDialogText,
+    process_memory_manager: &mut ProcessNativeMemoryManager,
+    memory: &mut PpcSectionMem,
+    heap_cursor: &mut u32,
+    heap_limit: u32,
+    last_mem_error: &mut i16,
+    handles: &mut Vec<PpcHandleRecord>,
+    controls: &[PpcControlRecord],
+    gworlds: &[PpcGWorldRecord],
+    screen_clut: &[[u16; 3]; 256],
+    fore_color: PpcRgbColor,
+    vfs_resources: &[PpcVfsResourceRecord],
+    current_resource_refnum: i16,
+    startup: &mut PpcToolboxStartupState,
+    dialog: u32,
+    items: &[PpcDialogItemView],
+    event: &PpcQueuedEvent,
+    tick_count: u32,
+    previous_selection: Option<(u32, u16, u16)>,
+) -> Result<bool, i16> {
+    let mut handled_edit_event = false;
+    let mut result = PPC_NO_ERR;
+    let shift = event.modifiers & 0x0200 != 0;
+    let character = event.message as u8;
+    let command = event.modifiers & crate::dialog_manager::MODIFIER_CMD_KEY != 0;
+    let decision = crate::dialog_manager::evaluate_modal_dialog_key(
+        event.what,
+        event.message,
+        event.modifiers,
+    );
+    if decision == crate::dialog_manager::DialogFilterDecision::AdvanceEditTextFocus {
+        // Tab moves the insertion point to the next editText item and
+        // selects its whole text. Inside Macintosh Volume I, p. I-416;
+        // Macintosh Toolbox Essentials (1992), p. 6-88.
+        let edit_field = memory
+            .read_u16_be(dialog + DIALOG_EDIT_FIELD_OFFSET)
+            .unwrap_or(u16::MAX);
+        let current = if edit_field == u16::MAX {
+            0
+        } else {
+            usize::from(edit_field) + 1
+        };
+        if let Some(next) = crate::dialog_manager::find_next_edit_text_item(
+            items.iter().map(|item| item.item_type),
+            current,
+        ) {
+            let mut allocator = PpcProcessAllocatorView {
+                memory_manager: process_memory_manager,
+            };
+            ppc_select_dialog_item_text(
+                Some(&mut allocator),
+                None,
+                memory,
+                heap_cursor,
+                heap_limit,
+                last_mem_error,
+                handles,
+                SelectDialogItemTextParameters::new(dialog, next, 0, i16::MAX),
+                event.when,
+                PPC_QD_TEXT_MODE_SRC_OR,
+                PPC_QD_TEXT_SIZE_SYSTEM,
+                fore_color,
+            );
+            handled_edit_event = true;
+            let _ = ppc_draw_dialog(
+                window_list,
+                param_text,
+                memory,
+                handles,
+                controls,
+                gworlds,
+                screen_clut,
+                vfs_resources,
+                current_resource_refnum,
+                dialog,
+            );
+        }
+    } else if ppc_dialog_edit_takes_character(character) {
+        // Mac OS 8.1 inserts these control symbols literally, including
+        // those produced by Control-letter chords.
+        let te_handle = memory
+            .read_u32_be(dialog + DIALOG_TEXT_HANDLE_OFFSET)
+            .unwrap_or(0);
+        if command && character.eq_ignore_ascii_case(&b'a') {
+            if let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle) {
+                let length = memory
+                    .read_u16_be(te_ptr + PPC_TE_LENGTH_OFFSET)
+                    .unwrap_or(0);
+                let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET, 0);
+                let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET, length);
+                handled_edit_event = true;
+            }
+        } else if !command && matches!(character, 0x1c..=0x1f) {
+            // Move the selection in place. Committing a TEKey edit would
+            // replace the text and forget the first click of a pair.
+            let horizontal = matches!(character, 0x1c | 0x1d);
+            if let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle).filter(|ptr| {
+                horizontal || matches!(memory.read_u16_be(*ptr + PPC_TE_N_LINES_OFFSET), Some(0 | 1))
+            }) {
+                let length = memory.read_u16_be(te_ptr + PPC_TE_LENGTH_OFFSET).unwrap_or(0);
+                let start = memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET).unwrap_or(0).min(length);
+                let end = memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET).unwrap_or(0).min(length);
+                // TERec stores sorted endpoints. Reuse direction only
+                // while the guest still has the same selection.
+                // In Mac OS 8.1 single-line fields Shift-Left/Right
+                // move just like plain arrows, even after a drag.
+                let extend_line = horizontal && shift
+                    && memory.read_u16_be(te_ptr + PPC_TE_N_LINES_OFFSET).is_some_and(|n| n > 1);
+                let direction = previous_selection.filter(|&(handle, a, f)| {
+                    extend_line && handle == te_handle && (a.min(f), a.max(f)) == (start, end)
+                });
+                let (anchor, focus) = match direction {
+                    Some((_, a, f)) => (a, f),
+                    _ if matches!(character, 0x1c | 0x1e) => (end, start),
+                    _ => (start, end),
+                };
+                let extend = extend_line && (start == end || direction.is_some());
+                let caret = match character {
+                    0x1c => focus.saturating_sub(1),
+                    0x1d => focus.saturating_add(1).min(length),
+                    0x1e => 0,
+                    _ => length,
+                };
+                let anchor = if extend {
+                    startup.modal_shift_selection = Some((te_handle, anchor, caret));
+                    anchor
+                } else {
+                    caret
+                };
+                let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET, caret.min(anchor));
+                let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET, caret.max(anchor));
+                handled_edit_event = true;
+            }
+        } else if command && matches!(character.to_ascii_lowercase(), b'c' | b'x' | b'v') {
+            // Share the guest TextEdit scrap with DialogCopy, DialogCut and DialogPaste.
+            let mut allocator = PpcProcessAllocatorView {
+                memory_manager: process_memory_manager,
+            };
+            if character.eq_ignore_ascii_case(&b'v') {
+                let bytes = ppc_te_scrap_bytes(memory);
+                // Like DialogPaste, even an empty scrap replaces the selection.
+                result = ppc_te_replace_selection(
+                    Some(&mut allocator), memory, heap_cursor, heap_limit,
+                    last_mem_error, handles, te_handle, &bytes,
+                );
+                handled_edit_event = result == PPC_NO_ERR;
+            } else {
+                let cut = character.eq_ignore_ascii_case(&b'x');
+                result = ppc_te_copy_or_cut(
+                    Some(&mut allocator), memory, heap_cursor, heap_limit,
+                    last_mem_error, handles, te_handle, cut,
+                );
+                // Copy leaves the selection and its moving edge intact.
+                handled_edit_event = cut && result == PPC_NO_ERR;
+            }
+            *last_mem_error = result;
+        } else if !command {
+            // TEKey only sees the byte. An unhandled Command shortcut
+            // must not move the caret or change the text.
+            let mut allocator = PpcProcessAllocatorView {
+                memory_manager: process_memory_manager,
+            };
+            result = ppc_te_key(
+                Some(&mut allocator),
+                memory,
+                heap_cursor,
+                heap_limit,
+                last_mem_error,
+                handles,
+                te_handle,
+                character,
+            );
+            *last_mem_error = result;
+            handled_edit_event = result == PPC_NO_ERR;
+        }
+        if handled_edit_event {
+            if let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle) {
+                let (time, state) = crate::text_edit::restarted_caret(tick_count);
+                let _ = memory.write_u32_be(te_ptr + PPC_TE_CARET_TIME_OFFSET, time);
+                let _ = memory.write_u16_be(te_ptr + PPC_TE_CARET_STATE_OFFSET, state);
+                // Committing text already clears clickTime. Selection-only
+                // actions keep the original double-click deadline.
+                let focus = startup.modal_shift_selection
+                    .filter(|(handle, _, _)| *handle == te_handle)
+                    .map(|(_, _, focus)| focus)
+                    .or_else(|| memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET))
+                    .unwrap_or(0);
+                let index = memory.read_u16_be(dialog + DIALOG_EDIT_FIELD_OFFSET).unwrap_or(0);
+                let reflow = ppc_with_dialog_edit_style(
+                    window_list, memory, handles, vfs_resources, dialog, usize::from(index),
+                    te_handle, fore_color, |memory, _| {
+                        ppc_scroll_dialog_line(memory, handles, te_handle, te_ptr, focus)
+                    },
+                );
+                // The first overflowing edit may already have wrapped.
+                if reflow {
+                    let mut allocator = PpcProcessAllocatorView {
+                        memory_manager: process_memory_manager,
+                    };
+                    *last_mem_error = ppc_te_recalculate_layout(
+                        Some(&mut allocator), memory, heap_cursor, heap_limit,
+                        last_mem_error, handles, te_handle,
+                    );
+                }
+            }
+            let _ = ppc_draw_dialog(
+                window_list,
+                param_text,
+                memory,
+                handles,
+                controls,
+                gworlds,
+                screen_clut,
+                vfs_resources,
+                current_resource_refnum,
+                dialog,
+            );
+        }
+    }
+    if result == PPC_NO_ERR {
+        Ok(handled_edit_event)
+    } else {
+        Err(result)
+    }
+}
+
 /// One ModalDialog pass. `filter_result` is what the application's filter
 /// did with the event of the previous pass, when this pass resumes after it.
 fn ppc_modal_dialog(
@@ -7068,9 +7356,6 @@ fn ppc_modal_dialog(
         Some(3 | 5) => {
             let event = event.as_ref().unwrap();
             let previous_selection = startup.modal_shift_selection.take();
-            let shift = event.modifiers & 0x0200 != 0;
-            let character = event.message as u8;
-            let command = event.modifiers & crate::dialog_manager::MODIFIER_CMD_KEY != 0;
             let decision = crate::dialog_manager::evaluate_modal_dialog_key(
                 event.what,
                 event.message,
@@ -7096,199 +7381,30 @@ fn ppc_modal_dialog(
                 },
             ) {
                 Some(cancel_hit as u16)
-            } else if decision == crate::dialog_manager::DialogFilterDecision::AdvanceEditTextFocus {
-                // Tab moves the insertion point to the next editText item and
-                // selects its whole text. Inside Macintosh Volume I, p. I-416;
-                // Macintosh Toolbox Essentials (1992), p. 6-88.
-                let edit_field = memory
-                    .read_u16_be(dialog + DIALOG_EDIT_FIELD_OFFSET)
-                    .unwrap_or(u16::MAX);
-                let current = if edit_field == u16::MAX {
-                    0
-                } else {
-                    usize::from(edit_field) + 1
-                };
-                if let Some(next) = crate::dialog_manager::find_next_edit_text_item(
-                    items.iter().map(|item| item.item_type),
-                    current,
-                ) {
-                    let mut allocator = PpcProcessAllocatorView {
-                        memory_manager: process_memory_manager,
-                    };
-                    ppc_select_dialog_item_text(
-                        Some(&mut allocator),
-                        None,
-                        memory,
-                        heap_cursor,
-                        heap_limit,
-                        last_mem_error,
-                        handles,
-                        SelectDialogItemTextParameters::new(dialog, next, 0, i16::MAX),
-                        event.when,
-                        PPC_QD_TEXT_MODE_SRC_OR,
-                        PPC_QD_TEXT_SIZE_SYSTEM,
-                        fore_color,
-                    );
-                    handled_edit_event = true;
-                    let _ = ppc_draw_dialog(
-                        window_list,
-                        param_text,
-                        memory,
-                        handles,
-                        controls,
-                        gworlds,
-                        screen_clut,
-                        vfs_resources,
-                        current_resource_refnum,
-                        dialog,
-                    );
-                }
-                None
-            } else if matches!(
-                character,
-                0x01..=0x02 | 0x04..=0x08 | 0x0a..=0x0c | 0x0e..=0x0f | 0x11..=0x1a | 0x1c..=0xff
-            ) {
-                // Mac OS 8.1 inserts these control symbols literally, including
-                // those produced by Control-letter chords.
-                let te_handle = memory
-                    .read_u32_be(dialog + DIALOG_TEXT_HANDLE_OFFSET)
-                    .unwrap_or(0);
-                if command && character.eq_ignore_ascii_case(&b'a') {
-                    if let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle) {
-                        let length = memory
-                            .read_u16_be(te_ptr + PPC_TE_LENGTH_OFFSET)
-                            .unwrap_or(0);
-                        let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET, 0);
-                        let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET, length);
-                        handled_edit_event = true;
-                    }
-                } else if !command && matches!(character, 0x1c..=0x1f) {
-                    // Move the selection in place. Committing a TEKey edit would
-                    // replace the text and forget the first click of a pair.
-                    let horizontal = matches!(character, 0x1c | 0x1d);
-                    if let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle).filter(|ptr| {
-                        horizontal || matches!(memory.read_u16_be(*ptr + PPC_TE_N_LINES_OFFSET), Some(0 | 1))
-                    }) {
-                        let length = memory.read_u16_be(te_ptr + PPC_TE_LENGTH_OFFSET).unwrap_or(0);
-                        let start = memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET).unwrap_or(0).min(length);
-                        let end = memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET).unwrap_or(0).min(length);
-                        // TERec stores sorted endpoints. Reuse direction only
-                        // while the guest still has the same selection.
-                        // In Mac OS 8.1 single-line fields Shift-Left/Right
-                        // move just like plain arrows, even after a drag.
-                        let extend_line = horizontal && shift
-                            && memory.read_u16_be(te_ptr + PPC_TE_N_LINES_OFFSET).is_some_and(|n| n > 1);
-                        let direction = previous_selection.filter(|&(handle, a, f)| {
-                            extend_line && handle == te_handle && (a.min(f), a.max(f)) == (start, end)
-                        });
-                        let (anchor, focus) = match direction {
-                            Some((_, a, f)) => (a, f),
-                            _ if matches!(character, 0x1c | 0x1e) => (end, start),
-                            _ => (start, end),
-                        };
-                        let extend = extend_line && (start == end || direction.is_some());
-                        let caret = match character {
-                            0x1c => focus.saturating_sub(1),
-                            0x1d => focus.saturating_add(1).min(length),
-                            0x1e => 0,
-                            _ => length,
-                        };
-                        let anchor = if extend {
-                            startup.modal_shift_selection = Some((te_handle, anchor, caret));
-                            anchor
-                        } else {
-                            caret
-                        };
-                        let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET, caret.min(anchor));
-                        let _ = memory.write_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET, caret.max(anchor));
-                        handled_edit_event = true;
-                    }
-                } else if command && matches!(character.to_ascii_lowercase(), b'c' | b'x' | b'v') {
-                    // Share the guest TextEdit scrap with DialogCopy, DialogCut and DialogPaste.
-                    let mut allocator = PpcProcessAllocatorView {
-                        memory_manager: process_memory_manager,
-                    };
-                    if character.eq_ignore_ascii_case(&b'v') {
-                        let bytes = ppc_te_scrap_bytes(memory);
-                        // Like DialogPaste, even an empty scrap replaces the selection.
-                        *last_mem_error = ppc_te_replace_selection(
-                            Some(&mut allocator), memory, heap_cursor, heap_limit,
-                            last_mem_error, handles, te_handle, &bytes,
-                        );
-                        handled_edit_event = *last_mem_error == PPC_NO_ERR;
-                    } else {
-                        let cut = character.eq_ignore_ascii_case(&b'x');
-                        *last_mem_error = ppc_te_copy_or_cut(
-                            Some(&mut allocator), memory, heap_cursor, heap_limit,
-                            last_mem_error, handles, te_handle, cut,
-                        );
-                        // Copy leaves the selection and its moving edge intact.
-                        handled_edit_event = cut && *last_mem_error == PPC_NO_ERR;
-                    }
-                } else if !command {
-                    // TEKey only sees the byte. An unhandled Command shortcut
-                    // must not move the caret or change the text.
-                    let mut allocator = PpcProcessAllocatorView {
-                        memory_manager: process_memory_manager,
-                    };
-                    let result = ppc_te_key(
-                        Some(&mut allocator),
-                        memory,
-                        heap_cursor,
-                        heap_limit,
-                        last_mem_error,
-                        handles,
-                        te_handle,
-                        character,
-                    );
-                    *last_mem_error = result;
-                    handled_edit_event = result == PPC_NO_ERR;
-                }
-                if handled_edit_event {
-                    if let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle) {
-                        let (time, state) = crate::text_edit::restarted_caret(tick_count);
-                        let _ = memory.write_u32_be(te_ptr + PPC_TE_CARET_TIME_OFFSET, time);
-                        let _ = memory.write_u16_be(te_ptr + PPC_TE_CARET_STATE_OFFSET, state);
-                        // Committing text already clears clickTime. Selection-only
-                        // actions keep the original double-click deadline.
-                        let focus = startup.modal_shift_selection
-                            .filter(|(handle, _, _)| *handle == te_handle)
-                            .map(|(_, _, focus)| focus)
-                            .or_else(|| memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET))
-                            .unwrap_or(0);
-                        let index = memory.read_u16_be(dialog + DIALOG_EDIT_FIELD_OFFSET).unwrap_or(0);
-                        let reflow = ppc_with_dialog_edit_style(
-                            window_list, memory, handles, vfs_resources, dialog, usize::from(index),
-                            te_handle, fore_color, |memory, _| {
-                                ppc_scroll_dialog_line(memory, handles, te_handle, te_ptr, focus)
-                            },
-                        );
-                        // The first overflowing edit may already have wrapped.
-                        if reflow {
-                            let mut allocator = PpcProcessAllocatorView {
-                                memory_manager: process_memory_manager,
-                            };
-                            *last_mem_error = ppc_te_recalculate_layout(
-                                Some(&mut allocator), memory, heap_cursor, heap_limit,
-                                last_mem_error, handles, te_handle,
-                            );
-                        }
-                    }
-                    let _ = ppc_draw_dialog(
-                        window_list,
-                        param_text,
-                        memory,
-                        handles,
-                        controls,
-                        gworlds,
-                        screen_clut,
-                        vfs_resources,
-                        current_resource_refnum,
-                        dialog,
-                    );
-                }
-                None
             } else {
+                handled_edit_event = ppc_dialog_edit_key(
+                    window_list,
+                    param_text,
+                    process_memory_manager,
+                    memory,
+                    heap_cursor,
+                    heap_limit,
+                    last_mem_error,
+                    handles,
+                    controls,
+                    gworlds,
+                    screen_clut,
+                    fore_color,
+                    vfs_resources,
+                    current_resource_refnum,
+                    startup,
+                    dialog,
+                    &items,
+                    event,
+                    tick_count,
+                    previous_selection,
+                )
+                .unwrap_or(false);
                 None
             };
             // Ignored keys leave the moving edge intact. TERec alone only
