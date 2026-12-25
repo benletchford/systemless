@@ -6698,6 +6698,14 @@ fn ppc_dialog_edit_key(
     let shift = event.modifiers & 0x0200 != 0;
     let character = event.message as u8;
     let command = event.modifiers & crate::dialog_manager::MODIFIER_CMD_KEY != 0;
+    // In Mac OS 8.1 dialogs, Help and Control-E toggle Balloon Help
+    // without replacing the selection. Ignore auto-key repeats.
+    if character == 0x05 && !command {
+        if event.what == 3 {
+            startup.help_balloons_enabled = !startup.help_balloons_enabled;
+        }
+        return Ok(false);
+    }
     let decision = crate::dialog_manager::evaluate_modal_dialog_key(
         event.what,
         event.message,
