@@ -6979,33 +6979,34 @@ fn ppc_modal_dialog(
                             tracking.mouse_v.saturating_sub(bounds.0), h,
                             PpcCaretMode::Dialog,
                         )?;
-                        // Mac OS 8.1 extends a word drag by the characters
-                        // crossed by the caret. The initial double-click alone
-                        // targets the glyph directly under the pointer.
-                        let (left, right) = if start == end {
-                            (offset, offset)
-                        } else if offset < usize::from(start) || offset > usize::from(end) {
-                            let text = ppc_te_text_bytes(memory, handles, handle)?;
-                            let crossed = if offset < usize::from(start) { offset } else { offset - 1 };
-                            ppc_te_record_word_bounds(memory, handle, ptr, &text, crossed)
+                        // A double-click holds the entire word. On a rapid
+                        // Shift-drag only the opposite caret stays fixed, so
+                        // even a multiword selection can shrink (Mac OS 8.1).
+                        let (fixed_left, fixed_right) = if extend && start != end {
+                            let fixed = if memory.read_u16_be(ptr + PPC_TE_CLICK_LOC_OFFSET) == Some(start) {
+                                end
+                            } else {
+                                start
+                            };
+                            (fixed, fixed)
                         } else {
-                            (usize::from(start), usize::from(end))
+                            (start, end)
                         };
-                        // A repeated Shift-press at the first caret fixes the
-                        // word end. Inside the word it fixes the start instead.
-                        // Release the original word once the moving edge crosses
-                        // the fixed caret (Mac OS 8.1 Find File).
-                        let fixes_end = extend && start != end
-                            && memory.read_u16_be(ptr + PPC_TE_CLICK_LOC_OFFSET) == Some(start);
-                        let range = if fixes_end && offset >= usize::from(end) {
-                            (end, right.min(i16::MAX as usize) as u16)
-                        } else if extend && !fixes_end && offset <= usize::from(start) {
-                            (left.min(usize::from(start)) as u16, start)
-                        } else {
+                        // Track the character crossed by the caret, unlike
+                        // the initial double-click which targets the glyph.
+                        let range = if start == end {
+                            let caret = offset.min(i16::MAX as usize) as u16;
+                            (start.min(caret), end.max(caret))
+                        } else if offset < usize::from(fixed_left) || offset > usize::from(fixed_right) {
+                            let text = ppc_te_text_bytes(memory, handles, handle)?;
+                            let crossed = if offset < usize::from(fixed_left) { offset } else { offset - 1 };
+                            let (left, right) = ppc_te_record_word_bounds(memory, handle, ptr, &text, crossed);
                             (
-                                left.min(usize::from(start)) as u16,
-                                end.max(right.min(i16::MAX as usize) as u16),
+                                left.min(usize::from(fixed_left)) as u16,
+                                fixed_right.max(right.min(i16::MAX as usize) as u16),
                             )
+                        } else {
+                            (fixed_left, fixed_right)
                         };
                         // TERec sorts the endpoints. Preserve the moving edge for
                         // Shift-arrows even when mouse-up repeats the last position.
