@@ -1,6 +1,7 @@
 //! Typed Dialog Manager dispatch for PowerPC imports.
 
 use super::*;
+use super::toolbox_startup::ModalEditDrag;
 use crate::dialog_manager::{
     dialog_item_base_type, dialog_item_resource_type_u32, dialog_rect_to_global,
     dialog_target_for_event, dialog_text_rect, edit_text_frame_rect,
@@ -6944,7 +6945,10 @@ fn ppc_modal_dialog(
     if event.is_none() {
         // TEClick tracks a held press synchronously. Keep the original
         // insertion point fixed even when the pointer crosses it.
-        if let Some(drag @ (owner, index, handle, (start, end))) = startup.modal_edit_drag.take() {
+        if let Some(drag) = startup.modal_edit_drag.take() {
+            let ModalEditDrag {
+                dialog: owner, item: index, handle, anchor: (start, end), extend,
+            } = drag;
             if owner == dialog && index < items.len()
                 && memory.read_u32_be(dialog + DIALOG_TEXT_HANDLE_OFFSET) == Some(handle)
             {
@@ -6987,10 +6991,15 @@ fn ppc_modal_dialog(
                         } else {
                             (usize::from(start), usize::from(end))
                         };
-                        let range = (
-                            start.min(left.min(i16::MAX as usize) as u16),
-                            end.max(right.min(i16::MAX as usize) as u16),
-                        );
+                        // A double-click holds the entire word. A subsequent
+                        // Shift-press fixes only its start when tracking back
+                        // across that boundary (Mac OS 8.1 Find File).
+                        let selection_end = if extend && offset <= usize::from(start) {
+                            start
+                        } else {
+                            end.max(right.min(i16::MAX as usize) as u16)
+                        };
+                        let range = (start.min(left.min(i16::MAX as usize) as u16), selection_end);
                         // TERec sorts the endpoints. Preserve the moving edge for
                         // Shift-arrows even when mouse-up repeats the last position.
                         if !tracking.mouse_button && range != (start, end) {
@@ -7220,7 +7229,10 @@ fn ppc_modal_dialog(
                     .is_some_and(|e| e.what == 2);
                 if input.mouse_button || queued_release {
                     if let Some(anchor) = anchor {
-                        startup.modal_edit_drag = Some((dialog, item_index, te_handle, anchor));
+                        startup.modal_edit_drag = Some(ModalEditDrag {
+                            dialog, item: item_index, handle: te_handle, anchor,
+                            extend: event.modifiers & 0x0200 != 0,
+                        });
                     }
                 }
                 // TEClick redraws the selection it sets (Text (1993),
