@@ -5561,7 +5561,7 @@ impl super::TrapDispatcher {
         is_double
     }
 
-    /// Return the drag anchor and, for word selection, the original word end.
+    /// Return the drag anchor and, for word selection, the opposite word boundary.
     fn activate_dialog_edit_item<C: CpuOps>(
         &mut self,
         bus: &mut MacMemoryBus,
@@ -5622,13 +5622,13 @@ impl super::TrapDispatcher {
                 if !extend {
                     return Some((start, end));
                 }
-                // At the first caret of a word, Mac OS 8.1 uses the ordinary
-                // Shift anchor, even when the glyph belongs to a selected word.
-                if caret == start as i16 {
-                    return None;
-                }
                 let left = bus.read_word(te_ptr + Self::TE_SEL_START_OFFSET);
                 let right = bus.read_word(te_ptr + Self::TE_SEL_END_OFFSET);
+                // Mac OS 8.1 Find File keeps word tracking at the first
+                // caret only when the selection is exactly this word.
+                if caret == start as i16 && (left, right) != (start, end) {
+                    return None;
+                }
                 (left <= start && start < end && end <= right).then_some((left, end))
             });
             // As in TEClick, Shift keeps the opposite end of the selection fixed.
@@ -5646,7 +5646,11 @@ impl super::TrapDispatcher {
             if let Some((start, end)) = word {
                 item.sel_start = start as i16;
                 item.sel_end = end as i16;
-                drag_anchor = Some((item.sel_start, Some(item.sel_end)));
+                drag_anchor = if extend && anchor == item.sel_end {
+                    Some((item.sel_end, Some(item.sel_start)))
+                } else {
+                    Some((item.sel_start, Some(item.sel_end)))
+                };
             } else {
                 item.sel_start = caret.min(anchor);
                 item.sel_end = caret.max(anchor);
@@ -11822,21 +11826,21 @@ impl super::TrapDispatcher {
                 }
             }
             let end = self.te_hit_test(bus, handle, point, TextHit::DialogCaret);
-            let (start, end) = if let Some(word_end) = drag.word_end {
-                // The moving caret is exclusive on the right. Expand the
-                // character inside the drag, including a run of spaces.
-                if end > word_end {
+            let (start, end) = if let Some(other) = drag.other_word_edge {
+                let start = drag.anchor.min(other);
+                let stop = drag.anchor.max(other);
+                // Shift fixes one edge. Ordinary double-click drags retain
+                // the entire original word on either side.
+                if drag.extend && end == drag.anchor {
+                    (end, end)
+                } else if end > stop {
                     let (_, right) = self.modal_word_bounds(bus, handle, (end - 1) as usize);
                     (drag.anchor, end.max(right as i16))
-                } else if end < drag.anchor {
+                } else if end < start {
                     let (left, _) = self.modal_word_bounds(bus, handle, end as usize);
-                    (left as i16, if drag.extend { drag.anchor } else { word_end })
-                } else if drag.extend && end == drag.anchor {
-                    // Shift extends from the fixed start. Keep word_end for
-                    // a reversal back into the original word.
-                    (drag.anchor, drag.anchor)
+                    (left as i16, if drag.extend { drag.anchor } else { stop })
                 } else {
-                    (drag.anchor, word_end)
+                    (start, stop)
                 }
             } else {
                 (drag.anchor.min(end), drag.anchor.max(end))
@@ -14441,12 +14445,12 @@ impl super::TrapDispatcher {
                                                 self.dialog_saved_pixels
                                                     .insert(saved_dialog_ptr, saved.saved_pixels);
                                                 self.consume_or_retain_dialog_mouse_up(&e);
-                                                if let Some((anchor, word_end)) = drag_anchor.filter(|_| self.pending_modal_dialog_mouse_up) {
+                                                if let Some((anchor, other_word_edge)) = drag_anchor.filter(|_| self.pending_modal_dialog_mouse_up) {
                                                     self.modal_edit_drag = Some(super::dispatch::ModalEditDrag {
                                                         dialog: dialog_ptr,
                                                         item: hit,
                                                         anchor,
-                                                        word_end,
+                                                        other_word_edge,
                                                         extend,
                                                         last: (e.where_v, e.where_h),
                                                         release: None,
