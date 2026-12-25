@@ -6019,6 +6019,7 @@
         second_click: Option<(u32, i16)>,
     ) -> ModalDialogEditTextMouseSnapshot {
         let next = second_click.map(|(when, h)| (when, h, 0));
+        let drag = drag.map(|points| (next.as_slice().len(), points));
         modal_edit_mouse_sequence(theme_id, click_h, active, modifiers, drag, next.as_slice(), false)
     }
 
@@ -6027,7 +6028,7 @@
         click_h: i16,
         active: i16,
         modifiers: u16,
-        drag: Option<(i16, i16, i16)>,
+        drag: Option<(usize, (i16, i16, i16))>,
         following: &[(u32, i16, u16)],
         tab_first: bool,
     ) -> ModalDialogEditTextMouseSnapshot {
@@ -6188,40 +6189,41 @@
                     where_h: click_h,
                     modifiers,
                 });
-            if drag.is_none() || index < following.len() {
+            let current_drag = drag.filter(|&(press, _)| press == index);
+            if current_drag.is_none() {
                 disp.push_mouse_up(150, click_h);
             }
 
             disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)
                 .unwrap()
                 .unwrap();
+            if let Some((_, (held, release, expected_start))) = current_drag {
+                // The enabled item returned on mouseDown. Resume with the saved
+                // field, as a game calling ModalDialog again would do.
+                let mut tracking = dialog_tracking_state_for_test(dialog_ptr);
+                tracking.bounds = (100, 200, 200, 360);
+                tracking.items = disp.dialog_items[&dialog_ptr].clone();
+                tracking.edit_item = 2;
+                tracking.edit_text = second.into();
+                tracking.edit_text_modified = true;
+                tracking.rendered_pixels_final = false;
+                disp.dialog_tracking = Some(tracking);
+                disp.input_state.set_mouse_position_for_test((150, held));
+                disp.track_modal_edit_drag(&mut bus);
+                let field = &disp.dialog_tracking.as_ref().unwrap().items[1];
+                assert_eq!((field.sel_start, field.sel_end), (expected_start, 6));
+                disp.push_mouse_up(150, release);
+                disp.input_state.set_mouse_position_for_test((150, held));
+                disp.track_modal_edit_drag(&mut bus);
+                assert!(disp.modal_edit_drag.is_none());
+                disp.dialog_items.insert(dialog_ptr, disp.dialog_tracking.take().unwrap().items);
+            }
         }
         if active == 1 {
             assert_eq!(disp.dialog_edit_scroll.get(&(dialog_ptr, 1)), Some(&0));
             let name = &disp.dialog_items[&dialog_ptr][0];
             assert_eq!(name.text, first);
             assert_eq!((name.sel_start, name.sel_end), (0, 0));
-        }
-        if let Some((held, release, expected_start)) = drag {
-            // The enabled item returned on mouseDown. Resume with the saved
-            // field, as a game calling ModalDialog again would do.
-            let mut tracking = dialog_tracking_state_for_test(dialog_ptr);
-            tracking.bounds = (100, 200, 200, 360);
-            tracking.items = disp.dialog_items[&dialog_ptr].clone();
-            tracking.edit_item = 2;
-            tracking.edit_text = second.into();
-            tracking.edit_text_modified = true;
-            tracking.rendered_pixels_final = false;
-            disp.dialog_tracking = Some(tracking);
-            disp.input_state.set_mouse_position_for_test((150, held));
-            disp.track_modal_edit_drag(&mut bus);
-            let field = &disp.dialog_tracking.as_ref().unwrap().items[1];
-            assert_eq!((field.sel_start, field.sel_end), (expected_start, 6));
-            disp.push_mouse_up(150, release);
-            disp.input_state.set_mouse_position_for_test((150, held));
-            disp.track_modal_edit_drag(&mut bus);
-            assert!(disp.modal_edit_drag.is_none());
-            disp.dialog_items.insert(dialog_ptr, disp.dialog_tracking.take().unwrap().items);
         }
         // Probe another press between a and b, still within DoubleTime.
         let repeat_press_is_double = disp.modal_edit_click_is_double(&bus, super::ModalEditClick {
@@ -8745,6 +8747,25 @@
                 UiThemeId::ClassicSystem7, 228, 1, 0, None, clicks, false,
             );
             assert_eq!(result.item_selection, expected, "{clicks:?}");
+            assert_eq!(result.te_selection, (expected.0 as u16, expected.1 as u16));
+        }
+    }
+
+    #[test]
+    fn modal_shift_click_after_word_drag_keeps_the_fixed_end() {
+        // Double-click in "ab cde" and drag over both words. A rapid
+        // Shift-click back at the press snaps to the end of the hit word.
+        for (press, when, expected) in [
+            (228, 114, (0, 2)),
+            (250, 114, (0, 6)),
+            (228, 128, (0, 1)),
+        ] {
+            let release = if press == 228 { 310 } else { 220 };
+            let result = modal_edit_mouse_sequence(
+                UiThemeId::ClassicSystem7, press, 1, 0, Some((1, (release, release, 0))),
+                &[(107, press, 0), (when, press, 0x0200)], false,
+            );
+            assert_eq!(result.item_selection, expected, "{press} at {when}");
             assert_eq!(result.te_selection, (expected.0 as u16, expected.1 as u16));
         }
     }
