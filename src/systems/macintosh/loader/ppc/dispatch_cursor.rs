@@ -1465,7 +1465,11 @@ impl<'a> PpcPlacedIconMask<'a> {
                             .clamp(i32::from(left), i32::from(right)) as i16
                     });
                     if first < last {
-                        row.extend([first, last]);
+                        // Runs that touch after scaling become one.
+                        match row.last_mut() {
+                            Some(end) if *end == first => *end = last,
+                            _ => row.extend([first, last]),
+                        }
                     }
                     x += 1;
                 }

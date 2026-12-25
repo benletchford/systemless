@@ -7760,6 +7760,22 @@ fn icon_mask_rows_match_hit_testing_at_every_scale_and_alignment() {
 }
 
 #[test]
+fn icon_mask_runs_that_touch_after_scaling_become_one_run() {
+    use super::super::dispatch_cursor::PpcPlacedIconMask;
+    let mut mask = [0u8; 32];
+    mask[0] = 0xa0;
+    let rect = (0, 0, 16, 8);
+    let placed = PpcPlacedIconMask::new(&mask, 16, 16, rect, 0).unwrap();
+    let rows = placed.rows(rect);
+    assert_eq!(rows[0], [0, 2]);
+    assert!(rows[1..].iter().all(Vec::is_empty));
+    assert_eq!(
+        ppc_region_storage_from_rows(0, &rows).unwrap(),
+        [0, 10, 0, 0, 0, 0, 0, 1, 0, 2]
+    );
+}
+
+#[test]
 fn native_copybits_converts_direct_32_bit_colors_and_preserves_transparent_padding() {
     for (source_depth, destination_depth, source_pixel, expected) in [
         (32, 16, 0x80ff0000, 0x7c00),
