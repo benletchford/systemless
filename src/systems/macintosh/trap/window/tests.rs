@@ -7728,6 +7728,35 @@ fn move_window_reveals_and_invalidates_background_content() {
 }
 
 #[test]
+fn drag_move_preserves_copied_content_and_pending_updates() {
+    let (mut disp, mut cpu, mut bus) = setup();
+    let screen = bus.alloc(320 * 240);
+    bus.write_long(0x0824, screen);
+    disp.screen_mode = (screen, 320, 320, 240, 8);
+    let window = bus.alloc(256);
+    disp.init_cgraf_window(
+        &mut bus, &mut cpu, window, screen, 50, 60, 130, 180, "Board", 0, true, false, false, 0,
+    );
+    disp.validate_window_rect(&mut bus, window, (0, 0, 80, 120));
+
+    // DragWindow moves without requesting activation. No pixels are missing.
+    disp.move_window_to_global(&mut bus, &mut cpu, window, 190, 140, false);
+    assert_eq!(disp.window_update_rect(&bus, window), None);
+    assert!(!disp.event_queue.iter().any(|e| e.what == 6 && e.message == window));
+
+    // Moving partly offscreen hides content. Only the return exposes a strip.
+    disp.move_window_to_global(&mut bus, &mut cpu, window, -30, 140, false);
+    assert_eq!(disp.window_update_rect(&bus, window), None);
+    disp.move_window_to_global(&mut bus, &mut cpu, window, 190, 140, false);
+    assert_eq!(disp.window_update_rect(&bus, window), Some((140, 190, 220, 220)));
+    assert!(disp.event_queue.iter().any(|e| e.what == 6 && e.message == window));
+
+    // Pending damage follows the window across a fully visible move.
+    disp.move_window_to_global(&mut bus, &mut cpu, window, 60, 50, false);
+    assert_eq!(disp.window_update_rect(&bus, window), Some((50, 60, 130, 90)));
+}
+
+#[test]
 fn move_window_keeps_exposed_pixels_when_paint_white_is_clear() {
     // With PaintWhite clear, the content a moved window uncovers in the
     // windows behind is left for their update events to redraw.

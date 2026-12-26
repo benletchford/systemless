@@ -3629,11 +3629,11 @@ impl super::TrapDispatcher {
             }
         }
 
-        // The screen copy preserves the pixels that were visible before the
-        // move. Queue a content update as well so portions entering from
-        // offscreen, or formerly covered by another window, are supplied by
-        // the owning application rather than left as stale copied pixels.
-        if self.window_visible(bus, the_window) {
+        // MoveGuts preserves the copied content. paint_newly_exposed_window
+        // below adds the visibility difference to the translated update region
+        // (Inside Macintosh I, I-289, I-296). Only request a full repaint
+        // when there was no screen copy to preserve.
+        if moved_pixels.is_none() && self.window_visible(bus, the_window) {
             if let Some(content_rect) = self.window_content_rect(bus, the_window) {
                 self.invalidate_window_rect(bus, the_window, content_rect);
             }
@@ -3747,7 +3747,7 @@ impl super::TrapDispatcher {
         // Pixels entering from offscreen or previously obscured have no valid
         // source in the screen copy. Paint their port background before the
         // update event unless the caller suppressed PaintOne's content erase.
-        // The full-window update above is still queued when PaintWhite is clear.
+        // Newly visible content still needs an update when PaintWhite is clear.
         // Inside Macintosh Volume I, I-289, I-296--I-297.
         if let Some(old_visible) = old_visible {
             let erase_content = bus.read_word(crate::memory::globals::addr::PAINT_WHITE) != 0;
