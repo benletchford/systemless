@@ -983,7 +983,8 @@ fn gpu_native_small_region_frames_stay_accelerated_on_large_surfaces() {
             PORT,
             handle,
             PPC_RGB_WHITE,
-            Some(103)
+            Some(103),
+            None,
         ));
         assert_eq!(calls.get(), usize::from(gpu));
         let mut result = vec![0; 4003 * 12];
@@ -1064,6 +1065,7 @@ fn gpu_native_regions_match_software_paint_frame_patterns_and_fallback() {
                                 handle,
                                 PPC_RGB_WHITE,
                                 Some(fixture.fg_index),
+                                None,
                             ),
                             _ => ppc_fill_region_with_mono_pattern(
                                 &mut loaded.memory,
@@ -1348,6 +1350,7 @@ fn gpu_native_rounded_fills_and_frames_match_software_at_every_depth() {
                                         PORT,
                                         PPC_RGB_BLACK,
                                         Some(fixture.fg_index),
+                                        None,
                                     )
                                 } else {
                                     ppc_paint_round_rect(
@@ -1427,6 +1430,7 @@ fn gpu_native_oval_fills_and_frames_match_software_at_every_depth() {
                                 PPC_RGB_BLACK,
                                 Some(fixture.fg_index),
                                 frame,
+                                None,
                             );
                             assert_eq!(calls.get(), usize::from(gpu && wrote));
                             if rect == RECTS[3] && !frame {
@@ -2825,6 +2829,180 @@ fn solid_pen_pattern_lines_draw_as_they_do_without_a_pen_pattern() {
                     patterned_pen_pixels(depth, CLIPS[3], pattern, mode, pen, Some(line), None)
                 };
                 assert_eq!(run(Some([0xff; 8])), run(None), "depth={depth},mode={mode}");
+            }
+        }
+    }
+}
+
+const POLYGON_HANDLE: u32 = SCRATCH + 0x480;
+const POLYGON: u32 = SCRATCH + 0x490;
+
+/// Every frame call with its register arguments, for the shapes that
+/// `patterned_frame_pixels` installs.
+fn frame_calls() -> [(PpcImportDispatcherTarget, [u32; 3]); 6] {
+    [
+        (PpcImportDispatcherTarget::FrameRect, [RECT, 0, 0]),
+        (PpcImportDispatcherTarget::FrameOval, [RECT, 0, 0]),
+        (PpcImportDispatcherTarget::FrameRoundRect, [RECT, 8, 6]),
+        (
+            PpcImportDispatcherTarget::QuickDrawShape(PpcQuickDrawShapeOperation::FrameArc),
+            [RECT, 20, 200],
+        ),
+        (
+            PpcImportDispatcherTarget::FrameRgn,
+            [REGION_HANDLES[1], 0, 0],
+        ),
+        (PpcImportDispatcherTarget::FramePoly, [POLYGON_HANDLE, 0, 0]),
+    ]
+}
+
+/// The fixture's colour port with a rectangle, a closed triangle and an
+/// 8-by-8 bit pattern as its pen pattern, for `patterned_frame_pixels`.
+fn patterned_frame_port(depth: u32, (vis, clip): (RegionSpec, RegionSpec)) -> PpcLoadedApp {
+    let pixels = line_initial_pixels(depth);
+    let fixture = fixture(&pixels, vis, clip);
+    let mut loaded = load_pef_application(&synthetic_pef_with_import(b"FrameRect")).unwrap();
+    install_port(&mut loaded, &fixture, depth);
+    let memory = &mut loaded.memory;
+    ppc_write_rect(memory, RECT, -2, -3, 8, 15).unwrap();
+    memory.write_u32_be(POLYGON_HANDLE, POLYGON).unwrap();
+    // polySize, polyBBox and points as (v, h).
+    for (index, word) in [26i16, -1, -2, 7, 14, -1, 3, 7, 14, 6, -2, -1, 3]
+        .into_iter()
+        .enumerate()
+    {
+        memory
+            .write_u16_be(POLYGON + index as u32 * 2, word as u16)
+            .unwrap();
+    }
+    memory.write_u32_be(PEN_PIXPAT_HANDLE, PEN_PIXPAT).unwrap();
+    memory.write_u32_be(PORT + 58, PEN_PIXPAT_HANDLE).unwrap();
+    loaded
+}
+
+/// Sets the pen pattern, mode and size (width, height) of the port.
+fn set_patterned_pen(loaded: &mut PpcLoadedApp, pattern: [u8; 8], mode: u16, pen: (u16, u16)) {
+    let memory = &mut loaded.memory;
+    memory.write_bytes(PEN_PIXPAT + 20, &pattern).unwrap();
+    for (offset, value) in [
+        (PPC_CGRAF_PORT_PN_SIZE_OFFSET, pen.1),
+        (PPC_CGRAF_PORT_PN_SIZE_OFFSET + 2, pen.0),
+        (PPC_CGRAF_PORT_PN_MODE_OFFSET, mode),
+    ] {
+        memory.write_u16_be(PORT + offset, value).unwrap();
+    }
+}
+
+/// Runs a frame call `times` over `pixels` with the pen already set.
+fn patterned_frame_pixels(
+    loaded: &mut PpcLoadedApp,
+    pixels: &[u8],
+    (target, arguments): &(PpcImportDispatcherTarget, [u32; 3]),
+    times: usize,
+) -> Vec<u8> {
+    loaded.memory.write_bytes(PIXELS, pixels).unwrap();
+    for _ in 0..times {
+        loaded.cpu.gpr[3..6].copy_from_slice(arguments);
+        run_test_import(loaded, target.clone());
+    }
+    read_pixels(loaded, pixels.len())
+}
+
+#[test]
+fn patterned_pen_frames_match_paint_rect_inside_the_solid_frame() {
+    let patterns = [GRAY, DIAGONAL, MIXED, [0; 8]];
+    for depth in [1, 2, 4, 8, 16] {
+        let before = line_initial_pixels(depth);
+        let inverted: Vec<u8> = before.iter().map(|byte| !byte).collect();
+        for (clip_index, clips) in CLIPS.into_iter().enumerate() {
+            let loaded = &mut patterned_frame_port(depth, clips);
+            let painted = patterns.map(|pattern| {
+                patterned_pen_pixels(depth, clips, Some(pattern), 8, (1, 1), None, Some(BOUNDS))
+            });
+            for call in frame_calls() {
+                let arc = matches!(
+                    call.0,
+                    PpcImportDispatcherTarget::QuickDrawShape(PpcQuickDrawShapeOperation::FrameArc)
+                );
+                // FrameArc does not clip to the port's regions.
+                if arc && clip_index != 0 {
+                    continue;
+                }
+                for pen in [(1, 1), (3, 2)] {
+                    set_patterned_pen(loaded, [0xff; 8], 8, pen);
+                    let over_before = patterned_frame_pixels(loaded, &before, &call, 1);
+                    let over_inverted = patterned_frame_pixels(loaded, &inverted, &call, 1);
+                    // A bit the solid frame covers ends the same over either image.
+                    let covered: Vec<u8> = over_before
+                        .iter()
+                        .zip(over_inverted)
+                        .map(|(over_before, over_inverted)| !(over_before ^ over_inverted))
+                        .collect();
+                    assert!(covered.iter().any(|&bits| bits != 0));
+                    assert!(covered.iter().any(|&bits| bits == 0));
+                    for (pattern, painted) in patterns.iter().zip(&painted) {
+                        let expected: Vec<u8> = (0..before.len())
+                            .map(|i| (painted[i] & covered[i]) | (before[i] & !covered[i]))
+                            .collect();
+                        set_patterned_pen(loaded, *pattern, 8, pen);
+                        assert_eq!(
+                            patterned_frame_pixels(loaded, &before, &call, 1),
+                            expected,
+                            "{call:?},depth={depth},clip={clip_index},pen={pen:?},{pattern:02x?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn patterned_pat_xor_frames_restore_the_destination_when_redrawn() {
+    for depth in [1, 8, 16] {
+        let before = line_initial_pixels(depth);
+        let loaded = &mut patterned_frame_port(depth, CLIPS[0]);
+        for call in frame_calls() {
+            for pen in [(1, 1), (3, 2), (20, 20)] {
+                set_patterned_pen(loaded, GRAY, 10, pen);
+                let case = format!("{call:?},depth={depth},pen={pen:?}");
+                let once = patterned_frame_pixels(loaded, &before, &call, 1);
+                assert_ne!(once, before, "{case}");
+                let twice = patterned_frame_pixels(loaded, &before, &call, 2);
+                assert_eq!(twice, before, "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn patterned_polygon_frames_draw_as_their_lines_do() {
+    let polygon = (PpcImportDispatcherTarget::FramePoly, [POLYGON_HANDLE, 0, 0]);
+    // The triangle that `patterned_frame_port` installs, as (h, v).
+    let points = [(3i16, -1i16), (14, 7), (-2, 6), (3, -1)];
+    for depth in [1, 8, 16] {
+        let before = line_initial_pixels(depth);
+        let loaded = &mut patterned_frame_port(depth, CLIPS[3]);
+        for mode in 8..16u16 {
+            for pen in [(1, 1), (3, 2)] {
+                set_patterned_pen(loaded, MIXED, mode, pen);
+                let framed = patterned_frame_pixels(loaded, &before, &polygon, 1);
+                loaded.memory.write_bytes(PIXELS, &before).unwrap();
+                for (index, (h, v)) in points.into_iter().enumerate() {
+                    loaded.cpu.gpr[3] = u32::from(h as u16);
+                    loaded.cpu.gpr[4] = u32::from(v as u16);
+                    let target = if index == 0 {
+                        PpcImportDispatcherTarget::MoveTo
+                    } else {
+                        PpcImportDispatcherTarget::LineTo
+                    };
+                    run_test_import(loaded, target);
+                }
+                assert_eq!(
+                    framed,
+                    read_pixels(loaded, before.len()),
+                    "depth={depth},mode={mode},pen={pen:?}"
+                );
             }
         }
     }
