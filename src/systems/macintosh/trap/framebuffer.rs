@@ -2,7 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::OnceLock,
+    sync::{LazyLock, OnceLock},
 };
 
 use crate::memory::{MacMemoryBus, MemoryBus};
@@ -20,6 +20,37 @@ use crate::ui_theme::{
     DialogFrameState, MenuBarState, MenuDropdownState, MenuItemState, MenuTitleState, Rgb8,
     TextFieldState, TextSelectionState, ThemeBitmap, ThemeDrawCtx, ThemeRect, UiThemeId,
 };
+
+fn clipped_text_glyph(
+    font: i16,
+    size: i16,
+    ch: char,
+) -> Option<(&'static Glyph, &'static [u8])> {
+    if matches!(ch, '{' | '}')
+        && font == crate::quickdraw::fonts::FONT_CHICAGO
+        && matches!(size, 0 | 12)
+        && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
+    {
+        // Mac OS 8.1 Chicago 12 braces mirror across their five-pixel cells.
+        // The bundled outline loses the opening brace's middle stroke.
+        const LEFT: Glyph = Glyph {
+            width: 4, height: 11, origin_x: 1, origin_y: -9, advance: 5, data_offset: 0,
+        };
+        const RIGHT: Glyph = Glyph { origin_x: 0, ..LEFT };
+        static LEFT_INK: LazyLock<[u8; 44]> = LazyLock::new(|| {
+            let rows = [3, 6, 6, 6, 12, 6, 6, 6, 6, 6, 3];
+            std::array::from_fn(|i| if rows[i / 4] & (8 >> (i % 4)) != 0 { 255 } else { 0 })
+        });
+        static RIGHT_INK: LazyLock<[u8; 44]> =
+            LazyLock::new(|| std::array::from_fn(|i| LEFT_INK[i ^ 3]));
+        return if ch == '{' {
+            Some((&LEFT, &LEFT_INK[..]))
+        } else {
+            Some((&RIGHT, &RIGHT_INK[..]))
+        };
+    }
+    crate::quickdraw::text::get_unicode_glyph(font, size, ch)
+}
 
 /// Opt-in gate for visRgn auto-expansion. Setting
 /// `SYSTEMLESS_NO_VISRGN_AUTO_EXPAND=1` skips expanding the front window's
@@ -3497,7 +3528,7 @@ impl super::TrapDispatcher {
     ) -> i16 {
         // Mac OS 8.1 shows a hollow box for DEL in Chicago 12 edit fields.
         // Prefer the guest strike when it supplies its own glyph.
-        let Some((glyph, data)) = crate::quickdraw::text::get_unicode_glyph(font_id, font_size, ch)
+        let Some((glyph, data)) = clipped_text_glyph(font_id, font_size, ch)
             .or_else(|| crate::quickdraw::fonts::system_control_glyph(font_id, font_size, ch))
         else {
             return 6;
@@ -9240,6 +9271,29 @@ mod redraw_chrome_tests {
 
     fn screen_bytes(bus: &crate::memory::MacMemoryBus, screen_base: u32) -> Vec<u8> {
         bus.read_bytes(screen_base, 800 * 600)
+    }
+
+    #[test]
+    fn chicago_braces_match_modal_dialog_ink() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 ModalDialog, Chicago 12. Include both side bearings.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "{}", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 10);
+            for row in 0..11 {
+                let pixels = bus.read_bytes(base + (y as u32 - 9 + row) * 800 + 100, 10);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                let expected = match row {
+                    0 | 10 => "...####...",
+                    4 => ".##....##.",
+                    _ => "..##..##..",
+                };
+                assert_eq!(ink, expected, "size {size}, row {row}");
+            }
+        }
     }
 
     /// The per-pixel string painter this change replaced on 8-bit screens:
