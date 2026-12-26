@@ -345,7 +345,7 @@ pub fn styled_face(font_id: i16, size: i16, style: u8) -> (i16, u8) {
 /// Whether `font_id` at `size` is drawn with a bundled face: no
 /// `SYSTEMLESS_ORIGINAL_FONTS_DIR` strike for it at that size, no guest
 /// FONT/NFNT strike at that size and no guest outline font for the family.
-fn bundled_face_in_use(font_id: i16, size: i16) -> bool {
+pub(crate) fn bundled_face_in_use(font_id: i16, size: i16) -> bool {
     get_override_font_face(font_id, size).is_none()
         && !RESOURCE_FACES
             .lock()

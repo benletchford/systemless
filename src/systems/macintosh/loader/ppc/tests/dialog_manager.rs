@@ -12398,3 +12398,22 @@ fn double_click_selects_the_entire_space_run_without_adjacent_words() {
     assert_eq!(ppc_te_word_bounds(b"a  ", 3), (1, 3));
     assert_eq!(ppc_te_word_bounds(b"a  c", 3), (3, 4));
 }
+
+#[test]
+fn modal_chicago_braces_have_mirrored_ink_and_five_pixel_cells() {
+    for size in [0, 12] {
+        for (ch, inset, tip) in [('{', 1, 0b1100), ('}', 0, 0b0011)] {
+            let (glyph, data) = get_glyph(PPC_QD_TEXT_FONT_DEFAULT, size, ch).unwrap();
+            assert_eq!((glyph.width, glyph.height, glyph.advance), (4, 11, 5));
+            assert_eq!((glyph.origin_x, glyph.origin_y), (inset, -9));
+            let rows: Vec<_> = data[glyph.data_offset..][..44]
+                .chunks_exact(4)
+                .map(|row| row.iter().fold(0u8, |bits, &p| (bits << 1) | u8::from(p != 0)))
+                .collect();
+            assert_eq!(rows[4], tip);
+            assert_eq!(rows[0], tip ^ 0b1111);
+            assert_eq!(rows[10], rows[0]);
+            assert_eq!(rows[5], 0b0110);
+        }
+    }
+}

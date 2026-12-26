@@ -2647,6 +2647,32 @@ pub(super) fn get_glyph(
     size: i16,
     ch: char,
 ) -> Option<(&'static crate::quickdraw::fonts::Glyph, &'static [u8])> {
+    // The bundled face flattens the opening brace into a bracket.
+    // Chicago 12 on Mac OS 8.1 mirrors the two braces within five-pixel cells.
+    if matches!(ch, '{' | '}')
+        && font == PPC_QD_TEXT_FONT_DEFAULT
+        && matches!(size, 0 | 12)
+        && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
+    {
+        use crate::quickdraw::fonts::Glyph;
+        use std::sync::LazyLock;
+
+        const LEFT: Glyph = Glyph {
+            width: 4, height: 11, origin_x: 1, origin_y: -9, advance: 5, data_offset: 0,
+        };
+        const RIGHT: Glyph = Glyph { origin_x: 0, ..LEFT };
+        static LEFT_INK: LazyLock<[u8; 44]> = LazyLock::new(|| {
+            let rows = [3, 6, 6, 6, 12, 6, 6, 6, 6, 6, 3];
+            std::array::from_fn(|i| if rows[i / 4] & (8 >> (i % 4)) != 0 { 255 } else { 0 })
+        });
+        static RIGHT_INK: LazyLock<[u8; 44]> =
+            LazyLock::new(|| std::array::from_fn(|i| LEFT_INK[i ^ 3]));
+        return if ch == '{' {
+            Some((&LEFT, &LEFT_INK[..]))
+        } else {
+            Some((&RIGHT, &RIGHT_INK[..]))
+        };
+    }
     if matches!(ch, '\x06' | '\x1b' | '\x7f') {
         use crate::quickdraw::fonts::{get_macroman_glyph, system_control_glyph, Glyph};
         if let Some(glyph) = get_macroman_glyph(font, size, ch as u8) {
