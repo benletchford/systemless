@@ -17802,7 +17802,16 @@
         tracking.edit_text_modified = true;
         tracking.rendered_pixels_final = false;
         disp.dialog_tracking = Some(tracking);
-        for (anchor, h, edge, offset) in [(20, 220, 25, 0), (0, 320, 117, 20)] {
+        for (anchor, v, h, edge, offset) in [
+            (20, 130, 220, 25, 0),
+            (0, 130, 320, 117, 20),
+            // Vertical drags select the corresponding line end, even
+            // when the horizontal coordinate suggests the opposite end.
+            (20, 110, 270, 25, 0),
+            (0, 160, 220, 117, 20),
+            (20, 110, 320, 25, 0),
+            (0, 160, 270, 117, 20),
+        ] {
             disp.modal_edit_drag = Some(crate::trap::dispatch::ModalEditDrag {
                 dialog,
                 item: 1,
@@ -17810,7 +17819,7 @@
                 other_word_edge: None,
                 extend: false,
                 last: (130, 270),
-                release: Some((130, h)),
+                release: Some((v, h)),
             });
             disp.track_modal_edit_drag(&mut bus);
             let field = &disp.dialog_tracking.as_ref().unwrap().items[0];
