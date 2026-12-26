@@ -1962,6 +1962,7 @@ fn ppc_dispatch_dialog_compatibility(
                         modifiers: event.modifiers,
                     },
                     tick_count,
+                    false,
                     previous_selection,
                 );
                 if edit != Ok(true) {
@@ -6691,6 +6692,7 @@ fn ppc_dialog_edit_key(
     items: &[PpcDialogItemView],
     event: &PpcQueuedEvent,
     tick_count: u32,
+    modal: bool,
     previous_selection: Option<(u32, u16, u16)>,
 ) -> Result<bool, i16> {
     let mut handled_edit_event = false;
@@ -6844,16 +6846,19 @@ fn ppc_dialog_edit_key(
             let mut allocator = PpcProcessAllocatorView {
                 memory_manager: process_memory_manager,
             };
-            result = ppc_te_key(
-                Some(&mut allocator),
-                memory,
-                heap_cursor,
-                heap_limit,
-                last_mem_error,
-                handles,
-                te_handle,
-                character,
-            );
+            // Mac OS 8.1 ModalDialog inserts a literal Forward Delete
+            // glyph. Keep TEKey's forward deletion for modeless fields.
+            result = if modal && character == 0x7f {
+                ppc_te_replace_selection(
+                    Some(&mut allocator), memory, heap_cursor, heap_limit,
+                    last_mem_error, handles, te_handle, &[character],
+                )
+            } else {
+                ppc_te_key(
+                    Some(&mut allocator), memory, heap_cursor, heap_limit,
+                    last_mem_error, handles, te_handle, character,
+                )
+            };
             *last_mem_error = result;
             handled_edit_event = result == PPC_NO_ERR;
         }
@@ -7600,6 +7605,7 @@ pub(super) fn ppc_modal_dialog(
                     &items,
                     event,
                     tick_count,
+                    true,
                     previous_selection,
                 )
                 .unwrap_or(false);
