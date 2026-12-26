@@ -10,6 +10,7 @@ pub(super) struct ModalEditDrag {
     pub handle: u32,
     pub anchor: (u16, u16),
     pub extend: bool,
+    pub last_scroll_tick: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

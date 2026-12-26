@@ -7054,9 +7054,9 @@ pub(super) fn ppc_modal_dialog(
     if event.is_none() {
         // TEClick tracks a held press synchronously. Keep the original
         // insertion point fixed even when the pointer crosses it.
-        if let Some(drag) = startup.modal_edit_drag.take() {
+        if let Some(mut drag) = startup.modal_edit_drag.take() {
             let ModalEditDrag {
-                dialog: owner, item: index, handle, anchor: (start, end), extend,
+                dialog: owner, item: index, handle, anchor: (start, end), extend, ..
             } = drag;
             if owner == dialog && index < items.len()
                 && memory.read_u32_be(dialog + DIALOG_TEXT_HANDLE_OFFSET) == Some(handle)
@@ -7067,20 +7067,25 @@ pub(super) fn ppc_modal_dialog(
                     |memory, _| {
                         let ptr = ppc_te_record_ptr(memory, handle)?;
                         let mut h = tracking.mouse_h.saturating_sub(bounds.1);
-                        // A horizontally scrolling field has an unbounded destination.
-                        // Probe a line height past the edge on each tracking pass so
-                        // even a pointer just outside the edge advances the selection.
+                        // ModalDialog can poll repeatedly within one tick. Match
+                        // the 68K approximation of Mac OS 8.1 edge scrolling.
                         let mut scroll = false;
+                        let previous = drag.last_scroll_tick.take();
                         if let Some((_, _, _, i16::MAX)) = ppc_read_rect(memory, ptr + PPC_TE_DEST_RECT_OFFSET) {
                             let (_, left, _, right) = ppc_read_rect(memory, ptr + PPC_TE_VIEW_RECT_OFFSET)?;
                             if h < left || h >= right {
-                                let (_, _, height, _) = ppc_te_metrics(memory, ptr);
-                                scroll = true;
-                                h = if h < left {
-                                    left.saturating_sub(height)
+                                if previous.is_some_and(|last| tick_count.wrapping_sub(last) < 5) {
+                                    drag.last_scroll_tick = previous;
+                                    h = h.clamp(left, right);
                                 } else {
-                                    right.saturating_add(height)
-                                };
+                                    let (_, _, height, _) = ppc_te_metrics(memory, ptr);
+                                    scroll = true;
+                                    h = if h < left {
+                                        left.saturating_sub(height)
+                                    } else {
+                                        right.saturating_add(height)
+                                    };
+                                }
                             }
                         }
                         // Mac OS 8.1 tracks a drag outside a single-line editText
@@ -7147,6 +7152,9 @@ pub(super) fn ppc_modal_dialog(
                             ppc_scroll_dialog_line(memory, handles, handle, ptr, offset as u16);
                             before != ppc_read_rect(memory, dest)
                         };
+                        if scrolled && v >= top && v < bottom {
+                            drag.last_scroll_tick = Some(tick_count);
+                        }
                         if (memory.read_u16_be(start_ptr)?, memory.read_u16_be(end_ptr)?) == range {
                             return Some(scrolled);
                         }
@@ -7395,6 +7403,7 @@ pub(super) fn ppc_modal_dialog(
                     if let Some(anchor) = anchor {
                         startup.modal_edit_drag = Some(ModalEditDrag {
                             dialog, item: item_index, handle: te_handle, anchor,
+                            last_scroll_tick: None,
                             extend: event.modifiers & 0x0200 != 0,
                         });
                     }
