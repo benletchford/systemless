@@ -741,6 +741,26 @@ fn assert_graphics_page_rendered(runner: &mut FixtureRunner) {
     );
 }
 
+fn assert_68k_document_title(runner: &mut FixtureRunner, top: i16, left: i16, active: bool) {
+    if runner.is_powerpc_app() {
+        return;
+    }
+    // Sample between the close box and title, excluding the frame edges.
+    let (width, _, rgb) = rendered_rgb(runner);
+    let x = (left + 60) as usize;
+    let stripes = (top - 17..top - 1)
+        .filter(|&y| {
+            let i = (y as usize * width as usize + x) * 3;
+            rgb[i..i + 3] == [0, 0, 0]
+        })
+        .count();
+    assert_eq!(
+        stripes,
+        if active { 7 } else { 0 },
+        "document title stripes"
+    );
+}
+
 fn assert_drawing_page_rendered(runner: &mut FixtureRunner, win_top: i16, win_left: i16) {
     // Star polygon center at local (110, 345) -> global (win_top + 110, win_left + 345)
     // Gold fill: red/green prominent
@@ -1811,11 +1831,13 @@ fn test_toolbox_showcase() {
         menu_item_checked(&snapshot, MENU_PAGES, ITEM_PAGE_DIALOGS)
     });
 
+    assert_68k_document_title(&mut runner, win_top, win_left, true);
     // 6a. Open Modal Preferences Dialog via button: local (317, 130)
     click_point(&mut runner, win_top + 317, win_left + 130);
     run_ticks(&mut runner, "Modal preferences dialog to open", 2);
     // Dialog bounds: {100, 130, 315, 470}. The two stacked edit fields
     // reproduce the layout that previously exposed cross-field glyphs.
+    assert_68k_document_title(&mut runner, win_top, win_left, false);
     assert_reference_frame(&mut runner, "07-modal-dialog.png");
     // Click Checkbox item 4 (Enable 3D): global (155, 300)
     click_point(&mut runner, 155, 300);
@@ -1823,6 +1845,7 @@ fn test_toolbox_showcase() {
     click_point(&mut runner, 285, 405);
     run_ticks(&mut runner, "Modal dialog to close", 2);
 
+    assert_68k_document_title(&mut runner, win_top, win_left, true);
     // 6b. Display About Alert via button: local (317, 325)
     click_point(&mut runner, win_top + 317, win_left + 325);
     run_ticks(&mut runner, "About alert to open", 2);
