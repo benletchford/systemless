@@ -124,6 +124,10 @@ pub(crate) fn system_control_glyph(
     static TAB_INK: LazyLock<[u8; 90]> = LazyLock::new(|| {
         rows(10, [0, 3, 3, 0x13, 0x3fb, 0x3ff, 0x13, 3, 3])
     });
+    const CHEVRON: Glyph = Glyph { width: 7, height: 5, origin_x: 2, ..NINE_WIDE };
+    static CHEVRON_INK: LazyLock<[u8; 35]> = LazyLock::new(|| {
+        rows(7, [0x08, 0x1c, 0x36, 0x77, 0x22])
+    });
     static CIRCULAR_INK: LazyLock<[u8; 81]> = LazyLock::new(|| {
         rows(9, [0x1ec, 0x1c2, 0x1e1, 0x171, 0x021, 0x101, 0x101, 0x082, 0x07c])
     });
@@ -179,7 +183,8 @@ pub(crate) fn system_control_glyph(
         '\x19' => Some((&UP, &UP_INK[..])),
         '\x1a' => Some((&TEN_WIDE, &RIGHT[..])),
         '\u{2}' => Some((&TEN_WIDE, &TAB_INK[..])),
-        '\u{6}' | '\x1b' => Some((&NINE_WIDE, &CIRCULAR_INK[..])),
+        '\u{6}' => Some((&CHEVRON, &CHEVRON_INK[..])),
+        '\x1b' => Some((&NINE_WIDE, &CIRCULAR_INK[..])),
         '\u{7}' => Some((&WIDE_ARROW, &OPTION_INK[..])),
         '\u{e}' | '\u{f}' => Some((&HOME, &MISSING_INK[..])),
         '\u{5}' => Some((&WIDE_ARROW, &HELP[..])),
@@ -965,19 +970,22 @@ mod tests {
     }
 
     #[test]
-    fn chicago_escape_uses_the_control_f_circular_arrow() {
-        let (escape, ink) = crate::quickdraw::text::get_glyph(0, 12, '\x1b').unwrap();
-        let (arrow, reference) = crate::quickdraw::text::get_glyph(0, 12, '\x06').unwrap();
-        assert_eq!(escape.advance, arrow.advance);
-        assert_eq!(ink, reference);
+    fn chicago_control_f_draws_a_chevron_with_escapes_advance() {
+        // Mac OS 8.1 ModalDialog, Chicago 12. Both cells are 11 pixels wide.
+        for size in [0, 12] {
+            let (glyph, ink) = crate::quickdraw::text::get_glyph(0, size, '\x06').unwrap();
+            assert_eq!((glyph.width, glyph.height, glyph.origin_x, glyph.origin_y), (7, 5, 2, -9));
+            assert_eq!(glyph.advance, 11);
+            assert_eq!(ink, rows::<35>(7, [8, 28, 54, 119, 34]));
+        }
     }
 
     #[test]
     fn chicago_control_letters_preserve_symbol_spacing_and_ink() {
-        // Mac OS 8.1 Backgammon field, Control-B/F/G/N/O after "abc".
+        // Mac OS 8.1 Backgammon field, Control-B/Escape/G/N/O after "abc".
         let mut advance = 0;
         for (ch, width, middle) in [
-            ('\x02', 10, 0x3fb), ('\x06', 9, 0x021), ('\x07', 12, 0x060),
+            ('\x02', 10, 0x3fb), ('\x1b', 9, 0x021), ('\x07', 12, 0x060),
             ('\x0e', 4, 0x9), ('\x0f', 4, 0x9),
         ] {
             let (glyph, ink) = crate::quickdraw::text::get_glyph(0, 12, ch).unwrap();
