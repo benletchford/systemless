@@ -2647,15 +2647,29 @@ pub(super) fn get_glyph(
     size: i16,
     ch: char,
 ) -> Option<(&'static crate::quickdraw::fonts::Glyph, &'static [u8])> {
-    // The bundled face flattens the opening brace into a bracket.
+    // Match the Chicago 12 punctuation in Mac OS 8.1 edit fields.
     // Chicago 12 on Mac OS 8.1 mirrors the two braces within five-pixel cells.
-    if matches!(ch, '{' | '}')
+    if matches!(ch, '*' | '{' | '}')
         && font == PPC_QD_TEXT_FONT_DEFAULT
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
     {
         use crate::quickdraw::fonts::Glyph;
         use std::sync::LazyLock;
+
+        if ch == '*' {
+            const STAR: Glyph = Glyph {
+                width: 6, height: 5, origin_x: 0, origin_y: -8, advance: 7, data_offset: 0,
+            };
+            const INK: [u8; 30] = [
+                0, 255, 0, 0, 255, 0,
+                0, 0, 255, 255, 0, 0,
+                255, 255, 255, 255, 255, 255,
+                0, 0, 255, 255, 0, 0,
+                0, 255, 0, 0, 255, 0,
+            ];
+            return Some((&STAR, &INK));
+        }
 
         const LEFT: Glyph = Glyph {
             width: 4, height: 11, origin_x: 1, origin_y: -9, advance: 5, data_offset: 0,

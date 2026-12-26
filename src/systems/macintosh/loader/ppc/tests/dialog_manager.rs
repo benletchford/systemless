@@ -12417,3 +12417,17 @@ fn modal_chicago_braces_have_mirrored_ink_and_five_pixel_cells() {
         }
     }
 }
+
+#[test]
+fn modal_chicago_asterisk_keeps_six_arms_in_a_seven_pixel_cell() {
+    for size in [0, 12] {
+        let (glyph, data) = get_glyph(PPC_QD_TEXT_FONT_DEFAULT, size, '*').unwrap();
+        assert_eq!((glyph.width, glyph.height, glyph.advance), (6, 5, 7));
+        assert_eq!((glyph.origin_x, glyph.origin_y), (0, -8));
+        let rows: Vec<_> = data[glyph.data_offset..][..30]
+            .chunks_exact(6)
+            .map(|row| row.iter().fold(0u8, |bits, &p| (bits << 1) | u8::from(p != 0)))
+            .collect();
+        assert_eq!(rows, [0b010010, 0b001100, 0b111111, 0b001100, 0b010010]);
+    }
+}
