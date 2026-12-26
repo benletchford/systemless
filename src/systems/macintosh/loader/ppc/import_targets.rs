@@ -1797,14 +1797,24 @@ pub(crate) fn dispatcher_target_for_import(
         ("OpenGLMemory", "glmFree") => PpcImportDispatcherTarget::GlmFree,
         ("OpenGLMemory", "glmPageFreeAll") => PpcImportDispatcherTarget::GlmPageFreeAll,
         ("OpenGLMemory", "glmGetError") => PpcImportDispatcherTarget::GlmGetError,
-        ("InterfaceLib", "_MPIsFullyInitialized" | "MPProcessors") => {
+        ("InterfaceLib" | "MPLibrary", "_MPIsFullyInitialized" | "MPProcessors") => {
             PpcImportDispatcherTarget::ReturnOne
         }
-        ("InterfaceLib" | "MultiprocessingLib", "MPYield") => PpcImportDispatcherTarget::MpYield,
-        ("InterfaceLib", "MPCreateSemaphore") => PpcImportDispatcherTarget::MpCreateSemaphore,
-        ("InterfaceLib", "MPDeleteSemaphore") => PpcImportDispatcherTarget::MpDeleteSemaphore,
-        ("InterfaceLib", "MPSignalSemaphore") => PpcImportDispatcherTarget::MpSignalSemaphore,
-        ("InterfaceLib", "MPWaitOnSemaphore") => PpcImportDispatcherTarget::MpWaitOnSemaphore,
+        ("InterfaceLib" | "MPLibrary" | "MultiprocessingLib", "MPYield") => {
+            PpcImportDispatcherTarget::MpYield
+        }
+        ("InterfaceLib" | "MPLibrary", "MPCreateSemaphore") => {
+            PpcImportDispatcherTarget::MpCreateSemaphore
+        }
+        ("InterfaceLib" | "MPLibrary", "MPDeleteSemaphore") => {
+            PpcImportDispatcherTarget::MpDeleteSemaphore
+        }
+        ("InterfaceLib" | "MPLibrary", "MPSignalSemaphore") => {
+            PpcImportDispatcherTarget::MpSignalSemaphore
+        }
+        ("InterfaceLib" | "MPLibrary", "MPWaitOnSemaphore") => {
+            PpcImportDispatcherTarget::MpWaitOnSemaphore
+        }
         ("DragLib" | "InterfaceLib", "GetDragItemReferenceNumber") => PpcImportDispatcherTarget::Drag(PpcDragOperation::GetItemReference),
         ("DragLib" | "InterfaceLib", "GetDragItemBounds") => PpcImportDispatcherTarget::Drag(PpcDragOperation::GetItemBounds),
         ("DragLib" | "InterfaceLib", "SetDragItemBounds") => PpcImportDispatcherTarget::Drag(PpcDragOperation::SetItemBounds),

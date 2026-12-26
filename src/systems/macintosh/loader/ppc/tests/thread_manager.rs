@@ -30,6 +30,46 @@ fn carbon_multiprocessing_availability_imports_bind_and_report_one_processor() {
 }
 
 #[test]
+fn mplibrary_multiprocessing_imports_bind_and_execute() {
+    for name in [b"_MPIsFullyInitialized".as_slice(), b"MPProcessors".as_slice()] {
+        let mut loaded =
+            load_pef_application(&synthetic_pef_with_library_import(b"MPLibrary", name)).unwrap();
+        assert_eq!(
+            loaded.imports[0].dispatcher_target,
+            PpcImportDispatcherTarget::ReturnOne
+        );
+        let probe = loaded.run_with_hle_imports(64);
+        assert_eq!(probe.handled_import_count, 1);
+        assert_eq!(probe.unsupported_import_index, None);
+        assert_eq!(loaded.cpu.gpr[3], 1);
+    }
+
+    for (name, target) in [
+        (b"MPYield".as_slice(), PpcImportDispatcherTarget::MpYield),
+        (
+            b"MPCreateSemaphore".as_slice(),
+            PpcImportDispatcherTarget::MpCreateSemaphore,
+        ),
+        (
+            b"MPDeleteSemaphore".as_slice(),
+            PpcImportDispatcherTarget::MpDeleteSemaphore,
+        ),
+        (
+            b"MPSignalSemaphore".as_slice(),
+            PpcImportDispatcherTarget::MpSignalSemaphore,
+        ),
+        (
+            b"MPWaitOnSemaphore".as_slice(),
+            PpcImportDispatcherTarget::MpWaitOnSemaphore,
+        ),
+    ] {
+        let loaded =
+            load_pef_application(&synthetic_pef_with_library_import(b"MPLibrary", name)).unwrap();
+        assert_eq!(loaded.imports[0].dispatcher_target, target);
+    }
+}
+
+#[test]
 fn carbon_multiprocessing_semaphore_imports_preserve_counts_and_validate_ids() {
     for (name, target) in [
         (b"MPSignalSemaphore".as_slice(), PpcImportDispatcherTarget::MpSignalSemaphore),
