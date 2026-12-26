@@ -11799,7 +11799,12 @@ impl super::TrapDispatcher {
             return;
         }
         let pos = drag.release.unwrap_or_else(|| self.input_state.mouse_position());
-        if pos != drag.last {
+        // A stationary held pointer continues scrolling. Repeated trap
+        // calls within a tick and a stationary mouseUp must not advance it.
+        let now = bus.read_long(crate::memory::globals::addr::TICKS);
+        let scroll_due = drag.last_scroll_tick.is_none_or(|last| now.wrapping_sub(last) >= 5);
+        let repeat = drag.release.is_none() && drag.last_scroll_tick.is_some() && scroll_due;
+        if pos != drag.last || repeat {
             // Roman TextEdit compares the next press with the original mouseDown,
             // even if dragging moved the selection before mouseUp.
             let handle = bus.read_long(drag.dialog + crate::dialog_manager::DIALOG_TEXT_HANDLE_OFFSET);
@@ -11807,35 +11812,38 @@ impl super::TrapDispatcher {
             if te == 0 {
                 return;
             }
-            let point = global_to_dialog_local_point(tracking.bounds, pos.0, pos.1);
-            // A held drag can leave a one-line field without another
-            // mouseMove. Reveal the hidden end before hit-testing so the
-            // selection and subsequent drags use the same TextEdit origin.
+            let mut point = global_to_dialog_local_point(tracking.bounds, pos.0, pos.1);
             let key = (drag.dialog, drag.item);
-            if self.dialog_edit_scroll.contains_key(&key) {
+            if let Some(&previous) = self.dialog_edit_scroll.get(&key) {
                 let view = Self::te_read_rect(bus, te + Self::TE_VIEW_RECT_OFFSET);
-                // Match te_hit_test: above or below the line takes precedence
-                // over horizontal position, including on diagonal drags.
+                // Vertical drags go directly to the corresponding line end.
+                // On Mac OS 8.1 a horizontal drag instead reveals the text
+                // in steps, so a brief excursion can leave a hidden prefix.
                 let bottom = view.0.saturating_add(Self::te_height_for_line(bus, handle, 0));
-                let edge = if point.0 < view.0 {
-                    Some(0)
-                } else if point.0 >= bottom {
-                    Some(i16::MAX)
-                } else if point.1 < view.1 {
-                    Some(0)
-                } else if point.1 >= view.3 {
-                    Some(i16::MAX)
-                } else {
-                    None
-                };
-                if let Some(edge) = edge {
+                let vertical = point.0 < view.0 || point.0 >= bottom;
+                let horizontal = !vertical && (point.1 < view.1 || point.1 >= view.3);
+                if !horizontal {
+                    drag.last_scroll_tick = None;
+                }
+                if vertical || (horizontal && scroll_due) {
+                    let start = if vertical { point.0 < view.0 } else { point.1 < view.1 };
+                    let edge = if start { 0 } else { i16::MAX };
                     let text = Self::te_text_bytes(bus, handle);
                     self.update_modal_edit_scroll(key, view, Some(edge), &text);
-                    if let Some(&scroll) = self.dialog_edit_scroll.get(&key) {
+                    if let Some(scroll) = self.dialog_edit_scroll.get_mut(&key) {
+                        if horizontal {
+                            let target = *scroll;
+                            *scroll = target.clamp(previous.saturating_sub(16), previous.saturating_add(16));
+                            drag.last_scroll_tick = (*scroll != target).then_some(now);
+                        }
                         Self::te_write_rect_words(
-                            bus, te + Self::TE_DEST_RECT_OFFSET, Self::modal_scrolled_dest(view, scroll),
+                            bus, te + Self::TE_DEST_RECT_OFFSET, Self::modal_scrolled_dest(view, *scroll),
                         );
                     }
+                }
+                if horizontal {
+                    // Do not select characters beyond the newly exposed edge.
+                    point.1 = point.1.clamp(view.1, view.3);
                 }
             }
             let end = self.te_hit_test(bus, handle, point, TextHit::DialogCaret);
@@ -14465,6 +14473,7 @@ impl super::TrapDispatcher {
                                                         anchor,
                                                         other_word_edge,
                                                         extend,
+                                                        last_scroll_tick: None,
                                                         last: (e.where_v, e.where_h),
                                                         release: None,
                                                     });

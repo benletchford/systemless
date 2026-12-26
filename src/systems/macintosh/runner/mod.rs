@@ -12468,6 +12468,11 @@ impl FixtureRunner {
         // imported above at the VBL boundary and published again after the
         // canonical advancement. Inside Macintosh Volume I (1985), p. I-260.
         self.bus.write_long(0x016A, new_tick);
+        // A retained ModalDialog can sleep until the next input event.
+        // Keep an active 68K TextEdit autoscroll moving between mouse events.
+        if self.dispatcher.modal_edit_drag.as_ref().is_some_and(|drag| drag.last_scroll_tick.is_some()) {
+            self.dispatcher.track_modal_edit_drag(&mut self.bus);
+        }
         let sys_evt_mask = self
             .bus
             .read_word(crate::memory::globals::addr::SYS_EVT_MASK);

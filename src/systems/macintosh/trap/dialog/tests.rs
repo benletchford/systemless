@@ -17802,6 +17802,7 @@
         tracking.edit_text_modified = true;
         tracking.rendered_pixels_final = false;
         disp.dialog_tracking = Some(tracking);
+        let full_scroll = disp.dialog_edit_scroll[&(dialog, 1)];
         for (anchor, v, h, edge, offset) in [
             (20, 130, 220, 25, 0),
             (0, 130, 320, 117, 20),
@@ -17818,9 +17819,26 @@
                 anchor,
                 other_word_edge: None,
                 extend: false,
+                last_scroll_tick: None,
                 last: (130, 270),
-                release: Some((v, h)),
+                release: None,
             });
+            disp.input_state.set_mouse_position_for_test((v, h));
+            disp.set_tick_count_for_test(&mut bus, 100);
+            disp.track_modal_edit_drag(&mut bus);
+            if v == 130 {
+                // A brief horizontal excursion must not select the hidden
+                // prefix or suffix all at once, even on repeated trap calls.
+                let partial = disp.dialog_edit_scroll[&(dialog, 1)];
+                assert!(partial > 0 && partial < full_scroll);
+                disp.track_modal_edit_drag(&mut bus);
+                assert_eq!(disp.dialog_edit_scroll[&(dialog, 1)], partial);
+                for tick in (105..=150).step_by(5) {
+                    disp.set_tick_count_for_test(&mut bus, tick);
+                    disp.track_modal_edit_drag(&mut bus);
+                }
+            }
+            disp.modal_edit_drag.as_mut().unwrap().release = Some((v, h));
             disp.track_modal_edit_drag(&mut bus);
             let field = &disp.dialog_tracking.as_ref().unwrap().items[0];
             assert_eq!((field.sel_start, field.sel_end), (0, 20));

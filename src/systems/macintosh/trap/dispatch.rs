@@ -690,6 +690,7 @@ pub(crate) struct ModalEditDrag {
     pub anchor: i16,
     pub other_word_edge: Option<i16>,
     pub extend: bool,
+    pub last_scroll_tick: Option<u32>,
     pub last: (i16, i16),
     pub release: Option<(i16, i16)>,
 }
