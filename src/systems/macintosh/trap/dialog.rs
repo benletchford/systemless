@@ -10443,11 +10443,9 @@ impl super::TrapDispatcher {
         }
         let line_bottom = top.saturating_add(line_height).min(bottom);
         if let Some((selection_start, selection_end)) = selection_range {
-            // IM:I I-422 and MTE 1992 p. 6-131: SelIText /
-            // SelectDialogItemText displays the selected range by inverting
-            // the selected characters. Match TextEdit's left-justified
-            // selection rectangle: glyphs draw at destRect.left+1, but a
-            // selection beginning at character 0 includes the one-pixel inset.
+            // Mac OS 8.1 ModalDialog highlights between caret positions.
+            // Only the glyphs use the one-pixel drawing inset. A selection
+            // reaching either end still extends to that edge of the field.
             if !text.is_empty() {
                 let text_bytes = encode_mac_roman_lossy(text);
                 let start = selection_start.min(text_bytes.len());
@@ -10467,12 +10465,12 @@ impl super::TrapDispatcher {
                     let selection_left = if start == 0 {
                         left
                     } else {
-                        origin.saturating_add(Self::TE_LINE_LEFT_INSET).saturating_add(width(start)).max(left).min(right)
+                        origin.saturating_add(width(start)).max(left).min(right)
                     };
                     let selection_right = if end >= text_bytes.len() {
                         right
                     } else {
-                        origin.saturating_add(Self::TE_LINE_LEFT_INSET).saturating_add(width(end)).min(right)
+                        origin.saturating_add(width(end)).min(right)
                     };
                     if selection_left < selection_right && selection_top < line_bottom {
                         if self.ui_theme_id() == UiThemeId::ClassicSystem7 {

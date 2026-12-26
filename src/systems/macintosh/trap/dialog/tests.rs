@@ -11553,6 +11553,32 @@
     }
 
     #[test]
+    fn modal_selection_edges_match_caret_offsets() {
+        let (mut disp, _, mut bus) = setup();
+        let base = 0x300000;
+        disp.set_screen_mode_for_test(base, 64, 512, 342, 1);
+
+        // Mac OS 8.1 ModalDialog, Chicago 12. The middle word occupies
+        // [28, 52) relative to the display rect, independent of glyph inset.
+        for (row, selection, start, end) in [
+            (20, (0, 3), 0, 24),
+            (50, (4, 7), 28, 52),
+            (80, (8, 11), 56, 94),
+        ] {
+            disp.draw_edit_text_with_cursor(
+                &mut bus, row, 20, row + 16, 114, "aaa bbb 111", None, Some(selection), None, true,
+            );
+            for x in 0..94 {
+                assert_eq!(
+                    screen_pixel_is_set(&bus, base, 64, 20 + x, row),
+                    (start..end).contains(&x),
+                    "selection {selection:?} at offset {x}",
+                );
+            }
+        }
+    }
+
+    #[test]
     fn draw_edit_text_wraps_and_clips_text_to_the_display_rect() {
         // IM:I I-405: an editText display rect is the TextEdit destRect and
         // viewRect. Smack a Skunk's high-score name field is 75 pixels wide
