@@ -86,7 +86,7 @@ use crate::quickdraw::fonts::{
     get_font_face_scaled, FONT_APPLICATION,
 };
 use crate::quickdraw::text::{
-    get_font_metrics, get_glyph, get_glyph_italic, get_underline_thickness, QuickDrawTextStyle,
+    get_font_metrics, get_glyph_italic, get_underline_thickness, QuickDrawTextStyle,
 };
 use crate::thread_manager::{RetiredThreadStorageEdge, ThreadManager};
 use crate::trap::extended80::Extended80;

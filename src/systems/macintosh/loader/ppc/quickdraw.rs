@@ -2565,6 +2565,24 @@ pub(crate) fn ppc_current_text_style(memory: &mut PpcSectionMem, current_gworld:
         .unwrap_or(0)
 }
 
+pub(super) fn get_glyph(
+    font: i16,
+    size: i16,
+    ch: char,
+) -> Option<(&'static crate::quickdraw::fonts::Glyph, &'static [u8])> {
+    if ch == '\x1b' {
+        // Chicago 12 draws Escape with the same circular arrow as Control-F.
+        // Prefer the font's own Escape slot for both drawing and measurement.
+        use crate::quickdraw::fonts::{get_macroman_glyph, system_control_glyph};
+        if let Some(glyph) = get_macroman_glyph(font, size, 0x1b)
+            .or_else(|| system_control_glyph(font, size, '\x06'))
+        {
+            return Some(glyph);
+        }
+    }
+    crate::quickdraw::text::get_glyph(font, size, ch)
+}
+
 pub(crate) fn ppc_text_byte_advance_for_font(ch: u8, text_font: i16, text_size: i16) -> i16 {
     let (face, numerator, denominator) = get_font_face_scale_ratio(text_font, text_size);
     get_glyph(text_font, face.size, ch as char)

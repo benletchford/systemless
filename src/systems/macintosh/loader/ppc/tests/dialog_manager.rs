@@ -2663,6 +2663,18 @@ fn modal_dialog_scrolls_single_line_text_with_the_caret() {
 }
 
 #[test]
+fn modal_escape_draws_the_chicago_circular_arrow() {
+    let (glyph, data) = get_glyph(PPC_QD_TEXT_FONT_DEFAULT, 12, '\x1b').unwrap();
+    assert_eq!((glyph.width, glyph.height, glyph.advance), (9, 9, 11));
+    assert_eq!((glyph.origin_x, glyph.origin_y), (1, -9));
+    let rows: Vec<_> = data[glyph.data_offset..][..81]
+        .chunks_exact(9)
+        .map(|row| row.iter().fold(0u16, |bits, &p| (bits << 1) | u16::from(p != 0)))
+        .collect();
+    assert_eq!(rows, [0x1ec, 0x1c2, 0x1e1, 0x171, 0x021, 0x101, 0x101, 0x082, 0x07c]);
+}
+
+#[test]
 fn modal_home_uses_the_chicago_missing_character_box() {
     let (glyph, data) =
         crate::quickdraw::text::get_glyph(PPC_QD_TEXT_FONT_DEFAULT, 12, '\x01').unwrap();
@@ -2717,6 +2729,7 @@ fn dialog_select_tab_arrows_and_typing_edit_the_active_field_and_redraw() {
         (0x3308, 1, 4, 4, b"Alias"),
         (tab, 0, 0, 5, b"Pilot"),
         (0x0679, 0, 1, 1, b"y"),
+        (0x351b, 0, 2, 2, b"y\x1b"),
     ] {
         let before = dialog_pixels(&mut loaded);
         // Every key shows the insertion point again, even when it arrives in
@@ -2933,6 +2946,10 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
         // neighbors of the insertion point intact.
         (0x3308, 0x0100, 0, 1, 1),
         (0x757f, 0x0100, 0, 1, 1),
+        // Without a Cancel item, Escape reaches TextEdit. Command-period stays a shortcut.
+        (0x2f2e, 0x0100, 0, 1, 1),
+        (0x351b, 0, 0, 2, 2),
+        (0x3308, 0, 0, 1, 1),
         // Control-J inserts the Chicago forward-delete symbol, not a line break.
         (0x260a, 0x1000, 0, 2, 2),
         (0x3308, 0, 0, 1, 1),
@@ -3024,7 +3041,9 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
             loaded.memory.read_u32_be(te_ptr + PPC_TE_HTEXT_OFFSET),
             Some(item_text_handles[expected_field])
         );
-        if modifiers == 0x1000 && matches!(message as u8, 0x0a | 0x11..=0x1a) {
+        if message == 0x351b
+            || (modifiers == 0x1000 && matches!(message as u8, 0x0a | 0x11..=0x1a))
+        {
             assert_eq!(loaded.memory.read_u16_be(te_ptr + PPC_TE_N_LINES_OFFSET), Some(1));
             let mut expected = b"iailot".to_vec();
             expected.insert(1, message as u8);
