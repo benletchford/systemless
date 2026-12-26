@@ -12446,3 +12446,16 @@ fn modal_chicago_plus_centers_two_pixel_strokes_in_a_seven_pixel_cell() {
         }
     }
 }
+
+#[test]
+fn modal_chicago_equals_draws_two_heavy_bars() {
+    for size in [0, 12] {
+        let (glyph, data) = get_glyph(PPC_QD_TEXT_FONT_DEFAULT, size, '=').unwrap();
+        assert_eq!((glyph.width, glyph.height), (5, 5));
+        assert_eq!((glyph.origin_x, glyph.origin_y), (0, -6));
+        for y in 0..5 {
+            let start = glyph.data_offset + y * 5;
+            assert_eq!(&data[start..start + 5], &[if y == 2 { 0 } else { 255 }; 5]);
+        }
+    }
+}
