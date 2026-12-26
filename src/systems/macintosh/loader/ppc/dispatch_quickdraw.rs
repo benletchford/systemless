@@ -2088,6 +2088,51 @@ pub(super) fn ppc_quickdraw_surface_background_pixel(
     }
 }
 
+/// The port's text attributes and colors as the first commands of a picture,
+/// which replays from default attributes and not from those of its port
+/// (Imaging With QuickDraw, 1994, Appendix A).
+fn ppc_picture_opening_state(
+    memory: &mut PpcSectionMem,
+    port: u32,
+    fore_color: PpcRgbColor,
+    back_color: PpcRgbColor,
+) -> Vec<u8> {
+    let mut word = |offset| memory.read_u16_be(port.wrapping_add(offset)).unwrap_or(0);
+    let (mode, size) = (
+        word(PPC_CGRAF_PORT_TX_MODE_OFFSET),
+        word(PPC_CGRAF_PORT_TX_SIZE_OFFSET),
+    );
+    let mut commands = Vec::new();
+    for (opcode, value) in [
+        (0x0003, ppc_current_text_font(memory, port) as u16),
+        (0x0004, u16::from(ppc_current_text_style(memory, port)) << 8),
+        (0x0005, mode),
+        (0x000D, size),
+    ] {
+        pict::recording_push_word(&mut commands, opcode);
+        pict::recording_push_word(&mut commands, value);
+    }
+    let extra = PpcTextExtra::of_port(memory, port);
+    if extra.space_extra != 0 {
+        pict::recording_push_space_extra(&mut commands, extra.space_extra);
+    }
+    if extra.char_extra != 0 {
+        pict::recording_push_char_extra(&mut commands, extra.char_extra);
+    }
+    for (opcode, color, default) in [
+        (0x001A, fore_color, PPC_RGB_BLACK),
+        (0x001B, back_color, PPC_RGB_WHITE),
+    ] {
+        if color != default {
+            pict::recording_push_word(&mut commands, opcode);
+            for component in [color.red, color.green, color.blue] {
+                pict::recording_push_word(&mut commands, component);
+            }
+        }
+    }
+    commands
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ppc_dispatch_quickdraw_compatibility(
     operation: PpcQuickDrawCompatibilityOperation,
@@ -2236,7 +2281,9 @@ pub(super) fn ppc_dispatch_quickdraw_compatibility(
             *last_mem_error = if handle == 0 {
                 PPC_MEM_FULL_ERR
             } else {
-                toolbox_startup.open_picture = Some((handle, current_gworld, rect, Vec::new()));
+                let state =
+                    ppc_picture_opening_state(memory, current_gworld, fore_color, back_color);
+                toolbox_startup.open_picture = Some((handle, current_gworld, rect, state));
                 PPC_NO_ERR
             };
             PpcImportAction::Return(handle)
