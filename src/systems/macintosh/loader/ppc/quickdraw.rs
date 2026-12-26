@@ -2647,14 +2647,27 @@ pub(super) fn get_glyph(
     size: i16,
     ch: char,
 ) -> Option<(&'static crate::quickdraw::fonts::Glyph, &'static [u8])> {
-    if matches!(ch, '\x1b' | '\x7f') {
-        // Chicago 12 draws Escape with the same circular arrow as Control-F.
-        // Prefer the font's own control slot for both drawing and measurement.
-        use crate::quickdraw::fonts::{get_macroman_glyph, system_control_glyph};
-        let fallback = if ch == '\x1b' { '\x06' } else { ch };
-        if let Some(glyph) = get_macroman_glyph(font, size, ch as u8)
-            .or_else(|| system_control_glyph(font, size, fallback))
-        {
+    if matches!(ch, '\x06' | '\x1b' | '\x7f') {
+        use crate::quickdraw::fonts::{get_macroman_glyph, system_control_glyph, Glyph};
+        if let Some(glyph) = get_macroman_glyph(font, size, ch as u8) {
+            return Some(glyph);
+        }
+        // Mac OS 8.1 Chicago 12 draws Control-F as a chevron. Escape
+        // has the same advance but uses the circular arrow.
+        if ch == '\x06' && font == PPC_QD_TEXT_FONT_DEFAULT && matches!(size, 0 | 12) {
+            const CHEVRON: Glyph = Glyph {
+                width: 7, height: 5, origin_x: 2, origin_y: -9, advance: 11, data_offset: 0,
+            };
+            const INK: [u8; 35] = [
+                0, 0, 0, 255, 0, 0, 0,
+                0, 0, 255, 255, 255, 0, 0,
+                0, 255, 255, 0, 255, 255, 0,
+                255, 255, 255, 0, 255, 255, 255,
+                0, 255, 0, 0, 0, 255, 0,
+            ];
+            return Some((&CHEVRON, &INK));
+        }
+        if let Some(glyph) = system_control_glyph(font, size, ch) {
             return Some(glyph);
         }
     }

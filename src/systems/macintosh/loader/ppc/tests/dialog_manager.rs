@@ -2663,6 +2663,21 @@ fn modal_dialog_scrolls_single_line_text_with_the_caret() {
 }
 
 #[test]
+fn modal_control_f_draws_a_chevron_with_the_same_advance_as_escape() {
+    for size in [0, 12] {
+        let (glyph, data) = get_glyph(PPC_QD_TEXT_FONT_DEFAULT, size, '\x06').unwrap();
+        assert_eq!((glyph.width, glyph.height, glyph.advance), (7, 5, 11));
+        assert_eq!((glyph.origin_x, glyph.origin_y), (2, -9));
+        let rows: Vec<_> = data[glyph.data_offset..][..35]
+            .chunks_exact(7)
+            .map(|row| row.iter().fold(0u8, |bits, &p| (bits << 1) | u8::from(p != 0)))
+            .collect();
+        assert_eq!(rows, [0x08, 0x1c, 0x36, 0x77, 0x22]);
+        assert_eq!(ppc_text_byte_advance(0x06, size), ppc_text_byte_advance(0x1b, size));
+    }
+}
+
+#[test]
 fn modal_escape_draws_the_chicago_circular_arrow() {
     let (glyph, data) = get_glyph(PPC_QD_TEXT_FONT_DEFAULT, 12, '\x1b').unwrap();
     assert_eq!((glyph.width, glyph.height, glyph.advance), (9, 9, 11));
