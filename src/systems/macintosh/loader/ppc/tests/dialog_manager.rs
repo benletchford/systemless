@@ -2619,13 +2619,13 @@ fn modal_drag_reveals_both_ends_of_overflowing_text() {
 fn modal_dialog_scrolls_single_line_text_with_the_caret() {
     let (mut loaded, dialog, hit, _) = modal_edit_fixture();
     let handle = loaded.memory.read_u32_be(dialog + PPC_DIALOG_TEXT_HANDLE_OFFSET).unwrap();
-    let mut press = |message| {
+    let mut press = |message, modifiers| {
         loaded.cpu.pc = loaded.entry_pc;
         loaded.cpu.lr = PPC_HALT_PC;
         loaded.cpu.gpr[3] = 0;
         loaded.cpu.gpr[4] = hit;
         loaded.set_event_queue([PpcQueuedEvent {
-            what: 3, message, when: 0, where_v: 0, where_h: 0, modifiers: 0,
+            what: 3, message, when: 0, where_v: 0, where_h: 0, modifiers,
         }]);
         let probe = loaded.run_with_hle_imports(64);
         assert!(matches!(probe.result, PpcRunResult::CycleLimit { .. }));
@@ -2635,19 +2635,22 @@ fn modal_dialog_scrolls_single_line_text_with_the_caret() {
         ppc_read_rect(&mut loaded.memory, ptr + PPC_TE_DEST_RECT_OFFSET).unwrap().1
     };
     for _ in 0..24 {
-        press(0x0d77); // w
+        press(0x0d77, 0); // w
     }
-    let tail = press(0x067a); // z
+    let tail = press(0x067a, 0); // z
     assert!(tail < 20);
-    assert_eq!(press(0x7b1c), tail); // Left within view
-    assert_eq!(press(0x7e1e), 20); // Up to start
-    assert_eq!(press(0x7d1f), tail); // Down to end
-    assert!(press(0x3308) > tail); // Backspace
+    assert_eq!(press(0x7b1c, 0), tail); // Left within view
+    assert_eq!(press(0x7e1e, 0), 20); // Up to start
+    assert_eq!(press(0x7d1f, 0), tail); // Down to end
+    // Select All reveals the beginning even when the caret was at the end.
+    assert_eq!(press(0x0061, 0x0100), 20);
+    assert_eq!(press(0x7c1d, 0), tail); // Right returns to the end
+    assert!(press(0x3308, 0) > tail); // Backspace
 
     // A trailing Control-J scrolls by its full Chicago advance and
     // remains clickable all the way to the right edge of the glyph.
-    let origin = press(0x7d1f);
-    assert_eq!(press(0x260a), origin - 16);
+    let origin = press(0x7d1f, 0);
+    assert_eq!(press(0x260a, 0), origin - 16);
     let ptr = loaded.memory.read_u32_be(handle).unwrap();
     let len = loaded.memory.read_u16_be(ptr + PPC_TE_LENGTH_OFFSET).unwrap();
     let handles = test_handle_records!(loaded);
