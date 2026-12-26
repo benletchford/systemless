@@ -6771,7 +6771,9 @@ fn ppc_dialog_edit_key(
         let te_handle = memory
             .read_u32_be(dialog + DIALOG_TEXT_HANDLE_OFFSET)
             .unwrap_or(0);
-        let select_all = command && character.eq_ignore_ascii_case(&b'a');
+        // Mac OS 8.1 ModalDialog leaves Command-A to the application's filter.
+        // Preserve DialogSelect's modeless shortcut.
+        let select_all = !modal && command && character.eq_ignore_ascii_case(&b'a');
         if select_all {
             if let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle) {
                 let length = memory

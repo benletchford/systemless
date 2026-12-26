@@ -2650,9 +2650,9 @@ fn modal_dialog_scrolls_single_line_text_with_the_caret() {
     assert_eq!(press(0x7b1c, 0), tail); // Left within view
     assert_eq!(press(0x7e1e, 0), 20); // Up to start
     assert_eq!(press(0x7d1f, 0), tail); // Down to end
-    // Select All reveals the beginning even when the caret was at the end.
-    assert_eq!(press(0x0061, 0x0100), 20);
-    assert_eq!(press(0x7c1d, 0), tail); // Right returns to the end
+    // The default modal filter leaves Command-A to the application.
+    assert_eq!(press(0x0061, 0x0100), tail);
+    assert_eq!(press(0x7c1d, 0), tail); // Right at the end
     assert!(press(0x3308, 0) > tail); // Backspace
 
     // A trailing Control-J scrolls by its full Chicago advance and
@@ -2754,6 +2754,7 @@ fn dialog_select_tab_arrows_and_typing_edit_the_active_field_and_redraw() {
     let tab = (0x30 << 8) | 0x09;
     let left = (0x7b << 8) | 0x1c;
     let right = (0x7c << 8) | 0x1d;
+    let command_a = 0x0061;
     for (message, field, start, end, text) in [
         (tab, 1u16, 0, 5, &b"Alias"[..]),
         (right, 1, 5, 5, b"Alias"),
@@ -2765,6 +2766,7 @@ fn dialog_select_tab_arrows_and_typing_edit_the_active_field_and_redraw() {
         (0x351b, 0, 2, 2, b"y\x1b"),
         (left, 0, 1, 1, b"y\x1b"),
         (0x757f, 0, 1, 1, b"y"), // DialogSelect still deletes forward.
+        (command_a, 0, 0, 1, b"y"), // Modeless Select All remains available.
     ] {
         let before = dialog_pixels(&mut loaded);
         // Every key shows the insertion point again, even when it arrives in
@@ -2778,7 +2780,8 @@ fn dialog_select_tab_arrows_and_typing_edit_the_active_field_and_redraw() {
             .memory
             .write_u16_be(te_ptr + PPC_TE_CARET_STATE_OFFSET, 1)
             .unwrap();
-        ppc_write_event_record(&mut loaded.memory, scratch, 3, message, 0, 0, 0, 0);
+        let modifiers = if message == command_a { 0x0100 } else { 0 };
+        ppc_write_event_record(&mut loaded.memory, scratch, 3, message, 0, 0, 0, modifiers);
         loaded.memory.write_u32_be(dialog_out_ptr, 0).unwrap();
         loaded.memory.write_u16_be(item_hit_ptr, 0).unwrap();
         loaded.cpu.pc = loaded.entry_pc;
@@ -2933,9 +2936,9 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
         (tab, 0, 1usize, 0, 5),
         (right, 0, 1, 5, 5),
         // Shift-arrows step from the corresponding selection edge.
-        (0x0061, 0x0100, 1, 0, 5),
+        (SELECT, 0, 1, 0, 5),
         (left, shift, 1, 0, 0),
-        (0x0061, 0x0100, 1, 0, 5),
+        (SELECT, 0, 1, 0, 5),
         (right, shift, 1, 5, 5),
         // Paste the initially empty scrap over the last letter, then retype it.
         (SELECT, 0, 1, 4, 5),
@@ -2944,6 +2947,9 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
         (left, 0, 1, 4, 4),
         (left, shift, 1, 3, 3),
         (SELECT, 0, 1, 2, 4),
+        // Command-A must preserve a partial selection for Copy.
+        (0x0061, 0x0100, 1, 2, 4),
+        (0x0041, 0x0300, 1, 2, 4),
         // Copy "ia" from Alias.
         (0x0863, 0x0100, 1, 2, 4),
         // Command-S leaves the selected text intact.
@@ -3417,22 +3423,15 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
     assert_eq!(loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET), Some(0));
     assert_eq!(loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET), Some(0));
 
-    // Command-A must show the selection before a replacement key arrives.
+    // A bare Mac OS 8.1 ModalDialog keeps the caret on Command-A.
+    modal(&mut loaded, arrow(0x0061, 0x0100));
+    assert_eq!(selection(&mut loaded), (0, 0));
     assert_eq!(edge_probe(&mut loaded), white);
-    modal(
-        &mut loaded,
-        PpcQueuedEvent {
-            what: 3,
-            message: u32::from(b'a'),
-            when: 0,
-            where_v: 0,
-            where_h: 0,
-            modifiers: 0x0100,
-        },
-    );
-    assert_eq!(loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET), Some(0));
-    assert_eq!(loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET), Some(7));
-    assert_ne!(edge_probe(&mut loaded), white, "Command-A highlights the field");
+
+    // Tab in a one-field dialog selects the field and redraws it.
+    modal(&mut loaded, arrow(0x3009, 0));
+    assert_eq!(selection(&mut loaded), (0, 7));
+    assert_ne!(edge_probe(&mut loaded), white);
 
     // An unhandled Command-S must leave the selected text intact.
     let selected = field_pixels(&mut loaded);
@@ -3491,7 +3490,7 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
     }
 
     modal(&mut loaded, PpcQueuedEvent {
-        what: 3, message: 0x0061, modifiers: 0x0100, ..pointer(3, 86)
+        what: 3, message: 0x3009, ..pointer(3, 86)
     });
     // Set up a two-word field for drag and double-click tracking.
     for &byte in b"Pilot Pilot" {
@@ -3786,11 +3785,11 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
         assert_eq!(selection(&mut loaded), expected);
     }
 
-    // Backspace at offset zero, Select All and pasting an empty scrap leave the text intact.
+    // Backspace at offset zero, Command-A and pasting an empty scrap leave the text intact.
     // The next click selects just the first word in "Pilot Pilot".
     for (when, message, modifiers, after_key) in [
         (5800, (0x33 << 8) | 0x08, 0, (0, 0)),
-        (5900, u32::from(b'a'), 0x0100, (0, 11)),
+        (5900, u32::from(b'a'), 0x0100, (0, 0)),
         (5930, u32::from(b'v'), 0x0100, (0, 0)),
     ] {
         modal(&mut loaded, PpcQueuedEvent { when, ..pointer(1, 81) });
