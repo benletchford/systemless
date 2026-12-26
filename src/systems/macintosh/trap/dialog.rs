@@ -10990,7 +10990,7 @@ impl super::TrapDispatcher {
         let Some(event) = self
             .event_queue
             .iter()
-            .find(|event| matches!(event.what, 1 | 2 | 3 | 4 | 6))
+            .find(|event| matches!(event.what, 1..=6))
         else {
             return false;
         };
@@ -14252,7 +14252,7 @@ impl super::TrapDispatcher {
                         let mut event = None;
                         while let Some(e) = self.event_queue.pop_front() {
                             match e.what {
-                                1 | 2 | 3 | 6 => {
+                                1 | 2 | 3 | 5 | 6 => {
                                     event = Some(e);
                                     break;
                                 }
@@ -14574,8 +14574,8 @@ impl super::TrapDispatcher {
                                     }
                                 }
                             }
-                            // keyDown
-                            3 => {
+                            // keyDown or autoKey
+                            3 | 5 => {
                                 let mut decision = crate::dialog_manager::evaluate_modal_dialog_key(
                                     e.what,
                                     e.message,

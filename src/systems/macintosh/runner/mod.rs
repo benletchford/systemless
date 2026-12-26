@@ -14172,7 +14172,7 @@ impl FixtureRunner {
         self.process_context
             .event_queue()
             .iter()
-            .any(|event| matches!(event.what, 1 | 2 | 3 | 4 | 6))
+            .any(|event| matches!(event.what, 1..=6))
             || self
                 .dispatcher
                 .pending_update_event(&self.bus, 1u16 << 6)
@@ -14343,7 +14343,7 @@ impl FixtureRunner {
             .process_context
             .event_queue()
             .iter()
-            .position(|e| matches!(e.what, 1 | 2 | 3 | 4))
+            .position(|e| matches!(e.what, 1..=5))
             .or_else(|| {
                 let windows = self.dispatcher.window_list.windows();
                 self.process_context

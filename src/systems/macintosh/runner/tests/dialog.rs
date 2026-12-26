@@ -232,6 +232,34 @@ fn dialog_filter_uses_active_dialog_pending_update_before_null_event() {
 }
 
 #[test]
+fn dialog_filter_receives_auto_key_before_update() {
+    let mut runner = FixtureRunner::new(8 * 1024 * 1024, FixtureRunnerConfig::default());
+    let filter_proc = 0x0004_2000;
+    runner.bus.write_word(filter_proc, 0x4E56);
+    runner.m68k.cpu.write_reg(Register::PC, 0x0001_0000);
+    runner.m68k.cpu.write_reg(Register::A7, 0x007F_FFC0);
+    let tracking = dialog_tracking_for_test(filter_proc, 0x0030_0000);
+    let dialog = tracking.dialog_ptr;
+    runner.dispatcher.dialog_tracking = Some(tracking);
+    let queue = runner.process_context.shared_event_queue();
+    queue.clear();
+    queue.push_back(QueuedEvent {
+        what: crate::dialog_manager::EVENT_AUTO_KEY,
+        message: 0x3308,
+        when: 17,
+        where_v: 0,
+        where_h: 0,
+        modifiers: 0,
+    });
+    assert!(runner.dialog_filter_has_real_event_pending(dialog));
+    runner.dispatcher.queue_window_update_event(dialog);
+    assert!(runner.fire_dialog_filter_proc());
+    let event = runner.dialog_filter_event;
+    assert_eq!(runner.bus.read_word(event), crate::dialog_manager::EVENT_AUTO_KEY);
+    assert_eq!(runner.bus.read_long(event + 2), 0x3308);
+}
+
+#[test]
 fn dialog_filter_takes_front_dialog_update_before_earlier_behind_window_update() {
     // TaskMaker's startup dialog draws its picture from the filter's update
     // event. A window behind it was invalidated a tick earlier; GetNextEvent

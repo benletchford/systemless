@@ -8656,14 +8656,17 @@
                 where_h: 68,
                 modifiers: 0,
             });
+            disp.dialog_items.insert(dialog, tracking.items.clone());
             disp.dialog_tracking = Some(tracking);
             bus.write_long(crate::memory::globals::addr::DOUBLE_TIME, 20);
             let press = |when| super::ModalEditClick { dialog, item: 1, caret: 1, when };
             assert!(!disp.modal_edit_click_is_double(&bus, press(100)));
             cpu.write_reg(Register::A7, TEST_SP);
             disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus).unwrap().unwrap();
-            // Only keyDown returns the enabled edit item to the caller.
-            assert_eq!(bus.read_word(item_hit), u16::from(what == 3));
+            // Both keyDown and autoKey return the enabled edit item.
+            assert_eq!(bus.read_word(item_hit), 1);
+            let field = &disp.dialog_items[&dialog][0];
+            assert_eq!(field.text, if what == 3 { "ab" } else { "axb" });
             assert!(disp.modal_edit_click_is_double(&bus, press(115)));
             assert!(!disp.modal_edit_click_is_double(&bus, press(136)));
         }
@@ -18006,6 +18009,29 @@
         let item = &disp.dialog_items[&dialog_ptr][0];
         assert_eq!(item.text, "du");
         assert_eq!((item.sel_start, item.sel_end), (2, 2));
+
+        // Held Backspace repeats across ModalDialog returns. Each repeat
+        // should report one edit hit and leave the new caret in place.
+        for (message, expected) in [(0x3308, "d"), (0x2075, "du")] {
+            enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
+            disp.event_queue.push_back(crate::trap::dispatch::QueuedEvent {
+                what: crate::dialog_manager::EVENT_AUTO_KEY,
+                message,
+                when: 0,
+                where_v: 0,
+                where_h: 0,
+                modifiers: 0,
+            });
+            disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)
+                .unwrap()
+                .unwrap();
+            assert!(disp.dialog_tracking.is_none());
+            assert_eq!(bus.read_word(item_hit_addr), 1);
+            let item = &disp.dialog_items[&dialog_ptr][0];
+            let caret = expected.len() as i16;
+            assert_eq!(item.text, expected);
+            assert_eq!((item.sel_start, item.sel_end), (caret, caret));
+        }
 
         // Mac OS 8.1 inserts these Control-letter bytes literally in a modal field.
         for (key, ch) in [
