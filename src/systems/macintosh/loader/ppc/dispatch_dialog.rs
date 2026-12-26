@@ -6764,7 +6764,8 @@ fn ppc_dialog_edit_key(
         let te_handle = memory
             .read_u32_be(dialog + DIALOG_TEXT_HANDLE_OFFSET)
             .unwrap_or(0);
-        if command && character.eq_ignore_ascii_case(&b'a') {
+        let select_all = command && character.eq_ignore_ascii_case(&b'a');
+        if select_all {
             if let Some(te_ptr) = ppc_te_record_ptr(memory, te_handle) {
                 let length = memory
                     .read_u16_be(te_ptr + PPC_TE_LENGTH_OFFSET)
@@ -6863,11 +6864,16 @@ fn ppc_dialog_edit_key(
                 let _ = memory.write_u16_be(te_ptr + PPC_TE_CARET_STATE_OFFSET, state);
                 // Committing text already clears clickTime. Selection-only
                 // actions keep the original double-click deadline.
-                let focus = startup.modal_shift_selection
-                    .filter(|(handle, _, _)| *handle == te_handle)
-                    .map(|(_, _, focus)| focus)
-                    .or_else(|| memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET))
-                    .unwrap_or(0);
+                // Mac OS 8.1 reveals the beginning of an overflowing field on Select All.
+                let focus = if select_all {
+                    0
+                } else {
+                    startup.modal_shift_selection
+                        .filter(|(handle, _, _)| *handle == te_handle)
+                        .map(|(_, _, focus)| focus)
+                        .or_else(|| memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET))
+                        .unwrap_or(0)
+                };
                 let index = memory.read_u16_be(dialog + DIALOG_EDIT_FIELD_OFFSET).unwrap_or(0);
                 let reflow = ppc_with_dialog_edit_style(
                     window_list, memory, handles, vfs_resources, dialog, usize::from(index),
