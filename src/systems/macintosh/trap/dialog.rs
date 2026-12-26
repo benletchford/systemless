@@ -5434,7 +5434,7 @@ impl super::TrapDispatcher {
     }
 
     fn modal_literal_control(byte: u8) -> bool {
-        matches!(byte, 0x01 | 0x02 | 0x04..=0x07 | 0x0A..=0x0C | 0x0E..=0x1A)
+        matches!(byte, 0x01 | 0x02 | 0x04..=0x07 | 0x0A..=0x0C | 0x0E..=0x1B)
     }
 
     fn modal_word_bounds(&self, bus: &MacMemoryBus, handle: u32, pos: usize) -> (u16, u16) {
@@ -14563,11 +14563,21 @@ impl super::TrapDispatcher {
                             }
                             // keyDown
                             3 => {
-                                match crate::dialog_manager::evaluate_modal_dialog_key(
+                                let mut decision = crate::dialog_manager::evaluate_modal_dialog_key(
                                     e.what,
                                     e.message,
                                     e.modifiers,
-                                ) {
+                                );
+                                // Mac OS 8.1 passes an unclaimed Escape to TextEdit.
+                                if decision == crate::dialog_manager::DialogFilterDecision::TriggerCancelButton
+                                    && e.message as u8 == 0x1B
+                                    && self.dialog_tracking.as_ref().is_some_and(|t| {
+                                        t.edit_item > 0 && t.cancel_item == 0
+                                    })
+                                {
+                                    decision = crate::dialog_manager::DialogFilterDecision::Unhandled;
+                                }
+                                match decision {
                                     crate::dialog_manager::DialogFilterDecision::TriggerDefaultButton => {
                                         let target =
                                             self.dialog_tracking.as_ref().and_then(|tracking| {
@@ -14871,12 +14881,16 @@ impl super::TrapDispatcher {
 
                         let (edit_text, edit_item, default_item) =
                             Self::dialog_edit_state(bus, dialog_ptr, &items);
-                        let cancel_item =
-                            crate::dialog_manager::evaluate_modal_dialog_cancel_item(
-                                self.dialog_cancel_item_configuration(bus, dialog_ptr),
-                                items.iter().map(|item| (item.item_type, &item.text)),
-                            )
-                            .item_number();
+                        let configured = self.dialog_cancel_item_configuration(bus, dialog_ptr);
+                        let buttons = items.iter().map(|item| (item.item_type, &item.text));
+                        // The alert fallback to item 2 can invoke an unrelated
+                        // button (e.g. Open) while the user is editing text.
+                        let cancel_item = if edit_item > 0 {
+                            crate::dialog_manager::evaluate_dialog_cancel_item(configured, buttons)
+                        } else {
+                            crate::dialog_manager::evaluate_modal_dialog_cancel_item(configured, buttons)
+                        }
+                        .item_number();
                         let edit_text_modified = edit_item > 0
                             && self
                                 .dialog_edit_text_modified_items

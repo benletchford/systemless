@@ -8887,7 +8887,7 @@
     #[test]
     fn modal_word_selection_selects_one_literal_control_glyph_at_a_time() {
         let (mut disp, _, mut bus) = setup();
-        for byte in [0x02, 0x0A, 0x0B, 0x0C] {
+        for byte in [0x02, 0x0A, 0x0B, 0x0C, 0x1B] {
             let handle = make_te_with_text(&mut disp, &mut bus, &[b'a', byte, byte, b'b']);
             for pos in 0..4 {
                 let start = pos as u16;
@@ -18024,6 +18024,8 @@
 
         for (key, ch, expected, caret) in [
             (0x7B, 0x1C, "du", 1),
+            (0x35, 0x1B, "d\x1Bu", 2), // Escape without a Cancel button.
+            (0x33, 0x08, "du", 1),
             (0x60, 0x10, "d\x10u", 2), // Unhandled F5 inserts a down arrow.
             (0x33, 0x08, "du", 1),
             (0x73, 0x01, "d\x01u", 2), // Home inserts a literal byte on Mac OS 8.1.

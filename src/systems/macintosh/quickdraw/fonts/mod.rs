@@ -179,7 +179,7 @@ pub(crate) fn system_control_glyph(
         '\x19' => Some((&UP, &UP_INK[..])),
         '\x1a' => Some((&TEN_WIDE, &RIGHT[..])),
         '\u{2}' => Some((&TEN_WIDE, &TAB_INK[..])),
-        '\u{6}' => Some((&NINE_WIDE, &CIRCULAR_INK[..])),
+        '\u{6}' | '\x1b' => Some((&NINE_WIDE, &CIRCULAR_INK[..])),
         '\u{7}' => Some((&WIDE_ARROW, &OPTION_INK[..])),
         '\u{e}' | '\u{f}' => Some((&HOME, &MISSING_INK[..])),
         '\u{5}' => Some((&WIDE_ARROW, &HELP[..])),
@@ -962,6 +962,14 @@ mod tests {
         assert_eq!((system.width, system.height, system.origin_x, system.advance), (5, 10, 1, 9));
         let stem: Vec<_> = data.chunks_exact(5).take(7).map(|row| row[2]).collect();
         assert_eq!(stem, [255, 255, 0, 255, 255, 0, 255]);
+    }
+
+    #[test]
+    fn chicago_escape_uses_the_control_f_circular_arrow() {
+        let (escape, ink) = crate::quickdraw::text::get_glyph(0, 12, '\x1b').unwrap();
+        let (arrow, reference) = crate::quickdraw::text::get_glyph(0, 12, '\x06').unwrap();
+        assert_eq!(escape.advance, arrow.advance);
+        assert_eq!(ink, reference);
     }
 
     #[test]
