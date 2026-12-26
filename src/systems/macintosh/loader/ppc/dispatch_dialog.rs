@@ -7067,11 +7067,22 @@ pub(super) fn ppc_modal_dialog(
                                 };
                             }
                         }
-                        let (offset, _) = ppc_te_hit_test(
-                            memory, handles, handle,
-                            tracking.mouse_v.saturating_sub(bounds.0), h,
-                            PpcCaretMode::Dialog,
-                        )?;
+                        // Mac OS 8.1 tracks a drag outside a single-line editText
+                        // vertically to the start or end, regardless of the column.
+                        let v = tracking.mouse_v.saturating_sub(bounds.0);
+                        let (top, _, bottom, _) = ppc_read_rect(memory, ptr + PPC_TE_VIEW_RECT_OFFSET)?;
+                        let single_line = memory.read_u16_be(ptr + PPC_TE_N_LINES_OFFSET) == Some(1)
+                            && bottom.saturating_sub(top) < ppc_te_metrics(memory, ptr).2.saturating_mul(2);
+                        let offset = if single_line && (v < top || v >= bottom) {
+                            scroll = true;
+                            if v < top {
+                                0
+                            } else {
+                                usize::from(memory.read_u16_be(ptr + PPC_TE_LENGTH_OFFSET)?)
+                            }
+                        } else {
+                            ppc_te_hit_test(memory, handles, handle, v, h, PpcCaretMode::Dialog)?.0
+                        };
                         // A double-click holds the entire word. On a rapid
                         // Shift-drag only the opposite caret stays fixed, so
                         // even a multiword selection can shrink (Mac OS 8.1).
