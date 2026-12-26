@@ -2980,13 +2980,16 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
         // Control-J inserts the Chicago forward-delete symbol, not a line break.
         (0x260a, 0x1000, 0, 2, 2),
         (0x3308, 0, 0, 1, 1),
-        // Mac OS 8.1 displays both Control-P and an unhandled F5 as a down arrow.
+        // Mac OS 8.1 ModalDialog leaves the caret and selected text
+        // intact for Control-P and F5, which both produce byte 0x10.
         (0x2310, 0x1100, 0, 1, 1),
-        (0x2310, 0x1000, 0, 2, 2),
-        (0x3308, 0, 0, 1, 1),
+        (0x2310, 0x1000, 0, 1, 1),
         (0x6010, 0x0100, 0, 1, 1),
-        (0x6010, 0, 0, 2, 2),
-        (0x3308, 0, 0, 1, 1),
+        (0x6010, 0, 0, 1, 1),
+        (SELECT, 0, 0, 1, 4),
+        (0x2310, 0x1000, 0, 1, 4),
+        (0x6010, 0, 0, 1, 4),
+        (SELECT, 0, 0, 1, 1),
         // Control-B/F/G/N/O insert symbols.
         (0x0b02, 0x1000, 0, 2, 2),
         (0x3308, 0, 0, 1, 1),
@@ -3104,7 +3107,6 @@ fn modal_dialog_tab_arrows_and_clipboard_edit_the_active_field() {
                 | 0x790c
         ) {
             let expected = match message {
-                0x2310 | 0x6010 if modifiers & 0x0100 == 0 => &b"i\x10ailot"[..],
                 0x0b02 => &b"i\x02ailot"[..],
                 0x0306 => &b"i\x06ailot"[..],
                 0x0507 => &b"i\x07ailot"[..],
