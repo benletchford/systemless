@@ -83,6 +83,7 @@ pub(super) fn dispatch_polygon_import(
                     cpu.gpr[3],
                     *quickdraw_fore_color,
                     quickdraw_fore_indices.get(&current_gworld).copied(),
+                    *quickdraw_back_color,
                 );
             }
             Some(PpcImportAction::ReturnPreserve)

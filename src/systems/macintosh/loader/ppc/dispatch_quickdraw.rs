@@ -1015,6 +1015,28 @@ pub(super) fn dispatch_quickdraw_import(
             if toolbox_startup.open_region_port == current_gworld {
                 ppc_open_region_include_rect(toolbox_startup, memory, cpu.gpr[3]);
             } else if !ppc_port_pen_hidden(memory, current_gworld) {
+                let pen = PpcPatternPen::for_port(
+                    memory,
+                    gworlds,
+                    current_gworld,
+                    (
+                        *quickdraw_fore_color,
+                        quickdraw_fore_indices.get(&current_gworld).copied(),
+                    ),
+                    *quickdraw_back_color,
+                );
+                if let Some(pen) = pen {
+                    if let Some(rect) = ppc_read_rect(memory, cpu.gpr[3]) {
+                        let _ = ppc_frame_rect_with_pattern_pen(
+                            memory,
+                            gworlds,
+                            current_gworld,
+                            rect,
+                            &pen,
+                        );
+                    }
+                    return Some(PpcImportAction::ReturnPreserve);
+                }
                 let _ = ppc_frame_rect_with_pen_mode(
                     cpu,
                     memory,
@@ -1118,6 +1140,21 @@ pub(super) fn dispatch_quickdraw_import(
                 } else {
                     *quickdraw_fore_color
                 };
+                let frame = binding.dispatcher_target == PpcImportDispatcherTarget::FrameOval;
+                let pen = frame
+                    .then(|| {
+                        PpcPatternPen::for_port(
+                            memory,
+                            gworlds,
+                            current_gworld,
+                            (
+                                *quickdraw_fore_color,
+                                quickdraw_fore_indices.get(&current_gworld).copied(),
+                            ),
+                            *quickdraw_back_color,
+                        )
+                    })
+                    .flatten();
                 let _ = ppc_draw_oval(
                     memory,
                     gworlds,
@@ -1130,10 +1167,8 @@ pub(super) fn dispatch_quickdraw_import(
                     ))
                     .then(|| quickdraw_fore_indices.get(&current_gworld).copied())
                     .flatten(),
-                    matches!(
-                        binding.dispatcher_target,
-                        PpcImportDispatcherTarget::FrameOval
-                    ),
+                    frame,
+                    pen.as_ref(),
                 );
             }
             Some(PpcImportAction::ReturnPreserve)
@@ -1367,6 +1402,16 @@ pub(super) fn dispatch_quickdraw_import(
             if toolbox_startup.open_region_port != current_gworld
                 && !ppc_port_pen_hidden(memory, current_gworld)
             {
+                let pen = PpcPatternPen::for_port(
+                    memory,
+                    gworlds,
+                    current_gworld,
+                    (
+                        *quickdraw_fore_color,
+                        quickdraw_fore_indices.get(&current_gworld).copied(),
+                    ),
+                    *quickdraw_back_color,
+                );
                 let _ = ppc_draw_arc(
                     memory,
                     gworlds,
@@ -1376,6 +1421,7 @@ pub(super) fn dispatch_quickdraw_import(
                     *quickdraw_fore_color,
                     quickdraw_fore_indices.get(&current_gworld).copied(),
                     true,
+                    pen.as_ref(),
                 );
             }
             Some(PpcImportAction::ReturnPreserve)
@@ -1649,6 +1695,16 @@ pub(super) fn dispatch_quickdraw_import(
                         explicit_index,
                     );
                 } else {
+                    let pen = PpcPatternPen::for_port(
+                        memory,
+                        gworlds,
+                        current_gworld,
+                        (
+                            *quickdraw_fore_color,
+                            quickdraw_fore_indices.get(&current_gworld).copied(),
+                        ),
+                        *quickdraw_back_color,
+                    );
                     let _ = ppc_frame_round_rect(
                         cpu,
                         memory,
@@ -1656,6 +1712,7 @@ pub(super) fn dispatch_quickdraw_import(
                         current_gworld,
                         *quickdraw_fore_color,
                         explicit_index,
+                        pen.as_ref(),
                     );
                 }
             }
@@ -1665,6 +1722,16 @@ pub(super) fn dispatch_quickdraw_import(
             if toolbox_startup.open_region_port == current_gworld {
                 ppc_open_region_include_region(toolbox_startup, memory, cpu.gpr[3]);
             } else if !ppc_port_pen_hidden(memory, current_gworld) {
+                let pen = PpcPatternPen::for_port(
+                    memory,
+                    gworlds,
+                    current_gworld,
+                    (
+                        *quickdraw_fore_color,
+                        quickdraw_fore_indices.get(&current_gworld).copied(),
+                    ),
+                    *quickdraw_back_color,
+                );
                 let _ = ppc_frame_region(
                     memory,
                     gworlds,
@@ -1672,6 +1739,7 @@ pub(super) fn dispatch_quickdraw_import(
                     cpu.gpr[3],
                     *quickdraw_fore_color,
                     quickdraw_fore_indices.get(&current_gworld).copied(),
+                    pen.as_ref(),
                 );
             }
             Some(PpcImportAction::ReturnPreserve)

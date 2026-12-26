@@ -1924,25 +1924,54 @@ pub(super) fn ppc_frame_polygon(
     handle: u32,
     color: PpcRgbColor,
     explicit_index: Option<u8>,
+    back_color: PpcRgbColor,
 ) -> bool {
     // Inside Macintosh: Imaging With QuickDraw, pp. 3-81–3-82: FramePoly
     // plays back the polygon's line-drawing commands with the current pen.
+    // Each line combines with the destination on its own, so patXor lines
+    // cancel where they meet, as separate LineTo calls do.
     let Some(points) = ppc_polygon_points(memory, handle).filter(|points| points.len() >= 2) else {
         return false;
     };
+    // A solid pen still draws in patCopy mode.
+    let pen_mode = PpcPatternPen::for_port(
+        memory,
+        gworlds,
+        current_gworld,
+        (color, explicit_index),
+        back_color,
+    )
+    .map(|pen| pen.mode);
     let mut wrote = false;
     for i in 0..points.len() {
         let from = points[i];
         let to = points[(i + 1) % points.len()];
-        wrote |= ppc_line_to(
-            memory,
-            gworlds,
-            current_gworld,
-            from,
-            to,
-            color,
-            explicit_index,
-        );
+        // A polygon that ends where it started needs no closing line.
+        if i + 1 == points.len() && from == to {
+            break;
+        }
+        wrote |= match pen_mode {
+            Some(pen_mode) => ppc_line_to_with_pen_pattern(
+                memory,
+                gworlds,
+                current_gworld,
+                from,
+                to,
+                color,
+                explicit_index,
+                back_color,
+                pen_mode,
+            ),
+            None => ppc_line_to(
+                memory,
+                gworlds,
+                current_gworld,
+                from,
+                to,
+                color,
+                explicit_index,
+            ),
+        };
     }
     wrote
 }
