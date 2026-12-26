@@ -9087,7 +9087,8 @@
     #[test]
     fn modal_word_selection_binds_punctuation_to_nonbreaking_space() {
         let (mut disp, _, mut bus) = setup();
-        for mark in [b'-', b'.', b'\'', b'+', b'/'] {
+        // Mac OS 8.1 also binds displayed control glyphs to a nonbreaking space.
+        for mark in [b'-', b'.', b'\'', b'+', b'/', 0x06, 0x1B] {
             for (text, split) in [
                 ([b'a', mark, 0xCA, b'b'], 1),
                 ([b'a', 0xCA, mark, b'b'], 3),

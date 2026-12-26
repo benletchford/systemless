@@ -2736,27 +2736,35 @@ impl super::TrapDispatcher {
         te_handle: u32,
         current_pos: usize,
     ) -> (u16, u16) {
-        Self::te_word_bounds_in_text(&Self::te_text_bytes(bus, te_handle), current_pos)
+        Self::te_word_bounds_in_text(
+            &Self::te_text_bytes(bus, te_handle),
+            current_pos,
+            Self::te_word_break_byte,
+        )
     }
 
-    fn te_word_bounds_in_text(text_bytes: &[u8], current_pos: usize) -> (u16, u16) {
+    fn te_word_bounds_in_text(
+        text_bytes: &[u8],
+        current_pos: usize,
+        is_break: impl Fn(u8) -> bool,
+    ) -> (u16, u16) {
         let len = text_bytes.len();
         if len == 0 {
             return (0, 0);
         }
 
         let pos = current_pos.min(len);
-        if pos < len && Self::te_word_break_byte(text_bytes[pos]) {
+        if pos < len && is_break(text_bytes[pos]) {
             return (pos as u16, pos as u16);
         }
 
         let mut start = pos;
-        while start > 0 && !Self::te_word_break_byte(text_bytes[start - 1]) {
+        while start > 0 && !is_break(text_bytes[start - 1]) {
             start -= 1;
         }
 
         let mut end = pos;
-        while end < len && !Self::te_word_break_byte(text_bytes[end]) {
+        while end < len && !is_break(text_bytes[end]) {
             end += 1;
         }
 
@@ -5442,11 +5450,6 @@ impl super::TrapDispatcher {
         // A click past the text hits the end caret. For a double-click,
         // Roman TextEdit selects the word containing the last character.
         let pos = pos.min(text.len().saturating_sub(1));
-        // Roman ModalDialog displays literal control bytes as individual
-        // glyphs. The shared word finder returns an empty range at a break.
-        if text.get(pos).copied().is_some_and(Self::modal_literal_control) {
-            return (pos as u16, (pos + 1) as u16);
-        }
         // Classic TextEdit selects a contiguous run of spaces as one word.
         if text.get(pos) == Some(&b' ') {
             let mut start = pos;
@@ -5462,11 +5465,15 @@ impl super::TrapDispatcher {
         // Roman TextEdit joins letters across a single apostrophe, hyphen
         // or period. Between digits, comma and the MacRoman fraction slash
         // (0xDA) also join, while hyphen and ASCII slash separate.
-        let (start, end) = Self::te_word_bounds_in_text(&text, pos);
+        // Displayed controls behave like punctuation in Roman ModalDialog.
+        // Keep them in the run so a neighboring nonbreaking space can bind them.
+        let (start, end) = Self::te_word_bounds_in_text(&text, pos, |b| {
+            Self::te_word_break_byte(b) && !Self::modal_literal_control(b)
+        });
         // The literal Forward Delete glyph separates words like MacRoman punctuation.
         // A right single quote also acts as an apostrophe between letters or digits.
         let is_separator = |b: u8| {
-            matches!(
+            Self::modal_literal_control(b) || matches!(
                 b,
                 0x7F | 0xA0..=0xA6 | 0xA8..=0xAD | 0xB0..=0xBD | 0xC0..=0xC9
                     | 0xD0..=0xD7 | 0xDA..=0xDD | 0xE0..=0xE4 | 0xF0
