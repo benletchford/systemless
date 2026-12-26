@@ -11814,9 +11814,22 @@ impl super::TrapDispatcher {
             let key = (drag.dialog, drag.item);
             if self.dialog_edit_scroll.contains_key(&key) {
                 let view = Self::te_read_rect(bus, te + Self::TE_VIEW_RECT_OFFSET);
-                if point.1 < view.1 || point.1 >= view.3 {
+                // Match te_hit_test: above or below the line takes precedence
+                // over horizontal position, including on diagonal drags.
+                let bottom = view.0.saturating_add(Self::te_height_for_line(bus, handle, 0));
+                let edge = if point.0 < view.0 {
+                    Some(0)
+                } else if point.0 >= bottom {
+                    Some(i16::MAX)
+                } else if point.1 < view.1 {
+                    Some(0)
+                } else if point.1 >= view.3 {
+                    Some(i16::MAX)
+                } else {
+                    None
+                };
+                if let Some(edge) = edge {
                     let text = Self::te_text_bytes(bus, handle);
-                    let edge = if point.1 < view.1 { 0 } else { i16::MAX };
                     self.update_modal_edit_scroll(key, view, Some(edge), &text);
                     if let Some(&scroll) = self.dialog_edit_scroll.get(&key) {
                         Self::te_write_rect_words(
