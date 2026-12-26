@@ -1129,6 +1129,7 @@ test('worker boot keeps PPC wasm JIT disabled when ppcWasmJit is omitted or fals
         takePpcWasmJitRetired: () => [],
         completePpcWasmJitCompile: () => { throw new Error('must not compile when disabled'); },
         cancelPpcWasmJitCompile: () => true,
+        takeDiscChanges: () => undefined,
         runFrame: () => ({ lastSteps: 100, guestTick: 1, running: true, uiTracking: false }),
         flushSaves: async () => {},
         free() {},
@@ -1174,6 +1175,7 @@ test('worker boot with ppcWasmJit enabled compiles, installs, executes a hot-loo
         return true;
       },
       cancelPpcWasmJitCompile: () => true,
+      takeDiscChanges: () => undefined,
       runFrame: () => {
         if (installedSlot !== null) {
           const fn = table.get(installedSlot);
@@ -1250,6 +1252,7 @@ test('combined worker: both 68K and PPC wasm JIT off keeps both disabled and lea
         takePpcWasmJitCompiles: () => { ppcTakeCompiles += 1; return []; },
         takeM68kWasmJitRetired: () => [],
         takePpcWasmJitRetired: () => [],
+        takeDiscChanges: () => undefined,
         runFrame: () => ({ lastSteps: 100, guestTick: 1, running: true, uiTracking: false }),
         flushSaves: async () => {},
         free() {},
@@ -1303,6 +1306,7 @@ test('combined worker: 68K wasm JIT on and PPC off compiles and executes only 68
       completePpcWasmJitCompile: () => { throw new Error('must not compile PPC when off'); },
       cancelM68kWasmJitCompile: () => true,
       cancelPpcWasmJitCompile: () => true,
+      takeDiscChanges: () => undefined,
       runFrame: () => ({ lastSteps: 100, guestTick: 1, running: true, uiTracking: false }),
       flushSaves: async () => {},
       free() {},
@@ -1360,6 +1364,7 @@ test('combined worker: 68K wasm JIT off and PPC on compiles and executes only PP
       completePpcWasmJitCompile: (id, slot) => { assert.equal(id, 1); ppcSlot = slot; return true; },
       cancelM68kWasmJitCompile: () => true,
       cancelPpcWasmJitCompile: () => true,
+      takeDiscChanges: () => undefined,
       runFrame: () => ({ lastSteps: 100, guestTick: 1, running: true, uiTracking: false }),
       flushSaves: async () => {},
       free() {},
@@ -1419,6 +1424,7 @@ test('combined worker: both CPUs with colliding job ID 1 share one growable tabl
       completePpcWasmJitCompile: (id, slot) => { assert.equal(id, 1); ppcSlot = slot; return true; },
       cancelM68kWasmJitCompile: () => true,
       cancelPpcWasmJitCompile: () => true,
+      takeDiscChanges: () => undefined,
       runFrame: () => ({ lastSteps: 100, guestTick: 1, running: true, uiTracking: false }),
       flushSaves: async () => {},
       free() {},
