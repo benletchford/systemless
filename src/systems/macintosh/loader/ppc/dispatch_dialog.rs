@@ -6654,7 +6654,7 @@ fn ppc_read_event_record(memory: &mut PpcSectionMem, event_ptr: u32) -> Option<P
 /// Whether a dialog's active editText item takes `character` as text or as
 /// an editing key. Return, Enter and Tab are handled separately. On Mac OS
 /// 8.1, Escape inserts its glyph if the modal filter found no Cancel item.
-/// Control-P and unhandled function keys (0x10) insert a down arrow.
+/// ModalDialog filters function-key characters before editing.
 const fn ppc_dialog_edit_takes_character(character: u8) -> bool {
     matches!(
         character,
@@ -6700,6 +6700,11 @@ fn ppc_dialog_edit_key(
     let shift = event.modifiers & 0x0200 != 0;
     let character = event.message as u8;
     let command = event.modifiers & crate::dialog_manager::MODIFIER_CMD_KEY != 0;
+    // Mac OS 8.1 ModalDialog ignores the function-key character even
+    // when produced by Control-P. Leave DialogSelect and stored text alone.
+    if modal && character == 0x10 {
+        return Ok(false);
+    }
     // In Mac OS 8.1 dialogs, Help and Control-E toggle Balloon Help
     // without replacing the selection. Ignore auto-key repeats.
     if character == 0x05 && !command {
