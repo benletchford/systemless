@@ -24284,23 +24284,14 @@ impl super::TrapDispatcher {
         match mode_base {
             0 => Some(src_rgb),
             1 => (!is_white).then(|| Self::colorize_src_or_rgb(src_rgb, fg_rgb, dst_rgb)),
-            2 => is_black.then(|| {
-                [
-                    0xFFFF - dst_rgb[0],
-                    0xFFFF - dst_rgb[1],
-                    0xFFFF - dst_rgb[2],
-                ]
-            }),
+            // Black inverts the destination and white leaves it. A color in
+            // between inverts the bits it lacks, so red on white is red and
+            // the same copy again restores the destination.
+            2 => (!is_white).then(|| std::array::from_fn(|i| dst_rgb[i] ^ !src_rgb[i])),
             3 => (!is_white).then(|| Self::colorize_src_or_rgb(src_rgb, bg_rgb, dst_rgb)),
             4 => Some(Self::colorize_src_copy_rgb(src_rgb, bg_rgb, fg_rgb)),
             5 => (!is_black).then(|| Self::colorize_not_src_or_rgb(src_rgb, fg_rgb, dst_rgb)),
-            6 => is_white.then(|| {
-                [
-                    0xFFFF - dst_rgb[0],
-                    0xFFFF - dst_rgb[1],
-                    0xFFFF - dst_rgb[2],
-                ]
-            }),
+            6 => (!is_black).then(|| std::array::from_fn(|i| dst_rgb[i] ^ src_rgb[i])),
             7 => (!is_black).then(|| Self::colorize_not_src_or_rgb(src_rgb, bg_rgb, dst_rgb)),
             _ => Some(src_rgb),
         }
