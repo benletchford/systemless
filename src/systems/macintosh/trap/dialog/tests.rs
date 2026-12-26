@@ -17965,7 +17965,9 @@
 
         enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
         for (key_code, char_code, modifiers) in [
-            (0u8, b'a', 0x0100),
+            (0x60u8, 0x10, 0), // F5
+            (0x23, 0x10, 0x1000), // Control-P
+            (0, b'a', 0x0100),
             (11, b'B', 0x0100),
             (14, 0x8E, 0x0100),
             (0x33, 0x08, 0x0100),
@@ -18009,7 +18011,7 @@
         for (key, ch) in [
             (0x00, 1), (0x02, 4), (0x0E, 5), (0x26, 10), (0x28, 11), (0x25, 12),
             (0x0B, 2), (0x03, 6), (0x05, 7), (0x2D, 14), (0x1F, 15),
-            (0x23, 16), (0x0C, 17), (0x0F, 18), (0x01, 19), (0x11, 20), (0x20, 21),
+            (0x0C, 17), (0x0F, 18), (0x01, 19), (0x11, 20), (0x20, 21),
             (0x09, 22), (0x0D, 23), (0x07, 24), (0x10, 25), (0x06, 26),
         ] {
             enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
@@ -18026,8 +18028,6 @@
         for (key, ch, expected, caret) in [
             (0x7B, 0x1C, "du", 1),
             (0x35, 0x1B, "d\x1Bu", 2), // Escape without a Cancel button.
-            (0x33, 0x08, "du", 1),
-            (0x60, 0x10, "d\x10u", 2), // Unhandled F5 inserts a down arrow.
             (0x33, 0x08, "du", 1),
             (0x73, 0x01, "d\x01u", 2), // Home inserts a literal byte on Mac OS 8.1.
             (0x33, 0x08, "du", 1),
@@ -18076,20 +18076,27 @@
         tracking.edit_text = "Café!".into();
         tracking.items[0].sel_start = 1;
         tracking.items[0].sel_end = 4;
-        disp.event_queue.push_back(crate::trap::dispatch::QueuedEvent {
-            what: 3,
-            message: 0x0863, // Command-C
-            when: 0,
-            where_v: 0,
-            where_h: 0,
-            modifiers: 0x0100,
-        });
-        disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)
-            .unwrap()
-            .unwrap();
-        let tracking = disp.dialog_tracking.as_ref().unwrap();
-        assert_eq!(tracking.edit_text, "Café!");
-        assert_eq!((tracking.items[0].sel_start, tracking.items[0].sel_end), (1, 4));
+        for (message, modifiers) in [
+            (0x6010, 0), // F5
+            (0x2310, 0x1000), // Control-P
+            (0x0863, 0x0100), // Command-C
+        ] {
+            disp.event_queue.push_back(crate::trap::dispatch::QueuedEvent {
+                what: 3,
+                message,
+                when: 0,
+                where_v: 0,
+                where_h: 0,
+                modifiers,
+            });
+            disp.dispatch_dialog(true, 0x191, &mut cpu, &mut bus)
+                .unwrap()
+                .unwrap();
+            let tracking = disp.dialog_tracking.as_ref().unwrap();
+            assert_eq!(tracking.edit_text, "Café!");
+            assert_eq!((tracking.items[0].sel_start, tracking.items[0].sel_end), (1, 4));
+            assert_eq!(bus.read_word(item_hit_addr), 0);
+        }
         use crate::memory::globals::addr;
         let scrap = bus.read_long(addr::TE_SCRP_HANDLE);
         assert_eq!(bus.read_word(addr::TE_SCRP_LENGTH), 3);

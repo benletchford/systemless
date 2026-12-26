@@ -5203,6 +5203,12 @@ impl super::TrapDispatcher {
     ) -> bool {
         use crate::memory::globals::addr;
 
+        // Mac OS 8.1 ModalDialog ignores the function-key character,
+        // including Control-P. Stored text can still contain this glyph.
+        if key == 0x10 {
+            return false;
+        }
+
         let Some(item) = tracking.items.get_mut((tracking.edit_item - 1) as usize) else {
             return false;
         };
@@ -14690,8 +14696,6 @@ impl super::TrapDispatcher {
                                     crate::dialog_manager::DialogFilterDecision::Unhandled => {
                                         let char_code = (e.message & 0xFF) as u8;
                                         let key_code = ((e.message >> 8) & 0xFF) as u8;
-                                        // Mac OS 8.1 inserts 0x10 from Control-P or an
-                                        // unhandled function key as a down arrow.
                                         if Self::modal_literal_control(char_code)
                                             || matches!(char_code, 0x08 | 0x1C | 0x1D)
                                             || (matches!(char_code, 0x1E | 0x1F)
