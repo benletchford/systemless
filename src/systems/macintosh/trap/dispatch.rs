@@ -2279,6 +2279,9 @@ pub struct TrapDispatcher {
     /// Queued events (mouseDown, mouseUp, etc.) to deliver via GetNextEvent
     pub(crate) event_queue: SharedProcessEventQueue,
     pub(crate) modal_edit_click: Option<ModalEditClick>,
+    /// Guest tick of the last modal edit or pointer selection. Survives
+    /// ModalDialog returning an item hit and rebuilding its tracking state.
+    pub(crate) modal_caret_start: u32,
     pub(crate) modal_edit_drag: Option<ModalEditDrag>,
     /// A mouseDown consumed by ModalDialog can return to the application
     /// before the physical release arrives. Keep ownership of that release
@@ -4614,6 +4617,7 @@ impl TrapDispatcher {
             input_trace_log: Vec::new(),
             event_queue: SharedProcessEventQueue::default(),
             modal_edit_click: None,
+            modal_caret_start: 0,
             modal_edit_drag: None,
             pending_modal_dialog_mouse_up: false,
             pending_modal_dialog_mouse_down: None,

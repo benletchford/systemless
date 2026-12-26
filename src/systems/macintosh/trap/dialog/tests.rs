@@ -17946,6 +17946,7 @@
             assert_eq!(bus.read_word(item_hit_addr), 1);
         }
 
+        disp.set_tick_count_for_test(&mut bus, 10);
         for (key_code, char_code) in [(0x02, b'd'), (0x20, b'u'), (0x02, b'd')] {
             enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
             key_down(
@@ -17967,6 +17968,24 @@
             .contains(&(dialog_ptr, 1)));
 
         enter_modal(&mut disp, &mut cpu, &mut bus, item_hit_addr);
+        // A modal item return must not stop or restart the insertion blink.
+        bus.write_long(crate::memory::globals::addr::CARET_TIME, 7);
+        let start = disp.current_tick();
+        let (font, _, size) = disp.item_text_state();
+        let width = TrapDispatcher::fb_measure_string(
+            "dud", font, TrapDispatcher::font_lookup_size(size),
+        );
+        let caret_pixel = screen_base + 78 * 320 + 64 + width as u32;
+        let mut sample = |delta| {
+            disp.set_tick_count_for_test(&mut bus, start.wrapping_add(delta));
+            disp.redraw_chrome(&mut bus);
+            bus.read_byte(caret_pixel)
+        };
+        assert_eq!(sample(0), 0xFF);
+        assert_eq!(sample(6), 0xFF);
+        assert_eq!(sample(7), 0);
+        assert_eq!(sample(14), 0xFF);
+
         for (key_code, char_code, modifiers) in [
             (0x60u8, 0x10, 0), // F5
             (0x23, 0x10, 0x1000), // Control-P

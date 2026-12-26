@@ -6754,7 +6754,14 @@ impl super::TrapDispatcher {
                         } else if item.sel_start < item.sel_end {
                             Some((item.sel_start.max(0) as usize, item.sel_end as usize))
                         } else {
-                            None
+                            let interval = crate::text_edit::caret_interval(Some(
+                                bus.read_long(crate::memory::globals::addr::CARET_TIME),
+                            ));
+                            let elapsed = self.current_tick().wrapping_sub(self.modal_caret_start);
+                            // An empty selection keeps themed focus visible while
+                            // suppressing only the insertion bar on odd phases.
+                            let caret = item.sel_end.max(0) as usize;
+                            (elapsed / interval % 2 == 1).then_some((caret, caret))
                         };
                         self.draw_edit_text_with_cursor(
                             bus,

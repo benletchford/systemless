@@ -11887,6 +11887,7 @@ impl super::TrapDispatcher {
             item.sel_end = end;
             bus.write_word(te + Self::TE_SEL_START_OFFSET, item.sel_start as u16);
             bus.write_word(te + Self::TE_SEL_END_OFFSET, item.sel_end as u16);
+            self.modal_caret_start = self.current_tick();
             self.refresh_dialog_tracking_snapshot(bus, Some(drag.item));
             drag.last = pos;
         }
@@ -14466,6 +14467,7 @@ impl super::TrapDispatcher {
                                                 } else {
                                                     EditSelection::Caret(e.when)
                                                 };
+                                                self.modal_caret_start = self.current_tick();
                                                 let drag_anchor = self.activate_dialog_edit_item(
                                                     bus, cpu, dialog_ptr, &mut saved.items, hit, Some((point, selection)),
                                                 );
@@ -14740,6 +14742,7 @@ impl super::TrapDispatcher {
                                             // Mac OS 8.1 lays out the field from the left after
                                             // keyboard navigation too. Mouse selection alone
                                             // preserves the current viewport.
+                                            self.modal_caret_start = self.current_tick();
                                             self.dialog_edit_scroll.remove(&key);
                                             self.dialog_edit_text_modified_items.insert(key);
                                             let item = &self.dialog_tracking.as_ref().unwrap().items[(key.1 - 1) as usize];
