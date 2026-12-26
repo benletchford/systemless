@@ -12431,3 +12431,18 @@ fn modal_chicago_asterisk_keeps_six_arms_in_a_seven_pixel_cell() {
         assert_eq!(rows, [0b010010, 0b001100, 0b111111, 0b001100, 0b010010]);
     }
 }
+
+#[test]
+fn modal_chicago_plus_centers_two_pixel_strokes_in_a_seven_pixel_cell() {
+    for size in [0, 12] {
+        let (glyph, data) = get_glyph(PPC_QD_TEXT_FONT_DEFAULT, size, '+').unwrap();
+        assert_eq!((glyph.width, glyph.height, glyph.advance), (6, 6, 7));
+        assert_eq!((glyph.origin_x, glyph.origin_y), (0, -7));
+        for y in 0..6 {
+            for x in 0..6 {
+                let ink = matches!(x, 2 | 3) || matches!(y, 2 | 3);
+                assert_eq!(data[glyph.data_offset + y * 6 + x], if ink { 255 } else { 0 });
+            }
+        }
+    }
+}
