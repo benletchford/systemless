@@ -2675,6 +2675,16 @@ fn modal_escape_draws_the_chicago_circular_arrow() {
 }
 
 #[test]
+fn modal_forward_delete_draws_the_chicago_box() {
+    let (glyph, data) = get_glyph(PPC_QD_TEXT_FONT_DEFAULT, 12, '\x7f').unwrap();
+    assert_eq!((glyph.width, glyph.height, glyph.advance), (4, 9, 6));
+    for (y, row) in data[glyph.data_offset..][..36].chunks_exact(4).enumerate() {
+        let bits = row.iter().fold(0u8, |bits, &p| (bits << 1) | u8::from(p != 0));
+        assert_eq!(bits, if y == 0 || y == 8 { 15 } else { 9 });
+    }
+}
+
+#[test]
 fn modal_home_uses_the_chicago_missing_character_box() {
     let (glyph, data) =
         crate::quickdraw::text::get_glyph(PPC_QD_TEXT_FONT_DEFAULT, 12, '\x01').unwrap();
@@ -2730,6 +2740,8 @@ fn dialog_select_tab_arrows_and_typing_edit_the_active_field_and_redraw() {
         (tab, 0, 0, 5, b"Pilot"),
         (0x0679, 0, 1, 1, b"y"),
         (0x351b, 0, 2, 2, b"y\x1b"),
+        (left, 0, 1, 1, b"y\x1b"),
+        (0x757f, 0, 1, 1, b"y"), // DialogSelect still deletes forward.
     ] {
         let before = dialog_pixels(&mut loaded);
         // Every key shows the insertion point again, even when it arrives in
@@ -3418,13 +3430,11 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
     assert_eq!(loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET), Some(7));
     assert_eq!(field_pixels(&mut loaded), selected);
 
-    // Forward Delete at the end leaves the last byte intact. In the middle
-    // it removes the following byte, or the entire selection if present.
+    // Mac OS 8.1 ModalDialog inserts 0x7f at the caret or over the selection.
     for (start, end, expected) in [
-        (7, 7, &b"Pilotx\x8e"[..]),
-        (5, 5, &b"Pilot\x8e"[..]),
-        (0, 5, &b"\x8e"[..]),
-        (0, 0, &b""[..]),
+        (7, 7, &b"Pilotx\x8e\x7f"[..]),
+        (5, 5, &b"Pilot\x7fx\x8e\x7f"[..]),
+        (0, 5, &b"\x7f\x7fx\x8e\x7f"[..]),
     ] {
         let _ = loaded
             .memory
@@ -3447,14 +3457,17 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
         assert_eq!(text.as_deref(), Some(expected));
         assert_eq!(
             loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_START_OFFSET),
-            Some(start)
+            Some(start + 1)
         );
         assert_eq!(
             loaded.memory.read_u16_be(te_ptr + PPC_TE_SEL_END_OFFSET),
-            Some(start)
+            Some(start + 1)
         );
     }
 
+    modal(&mut loaded, PpcQueuedEvent {
+        what: 3, message: 0x0061, modifiers: 0x0100, ..pointer(3, 86)
+    });
     // Set up a two-word field for drag and double-click tracking.
     for &byte in b"Pilot Pilot" {
         modal(&mut loaded, PpcQueuedEvent {
@@ -3765,15 +3778,18 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
         assert_eq!(selection(&mut loaded), (0, 5));
     }
 
-    // Forward Delete at the end leaves the second Pilot available for selection.
+    // Literal insertion breaks the click pair. Backspace restores the field.
     modal(&mut loaded, PpcQueuedEvent { when: 5950, ..pointer(1, 200) });
     assert_eq!(selection(&mut loaded), (11, 11));
     modal(&mut loaded, PpcQueuedEvent {
         when: 5952, message: (0x75 << 8) | 0x7f, ..pointer(3, 200)
     });
-    assert_eq!(selection(&mut loaded), (11, 11));
+    assert_eq!(selection(&mut loaded), (12, 12));
+    modal(&mut loaded, PpcQueuedEvent {
+        when: 5954, message: 0x3308, ..pointer(3, 200)
+    });
     modal(&mut loaded, PpcQueuedEvent { when: 5955, ..pointer(1, 200) });
-    assert_eq!(selection(&mut loaded), (6, 11));
+    assert_eq!(selection(&mut loaded), (11, 11));
 
     // Typing breaks a double-click sequence even at the same insertion point.
     modal(&mut loaded, PpcQueuedEvent { when: 6000, ..pointer(1, 81) });

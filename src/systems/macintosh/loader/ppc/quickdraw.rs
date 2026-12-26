@@ -2570,12 +2570,13 @@ pub(super) fn get_glyph(
     size: i16,
     ch: char,
 ) -> Option<(&'static crate::quickdraw::fonts::Glyph, &'static [u8])> {
-    if ch == '\x1b' {
+    if matches!(ch, '\x1b' | '\x7f') {
         // Chicago 12 draws Escape with the same circular arrow as Control-F.
-        // Prefer the font's own Escape slot for both drawing and measurement.
+        // Prefer the font's own control slot for both drawing and measurement.
         use crate::quickdraw::fonts::{get_macroman_glyph, system_control_glyph};
-        if let Some(glyph) = get_macroman_glyph(font, size, 0x1b)
-            .or_else(|| system_control_glyph(font, size, '\x06'))
+        let fallback = if ch == '\x1b' { '\x06' } else { ch };
+        if let Some(glyph) = get_macroman_glyph(font, size, ch as u8)
+            .or_else(|| system_control_glyph(font, size, fallback))
         {
             return Some(glyph);
         }
