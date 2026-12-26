@@ -3454,6 +3454,22 @@ fn modal_dialog_redraws_the_open_edit_field_once_through_its_text_record() {
         modal(&mut loaded, PpcQueuedEvent { when, ..pointer(what, h) });
         assert_eq!(selection(&mut loaded), expected, "h={h}");
     }
+    // Leaving the field vertically selects to an endpoint even if the
+    // pointer stays in the same column. Re-entering restores the caret.
+    let h = middle + 1;
+    for (when, what, v, expected) in [
+        (20, 1, 62, (1, 1)),
+        (22, 0, field.0 - 1, (0, 1)),
+        (24, 0, 62, (1, 1)),
+        (26, 0, field.2, (1, 11)),
+        (28, 2, field.2, (1, 11)),
+    ] {
+        loaded.set_input_snapshot(PpcInputSnapshot {
+            mouse_button: what != 2, mouse_v: v, mouse_h: h, ..PpcInputSnapshot::default()
+        });
+        modal(&mut loaded, PpcQueuedEvent { when, where_v: v, ..pointer(what, h) });
+        assert_eq!(selection(&mut loaded), expected, "v={v}, event={what}");
+    }
     // Returning to the drag origin is a fresh click, even within DoubleTime.
     for (when, button, what, h, expected) in [
         (40, true, 1, 81, (0, 0)),
