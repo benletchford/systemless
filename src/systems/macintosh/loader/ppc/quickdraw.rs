@@ -2660,13 +2660,33 @@ pub(super) fn get_glyph(
 ) -> Option<(&'static crate::quickdraw::fonts::Glyph, &'static [u8])> {
     // Match the Chicago 12 punctuation in Mac OS 8.1 edit fields.
     // Chicago 12 on Mac OS 8.1 mirrors the two braces within five-pixel cells.
-    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '[' | '\\' | ']' | '_' | '{' | '|' | '}')
+    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '_' | '{' | '|' | '}')
         && font == PPC_QD_TEXT_FONT_DEFAULT
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
     {
         use crate::quickdraw::fonts::Glyph;
         use std::sync::LazyLock;
+
+        if ch == '?' {
+            const QUESTION: Glyph = Glyph {
+                width: 5, height: 9, origin_x: 1, origin_y: -9, advance: 6, data_offset: 0,
+            };
+            const HOOK: [u8; 5] = [0, 0, 0, 255, 255];
+            const STEM: [u8; 5] = [0, 255, 255, 0, 0];
+            const INK: [[u8; 5]; 9] = [
+                [255, 255, 255, 255, 0],
+                HOOK,
+                HOOK,
+                [0, 0, 255, 255, 0],
+                STEM,
+                STEM,
+                [0; 5],
+                STEM,
+                STEM,
+            ];
+            return Some((&QUESTION, INK.as_flattened()));
+        }
 
         if matches!(ch, '/' | '\\') {
             // The diagonals mirror across the full cell, including the blank column.

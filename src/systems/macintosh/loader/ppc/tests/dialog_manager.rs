@@ -12632,3 +12632,26 @@ fn modal_chicago_slashes_match_mac_os_edit_fields() {
         }
     }
 }
+
+#[test]
+fn modal_chicago_question_mark_matches_mac_os_edit_fields() {
+    // Mac OS 8.1 NewDialog capture, including the leading blank column.
+    let rows = [".####.", "....##", "....##", "...##.", "..##..", "..##..", "......", "..##..", "..##.."];
+    for size in [0, 12] {
+        let font = PPC_QD_TEXT_FONT_DEFAULT;
+        assert_eq!(ppc_text_width_bytes(font, size, 0, b"???@"), 29);
+        let (glyph, data) = get_glyph(font, size, '?').unwrap();
+        assert_eq!((glyph.origin_y, glyph.height, glyph.advance), (-9, 9, 6));
+        let width = glyph.width as usize;
+        let ink = &data[glyph.data_offset..][..width * rows.len()];
+        for (row, expected) in ink.chunks_exact(width).zip(rows) {
+            let mut cell = [b'.'; 6];
+            for (x, &pixel) in row.iter().enumerate() {
+                if pixel != 0 {
+                    cell[glyph.origin_x as usize + x] = b'#';
+                }
+            }
+            assert_eq!(cell, expected.as_bytes());
+        }
+    }
+}
