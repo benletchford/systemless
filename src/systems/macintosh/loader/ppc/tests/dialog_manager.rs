@@ -12498,3 +12498,19 @@ fn modal_chicago_at_sign_matches_mac_os_edit_field() {
         }
     }
 }
+
+#[test]
+fn modal_chicago_square_brackets_frame_two_pixel_stems() {
+    // Mac OS 8.1 edit field, measured from the start of "[]{}".
+    for size in [0, 12] {
+        for (ch, stem) in [('[', [255, 255, 0]), (']', [0, 255, 255])] {
+            let (glyph, data) = get_glyph(PPC_QD_TEXT_FONT_DEFAULT, size, ch).unwrap();
+            assert_eq!((glyph.width, glyph.height, glyph.origin_x, glyph.origin_y, glyph.advance), (3, 11, 1, -9, 5));
+            for y in 0..11 {
+                let start = glyph.data_offset + 3 * y;
+                let expected = if y == 0 || y == 10 { [255; 3] } else { stem };
+                assert_eq!(data[start..start + 3], expected, "{ch} row {y}");
+            }
+        }
+    }
+}
