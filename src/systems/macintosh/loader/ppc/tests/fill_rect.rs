@@ -2874,6 +2874,55 @@ fn patterned_pen_lines_apply_each_pen_mode_to_the_pattern_bits() {
 }
 
 #[test]
+fn patterned_rectangles_may_cover_the_whole_coordinate_range() {
+    // Each rectangle covers the pixel image, so all must fill the same bits.
+    let rects = [
+        BOUNDS,
+        (i16::MIN, i16::MIN, i16::MAX, i16::MAX),
+        (i16::MIN, -5, 9, 19),
+        (-3, i16::MIN, i16::MAX, 19),
+    ];
+    let white = PPC_RGB_WHITE;
+    let black = PPC_RGB_BLACK;
+    for depth in [1, 2, 4, 8, 16] {
+        let before = line_initial_pixels(depth);
+        for clips in CLIPS {
+            let paint = |mode, rect| {
+                patterned_pen_pixels(depth, clips, Some(MIXED), mode, (1, 1), None, Some(rect))
+            };
+            let fill = |rect: (i16, i16, i16, i16)| {
+                let fixture = fixture(&before, clips.0, clips.1);
+                let mut loaded =
+                    load_pef_application(&synthetic_pef_with_import(b"FillRect")).unwrap();
+                install_port(&mut loaded, &fixture, depth);
+                assert!(ppc_fill_rect(
+                    &mut loaded.memory,
+                    &loaded.gworlds,
+                    PORT,
+                    rect,
+                    MIXED,
+                    (black, None),
+                    (white, None),
+                ));
+                read_pixels(&mut loaded, before.len())
+            };
+            for rect in rects {
+                for mode in [8, 10] {
+                    let painted = paint(mode, rect);
+                    assert_ne!(painted, before, "{rect:?},depth={depth},mode={mode}");
+                    assert_eq!(
+                        painted,
+                        paint(mode, BOUNDS),
+                        "PaintRect {rect:?},depth={depth},mode={mode}"
+                    );
+                }
+                assert_eq!(fill(rect), fill(BOUNDS), "FillRect {rect:?},depth={depth}");
+            }
+        }
+    }
+}
+
+#[test]
 fn solid_pen_pattern_lines_draw_as_they_do_without_a_pen_pattern() {
     for depth in [1, 8, 16] {
         for mode in 8..16u16 {
