@@ -1930,3 +1930,41 @@ fn mouse_and_region_outputs_reconcile_window_links_before_guest_execution_resume
         assert_eq!(app.cpu.gpr[10], back, "{name:?} output");
     }
 }
+
+#[test]
+fn os_queue_polls_and_flush_respect_application_events() {
+    use PpcImportDispatcherTarget::{
+        FlushEvents, GetOSEvent, OSEventAvail, PostEvent, SetEventMask,
+    };
+    let pef = synthetic_pef_with_import(b"PostEvent");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    let ptr = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(ptr, vec![0; 16]);
+    loaded.cpu.gpr[3] = u16::MAX.into();
+    run_test_import(&mut loaded, SetEventMask);
+    for (kind, message) in [(13, 71), (12, 82), (13, 93)] {
+        loaded.cpu.gpr[3] = kind;
+        loaded.cpu.gpr[4] = message;
+        run_test_import(&mut loaded, PostEvent);
+        assert_eq!(loaded.cpu.gpr[3], 0);
+    }
+
+    // A peek leaves the first posted event available for the next read.
+    for target in [OSEventAvail, GetOSEvent] {
+        loaded.cpu.gpr[3] = 1 << 13;
+        loaded.cpu.gpr[4] = ptr;
+        run_test_import(&mut loaded, target);
+        assert_eq!(loaded.cpu.gpr[3], 1);
+        assert_eq!(loaded.memory.read_u16_be(ptr).unwrap(), 13);
+        assert_eq!(loaded.memory.read_u32_be(ptr + 2).unwrap(), 71);
+    }
+
+    loaded.cpu.gpr[3] = 1 << 12;
+    loaded.cpu.gpr[4] = 0;
+    run_test_import(&mut loaded, FlushEvents);
+    loaded.cpu.gpr[3] = (1 << 12) | (1 << 13);
+    loaded.cpu.gpr[4] = ptr;
+    run_test_import(&mut loaded, GetOSEvent);
+    assert_eq!(loaded.cpu.gpr[3], 1);
+    assert_eq!(loaded.memory.read_u32_be(ptr + 2).unwrap(), 93);
+}
