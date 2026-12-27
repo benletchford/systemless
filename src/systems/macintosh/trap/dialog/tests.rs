@@ -240,6 +240,36 @@
     }
 
     #[test]
+    fn disabled_edit_text_item_is_selectable_and_editable_in_modal_dialog() {
+        let (mut disp, _cpu, mut bus) = setup();
+        let dialog_ptr = bus.alloc(170);
+        bus.write_word(dialog_ptr + 164, 0xFFFF); // no editField selected yet
+        bus.write_word(dialog_ptr + 168, 1); // default OK button
+        let mut items = vec![
+            DialogItem {
+                item_type: 4,
+                text: "OK".to_string(),
+                ..Default::default()
+            },
+            DialogItem {
+                item_type: 16 | 128, // editText with itemDisable set
+                text: String::new(),
+                ..Default::default()
+            },
+        ];
+
+        let (text, edit_item, default_item) =
+            TrapDispatcher::dialog_edit_state(&bus, dialog_ptr, &items);
+        assert_eq!(text, "");
+        assert_eq!(edit_item, 2);
+        assert_eq!(default_item, 1);
+
+        assert!(disp.apply_dialog_select_key_to_edit_item(&mut bus, dialog_ptr, &mut items, 2, b'3'));
+        assert!(disp.apply_dialog_select_key_to_edit_item(&mut bus, dialog_ptr, &mut items, 2, b'H'));
+        assert_eq!(items[1].text, "3H");
+    }
+
+    #[test]
     fn dialog_edit_state_empty_live_handle_does_not_fallback_to_template_text() {
         let (_disp, _cpu, mut bus) = setup();
         let dialog_ptr = bus.alloc(170);

@@ -5122,17 +5122,13 @@ impl super::TrapDispatcher {
         let stored_is_valid = stored_edit_item > 0
             && items
                 .get((stored_edit_item - 1) as usize)
-                .is_some_and(|item| {
-                    item.is_edit_text() && item.is_enabled()
-                });
+                .is_some_and(|item| item.is_edit_text());
         let edit_item = if stored_is_valid {
             stored_edit_item
         } else {
             items
                 .iter()
-                .position(|item| {
-                    item.is_edit_text() && item.is_enabled()
-                })
+                .position(|item| item.is_edit_text())
                 .map(|idx| (idx + 1) as i16)
                 .unwrap_or(0)
         };
@@ -5301,8 +5297,7 @@ impl super::TrapDispatcher {
             return false;
         };
         let base_type = dialog_item_base_type(item.item_type);
-        let is_disabled = is_dialog_item_disabled(item.item_type);
-        if base_type != DIALOG_ITEM_EDIT_TEXT || is_disabled {
+        if base_type != DIALOG_ITEM_EDIT_TEXT {
             return false;
         }
 
@@ -5588,9 +5583,7 @@ impl super::TrapDispatcher {
             return None;
         }
         let item = items.get_mut((edit_item - 1) as usize)?;
-        if dialog_item_base_type(item.item_type) != DIALOG_ITEM_EDIT_TEXT
-            || is_dialog_item_disabled(item.item_type)
-        {
+        if dialog_item_base_type(item.item_type) != DIALOG_ITEM_EDIT_TEXT {
             return None;
         }
 
