@@ -13,6 +13,8 @@ architectures:
 - 68k
 default_architecture: 68k
 category: Strategy
+aliases:
+- /bezique-10
 launch_enabled: true
 compatibility:
   status: playable
@@ -30,6 +32,19 @@ compatibility:
       frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8200
+  - date: "2026-12-15"
+    tester: Catalogue maintainer
+    systemless_version: 65560dc1a
+    architecture: 68k
+    environment: >-
+      Native headless ci-test replay of the unchanged Bezique 1.0 BinHex archive
+      (bezique.hqx) on Classic 68K. Boots cleanly to the initial cut screen, clicks I deal
+      first to deal eight-card hands with the K♠ trump card and scorepad, selects 10♠
+      and clicks Lead card, receives the computer's 10♥ reply, and transitions to the No
+      meld / Meld phase across 270 frontend ticks (870 guest ticks) with zero
+      budget-exhausted frames.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/7672
 runtime:
   screen_size:
   - 640
@@ -48,15 +63,13 @@ artifacts:
     sources:
     - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/bezique.hqx
     - https://github.com/benletchford/systemless/issues/8200
+    - https://github.com/benletchford/systemless/issues/7672
     license: Freeware
     rights_holder: Bill Hale
-    permission: >-
-      Author-submitted freeware uploaded by Bill Hale to the Info-Mac Archive on 29
+    permission: Author-submitted freeware uploaded by Bill Hale to the Info-Mac Archive on 29
       July 1992 for public redistribution.
-    notes: >-
-      Original BinHex-encoded StuffIt 1.5.1 archive bezique.hqx (118,445 bytes,
-      SHA-256 a41437ba091a35bc0b2b163a7078075575b3e9ee78b4f8eff05ebcadbe0ce468) containing
-      Bezique 1.0 for Classic 68K Macintosh.
+    notes: Original BinHex-encoded StuffIt 1.5.1 archive bezique.hqx (118,445 bytes, SHA-256 a41437ba091a35bc0b2b163a7078075575b3e9ee78b4f8eff05ebcadbe0ce468)
+      containing Bezique 1.0 for Classic 68K Macintosh.
 - id: gameplay-screenshot
   role: screenshot
   format: png
@@ -78,6 +91,28 @@ artifacts:
       632-by-378 content-only Classic 68K gameplay capture showing Bezique 1.0
       mid-hand after leading the 10 of Spades against the computer's 10 of Hearts, with the
       No meld / Meld controls and scorepad visible.
+- id: capture-bezique-10
+  role: screenshot
+  format: png
+  source:
+    type: sha256
+    sha256: eecd7cc171669754dbaa3b70ec0bd950f48381980caed148e51ccc68570411e4
+    size_bytes: 4268
+  provenance:
+    redistribution: permitted
+    original: true
+    content_only: true
+    sources:
+    - https://github.com/benletchford/systemless/issues/7672
+    rights_holder: Bill Hale
+    permission: Fresh Systemless capture from the freely redistributable freeware Bezique 1.0
+      Macintosh distribution.
+    notes: 630-by-378 content-only Classic 68K gameplay capture showing Bezique 1.0 after leading
+      10♠ against the computer's 10♥ with K♠ trump, remaining hands, scorepad, and No meld / Meld
+      controls, excluding the Classic Mac menu bar, window title bar, and host UI.
+references:
+- https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/bezique.hqx
+- https://github.com/benletchford/systemless/issues/7672
 ---
 
 **Bezique 1.0** is a 1992 Classic 68K Macintosh implementation of the classic

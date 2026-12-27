@@ -13,6 +13,8 @@ architectures:
 - ppc
 default_architecture: ppc
 category: Arcade
+aliases:
+- /quickshot-deluxe-2-demo
 launch_enabled: true
 runtime:
   screen_size:
@@ -35,6 +37,21 @@ compatibility:
       (776 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/9229
+  - date: "2026-12-24"
+    tester: Catalogue maintainer
+    systemless_version: 80cb20960
+    architecture: ppc
+    environment: >-
+      Native headless ci-test replay of the unchanged quickshot-dx-203.hqx
+      archive on PowerPC. Launches cleanly to the intro and QuickShot Deluxe
+      2.0 title screen, starts a Standard game via the Game menu, advances
+      past the level briefing via Continue into the driveway stage, renders
+      digitized-video targets (both innocent bystanders and armed assailants),
+      and registers mouse-aimed shots (leaving bullet holes and decrementing
+      the ammo counter) across 595 frontend ticks with zero budget-exhausted
+      frames.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/8933
 artifacts:
 - id: archive
   role: archive
@@ -50,15 +67,12 @@ artifacts:
     sources:
     - https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/quickshot-dx-203.hqx
     - https://github.com/benletchford/systemless/issues/9229
+    - https://github.com/benletchford/systemless/issues/8933
     license: Demo (Jim Plamondon / Info-Mac)
     rights_holder: Jim Plamondon
-    permission: >-
-      Author-submitted classic Macintosh demo (From: QSDX@aol.com, Jim
-      Plamondon) distributed via the Info-Mac Archive with non-commercial
-      redistribution permitted.
-    notes: >-
-      Original BinHex-encoded archive quickshot-dx-203.hqx (7,314,876 bytes,
-      SHA-256 f208cb08d0c246d9619ccd3ff761917051ead4bb30f45b0980fd00a7ff0d56d9)
+    permission: 'Author-submitted classic Macintosh demo (From: QSDX@aol.com, Jim Plamondon) distributed
+      via the Info-Mac Archive with non-commercial redistribution permitted.'
+    notes: Original BinHex-encoded archive quickshot-dx-203.hqx (7,314,876 bytes, SHA-256 f208cb08d0c246d9619ccd3ff761917051ead4bb30f45b0980fd00a7ff0d56d9)
       containing the PowerPC Macintosh application QuickShot Deluxe 2.03 Demo.
 - id: gameplay-screenshot
   role: screenshot
@@ -82,6 +96,21 @@ artifacts:
       on Level 1 showing an armed target emerging from behind the convertible
       in the driveway with the live ammo counter, lives HUD, and mouse-aimed
       pistol.
+- id: capture-quickshot-deluxe-2-demo
+  role: screenshot
+  format: png
+  source:
+    type: incoming
+    path: catalogue/incoming/quickshot-dx-203-demo/quickshot-deluxe-2-demo.png
+  provenance:
+    redistribution: permitted
+    original: true
+    content_only: true
+    sources:
+    - https://github.com/benletchford/systemless/issues/8933
+    license: Shareware demo (author-submitted to Info-Mac)
+    rights_holder: Jim Plamondon
+    permission: Captured from the unchanged quickshot-dx-203.hqx archive running in Systemless.
 ---
 
 **QuickShot Deluxe 2.03 Demo** is a PowerPC police-style firearms training and

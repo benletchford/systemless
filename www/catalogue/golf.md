@@ -12,6 +12,8 @@ architectures:
 - 68k
 default_architecture: 68k
 category: Strategy
+aliases:
+- /golf-60
 launch_enabled: true
 compatibility:
   status: playable
@@ -31,6 +33,20 @@ compatibility:
       across 545 frontend ticks (1,145 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7440
+  - date: "2026-12-18"
+    tester: Catalogue maintainer
+    systemless_version: fd2ac5d96
+    architecture: 68k
+    environment: >-
+      Native headless ci-test replay of the unchanged golf-60.hqx archive on classic
+      68K (--prefer-classic-68k) at 512x384. Dismisses the About Golf dialog, clicks
+      Play in the Scores dialog, completes the 35-card tableau deal, flips three stock
+      cards (stock 17 to 14) to reveal the Jack of Diamonds, and drags a three-card chain
+      (10 of Hearts, Jack of Spades, 10 of Diamonds) onto the foundation (tableau 35
+      to 32) across 808 frontend ticks (1,408 guest ticks) with zero budget-exhausted
+      frames.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/8173
 runtime:
   executable_path: Golf6.0 Folder/Golf 6.0
   screen_size:
@@ -50,12 +66,16 @@ artifacts:
     sources:
     - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/golf-60.hqx
     - https://github.com/benletchford/systemless/issues/7440
+    - https://github.com/benletchford/systemless/issues/8173
     license: Shareware
     rights_holder: Michael A. Casteel
-    permission: "Author-submitted shareware in the original Info-Mac distribution (golf-60.hqx, From: \"Michael A. Casteel\" <mac@unison.com>, 1 January 1995), with an explicit redistribution grant in the in-game About dialog: \"This program has been made available for your enjoyment. You may freely copy it and give copies away. If you enjoy this game, please send a payment of $10 to: Michael A. Casteel\"."
-    notes: >-
-      Original BinHex-encoded Compact Pro archive containing Golf 6.0 (65,089 bytes,
-      SHA-256 13a9ab185ba59bace2f831e786983aa8655a9faefffff962e62e9ae2fd8bc1b7).
+    permission: 'Author-submitted shareware in the original Info-Mac distribution (golf-60.hqx,
+      From: "Michael A. Casteel" <mac@unison.com>, 1 January 1995), with an explicit redistribution
+      grant in the in-game About dialog: "This program has been made available for your enjoyment.
+      You may freely copy it and give copies away. If you enjoy this game, please send a payment
+      of $10 to: Michael A. Casteel".'
+    notes: Original BinHex-encoded Compact Pro archive containing Golf 6.0 (65,089 bytes, SHA-256
+      13a9ab185ba59bace2f831e786983aa8655a9faefffff962e62e9ae2fd8bc1b7).
 - id: gameplay-screenshot
   role: screenshot
   format: png
@@ -78,6 +98,25 @@ artifacts:
       seven-column tableau with 34 cards remaining, stock pile (15 cards), and waste fan (9
       of Spades, 8 of Diamonds, 7 of Hearts), excluding the Classic Mac menu bar,
       window title bar, and host UI.
+- id: capture-golf-60
+  role: screenshot
+  format: png
+  source:
+    type: sha256
+    sha256: 8addcff82c89c997d647f1495bd4be7f58aa4065324bd5b97e07db5f49a22879
+    size_bytes: 21737
+  provenance:
+    redistribution: permitted
+    original: true
+    content_only: true
+    sources:
+    - https://github.com/benletchford/systemless/issues/8173
+    rights_holder: Michael A. Casteel
+    permission: Fresh Systemless capture from the freely redistributable Golf 6.0 Info-Mac shareware
+      distribution.
+    notes: 512-by-384 content-only Classic 68K gameplay capture showing Golf 6.0 mid-hand with
+      32 cards remaining on the seven-column tableau, 14 cards in the stock, and a three-card
+      chain played onto the foundation.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/golf-60.hqx
 - https://github.com/benletchford/systemless/issues/7440

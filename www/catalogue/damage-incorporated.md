@@ -1,7 +1,7 @@
 ---
 id: damage-incorporated
 kind: game
-title: Damage Incorporated
+title: Damage Incorporated Demo
 summary: >-
   Lead a fire team through close-quarters missions where every order competes
   with the next burst of gunfire.
@@ -13,6 +13,8 @@ architectures:
 - ppc
 default_architecture: 68k
 category: FPS
+aliases:
+- /damage-incorporated-demo
 launch_enabled: true
 native:
   enabled: false
@@ -37,6 +39,19 @@ compatibility:
       BinHex demo; New, Done and Move It Out reached the first-person mission
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/3198
+  - date: "2026-12-20"
+    tester: Catalogue maintainer
+    systemless_version: fc954f759
+    architecture: ppc
+    environment: >-
+      Native headless ci-test replay of the unchanged damage-inc-demo.hqx
+      archive on PowerPC (Damage Incorporated Demo/Damage Incorporated Demo).
+      Verifies title screen, main menu, Operation: White Night mission
+      briefing, Select Fire Team dialog, live 3D first-person gameplay,
+      forward movement, and M16 weapon firing with ammo decrement across 800
+      frontend ticks (800 guest ticks) with zero budget-exhausted frames.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/8464
 artifacts:
 - id: archive
   role: archive
@@ -52,17 +67,19 @@ artifacts:
     - https://info-mac.org/viewtopic.php?t=4329
     - https://ftp.lip6.fr/pub/mac/info-mac/_Game/arc/damage-inc-demo.hqx
     - https://www.paranoidproductions.com/damage/
+    - https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/arc/damage-inc-demo.hqx
+    - https://github.com/benletchford/systemless/issues/8464
     license: Damage Incorporated demonstration redistribution grant
     rights_holder: MacSoft and WizardWorks Group, Inc.
-    permission: >-
-      The Info-Mac submission and bundled Read This document permit the demo to be
-      distributed freely by any means and to anyone, provided it remains unaltered and
-      the Read This file stays with it.
-    notes: >-
-      This unchanged 18,006,011-byte Info-Mac BinHex submission was retrieved
-      independently on 2026-09-15. It has SHA-256
-      f899ad2b6cce7489975e9499e5a3faa1cbb74f786cf862b733b266a06013c4a3 and retains its distribution notice, original StuffIt
-      archive, application, Read This document, maps, shapes, images, sounds and voices.
+    permission: The Info-Mac submission and bundled Read This document permit the demo to be distributed
+      freely by any means and to anyone, provided it remains unaltered and the Read This file
+      stays with it.
+    notes: This unchanged 18,006,011-byte Info-Mac BinHex submission was retrieved independently
+      on 2026-09-15. It has SHA-256 f899ad2b6cce7489975e9499e5a3faa1cbb74f786cf862b733b266a06013c4a3
+      and retains its distribution notice, original StuffIt archive, application, Read This document,
+      maps, shapes, images, sounds and voices. Official demonstration version submitted by MacSoft
+      (info@macsoft.com) to the public Info-Mac archive. The bundled Read This header explicitly
+      permits free redistribution of the unaltered demonstration archive.
 - id: gameplay-screenshot
   role: screenshot
   format: png
@@ -82,6 +99,21 @@ artifacts:
       Fresh gameplay capture made from the unchanged archive on 2026-09-15. The
       800x600 framebuffer was cropped to the 640x448 game surface, removing only unrelated
       black margins; no game pixels were altered.
+- id: capture-damage-incorporated-demo
+  role: screenshot
+  format: png
+  source:
+    type: incoming
+    path: catalogue/incoming/damage-incorporated/damage-incorporated-demo.png
+  provenance:
+    redistribution: permitted
+    original: true
+    content_only: true
+    sources:
+    - https://github.com/benletchford/systemless/issues/8464
+    license: Freeware demo
+    rights_holder: WizardWorks Group, Inc. / MacSoft
+    permission: Captured from the unchanged damage-inc-demo.hqx archive running in Systemless.
 references:
 - https://info-mac.org/viewtopic.php?t=4329
 - https://www.paranoidproductions.com/games.html

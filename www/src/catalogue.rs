@@ -16,6 +16,7 @@ pub struct Game {
     pub route_aliases: &'static [&'static str],
     pub assets: GameAssets,
     pub settings: GameSettings,
+    pub architecture_settings: &'static [(GameArchitecture, GameSettings)],
     pub community: CommunityLinks,
     pub content_html: &'static str,
     pub license_html: &'static str,
@@ -44,6 +45,13 @@ impl GameArchitecture {
 }
 
 impl Game {
+    pub fn settings_for(&self, architecture: GameArchitecture) -> GameSettings {
+        self.architecture_settings
+            .iter()
+            .find(|(cpu, _)| *cpu == architecture)
+            .map_or(self.settings, |(_, settings)| *settings)
+    }
+
     pub fn supports_architecture(self, architecture: GameArchitecture) -> bool {
         self.architectures.contains(&architecture)
     }
@@ -258,4 +266,41 @@ fn next_route_from_path(normalized_path: &str) -> Option<String> {
     normalized_path
         .strip_prefix(&format!("{NEXT_LIBRARY_ROUTE}/"))
         .map(|route| format!("/{route}"))
+}
+
+#[cfg(test)]
+mod consolidation_tests {
+    use super::*;
+
+    #[test]
+    fn cpu_specific_ports_keep_their_launch_settings() {
+        use GameArchitecture::{M68k, PowerPc};
+        let euchre = game_from_path("/alans-euchre-1-0").unwrap();
+        assert_eq!(euchre.id, "alans-euchre");
+        assert_ne!(
+            euchre.assets.archive_for(M68k),
+            euchre.assets.archive_for(PowerPc)
+        );
+        assert_eq!(
+            euchre.settings_for(PowerPc).executable_path,
+            Some("Alan's Euchre (PPC)/Alan's Euchre (PPC)")
+        );
+        assert_eq!(
+            euchre.settings_for(M68k).executable_path,
+            Some("Alan's Euchre (68k)/Alan's Euchre (68k)")
+        );
+        let puzzle = game_from_path("/ipuzzle-10").unwrap();
+        assert_eq!(puzzle.settings_for(M68k).runtime_pacing.cpu_mhz, 8);
+        assert_eq!(puzzle.settings_for(PowerPc).runtime_pacing.cpu_mhz, 25);
+        let fortune = game_from_path("/path-to-fortune-r3").unwrap();
+        assert!(fortune.supports_architecture(M68k) && fortune.supports_architecture(PowerPc));
+        assert_eq!(
+            game_from_path("/megapong")
+                .unwrap()
+                .settings
+                .runtime_pacing
+                .cpu_mhz,
+            10
+        );
+    }
 }

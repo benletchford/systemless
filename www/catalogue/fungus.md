@@ -9,6 +9,8 @@ architectures:
 - 68k
 default_architecture: 68k
 category: Strategy
+aliases:
+- /fungus-20
 launch_enabled: true
 compatibility:
   status: playable
@@ -45,6 +47,20 @@ compatibility:
       timed turns, sound fidelity and released public play remain unverified.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/5726
+  - date: "2026-12-21"
+    tester: Catalogue maintainer
+    systemless_version: 39f8a2967
+    architecture: 68k
+    environment: >-
+      Native headless ci-test replay of the unchanged fungus-20.hqx archive
+      on classic 68K (Fungus20.cpt/Fungus 2.0). Verifies booting to the color
+      title screen, opening the Instructions and four-player setup screens,
+      starting both Human-vs-CPU (with piece rotation) and four-player
+      CPU-vs-CPU matches, rendering active multi-colony fungal growth on the
+      20x20 grid, and completing a match to the victory screen with zero
+      budget-exhausted frames.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/8537
 runtime:
   executable_path: Fungus20.cpt/Fungus 2.0
   screen_depth: 8
@@ -63,23 +79,22 @@ artifacts:
     sources:
     - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/fungus-20.hqx
     - https://github.com/benletchford/systemless/issues/5726
+    - https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/brd/fungus-20.hqx
+    - https://github.com/benletchford/systemless/issues/8537
     license: Original About screen permits unmodified non-profit distribution
     rights_holder: Ryan Koopmans
-    permission: >-
-      The original About screen identifies Fungus 2.0, copyright 1992/1994 Ryan
-      Koopmans, calls it freeware and expressly permits making and distributing unmodified
-      copies, with a prohibition on selling the game for profit. Preserve the whole
-      unchanged distribution, player data, Color Design Team artwork/music credits,
-      copyright and notices; no charge or registration patch.
-    notes: >-
-      Independent production packing matches two original paths, four forks and two
-      supported Finder records; strict KPK end 780930, pack SHA-256
-      c2d794ac16e8951758836d38496e19754d321e1ff64ff82a206d6b0e4e41eb47. The original BinHex wraps
-      Fungus20.cpt (349790 bytes, SHA-256
-      20b694975dfb64cb5cfeafbfdddb9c1058dab1320432ae718011cc14d60db820). The independent inner extraction uses that decoded outer filename as
-      the path prefix, matching production without altering forks or Finder metadata.
-      Preserve both the resource-only application and original 294-byte Fungus Players
-      file. Actual application has five CODE resources and no cfrg/native PowerPC slice.
+    permission: The original About screen identifies Fungus 2.0, copyright 1992/1994 Ryan Koopmans,
+      calls it freeware and expressly permits making and distributing unmodified copies, with
+      a prohibition on selling the game for profit. Preserve the whole unchanged distribution,
+      player data, Color Design Team artwork/music credits, copyright and notices; no charge or
+      registration patch.
+    notes: Independent production packing matches two original paths, four forks and two supported
+      Finder records; strict KPK end 780930, pack SHA-256 c2d794ac16e8951758836d38496e19754d321e1ff64ff82a206d6b0e4e41eb47.
+      The original BinHex wraps Fungus20.cpt (349790 bytes, SHA-256 20b694975dfb64cb5cfeafbfdddb9c1058dab1320432ae718011cc14d60db820).
+      The independent inner extraction uses that decoded outer filename as the path prefix, matching
+      production without altering forks or Finder metadata. Preserve both the resource-only application
+      and original 294-byte Fungus Players file. Actual application has five CODE resources and
+      no cfrg/native PowerPC slice.
 - id: gameplay-screenshot
   role: screenshot
   format: png
@@ -98,6 +113,21 @@ artifacts:
       Exact 512x342 content crop at (144,86), excluding the window frame, Classic
       menu bar and host UI; no resampling. Shows a committed red piece, green CPU response
       and next-piece preview. Not an independent hardware reference.
+- id: capture-fungus-20
+  role: screenshot
+  format: png
+  source:
+    type: incoming
+    path: catalogue/incoming/fungus/fungus-20.png
+  provenance:
+    redistribution: permitted
+    original: true
+    content_only: true
+    sources:
+    - https://github.com/benletchford/systemless/issues/8537
+    license: Freeware (freely redistributable)
+    rights_holder: Ryan Richard Koopmans
+    permission: Captured from the unchanged fungus-20.hqx archive running in Systemless.
 references:
 - https://github.com/benletchford/systemless/issues/5726
 - https://github.com/benletchford/systemless/issues/5745

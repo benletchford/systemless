@@ -1,7 +1,7 @@
 ---
 id: connect-4
 kind: game
-title: Connect 4
+title: Connect 4 1.1.4
 summary: >-
   Drop coloured discs into a seven-column grid to connect four in a row against
   the computer or a second player in Miles Michelson's classic Macintosh Fat binary

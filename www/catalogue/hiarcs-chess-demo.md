@@ -14,6 +14,8 @@ architectures:
 - 68k
 default_architecture: 68k
 category: Strategy
+aliases:
+- /hiarcs-chess-10-demo
 launch_enabled: true
 compatibility:
   status: playable
@@ -31,6 +33,19 @@ compatibility:
       budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7521
+  - date: "2026-12-20"
+    tester: Catalogue maintainer
+    systemless_version: 7cc1f7cb9
+    architecture: 68k
+    environment: >-
+      Native headless ci-test replay of the unchanged hiarcs-chess-10-demo.hqx
+      archive on classic 68K (HIARCS1.0DemoChess/HIARCS1.0Demo folder/HIARCS 1.0
+      Demo). Verifies launching, dismissing the demonstration dialog, dragging
+      white pawns (1. e2-e4, 2. d2-d4), and receiving AI replies (1... e7-e6,
+      2... d7-d5, C00-C19 French Defence) with live move list and clocks across
+      745 frontend ticks with zero budget-exhausted frames.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/8522
 runtime:
   executable_path: HIARCS1.0DemoChess/HIARCS1.0Demo folder/HIARCS 1.0 Demo
 artifacts:
@@ -47,16 +62,15 @@ artifacts:
     sources:
     - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/hiarcs-chess-10-demo.hqx
     - https://github.com/benletchford/systemless/issues/7521
+    - https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/brd/hiarcs-chess-10-demo.hqx
+    - https://github.com/benletchford/systemless/issues/8522
     license: Demo
     rights_holder: Applied Computer Concepts Limited
-    permission: >-
-      Freely redistributable feature- and strength-limited demonstration version of
-      HIARCS 1.0 for Macintosh, submitted directly to the Info-Mac Stanford archives by
-      Richard A. Fowell.
-    notes: >-
-      Original BinHex archive containing HIARCS1.0DemoChess/HIARCS1.0Demo
-      folder/HIARCS 1.0 Demo (981,819 bytes, SHA-256
-      371537e36a7a1938bd4757b7c9821b33a4ea2296d6780187304ee67ee653d8b3).
+    permission: Freely redistributable feature- and strength-limited demonstration version of
+      HIARCS 1.0 for Macintosh, submitted directly to the Info-Mac Stanford archives by Richard
+      A. Fowell.
+    notes: Original BinHex archive containing HIARCS1.0DemoChess/HIARCS1.0Demo folder/HIARCS 1.0
+      Demo (981,819 bytes, SHA-256 371537e36a7a1938bd4757b7c9821b33a4ea2296d6780187304ee67ee653d8b3).
 - id: gameplay-screenshot
   role: screenshot
   format: png
@@ -79,6 +93,21 @@ artifacts:
       (v1.0) on 68K showing the chessboard, move list (1. e2-e4 e7-e6, 2. d2-d4 d7-d5),
       opening book identification (C00-C19 French Defence), and game clocks, with no
       Classic Mac menu bar, window title bar, or host UI.
+- id: capture-hiarcs-chess-10-demo
+  role: screenshot
+  format: png
+  source:
+    type: incoming
+    path: catalogue/incoming/hiarcs-chess-demo/hiarcs-chess-10-demo.png
+  provenance:
+    redistribution: permitted
+    original: true
+    content_only: true
+    sources:
+    - https://github.com/benletchford/systemless/issues/8522
+    license: Commercial Demo (freely redistributable)
+    rights_holder: Applied Computer Concepts Limited
+    permission: Captured from the unchanged hiarcs-chess-10-demo.hqx archive running in Systemless.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/hiarcs-chess-10-demo.hqx
 - https://github.com/benletchford/systemless/issues/7521

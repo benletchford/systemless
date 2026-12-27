@@ -12,6 +12,8 @@ architectures:
 - 68k
 default_architecture: 68k
 category: Strategy
+aliases:
+- /euchre-5-4
 launch_enabled: true
 compatibility:
   status: playable
@@ -29,6 +31,20 @@ compatibility:
       frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7416
+  - date: "2026-12-25"
+    tester: Catalogue maintainer
+    systemless_version: 5e924de4b
+    architecture: 68k
+    environment: >-
+      Native headless ci-test replay of the unchanged euchre-54.hqx archive on
+      Classic 68K at 800x600 (Euchre 5.4ƒ/Euchre 5.4). Boots to the green card
+      table and Deal button, deals five-card hands to all four players with the
+      Jack of Diamonds turned up, orders up Diamonds as trump, plays the left
+      bower (Jack of Hearts) to complete trick 1, and advances to trick 2 with
+      the Ace of Clubs led across 555 frontend ticks (1,150 guest ticks) with
+      zero budget-exhausted frames.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/9092
 runtime:
   executable_path: Euchre 5.4ƒ/Euchre 5.4
   screen_size:
@@ -48,12 +64,14 @@ artifacts:
     sources:
     - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/euchre-54.hqx
     - https://github.com/benletchford/systemless/issues/7416
+    - https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/crd/euchre-54.hqx
+    - https://github.com/benletchford/systemless/issues/9092
     license: Shareware (freely redistributable)
     rights_holder: Andrew H. Kim
-    permission: "Author-submitted shareware in the original Info-Mac distribution (euchre-54.hqx, From: (Andrew H. Kim) andrewk@digitalgames.com)."
-    notes: >-
-      Original BinHex-encoded StuffIt archive containing Euchre 5.4 (109,599 bytes,
-      SHA-256 780a8e62c3d239c840287ff887b272af7ca06bafd56a5cbdfa0eedd60c7342fe).
+    permission: 'Author-submitted shareware in the original Info-Mac distribution (euchre-54.hqx,
+      From: (Andrew H. Kim) andrewk@digitalgames.com).'
+    notes: Original BinHex-encoded StuffIt archive containing Euchre 5.4 (109,599 bytes, SHA-256
+      780a8e62c3d239c840287ff887b272af7ca06bafd56a5cbdfa0eedd60c7342fe).
 - id: gameplay-screenshot
   role: screenshot
   format: png
@@ -75,6 +93,24 @@ artifacts:
       512-by-322 content-only 68K gameplay capture showing the green felt table,
       ordered trump (Diamonds), and active trick play after leading the Left Bower (Jack of
       Hearts), excluding the Classic Mac menu bar and host UI.
+- id: capture-euchre-5-4
+  role: screenshot
+  format: png
+  source:
+    type: incoming
+    path: catalogue/incoming/euchre/euchre-5-4.png
+  provenance:
+    redistribution: permitted
+    original: true
+    content_only: true
+    sources:
+    - https://github.com/benletchford/systemless/issues/9092
+    license: Shareware (Andrew H. Kim / Info-Mac)
+    rights_holder: Andrew H. Kim
+    permission: Captured from the unchanged euchre-54.hqx archive running in Systemless on Classic
+      68K.
+    notes: Content-only 508x298 gameplay screenshot of Euchre 5.4 showing the green card table,
+      rainbow Euchre banner, trump indicator, played Ace of Clubs, and player hand.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/crd/euchre-54.hqx
 - https://github.com/benletchford/systemless/issues/7416

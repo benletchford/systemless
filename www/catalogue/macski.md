@@ -1,7 +1,7 @@
 ---
 id: macski
 kind: game
-title: MacSki
+title: MacSki 1.7.2
 summary: >-
   Carve downhill through trees, moguls, snowmen and timed bonus gates in Storm
   Impact's classic Macintosh skiing arcade game.

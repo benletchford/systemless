@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 /// Authoring version; publication and storage/journal versions are independent.
 pub const SCHEMA_VERSION: u32 = 1;
 /// Resolved entries, asset records, launch policy and generic plugin declarations.
-pub const COMPILED_SCHEMA_VERSION: u32 = 3;
+pub const COMPILED_SCHEMA_VERSION: u32 = 4;
 /// Stable category labels exposed by the public library filters.
 pub const CATEGORIES: &[&str] = &[
     "Arcade",
@@ -53,6 +53,9 @@ pub struct Entry {
     /// Original archive artifact selected for each architecture; empty uses the single archive.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub architecture_archives: BTreeMap<Architecture, String>,
+    /// Complete launch settings for a non-default port with its own archive.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub architecture_runtime: BTreeMap<Architecture, Runtime>,
     pub category: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<String>,

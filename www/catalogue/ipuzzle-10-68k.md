@@ -2,14 +2,17 @@
 id: ipuzzle-10-68k
 kind: game
 title: iPuzzle 1.0
-summary: Slide the tiles of a scrambled iMac picture back into place.
+summary: Slide tiles into the empty square to reassemble a picture of an iMac.
 developer: Alesh Slovak
 publisher: Alesh Slovak
 year: 1999
 architectures:
 - 68k
+- ppc
 default_architecture: 68k
 category: Puzzle
+aliases:
+- /ipuzzle-10
 launch_enabled: true
 compatibility:
   status: playable
@@ -42,6 +45,19 @@ compatibility:
       later browser verification is recorded separately.
     status: boots
     evidence: https://github.com/benletchford/systemless/issues/3944
+  - date: "2026-12-27"
+    tester: Catalogue maintainer
+    systemless_version: 08af496b6
+    architecture: ppc
+    environment: >-
+      Native headless ci-test replay of the unchanged ipuzzle-10-ppc.hqx
+      archive on PowerPC at 640x480. Boots cleanly to the 4x4 Bondi Blue iMac
+      puzzle window, scrambles tiles via File -> Scramble, slides adjacent
+      tiles cleanly on mouse click, and displays the About dialog via the
+      Apple menu across 225 frontend ticks (194 guest ticks) with zero
+      budget-exhausted frames.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/9233
 runtime:
   runtime_pacing:
     cpu_mhz: 8
@@ -90,9 +106,52 @@ artifacts:
       Exact 128-by-128 content crop at (100,100) from the 800-by-600 framebuffer; no
       rescaling or retouching. Host framing and the Classic Mac menu and window title bars
       are excluded. This is not a release-browser capture.
+- id: archive-ppc
+  role: archive
+  format: hqx
+  source:
+    type: url
+    url: https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/ipuzzle-10-ppc.hqx
+    expected_sha256: 748b84df6b35d245ce62047f61b68e5fc5881aa19985667490f623b1742682fb
+    expected_size: 92238
+  provenance:
+    redistribution: permitted
+    original: true
+    sources:
+    - https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/ipuzzle-10-ppc.hqx
+    - https://github.com/benletchford/systemless/issues/9233
+    license: Freeware (Info-Mac)
+    rights_holder: Alesh
+    permission: 'Author-submitted classic Macintosh freeware sliding-tile puzzle game (From: alois@conestoga.net)
+      distributed via the Info-Mac Archive with non-commercial redistribution permitted.'
+    notes: Original BinHex-encoded archive ipuzzle-10-ppc.hqx (92,238 bytes, SHA-256 748b84df6b35d245ce62047f61b68e5fc5881aa19985667490f623b1742682fb)
+      containing the PowerPC Macintosh application iPuzzle v1.0 PPC.
+- id: capture-ipuzzle-10
+  role: screenshot
+  format: png
+  source:
+    type: incoming
+    path: catalogue/incoming/ipuzzle-10-68k/ipuzzle-10.png
+  provenance:
+    redistribution: permitted
+    original: true
+    content_only: true
+    sources:
+    - https://github.com/benletchford/systemless/issues/9233
+    license: Freeware (Info-Mac)
+    rights_holder: Alesh
+    permission: Captured from the unchanged ipuzzle-10-ppc.hqx archive running in Systemless on
+      PowerPC.
+    notes: Content-only 640x480 gameplay screenshot of iPuzzle 1.0 showing the scrambled 4x4 Bondi
+      Blue iMac sliding-tile puzzle after File -> Scramble and tile sliding.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/ipuzzle-10-68k.hqx
 - https://archive.info-mac.org/game/
+architecture_archives:
+  68k: archive
+  ppc: archive-ppc
+architecture_runtime:
+  ppc: {}
 ---
 
 ## Reassemble the iMac
@@ -114,3 +173,5 @@ native run. Release-mode browser checks now cover Command-T scrambling, two
 stationary adjacent-tile clicks, and rejection of a nonadjacent click in the
 regular 68K worker player. The exact hosted archive also loads in the deployed
 browser benchmark. Full puzzle completion and audible sound remain unverified.
+
+Choose 68K or PowerPC before launching to use the original archive for that processor.

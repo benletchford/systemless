@@ -2,17 +2,17 @@
 id: alans-euchre
 kind: game
 title: Alan's Euchre 1.0
-summary: >-
-  Classic 1998 Macintosh Euchre card game by Alan Ewalt with three
-  computer-controlled opponents, trump bidding, going-alone play, hand history, and color playing
-  cards.
+summary: Bid for trump and play Euchre against three computer opponents.
 developer: Alan Ewalt
 publisher: Ewalt Enterprises, Inc.
 year: 1998
 architectures:
 - 68k
+- ppc
 default_architecture: 68k
 category: Strategy
+aliases:
+- /alans-euchre-1-0
 launch_enabled: true
 compatibility:
   status: playable
@@ -30,6 +30,20 @@ compatibility:
       ticks (1,400 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8171
+  - date: "2026-12-25"
+    tester: Catalogue maintainer
+    systemless_version: 63405c4cc
+    architecture: ppc
+    environment: >-
+      Native headless ci-test replay of the unchanged alans-euchre-ppc.hqx
+      archive on PowerPC at 800x600 (Alan's Euchre (PPC)/Alan's Euchre (PPC)).
+      Boots to the About Euchre dialog and full-color Euchre table, dismisses
+      the dialog to the trump bidding prompt, selects Spades as trump, drops
+      the Ace of Diamonds to pick up the Jack of Spades, and receives all three
+      computer plays onto the table across 405 frontend ticks (405 guest ticks)
+      with zero budget-exhausted frames.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/9086
 runtime:
   executable_path: Alan's Euchre (68k)/Alan's Euchre (68k)
   screen_size:
@@ -79,6 +93,53 @@ artifacts:
       800-by-600 content-only Classic 68K gameplay capture showing Alan's Euchre
       during trick 1 with Spades set as trump, three cards played to the center trick, and
       the player's five-card hand ready to play.
+- id: archive-ppc
+  role: archive
+  format: hqx
+  source:
+    type: url
+    url: https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/alans-euchre-ppc.hqx
+    expected_sha256: deaa84a536ee3285380f5c5bfe3d31a0defb3ffe86ab76eed1b7523e04597dbd
+    expected_size: 308732
+  provenance:
+    redistribution: permitted
+    original: true
+    sources:
+    - https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/alans-euchre-ppc.hqx
+    - https://github.com/benletchford/systemless/issues/9086
+    license: Shareware (Alan Ewalt / Info-Mac)
+    rights_holder: Alan Ewalt (Ewalt Enterprises, Inc.)
+    permission: 'Author-submitted classic Macintosh shareware card game (From: ewalt@apple.com)
+      distributed via the Info-Mac Archive.'
+    notes: Original BinHex-encoded archive alans-euchre-ppc.hqx (308,732 bytes, SHA-256 deaa84a536ee3285380f5c5bfe3d31a0defb3ffe86ab76eed1b7523e04597dbd)
+      containing the PowerPC application Alan's Euchre (PPC).
+- id: capture-alans-euchre-1-0
+  role: screenshot
+  format: png
+  source:
+    type: incoming
+    path: catalogue/incoming/alans-euchre/alans-euchre-1-0.png
+  provenance:
+    redistribution: permitted
+    original: true
+    content_only: true
+    sources:
+    - https://github.com/benletchford/systemless/issues/9086
+    license: Shareware (Alan Ewalt / Info-Mac)
+    rights_holder: Alan Ewalt (Ewalt Enterprises, Inc.)
+    permission: Captured from the unchanged alans-euchre-ppc.hqx archive running in Systemless
+      on PowerPC.
+    notes: Content-only 600x400 gameplay screenshot of Alan's Euchre 1.0 showing the textured
+      blue card table, trump indicator, played trick cards, and player hand.
+architecture_archives:
+  68k: archive
+  ppc: archive-ppc
+architecture_runtime:
+  ppc:
+    executable_path: Alan's Euchre (PPC)/Alan's Euchre (PPC)
+    screen_size:
+    - 800
+    - 600
 ---
 
 ![Alan's Euchre 1.0 gameplay](https://assets.systemless.org/catalogue/media/sha256/69/69720a01450362898819b4caaad502bdbd01efcd8c51b874814e3a243265b3c7.png)
@@ -89,3 +150,5 @@ history, and high score tracking.
 
 Choose whether to order up the turned card as trump or pass, discard when
 dealing, and click cards in your hand to play each trick.
+
+Choose 68K or PowerPC before launching to use the original archive for that processor.

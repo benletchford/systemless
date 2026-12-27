@@ -294,64 +294,13 @@ pub fn entry(e: &Entry) -> Result<()> {
             );
         }
     }
-    for (i, modifier) in e.runtime.launch_modifiers.iter().enumerate() {
+    validate_runtime(&e.runtime)?;
+    for (arch, runtime) in &e.architecture_runtime {
         ensure!(
-            !e.runtime.launch_modifiers[..i].contains(modifier),
-            "duplicate launch modifier"
+            *arch != e.default_architecture && e.architecture_archives.contains_key(arch),
+            "architecture_runtime requires a non-default architecture archive"
         );
-    }
-    ensure!(
-        !e.runtime.gpu_compute || e.runtime.worker,
-        "adaptive GPU compute requires worker execution"
-    );
-    let pacing = &e.runtime.runtime_pacing;
-    ensure!(
-        (1..=4).contains(&pacing.max_ticks_per_paint)
-            && (pacing.max_ticks_per_paint..=12).contains(&pacing.reset_slack_ticks)
-            && (4..=120).contains(&pacing.cpu_mhz),
-        "runtime pacing requires 1–4 paint ticks, paint ticks–12 slack ticks, and 4–120 MHz"
-    );
-    if let Some(min_cpu_mhz) = pacing.adaptive_min_cpu_mhz {
-        ensure!(
-            (4..pacing.cpu_mhz).contains(&min_cpu_mhz),
-            "adaptive minimum CPU MHz must be at least 4 and below CPU MHz"
-        );
-    }
-    ensure!(
-        e.runtime
-            .screen_depth
-            .is_none_or(|depth| matches!(depth, 1 | 2 | 4 | 8)),
-        "screen_depth must be 1, 2, 4, or 8 bits"
-    );
-    ensure!(
-        e.runtime
-            .screen_size
-            .is_none_or(|(w, h)| w > 0 && h > 0 && w <= 800 && h <= 600),
-        "screen_size must fit within 800 by 600"
-    );
-    ensure!(
-        e.runtime
-            .application_partition_size
-            .is_none_or(|n| n >= 128 * 1024),
-        "application_partition_size must be at least 128 KiB"
-    );
-    if let Some(path) = &e.runtime.executable_path {
-        relative_path(path)?;
-    }
-    let mut paths = BTreeSet::new();
-    for path in &e.runtime.remove_paths {
-        relative_path(path)?;
-        ensure!(paths.insert(path), "duplicate remove path");
-    }
-    let mut destinations = BTreeSet::new();
-    for (source, destination) in &e.runtime.file_mappings {
-        relative_path(source)?;
-        relative_path(destination)?;
-        ensure!(source != destination, "file mapping must change the path");
-        ensure!(
-            destinations.insert(destination),
-            "duplicate file mapping destination"
-        );
+        validate_runtime(runtime)?;
     }
     for (from, to) in &e.controls.key_mappings {
         key(from)?;
@@ -544,4 +493,67 @@ pub(crate) fn is_entry_file(path: &Path) -> Result<bool> {
         );
     }
     Ok(true)
+}
+
+fn validate_runtime(runtime: &Runtime) -> Result<()> {
+    for (i, modifier) in runtime.launch_modifiers.iter().enumerate() {
+        ensure!(
+            !runtime.launch_modifiers[..i].contains(modifier),
+            "duplicate launch modifier"
+        );
+    }
+    ensure!(
+        !runtime.gpu_compute || runtime.worker,
+        "adaptive GPU compute requires worker execution"
+    );
+    let pacing = &runtime.runtime_pacing;
+    ensure!(
+        (1..=4).contains(&pacing.max_ticks_per_paint)
+            && (pacing.max_ticks_per_paint..=12).contains(&pacing.reset_slack_ticks)
+            && (4..=120).contains(&pacing.cpu_mhz),
+        "runtime pacing requires 1–4 paint ticks, paint ticks–12 slack ticks, and 4–120 MHz"
+    );
+    if let Some(min_cpu_mhz) = pacing.adaptive_min_cpu_mhz {
+        ensure!(
+            (4..pacing.cpu_mhz).contains(&min_cpu_mhz),
+            "adaptive minimum CPU MHz must be at least 4 and below CPU MHz"
+        );
+    }
+    ensure!(
+        runtime
+            .screen_depth
+            .is_none_or(|depth| matches!(depth, 1 | 2 | 4 | 8)),
+        "screen_depth must be 1, 2, 4, or 8 bits"
+    );
+    ensure!(
+        runtime
+            .screen_size
+            .is_none_or(|(w, h)| w > 0 && h > 0 && w <= 800 && h <= 600),
+        "screen_size must fit within 800 by 600"
+    );
+    ensure!(
+        runtime
+            .application_partition_size
+            .is_none_or(|n| n >= 128 * 1024),
+        "application_partition_size must be at least 128 KiB"
+    );
+    if let Some(path) = &runtime.executable_path {
+        relative_path(path)?;
+    }
+    let mut paths = BTreeSet::new();
+    for path in &runtime.remove_paths {
+        relative_path(path)?;
+        ensure!(paths.insert(path), "duplicate remove path");
+    }
+    let mut destinations = BTreeSet::new();
+    for (source, destination) in &runtime.file_mappings {
+        relative_path(source)?;
+        relative_path(destination)?;
+        ensure!(source != destination, "file mapping must change the path");
+        ensure!(
+            destinations.insert(destination),
+            "duplicate file mapping destination"
+        );
+    }
+    Ok(())
 }

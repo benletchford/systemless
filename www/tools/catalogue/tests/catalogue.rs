@@ -383,16 +383,23 @@ fn putt_putt_saves_the_zoo_demo_starts_at_640_by_480_in_256_colors() {
 }
 
 #[test]
-fn shadowwraith_starts_with_256_colors() {
+fn shadowwraith_alias_preserves_68k_support_and_256_colors() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = load(&root, Mode::Preview).unwrap();
     let games = compiled(&source);
     let shadowwraith = games
         .entries
         .iter()
-        .find(|entry| entry.id == "shadowwraith-demo")
+        .find(|entry| {
+            entry
+                .aliases
+                .iter()
+                .any(|route| route == "/shadowwraith-demo")
+        })
         .unwrap();
 
+    assert_eq!(shadowwraith.id, "shadow-wraith-demo");
+    assert!(shadowwraith.architectures.contains(&Architecture::M68k));
     assert_eq!(shadowwraith.runtime.screen_depth, Some(8));
 }
 
@@ -903,7 +910,7 @@ fn compiled_contract_resolves_assets_without_publishing_ingestion_or_storage_sta
     c.documents[0].markdown = "# Details\n".into();
     let json = serde_json::to_value(compiled(&c)).unwrap();
     assert_eq!(json.as_object().unwrap().len(), 4);
-    assert_eq!(json["schema_version"], 3);
+    assert_eq!(json["schema_version"], 4);
     let e = &json["entries"][0];
     assert_eq!(e["id"], "one");
     assert_eq!(e["path"], "/one");
@@ -2206,9 +2213,26 @@ fn architecture_archives_survive_compilation_and_select_default_port() {
     entry
         .architecture_archives
         .insert(Architecture::Ppc, "powerpc".into());
+    let mut port = Runtime {
+        executable_path: Some("../invalid".into()),
+        ..Default::default()
+    };
+    entry
+        .architecture_runtime
+        .insert(Architecture::M68k, port.clone());
+    assert!(validate::entry(entry).is_err());
+    port.executable_path = Some("Classic/Game".into());
+    entry
+        .architecture_runtime
+        .insert(Architecture::M68k, port.clone());
+    validate::entry(entry).unwrap();
     let expected = entry.architecture_archives.clone();
     let resolved = catalogue::build(&source).unwrap();
     assert_eq!(resolved.entries[0].architecture_archives, expected);
+    assert_eq!(
+        resolved.entries[0].architecture_runtime[&Architecture::M68k],
+        port
+    );
     let generated = site::rust_games(&resolved).unwrap();
     let classic_url = &resolved.entries[0].assets[0].url;
     let ppc_url = &resolved.entries[0].assets[1].url;
@@ -2272,4 +2296,50 @@ fn native_availability_is_opt_in_and_survives_compilation() {
             .unwrap()
             .enabled
     );
+}
+
+#[test]
+fn catalogue_does_not_list_the_same_release_twice() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let mut archives: BTreeMap<_, Vec<&Entry>> = BTreeMap::new();
+    let mut titles = BTreeMap::new();
+    let mut repeated = Vec::new();
+    for document in &source.documents {
+        let entry = &document.entry;
+        let title: String = entry
+            .title
+            .to_lowercase()
+            .chars()
+            .filter(|ch| ch.is_alphanumeric())
+            .collect();
+        if let Some(first) = titles.insert(title, &entry.id) {
+            repeated.push(format!("same title: {first} and {}", entry.id));
+        }
+        for artifact in &entry.artifacts {
+            if artifact.role != ArtifactRole::Archive {
+                continue;
+            }
+            let hash = match &artifact.source {
+                AssetSource::Sha256 { sha256, .. }
+                | AssetSource::Url {
+                    expected_sha256: Some(sha256),
+                    ..
+                } => sha256,
+                _ => continue,
+            };
+            let previous = archives.entry(hash).or_default();
+            for first in previous.iter() {
+                // Collections may legitimately launch different executables.
+                if first.id != entry.id
+                    && !matches!((&first.runtime.executable_path, &entry.runtime.executable_path),
+                        (Some(a), Some(b)) if a != b)
+                {
+                    repeated.push(format!("same archive: {} and {}", first.id, entry.id));
+                }
+            }
+            previous.push(entry);
+        }
+    }
+    assert!(repeated.is_empty(), "{}", repeated.join("\n"));
 }

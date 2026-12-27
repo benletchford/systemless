@@ -10,6 +10,8 @@ architectures:
 - 68k
 default_architecture: 68k
 category: Puzzle
+aliases:
+- /gold-pusher-14
 launch_enabled: true
 compatibility:
   status: playable
@@ -28,6 +30,13 @@ compatibility:
       per second while room hazards continued to animate.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/3788
+  - date: "2026-12-16"
+    tester: Catalogue maintainer
+    systemless_version: ad3a539c0
+    architecture: 68k
+    environment: "Native headless ci-test replay of the unchanged GoldPusher 1.4 BinHex archive on Classic 68K at 800x600. Boots cleanly into Demo Mode, starts Room 1 (1: Look around) on click, moves Goldpusher with H/J/K/L keys, animates enemies and boulders, and increases Score from 0 to 9 across 376 frontend ticks with zero budget-exhausted frames."
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/7816
 artifacts:
 - id: archive
   role: archive
@@ -40,20 +49,17 @@ artifacts:
     redistribution: permitted
     original: true
     sources:
-    - >-
-      https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/arc/00arc-abstracts.txt
-    - >-
-      https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/arc/gold-pusher-14.hqx
+    - https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/arc/00arc-abstracts.txt
+    - https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/arc/gold-pusher-14.hqx
+    - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/gold-pusher-14.hqx
+    - https://github.com/benletchford/systemless/issues/7816
     rights_holder: Erich Friedman, Daniel Vree and Willem Vree
-    permission: >-
-      The original Info-Mac abstract, submitted from Willem Vree's address, calls
-      GoldPusher freeware while identifying its registration limits. The bundled guide
-      describes the unregistered game as largely freeware, with rooms above 100 and
-      solutions above room 20 requiring registration. This entry preserves the complete,
-      unchanged author-submitted package.
-    notes: >-
-      Original 816,230-byte BinHex/StuffIt archive, SHA-256
-      9824a42a3de896da2bdaf34a8923212562b91500ac7ab1761086c1c68b8b68c2.
+    permission: The original Info-Mac abstract, submitted from Willem Vree's address, calls GoldPusher
+      freeware while identifying its registration limits. The bundled guide describes the unregistered
+      game as largely freeware, with rooms above 100 and solutions above room 20 requiring registration.
+      This entry preserves the complete, unchanged author-submitted package.
+    notes: Original 816,230-byte BinHex/StuffIt archive, SHA-256 9824a42a3de896da2bdaf34a8923212562b91500ac7ab1761086c1c68b8b68c2.
+    license: Freeware
 - id: gameplay-screenshot
   role: screenshot
   format: png
@@ -73,11 +79,30 @@ artifacts:
     notes: >-
       Exact 514-by-365 game-content crop at (143,119) from an 800-by-600 Systemless
       framebuffer in Room 1 after the player moved down.
+- id: capture-gold-pusher-14
+  role: screenshot
+  format: png
+  source:
+    type: sha256
+    sha256: c3183797705566922df5f08bc68f3608a27bf4a7ebc0b97eda2f0bf57bbb8d03
+    size_bytes: 31241
+  provenance:
+    redistribution: permitted
+    original: true
+    content_only: true
+    sources:
+    - https://github.com/benletchford/systemless/issues/7816
+    rights_holder: Willem Vree
+    permission: Fresh Systemless capture from the freely redistributable GoldPusher 1.4 Macintosh
+      Info-Mac distribution.
+    notes: 513-by-345 content-only Classic 68K gameplay capture showing Room 1 (Look around) with
+      Goldpusher moving along the upper ledge, the pot of gold, rainbow, boulders, enemies, and
+      Score 9, with no Classic Mac menu bar or window chrome.
 references:
-- >-
-  https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/arc/00arc-abstracts.txt
-- >-
-  https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/arc/gold-pusher-14.hqx
+- https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/arc/00arc-abstracts.txt
+- https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/arc/gold-pusher-14.hqx
+- https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/gold-pusher-14.hqx
+- https://github.com/benletchford/systemless/issues/7816
 ---
 
 ## Push the pot

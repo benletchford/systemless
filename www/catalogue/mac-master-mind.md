@@ -13,6 +13,8 @@ architectures:
 - 68k
 default_architecture: 68k
 category: Puzzle
+aliases:
+- /macmastermind
 launch_enabled: true
 compatibility:
   status: playable
@@ -29,6 +31,18 @@ compatibility:
       across 310 frontend ticks (910 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8204
+  - date: "2026-12-17"
+    tester: Catalogue maintainer
+    systemless_version: 1ef638bc8
+    architecture: 68k
+    environment: >-
+      Native headless ci-test replay of the unchanged MacMasterMind BinHex archive on
+      Classic 68K (--prefer-classic-68k). Boots directly to the wooden Mastermind
+      board, accepts keyboard peg placement (keys 1-6) and Return submission across three
+      consecutive guess rows, and scores each guess with feedback pegs across 266
+      frontend ticks with zero budget-exhausted frames.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/8062
 runtime:
   screen_size:
   - 640
@@ -47,15 +61,13 @@ artifacts:
     sources:
     - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/mac-master-mind.hqx
     - https://github.com/benletchford/systemless/issues/8204
+    - https://github.com/benletchford/systemless/issues/8062
     license: Freeware
     rights_holder: Pierre Ermes
-    permission: >-
-      Author-submitted freeware uploaded by Pierre Ermes to the Info-Mac Archive on 4
-      October 1994 for public redistribution.
-    notes: >-
-      Original BinHex-encoded archive mac-master-mind.hqx (299,038 bytes, SHA-256
-      a48e81c082e27d0d4c6c536fbc68c602932834363030cbae5701e2b16fd126e6) containing
-      MacMasterMind for Classic 68K Macintosh.
+    permission: Author-submitted freeware uploaded by Pierre Ermes to the Info-Mac Archive on
+      4 October 1994 for public redistribution.
+    notes: Original BinHex-encoded archive mac-master-mind.hqx (299,038 bytes, SHA-256 a48e81c082e27d0d4c6c536fbc68c602932834363030cbae5701e2b16fd126e6)
+      containing MacMasterMind for Classic 68K Macintosh.
 - id: gameplay-screenshot
   role: screenshot
   format: png
@@ -76,6 +88,21 @@ artifacts:
     notes: >-
       188-by-318 content-only Classic 68K gameplay capture showing MacMasterMind
       mid-game after two four-peg guesses and their feedback pegs.
+- id: capture-macmastermind
+  role: screenshot
+  format: png
+  source:
+    type: sha256
+    sha256: f0bafb20f7e5094ebbce17625d344a78d6233fc74b34fc6af6701df246524472
+    size_bytes: 46592
+  provenance:
+    redistribution: permitted
+    original: true
+    content_only: true
+    sources:
+    - https://github.com/benletchford/systemless/issues/8062
+    rights_holder: Pierre Ermes
+    permission: Fresh Systemless capture from the freely redistributable MacMasterMind distribution.
 ---
 
 **MacMasterMind** is a 1994 Classic 68K Macintosh code-breaking board game

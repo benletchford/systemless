@@ -13,6 +13,8 @@ architectures:
 - 68k
 default_architecture: 68k
 category: Strategy
+aliases:
+- /3d-klondike-10a
 launch_enabled: true
 compatibility:
   status: playable
@@ -31,6 +33,19 @@ compatibility:
       budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8161
+  - date: "2026-12-24"
+    tester: Catalogue maintainer
+    systemless_version: d6c53d84f
+    architecture: 68k
+    environment: >-
+      Native headless ci-test replay of the unchanged 3d-klondike-10a.hqx
+      archive on Classic 68K. Boots cleanly to the splash screen, dismisses the
+      shareware dialog into the 256-color Klondike solitaire table, deals 3
+      cards from the 3DK stock pile, and drags the 5 of Spades onto the 6 of
+      Hearts (flipping the face-down tableau card beneath it) across 575
+      frontend ticks with zero budget-exhausted frames.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/8884
 runtime:
   screen_size:
   - 800
@@ -49,16 +64,16 @@ artifacts:
     sources:
     - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/3d-klondike-10a.hqx
     - https://github.com/benletchford/systemless/issues/8161
+    - https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/3d-klondike-10a.hqx
+    - https://github.com/benletchford/systemless/issues/8884
     license: Shareware
     rights_holder: Freeverse Software
-    permission: >-
-      Unchanged original Macintosh BinHex shareware archive of 3D Klondike 1.0a
-      uploaded directly by Colin Lynch Smith of Freeverse Software to the Info-Mac Archive
-      for free trial and redistribution.
-    notes: >-
-      Original BinHex-encoded StuffIt archive 3d-klondike-10a.hqx (3,084,856 bytes,
-      SHA-256 33ea35b1a8300041e86df92a5742e7e0e03dbce00d9a5aaf2d443ecddcdf1992)
-      containing 3D Klondike v.1.0a.
+    permission: Unchanged original Macintosh BinHex shareware archive of 3D Klondike 1.0a uploaded
+      directly by Colin Lynch Smith of Freeverse Software to the Info-Mac Archive for free trial
+      and redistribution.
+    notes: Original BinHex-encoded StuffIt archive 3d-klondike-10a.hqx (3,084,856 bytes, SHA-256
+      33ea35b1a8300041e86df92a5742e7e0e03dbce00d9a5aaf2d443ecddcdf1992) containing 3D Klondike
+      v.1.0a.
 - id: gameplay-screenshot
   role: screenshot
   format: png
@@ -81,6 +96,21 @@ artifacts:
       Bondi-blue iMac theater after dealing 3 cards from the stock pile and stacking
       the 6 of Hearts onto the 7 of Clubs, excluding the Classic Mac menu bar and window
       title bar.
+- id: capture-3d-klondike-10a
+  role: screenshot
+  format: png
+  source:
+    type: incoming
+    path: catalogue/incoming/3d-klondike/3d-klondike-10a.png
+  provenance:
+    redistribution: permitted
+    original: true
+    content_only: true
+    sources:
+    - https://github.com/benletchford/systemless/issues/8884
+    license: Shareware (submitted to Info-Mac)
+    rights_holder: Freeverse Software
+    permission: Captured from the unchanged 3d-klondike-10a.hqx archive running in Systemless.
 ---
 
 ![3D Klondike 1.0a gameplay](https://assets.systemless.org/catalogue/media/sha256/a7/a7c63814b33697afa0a99049c0546cc45b3a801c60d0a965b99b7b1adbdbe71a.png)

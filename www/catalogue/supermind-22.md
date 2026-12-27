@@ -13,6 +13,8 @@ architectures:
 - 68k
 default_architecture: 68k
 category: Puzzle
+aliases:
+- /super-mind-22
 launch_enabled: true
 compatibility:
   status: playable
@@ -29,6 +31,19 @@ compatibility:
       across 305 frontend ticks (867 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/8118
+  - date: "2026-12-22"
+    tester: Catalogue maintainer
+    systemless_version: 354505891
+    architecture: 68k
+    environment: >-
+      Native headless ci-test replay of the unchanged super-mind-22.hqx archive
+      on Classic 68K. Verifies clean startup into the SuperMind board window,
+      starting a new game via SuperMind -> New Game, selecting colored pegs in
+      the picker grid, and submitting two guesses with "Make A Guess" to record
+      graded black/white feedback pegs across 436 frontend ticks (998 guest
+      ticks) with zero budget-exhausted frames.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/8653
 artifacts:
 - id: archive
   role: archive
@@ -43,15 +58,13 @@ artifacts:
     sources:
     - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/super-mind-22.hqx
     - https://github.com/benletchford/systemless/issues/8118
+    - https://github.com/benletchford/systemless/issues/8653
     license: Freeware
     rights_holder: Chris Innanen
-    permission: >-
-      Freely redistributable freeware submitted directly to the Info-Mac Archive by
+    permission: Freely redistributable freeware submitted directly to the Info-Mac Archive by
       Chris Innanen (cgi@aplcomm.jhuapl.edu).
-    notes: >-
-      Original BinHex-encoded self-extracting archive SuperMind2.2.sea (400,986
-      bytes, SHA-256 798339ac1aa9786691af68137fcd13507abf5fe72d95c8e8d270947c6cbbd5ff)
-      containing SuperMind v2.2.
+    notes: Original BinHex-encoded self-extracting archive SuperMind2.2.sea (400,986 bytes, SHA-256
+      798339ac1aa9786691af68137fcd13507abf5fe72d95c8e8d270947c6cbbd5ff) containing SuperMind v2.2.
 - id: gameplay-screenshot
   role: screenshot
   format: png
@@ -69,6 +82,21 @@ artifacts:
     permission: >-
       Fresh Systemless capture from the freely redistributable SuperMind 2.2
       distribution.
+- id: capture-super-mind-22
+  role: screenshot
+  format: png
+  source:
+    type: incoming
+    path: catalogue/incoming/supermind-22/super-mind-22.png
+  provenance:
+    redistribution: permitted
+    original: true
+    content_only: true
+    sources:
+    - https://github.com/benletchford/systemless/issues/8653
+    license: Freeware / Shareware (Info-Mac distribution)
+    rights_holder: Chris Innanen
+    permission: Captured from the unchanged super-mind-22.hqx archive running in Systemless.
 ---
 
 ![SuperMind 2.2 gameplay](https://assets.systemless.org/catalogue/media/sha256/ea/eaaa8b922fa6b2170c07d0c6e42f58c5d133abe4079947fee33bd27602369be5.png)

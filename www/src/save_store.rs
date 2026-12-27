@@ -154,18 +154,134 @@ async fn load_saved_files_inner(game_id: &str) -> Result<Vec<VfsFileSnapshot>, S
         .dyn_into()
         .map_err(|_| "IndexedDB getAll did not return an array".to_string())?;
 
-    let mut files = Vec::new();
-    for value in values.iter() {
-        let Some(json) = value.as_string() else {
-            continue;
-        };
+    let records = values.iter().filter_map(|value| value.as_string());
+    select_saves(game_id, records)
+}
+
+// Keep save access independent of editable URL aliases. Only these reviewed
+// consolidations may read another catalogue ID's local files.
+const RETIRED_IDS: &[(&str, &[&str])] = &[
+    ("16-marbles-10", &["16-marbles-1-0"]),
+    ("3d-klondike", &["3d-klondike-10a"]),
+    ("500-cards-14", &["five-hundred-cards-14"]),
+    ("500-supreme", &["500-supreme-1-0"]),
+    ("alans-euchre", &["alans-euchre-1-0"]),
+    ("anti-quadra-202", &["antiquadra-202"]),
+    ("awesome-blackjack", &["awesome-blackjack-15"]),
+    ("battle-tanks-212", &["battletanks-212"]),
+    ("bezique", &["bezique-10"]),
+    ("bob-vs-the-aliens", &["bob-vs-the-aliens-121"]),
+    ("boogaloopers", &["boogaloopers-12"]),
+    ("breaker", &["breaker-150"]),
+    ("brix-102", &["brix"]),
+    ("chinese-chess-pro-101", &["chinese-chess-pro"]),
+    ("chirac-attack", &["chirac-attack-300"]),
+    ("chriss-tic-tac-toe-10", &["chriss-tic-tac-toe"]),
+    ("classic-gin-rummy", &["classic-gin-rummy-30"]),
+    ("color-fall", &["colorfall"]),
+    ("colormind", &["color-mind-10", "colormind-10"]),
+    ("columns", &["columns-ppc"]),
+    ("damage-incorporated", &["damage-incorporated-demo"]),
+    ("devil-darts", &["devildarts-20"]),
+    ("dr-max", &["dr-max-10"]),
+    ("euchre", &["euchre-5-4"]),
+    ("fivestones-24", &["five-stones-24"]),
+    ("flipper-12", &["flipper"]),
+    ("freecell-for-mac", &["free-cell-10", "freecell-for-mac-10"]),
+    ("fungus", &["fungus-20"]),
+    ("galactica", &["galactica-112"]),
+    ("ghostrunner", &["ghostrunner-1-0", "ghostrunner-10"]),
+    ("gnuchessmac", &["gnu-chess-mac-40"]),
+    ("goldpusher", &["gold-pusher-14"]),
+    ("golf", &["golf-60"]),
+    ("gryphon-bricks-demo", &["gryphon-bricks-10-demo"]),
+    ("heartquest-10", &["heart-quest-10"]),
+    ("hiarcs-chess-demo", &["hiarcs-chess-10-demo"]),
+    (
+        "invasion-of-the-goofy-aliens-101",
+        &["invasion-goofy-aliens"],
+    ),
+    ("ipuzzle-10-68k", &["ipuzzle-10"]),
+    ("mac-master-mind", &["macmastermind"]),
+    ("macdomino-100", &["mac-domino-100"]),
+    (
+        "macgnugo",
+        &["gnugo-mac-pack", "gnugo-mac-pack-05", "macgnugo-05"],
+    ),
+    ("macjong-020", &["macjong", "macjong-020a"]),
+    ("macqubic", &["mac-qubic", "macqubic-32"]),
+    ("mahjong", &["mahjong-105"]),
+    ("mega-pong", &["megapong"]),
+    (
+        "missions-of-the-reliant",
+        &["missions-of-reliant-22", "missions-of-the-reliant-22"],
+    ),
+    ("ns-tower", &["ns-tower-25"]),
+    ("on-the-edge", &["on-the-edge-31"]),
+    ("out-of-this-world-demo", &["out-of-this-world"]),
+    ("path-to-fortune", &["path-to-fortune-r3"]),
+    ("pattris-plus-plus", &["pattris"]),
+    ("peg-leg-demo", &["pegleg-demo"]),
+    ("quickshot-dx-203-demo", &["quickshot-deluxe-2-demo"]),
+    ("scs-mines", &["scs-mines-10"]),
+    ("shadow-wraith-demo", &["shadowwraith-demo"]),
+    ("sideminder", &["side-minder"]),
+    ("skydive-10", &["sky-dive-10"]),
+    ("spaceinvader-104", &["space-invader-104"]),
+    ("spacestation-pheta", &["spacestation-pheta-27"]),
+    ("spoydworks-solitaire-202", &["spoydworks-solitaire-2-0-2"]),
+    ("supermind-22", &["super-mind-22"]),
+    ("the-bilestoad-demo", &["bilestoad-09e-demo"]),
+];
+
+fn retired_ids(game_id: &str) -> &'static [&'static str] {
+    RETIRED_IDS
+        .iter()
+        .find_map(|&(id, old)| (id == game_id).then_some(old))
+        .unwrap_or_default()
+}
+
+// Deleting an inherited file must not bring it back on reload. Keep a marker
+// at the canonical key until a new save replaces it, leaving old bytes alone.
+#[derive(Serialize, Deserialize)]
+struct DeletedSave {
+    removed_from: String,
+    path: String,
+}
+
+fn select_saves(
+    game_id: &str,
+    records: impl Iterator<Item = String>,
+) -> Result<Vec<VfsFileSnapshot>, String> {
+    let old = retired_ids(game_id);
+    let mut selected = std::collections::BTreeMap::new();
+    let mut deleted = std::collections::BTreeSet::new();
+    for json in records {
         let Ok(record) = serde_json::from_str::<StoredSaveFile>(&json) else {
+            if let Ok(marker) = serde_json::from_str::<DeletedSave>(&json) {
+                if marker.removed_from == game_id {
+                    deleted.insert(marker.path);
+                }
+            }
             continue;
         };
-        if record.game_id != game_id {
+        let rank = if record.game_id == game_id {
+            0
+        } else if let Some(index) = old.iter().position(|id| *id == record.game_id) {
+            index + 1
+        } else {
             continue;
+        };
+        let key = record.path.clone();
+        if selected.get(&key).is_none_or(|(prior, _)| rank < *prior) {
+            selected.insert(key, (rank, record));
         }
-        files.push(record.into_snapshot()?);
+    }
+    let mut files = Vec::new();
+    for (path, (_, record)) in selected {
+        if !deleted.contains(&path) {
+            files.push(record.into_snapshot()?);
+        }
     }
     files.sort_by_key(|file| file.path.to_ascii_lowercase());
     Ok(files)
@@ -214,9 +330,18 @@ async fn delete_save_file_inner(game_id: &str, path: &str) -> Result<(), String>
     let db = open_db().await?;
     let store = object_store(&db, IdbTransactionMode::Readwrite)?;
     let completion = TransactionCompletion::new(store.transaction());
-    let request = store
-        .delete(&JsValue::from_str(&record_key(game_id, path)))
-        .map_err(js_error_string)?;
+    let key = JsValue::from_str(&record_key(game_id, path));
+    let request = if retired_ids(game_id).is_empty() {
+        store.delete(&key)
+    } else {
+        let marker = DeletedSave {
+            removed_from: game_id.into(),
+            path: path.into(),
+        };
+        let json = serde_json::to_string(&marker).map_err(|err| err.to_string())?;
+        store.put_with_key(&JsValue::from_str(&json), &key)
+    }
+    .map_err(js_error_string)?;
     await_idb_request(&request).await?;
     completion.wait().await
 }
@@ -656,6 +781,57 @@ fn encode_mac_roman_lossy(value: &str) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn retired_save_ids_resolve_to_their_new_catalogue_entries() {
+        for &(id, aliases) in RETIRED_IDS {
+            for old in aliases {
+                let game = crate::catalogue::game_from_path(&format!("/{old}")).unwrap();
+                assert_eq!(game.id, id);
+            }
+        }
+    }
+
+    #[test]
+    fn merged_saves_prefer_canonical_files_and_respect_removal() {
+        let record = |id: &str, path: &str, byte: u8| {
+            let file = VfsFileSnapshot {
+                path: path.into(),
+                file_type: 0,
+                creator: 0,
+                finder_flags: 0,
+                created_date: 0,
+                modified_date: 0,
+                data_fork: vec![byte],
+                resource_fork: vec![4],
+            };
+            serde_json::to_string(&StoredSaveFile::from_snapshot(id, &file)).unwrap()
+        };
+        let mut records = vec![
+            record("mega-pong", "A", 1),
+            record("megapong", "A", 2),
+            record("megapong", "B", 3),
+            record("unrelated", "C", 5),
+        ];
+        let files = select_saves("mega-pong", records.iter().cloned()).unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].data_fork, [1]);
+        assert_eq!(files[1].data_fork, [3]);
+        assert_eq!(files[1].resource_fork, [4]);
+        records.push(
+            serde_json::to_string(&DeletedSave {
+                removed_from: "mega-pong".into(),
+                path: "B".into(),
+            })
+            .unwrap(),
+        );
+        assert_eq!(
+            select_saves("mega-pong", records.into_iter())
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
     #[test]
     fn async_save_error_is_visible_once_only_to_its_game() {
         super::report_save_error("first", "Could not persist pilot".into());
