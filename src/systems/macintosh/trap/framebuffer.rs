@@ -26,11 +26,31 @@ fn clipped_text_glyph(
     size: i16,
     ch: char,
 ) -> Option<(&'static Glyph, &'static [u8])> {
-    if matches!(ch, '@' | '#' | '+' | '=' | '{' | '}')
+    if matches!(ch, '@' | '#' | '+' | '=' | '[' | ']' | '{' | '}')
         && font == crate::quickdraw::fonts::FONT_CHICAGO
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
     {
+        // Mac OS 8.1 Chicago 12 brackets have mirrored two-pixel stems
+        // between full-width caps, with a blank pixel on each side.
+        if matches!(ch, '[' | ']') {
+            const BRACKET: Glyph = Glyph {
+                width: 3, height: 11, origin_x: 1, origin_y: -9, advance: 5, data_offset: 0,
+            };
+            const fn bracket_ink(gap: usize) -> [u8; 33] {
+                let mut ink = [255; 33];
+                let mut row = 1;
+                while row < 10 {
+                    ink[3 * row + gap] = 0;
+                    row += 1;
+                }
+                ink
+            }
+            const OPEN: [u8; 33] = bracket_ink(2);
+            const CLOSE: [u8; 33] = bracket_ink(0);
+            return Some((&BRACKET, if ch == '[' { &OPEN } else { &CLOSE }));
+        }
+
         if ch == '@' {
             const AT_SIGN: Glyph = Glyph {
                 width: 10, height: 11, origin_x: 1, origin_y: -9, advance: 11, data_offset: 0,
@@ -9410,6 +9430,28 @@ mod redraw_chrome_tests {
                 let pixels = bus.read_bytes(base + (y as u32 - 9 + row as u32) * 800 + 100, 15);
                 let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
                 assert_eq!(&ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_square_brackets_match_modal_dialog_ink() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 ModalDialog, Chicago 12. Include both side bearings.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "[]", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 10);
+            for row in 0..11 {
+                let pixels = bus.read_bytes(base + (y as u32 - 9 + row) * 800 + 100, 10);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                let expected = match row {
+                    0 | 10 => ".###..###.",
+                    _ => ".##....##.",
+                };
+                assert_eq!(ink, expected, "size {size}, row {row}");
             }
         }
     }
