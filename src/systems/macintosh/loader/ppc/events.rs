@@ -155,7 +155,9 @@ pub(crate) fn ppc_current_event_modifiers(input: PpcInputSnapshot) -> u16 {
 }
 
 pub(crate) fn ppc_is_low_level_event(what: u16) -> bool {
-    matches!(what, 1..=5 | 7)
+    // PostEvent also places application events and osEvt in the OS queue.
+    // See Inside Macintosh I-245 and II-69–70.
+    matches!(what, 1..=5 | 7 | 12..=15)
 }
 
 pub(crate) fn ppc_flush_events(
