@@ -26,7 +26,7 @@ fn clipped_text_glyph(
     size: i16,
     ch: char,
 ) -> Option<(&'static Glyph, &'static [u8])> {
-    if matches!(ch, '@' | '#' | '+' | '=' | '[' | ']' | '{' | '}')
+    if matches!(ch, '@' | '#' | '$' | '+' | '=' | '[' | ']' | '{' | '}')
         && font == crate::quickdraw::fonts::FONT_CHICAGO
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
@@ -49,6 +49,21 @@ fn clipped_text_glyph(
             const OPEN: [u8; 33] = bracket_ink(2);
             const CLOSE: [u8; 33] = bracket_ink(0);
             return Some((&BRACKET, if ch == '[' { &OPEN } else { &CLOSE }));
+        }
+
+        // Mac OS 8.1 Chicago 12 extends the bar one row above the bowl.
+        if ch == '$' {
+            const DOLLAR: Glyph = Glyph {
+                width: 6, height: 11, origin_x: 1, origin_y: -10, advance: 7, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 66]> = LazyLock::new(|| {
+                let rows = [
+                    0b000100, 0b011111, 0b110100, 0b110100, 0b111100, 0b011110,
+                    0b001111, 0b001011, 0b001011, 0b111110, 0b001000,
+                ];
+                std::array::from_fn(|i| if rows[i / 6] & (32 >> (i % 6)) != 0 { 255 } else { 0 })
+            });
+            return Some((&DOLLAR, &INK[..]));
         }
 
         if ch == '@' {
@@ -9430,6 +9445,29 @@ mod redraw_chrome_tests {
                 let pixels = bus.read_bytes(base + (y as u32 - 9 + row as u32) * 800 + 100, 15);
                 let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
                 assert_eq!(&ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_dollar_matches_modal_dialog_ink() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText, including blank rows above and below.
+        let rows = [
+            ".......", "....#..", "..#####", ".##.#..", ".##.#..",
+            ".####..", "..####.", "...####", "...#.##", "...#.##",
+            ".#####.", "...#...", ".......",
+        ];
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "$$", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 14);
+            for (row, expected) in rows.iter().enumerate() {
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row as u32) * 800 + 100, 14);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected.repeat(2), "size {size}, row {row}");
             }
         }
     }
