@@ -26,11 +26,41 @@ fn clipped_text_glyph(
     size: i16,
     ch: char,
 ) -> Option<(&'static Glyph, &'static [u8])> {
-    if matches!(ch, '{' | '}')
+    if matches!(ch, '+' | '=' | '{' | '}')
         && font == crate::quickdraw::fonts::FONT_CHICAGO
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
     {
+        // Mac OS 8.1 edit fields use two-pixel strokes for both operators.
+        // The bundled outline rasterizes them too thin and below centre.
+        if ch == '+' {
+            const PLUS: Glyph = Glyph {
+                width: 6, height: 6, origin_x: 0, origin_y: -7, advance: 7, data_offset: 0,
+            };
+            const INK: [u8; 36] = [
+                0, 0, 255, 255, 0, 0,
+                0, 0, 255, 255, 0, 0,
+                255, 255, 255, 255, 255, 255,
+                255, 255, 255, 255, 255, 255,
+                0, 0, 255, 255, 0, 0,
+                0, 0, 255, 255, 0, 0,
+            ];
+            return Some((&PLUS, &INK));
+        }
+        if ch == '=' {
+            const EQUALS: Glyph = Glyph {
+                width: 5, height: 5, origin_x: 0, origin_y: -6, advance: 8, data_offset: 0,
+            };
+            const INK: [u8; 25] = [
+                255, 255, 255, 255, 255,
+                255, 255, 255, 255, 255,
+                0, 0, 0, 0, 0,
+                255, 255, 255, 255, 255,
+                255, 255, 255, 255, 255,
+            ];
+            return Some((&EQUALS, &INK));
+        }
+
         // Mac OS 8.1 Chicago 12 braces mirror across their five-pixel cells.
         // The bundled outline loses the opening brace's middle stroke.
         const LEFT: Glyph = Glyph {
@@ -9271,6 +9301,37 @@ mod redraw_chrome_tests {
 
     fn screen_bytes(bus: &crate::memory::MacMemoryBus, screen_base: u32) -> Vec<u8> {
         bus.read_bytes(screen_base, 800 * 600)
+    }
+
+    #[test]
+    fn chicago_operators_match_modal_dialog_ink() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText, including the side bearings.
+        let rows = [
+            "...............",
+            "...............",
+            "..##...........",
+            "..##...#####...",
+            "######.#####...",
+            "######.........",
+            "..##...#####...",
+            "..##...#####...",
+            "...............",
+            "...............",
+            "...............",
+        ];
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "+=", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 15);
+            for (row, expected) in rows.iter().enumerate() {
+                let pixels = bus.read_bytes(base + (y as u32 - 9 + row as u32) * 800 + 100, 15);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(&ink, expected, "size {size}, row {row}");
+            }
+        }
     }
 
     #[test]
