@@ -12446,18 +12446,10 @@ impl super::TrapDispatcher {
             //
             // Stack: SP+0: rgb_ptr(4). Return LongInt at SP+4. Pop to SP+4.
             //
-            // Implementation: linear scan of `device_clut` for the entry with
-            // the smallest sum-of-squared-channel-distances to the requested
-            // RGB. Real Mac ROMs build a 4-bit (or 5-bit) inverse table for
-            // O(1) lookup, but a 256-entry linear scan is fast enough for
-            // Systemless's needs and matches the IM "best available match"
-            // semantic exactly. The high word of the return is forced to
-            // zero per the spec.
-            //
-            // The Pascal FUNCTION calling convention matches BII, but the
-            // absolute LONGINT index differs: BII walks the ROM inverse
-            // table while Systemless does a linear scan.
-            // Color2Index ($AA33): Linear-scan nearest match against device_clut, skips reserved entries, IM:V V-141
+            // An exact match is returned as it is; any other color goes through
+            // the device's 4-bit inverse table. Entries set aside with
+            // ReserveEntry (IM:V V-145) are skipped by a nearest-color scan.
+            // Color2Index ($AA33): Exact match, else 4-bit inverse table of the GDevice ColorTable; skips reserved entries, IM:V V-141
             (true, 0x233) => {
                 let sp = cpu.read_reg(Register::A7);
                 let rgb_ptr = bus.read_long(sp);
@@ -12484,70 +12476,32 @@ impl super::TrapDispatcher {
                     *self.device_clut
                 };
 
-                // Use the same `closest_clut_index` helper as DrawPicture /
-                // CopyBits path so the dst index for a given RGB matches
-                // across QuickDraw entry points. Linear-scan Euclidean
-                // diverges from Mac ROM's MakeITable behavior on inputs that
-                // fall in the same 4-bit cube cell as multiple CLUT entries
-                // — koji's ModalDialog draw routine hit this and produced
-                // a different cube index (195 = teal) than BasiliskII (91 =
-                // pink-purple) for the same dialog colour, with the same
-                // canonical 8bpp CLUT and the same gamma LUT downstream.
-                // Routing both paths through one matcher keeps Color2Index
-                // and the PICT/CopyBits inverse-mapping consistent and
-                // converges with the Mac ROM behaviour BasiliskII inherits
-                // from a real ROM image.
-                //
-                // Per IM:V V-145, reserved entries are excluded from
-                // matching: "A reserved entry cannot be matched by another
-                // client's search procedure, and will never be returned to
-                // another client by Color2Index". The shared helper doesn't
-                // currently honour the reserved-entry skip — preserve the
-                // skip semantic by zeroing reserved entries' RGB before
-                // matching is overkill; instead, fall back to the linear
-                // scan when ANY reserved entries exist.
                 let wanted = [want_r, want_g, want_b];
-                let any_reserved = self.clut_reserved.iter().any(|&r| r);
-                let exact_pos = target_clut.iter().enumerate().position(|(i, &e)| {
-                    if any_reserved
-                        && (gdh == 0 || gdh == self.main_gdevice_handle)
-                        && self.clut_reserved[i]
-                    {
-                        false
-                    } else {
-                        e == wanted
-                    }
-                });
-                let best_idx = if let Some(idx) = exact_pos {
-                    idx
-                } else if any_reserved && (gdh == 0 || gdh == self.main_gdevice_handle) {
-                    let want_r = want_r as i64;
-                    let want_g = want_g as i64;
-                    let want_b = want_b as i64;
-                    let mut best_idx: usize = 0;
-                    let mut best_dist: i64 = i64::MAX;
-                    for (i, entry) in target_clut.iter().enumerate() {
-                        if self.clut_reserved[i] {
-                            continue;
-                        }
-                        let dr = entry[0] as i64 - want_r;
-                        let dg = entry[1] as i64 - want_g;
-                        let db = entry[2] as i64 - want_b;
-                        let dist = dr * dr + dg * dg + db * db;
-                        if dist < best_dist {
-                            best_dist = dist;
-                            best_idx = i;
-                            if dist == 0 {
-                                break;
-                            }
-                        }
-                    }
-                    best_idx
+                let on_main_device = gdh == 0 || gdh == self.main_gdevice_handle;
+                let best_idx = if on_main_device && self.clut_reserved.iter().any(|&r| r) {
+                    let distance = |entry: &[u16; 3]| -> i64 {
+                        entry
+                            .iter()
+                            .zip(wanted)
+                            .map(|(&have, want)| (i64::from(have) - i64::from(want)).pow(2))
+                            .sum()
+                    };
+                    target_clut
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, _)| !self.clut_reserved[*index])
+                        .min_by_key(|(_, entry)| distance(entry))
+                        .map_or(0, |(index, _)| index as u8)
                 } else {
-                    super::pict::closest_clut_index(want_r, want_g, want_b, &target_clut) as usize
+                    let entry_count = Self::gdevice_pixel_size(bus, gdh)
+                        .map_or(256, Self::indexed_ctab_entry_count);
+                    crate::quickdraw::color::inverse_table_index(
+                        &target_clut[..entry_count as usize],
+                        wanted,
+                    )
                 };
 
-                bus.write_long(sp + 4, best_idx as u32);
+                bus.write_long(sp + 4, u32::from(best_idx));
                 cpu.write_reg(Register::A7, sp + 4);
                 Ok(())
             }
@@ -15910,34 +15864,44 @@ impl super::TrapDispatcher {
         }
     }
 
-    fn build_inverse_table_bytes(clut: &[[u16; 3]; 256], res: u16) -> Vec<u8> {
-        if res == 4 && Self::uses_standard_mac_4bpp_gworld_clut(clut) {
-            return Self::standard_mac_4bpp_gworld_itable().to_vec();
+    /// The number of logical CLUT entries the table at `ctab_handle` covers:
+    /// one past its highest index, or all 256 for a missing table.
+    fn ctab_covered_entry_count(bus: &MacMemoryBus, ctab_handle: u32) -> usize {
+        let ctab_ptr = Self::color_table_ptr(bus, ctab_handle);
+        if ctab_ptr == 0 {
+            return 256;
         }
-        if res == 4 && Self::uses_canonical_system_8bpp_clut(clut) {
-            return Self::standard_mac_8bpp_itable().to_vec();
+        let word = |offset: u32| bus.read_word(ctab_ptr.wrapping_add(offset));
+        let entry_count = crate::quickdraw::color::color_table_entry_count(word(6));
+        if word(4) & 0x8000 != 0 {
+            return entry_count;
         }
-
-        let indexed: [(u8, [u16; 3]); 256] =
-            std::array::from_fn(|idx| (idx as u8, clut[idx]));
-        crate::quickdraw::color::build_exact_inverse_table_bytes(&indexed, res)
+        (0..entry_count as u32)
+            .map(|slot| usize::from(word(8 + slot * 8).min(255)) + 1)
+            .max()
+            .unwrap_or(entry_count)
     }
 
-    fn cached_inverse_table_bytes(&mut self, clut: &[[u16; 3]; 256], res: u16) -> Vec<u8> {
-        if let Some(pos) = self
-            .inverse_table_cache
-            .iter()
-            .position(|entry| entry.res == res && entry.clut == *clut)
-        {
+    fn cached_inverse_table_bytes(
+        &mut self,
+        clut: &[[u16; 3]; 256],
+        entry_count: usize,
+        res: u16,
+    ) -> Vec<u8> {
+        use crate::quickdraw::color::{build_inverse_table_bytes, indexed_colors};
+        if let Some(pos) = self.inverse_table_cache.iter().position(|entry| {
+            entry.res == res && entry.entry_count == entry_count && entry.clut == *clut
+        }) {
             let entry = self.inverse_table_cache.remove(pos);
             let bytes = entry.bytes.clone();
             self.inverse_table_cache.push(entry);
             return bytes;
         }
 
-        let bytes = Self::build_inverse_table_bytes(clut, res);
+        let bytes = build_inverse_table_bytes(&indexed_colors(&clut[..entry_count]), res);
         self.inverse_table_cache.push(InverseTableCacheEntry {
             res,
+            entry_count,
             clut: *clut,
             bytes: bytes.clone(),
         });
@@ -16064,7 +16028,8 @@ impl super::TrapDispatcher {
         }
         let seed = Self::ctab_seed(bus, effective_ctab_handle).unwrap_or(0);
         let res = Self::normalized_itable_resolution(bus, current_gdh, requested_res);
-        let table = self.cached_inverse_table_bytes(&clut, res);
+        let entry_count = Self::ctab_covered_entry_count(bus, effective_ctab_handle);
+        let table = self.cached_inverse_table_bytes(&clut, entry_count, res);
         let record_size = 6 + table.len() as u32;
 
         let mut ptr = bus.read_long(target_handle);
