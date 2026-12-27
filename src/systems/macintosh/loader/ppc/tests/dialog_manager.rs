@@ -12459,3 +12459,22 @@ fn modal_chicago_equals_draws_two_heavy_bars() {
         }
     }
 }
+
+#[test]
+fn modal_chicago_number_sign_has_two_staggered_double_bars() {
+    let rows = [
+        "....#.#..", "....#.#..", ".########", ".########", "...#.#...",
+        "########.", "########.", "..#.#....", "..#.#....",
+    ];
+    for size in [0, 12] {
+        let (glyph, data) = get_glyph(PPC_QD_TEXT_FONT_DEFAULT, size, '#').unwrap();
+        assert_eq!((glyph.width, glyph.height, glyph.advance), (9, 9, 10));
+        assert_eq!((glyph.origin_x, glyph.origin_y), (0, -9));
+        for (y, row) in rows.iter().enumerate() {
+            for (x, pixel) in row.bytes().enumerate() {
+                let expected = if pixel == b'#' { 255 } else { 0 };
+                assert_eq!(data[glyph.data_offset + y * 9 + x], expected);
+            }
+        }
+    }
+}
