@@ -19,6 +19,7 @@ pub enum PpcLowMemoryAccessor {
     GetScrHRes,
     GetScrVRes,
     GetTheMenu,
+    SetTheMenu,
     GetTopMapHndl,
     /// LMSetCursorNew: the CrsrNew byte at $08CE.
     SetCursorNew,
@@ -154,6 +155,9 @@ pub(super) fn dispatch_low_memory_import(
                 }
                 PpcLowMemoryAccessor::SetLastSpExtra => {
                     memory.write_u32_be(addr::LAST_SP_EXTRA, cpu.gpr[3])
+                }
+                PpcLowMemoryAccessor::SetTheMenu => {
+                    memory.write_u16_be(addr::THE_MENU, cpu.gpr[3] as u16)
                 }
                 PpcLowMemoryAccessor::SetMenuDisable => {
                     memory.write_u32_be(addr::MENU_DISABLE, cpu.gpr[3])

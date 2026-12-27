@@ -913,3 +913,25 @@ fn lm_get_main_device_returns_the_main_screen_gdevice() {
         assert_eq!(loaded.cpu.gpr[3], PPC_MAIN_GDEVICE, "{name}");
     }
 }
+
+#[test]
+fn low_memory_set_the_menu_updates_only_the_signed_menu_word() {
+    use crate::memory::globals::addr;
+    let mut loaded = loaded_with(b"LMGetTheMenu");
+    let setter = dispatcher_target_for_import("InterfaceLib", "LMSetTheMenu");
+    assert_ne!(setter, PpcImportDispatcherTarget::Unsupported);
+    let getter = dispatcher_target_for_import("InterfaceLib", "LMGetTheMenu");
+    loaded
+        .memory
+        .write_u32_be(addr::THE_MENU, 0x002a_cafe)
+        .unwrap();
+    for id in [-913_i16, 73, 0] {
+        loaded.cpu.gpr[3] = id as u32;
+        run_test_import(&mut loaded, setter.clone());
+        assert_eq!(loaded.memory.read_u16_be(addr::THE_MENU), Some(id as u16));
+        assert_eq!(loaded.memory.read_u16_be(addr::THE_MENU + 2), Some(0xcafe));
+        loaded.cpu.gpr[3] = 99;
+        run_test_import(&mut loaded, getter.clone());
+        assert_eq!(loaded.cpu.gpr[3], id as u32);
+    }
+}
