@@ -12478,3 +12478,23 @@ fn modal_chicago_number_sign_has_two_staggered_double_bars() {
         }
     }
 }
+
+#[test]
+fn modal_chicago_at_sign_matches_mac_os_edit_field() {
+    let rows = [
+        "....####...", "..##....##.", "..#......#.", ".#..##.#..#",
+        ".#.##.##..#", ".#.##.##..#", ".#.##.##..#", ".#..##.###.",
+        "..#........", "..##.......", "....####...",
+    ];
+    for size in [0, 12] {
+        let (glyph, data) = get_glyph(PPC_QD_TEXT_FONT_DEFAULT, size, '@').unwrap();
+        assert_eq!(glyph.advance, 11);
+        assert_eq!((glyph.width, glyph.height, glyph.origin_x, glyph.origin_y), (10, 11, 1, -9));
+        for (y, row) in rows.iter().enumerate() {
+            for (x, pixel) in row.bytes().skip(1).enumerate() {
+                let expected = if pixel == b'#' { 255 } else { 0 };
+                assert_eq!(data[glyph.data_offset + y * 10 + x], expected);
+            }
+        }
+    }
+}
