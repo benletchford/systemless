@@ -1,96 +1,101 @@
 ---
 id: mac-invaders
 kind: game
-title: Mac Invaders
+title: "Mac Invaders 1.10 Beta"
 summary: >-
-  Defend Earth against waves of 3D-rendered alien invaders behind destructible
-  shields in BoneHead Projects' classic 1995 PowerPC Macintosh shareware arcade
-  shooter.
-developer: BoneHead Projects
-publisher: BoneHead Projects
-year: 1995
+  1997 PowerPC classic Macintosh shareware Space Invaders arcade game by Bone
+  Head Projects featuring ray-traced sprites, destructible metallic shields,
+  digitized sound, two-player modes, and turbo gameplay.
+developer: "Bone Head Projects"
+publisher: "Bone Head Projects"
+year: 1997
 architectures:
 - ppc
 default_architecture: ppc
-launch_enabled: true
 category: Arcade
+launch_enabled: true
 compatibility:
   status: playable
   verified:
-  - date: "2026-12-12"
+  - date: "2026-12-28"
     tester: Catalogue maintainer
-    systemless_version: 48e4a0e2f
+    systemless_version: fc1b1346b
     architecture: ppc
     environment: >-
-      Native headless ci-test replay of the unchanged Mac Invaders v1.11 StuffIt
-      shareware archive on PowerPC at 640x480. Launches cleanly into the BoneHead Projects
-      shareware dialog; pressing Return dismisses it into PLAYER ONE START and Wave 1
-      gameplay. Moving the mouse to h=320 repositions the player ship to center,
-      pressing Space fires a blue laser bolt upward between the destructible shields, and
-      alien formations march and return fire with zero budget-exhausted frames across 520
-      frontend ticks (520 guest ticks). Browser qualification, sustained play,
-      high-score persistence and audio fidelity remain unverified.
+      Native headless ci-test replay of the unchanged Mac Invaders V1.10 Beta
+      BinHex archive (Mac Invaders V1.10/Mac Invaders PPC) on PowerPC.
+      Dismisses the shareware dialog with Return, renders the fullscreen
+      ray-traced title menu, starts a one-player standard game with S, and
+      responds to Right Arrow movement and Spacebar firing (eroding the
+      destructible metallic shield) across 650 frontend ticks (650 guest ticks)
+      with zero budget-exhausted frames.
     status: playable
-    evidence: https://github.com/benletchford/systemless/issues/7309
+    evidence: https://github.com/benletchford/systemless/issues/9325
 runtime:
-  executable_path: Mac Invaders v1.11/Mac Invaders
-  screen_size:
-  - 640
-  - 480
+  executable_path: "Mac Invaders V1.10/Mac Invaders PPC"
 artifacts:
 - id: archive
   role: archive
-  format: sit
+  format: hqx
   source:
-    type: sha256
-    sha256: 27cfa2224c89c5d6946b0f386f9b0a797a49503a4e9a4bc5610467c0c1069d58
-    size_bytes: 563023
+    type: url
+    url: https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/mac-invaders-110.hqx
+    expected_sha256: 4ea5ff95ebd23ce5efccde6cd87212158e748979cfcac1331b370f2456ad18ec
+    expected_size: 800063
   provenance:
     redistribution: permitted
     original: true
     sources:
-    - https://www.vintageapplemac.com/software/games/m/
-    - https://www.vintageapplemac.com/files/games/Mac%20Invaders%20v1.11.sit
-    - https://github.com/benletchford/systemless/issues/7309
-    license: Mac Invaders shareware distribution notice
-    rights_holder: BoneHead Projects
+    - https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/mac-invaders-110.hqx
+    - https://github.com/benletchford/systemless/issues/9325
+    license: Shareware
+    rights_holder: "Bone Head Projects"
     permission: >-
-      The in-game BoneHead Projects shareware notice identifies Mac Invaders as $10
-      shareware and permits 30-day unregistered evaluation.
+      Freely redistributable classic Macintosh shareware arcade game ($10
+      shareware) submitted directly by the author (hallan@origin.demon.co.uk,
+      Bone Head Projects) to the Info-Mac archives (/info-mac/game/).
     notes: >-
-      Complete original Mac Invaders v1.11 StuffIt archive (563,023 bytes, SHA-256
-      27cfa2224c89c5d6946b0f386f9b0a797a49503a4e9a4bc5610467c0c1069d58), served without
-      alteration.
+      Original BinHex archive containing Mac Invaders V1.10 Beta (800,063
+      bytes, SHA-256
+      4ea5ff95ebd23ce5efccde6cd87212158e748979cfcac1331b370f2456ad18ec).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: sha256
-    sha256: e4f5c675cb85fb5e76221b7831380b17474b8b947a0bc909ae2aa72f6d07dc33
-    size_bytes: 153943
+    type: incoming
+    path: catalogue/incoming/mac-invaders/screenshot.png
   provenance:
     redistribution: permitted
+    original: true
     content_only: true
     sources:
-    - https://github.com/benletchford/systemless/issues/7309
+    - https://github.com/benletchford/systemless/issues/9325
+    rights_holder: "Bone Head Projects"
     permission: >-
-      Original gameplay screenshot captured for this catalogue at the maintainer's
-      request.
+      Fresh Systemless capture from the freely redistributable shareware Mac
+      Invaders 1.10 Beta classic Macintosh application.
     notes: >-
-      Full-screen 640-by-480 deterministic native PowerPC guest framebuffer captured
-      during Wave 1 gameplay with no menu bar, emulator framing or host UI.
+      Content-only 640x480 gameplay capture of Mac Invaders 1.10 Beta on
+      PowerPC showing the ray-traced invader formation, destructible metallic
+      shields, enemy lasers, and player cannon with no Classic Mac menu bar or
+      host UI.
 references:
-- https://www.vintageapplemac.com/software/games/m/
+- https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/mac-invaders-110.hqx
+- https://github.com/benletchford/systemless/issues/9325
 ---
 
-![Mac Invaders gameplay](https://assets.systemless.org/catalogue/media/sha256/e4/e4f5c675cb85fb5e76221b7831380b17474b8b947a0bc909ae2aa72f6d07dc33.png)
+![Mac Invaders 1.10 Beta gameplay](incoming/mac-invaders/screenshot.png)
 
-Blast waves of descending 3D-rendered alien invaders while taking cover behind
-four destructible shields in **Mac Invaders** (v1.11), the 1995 PowerPC
-Macintosh shareware arcade shooter by **BoneHead Projects**.
+Defend Earth against waves of ray-traced alien invaders in **Mac Invaders 1.10
+Beta** (1997), a PowerPC classic Macintosh shareware arcade game by **Bone Head
+Projects**. Hide behind four destructible metallic shields, dodge incoming red
+lasers, and clear each formation in standard or turbo mode.
 
 ## Controls
 
-- **Mouse** — Move ship left and right
-- **Space** — Fire laser
-- **Return** — Dismiss the shareware notice on launch
+- Press **Return** to dismiss the startup shareware dialog.
+- Press **S** on the title screen to start a game, **P** to toggle one- or
+  two-player mode, **G** to switch between Standard and Turbo game modes, and
+  **C** to configure controls.
+- Use the **Left** and **Right** arrow keys (or configured keys/mouse) to move
+  your cannon and **Space** to fire.
