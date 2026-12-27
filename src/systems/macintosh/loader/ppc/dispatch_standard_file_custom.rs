@@ -12,9 +12,10 @@
 use super::*;
 use crate::dialog_manager::{
     evaluate_get_new_dialog_parameters, is_dialog_cancel_key, is_dialog_default_key,
-    SelectDialogItemTextParameters, DIALOG_ALERT_HIT_OFFSET, DIALOG_EDIT_FIELD_OFFSET,
+    is_dialog_tab_key, SelectDialogItemTextParameters, DIALOG_ALERT_HIT_OFFSET,
+    DIALOG_EDIT_FIELD_OFFSET,
 };
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 /// Pseudo-items a dialog hook receives and returns. Inside Macintosh: Files
 /// (1992), chapter 3, "Writing a Dialog Hook Function".
@@ -64,6 +65,11 @@ enum PpcSfCustomStep {
         item: i16,
         key: Option<PpcQueuedEvent>,
     },
+    /// Tell the activation procedure that `item` gained or lost the keyboard.
+    Activate {
+        item: i16,
+        activating: bool,
+    },
     Show,
     Draw,
     Finish {
@@ -82,6 +88,7 @@ enum PpcSfCustomPending {
     FileFilter {
         next: usize,
     },
+    Activate,
 }
 
 /// The open folder menu: the screen under it and the row last highlighted.
@@ -103,6 +110,15 @@ pub(super) struct PpcStandardFileCustomState {
     /// CustomGetFile and CustomPutFile pass yourDataPtr to every callback.
     with_data: bool,
     your_data: u32,
+    /// The items that can be the keyboard target, in the order Tab activates
+    /// them, and the one that is: the caller's list, or CustomPutFile's name
+    /// field and file list. Without either the Dialog Manager's active text
+    /// field decides who gets a keystroke.
+    active_items: Vec<i16>,
+    /// The caller passed that list, so its other text fields stay inactive.
+    lists_fields: bool,
+    active_item: Option<i16>,
+    activate: Option<PpcCallbackTarget>,
     file_filter: Option<PpcCallbackTarget>,
     filter_directories: bool,
     filter_pb: u32,
@@ -268,6 +284,8 @@ struct PpcSfCustomArguments {
     hook: u32,
     modal_filter: u32,
     file_filter: u32,
+    active_list: u32,
+    activate: u32,
     your_data: Option<u32>,
     num_types: i16,
     type_list: u32,
@@ -294,6 +312,8 @@ fn ppc_sf_custom_arguments(
             hook: gpr[8],
             modal_filter: stack(memory, 0),
             file_filter: gpr[5],
+            active_list: 0,
+            activate: 0,
             your_data: None,
             num_types: gpr[6] as u16 as i16,
             type_list: gpr[7],
@@ -307,6 +327,8 @@ fn ppc_sf_custom_arguments(
             hook: gpr[9],
             modal_filter: gpr[10],
             file_filter: gpr[3],
+            active_list: stack(memory, 0),
+            activate: stack(memory, 1),
             your_data: Some(stack(memory, 2)),
             num_types: gpr[4] as u16 as i16,
             type_list: gpr[5],
@@ -320,6 +342,8 @@ fn ppc_sf_custom_arguments(
             hook: gpr[6],
             modal_filter: gpr[9],
             file_filter: 0,
+            active_list: 0,
+            activate: 0,
             your_data: None,
             num_types: -1,
             type_list: 0,
@@ -333,6 +357,8 @@ fn ppc_sf_custom_arguments(
             hook: gpr[8],
             modal_filter: gpr[9],
             file_filter: 0,
+            active_list: gpr[10],
+            activate: stack(memory, 0),
             your_data: Some(stack(memory, 1)),
             num_types: -1,
             type_list: 0,
@@ -383,6 +409,26 @@ fn ppc_sf_custom_resolve(
         .then(|| ppc_resolve_callback_target(memory, proc_ptr, rtoc, None))
         .flatten()
         .filter(|target| memory.read_u32_be(target.entry).is_some())
+}
+
+/// Read an activeList: a signed 16-bit count, then that many item numbers.
+/// Numbers that cannot name an item, and repeated ones, are left out. A NIL,
+/// empty or unreadable list gives no items.
+/// Inside Macintosh: Files (1992), pp. 3-46 and 3-51.
+fn ppc_sf_custom_active_items(memory: &mut PpcSectionMem, list: u32) -> Vec<i16> {
+    let count = (list != 0)
+        .then(|| memory.read_u16_be(list))
+        .flatten()
+        .map_or(0, |count| (count as i16).max(0) as u32);
+    if count == 0 || !ppc_memory_can_read_bytes(memory, list, 2 + count * 2) {
+        return Vec::new();
+    }
+    let mut seen = HashSet::new();
+    (1..=count)
+        .filter_map(|index| memory.read_u16_be(list + index * 2))
+        .map(|item| item as i16)
+        .filter(|item| *item > 0 && seen.insert(*item))
+        .collect()
 }
 
 /// The size of the caller's StandardFileReply or SFReply record.
@@ -479,6 +525,8 @@ fn ppc_sf_custom_start(
     let rtoc = ctx.dialog.cpu.gpr[2];
     let hook = ppc_sf_custom_resolve(ctx.dialog.memory, arguments.hook, rtoc);
     let file_filter = ppc_sf_custom_resolve(ctx.dialog.memory, arguments.file_filter, rtoc);
+    let active_items = ppc_sf_custom_active_items(ctx.dialog.memory, arguments.active_list);
+    let activate = ppc_sf_custom_resolve(ctx.dialog.memory, arguments.activate, rtoc);
     let modal_filter = ppc_sf_custom_resolve(ctx.dialog.memory, arguments.modal_filter, rtoc)
         .map_or(0, |_| arguments.modal_filter);
     let saved_port = *ctx.dialog.current_gworld;
@@ -542,23 +590,7 @@ fn ppc_sf_custom_start(
     }
     if let Some(item) = ppc_sf_custom_name_item(mode) {
         set_text(ctx, item, &default_name);
-        let mut allocator = PpcProcessAllocatorView {
-            memory_manager: ctx.dialog.process_memory_manager,
-        };
-        ppc_select_dialog_item_text(
-            Some(&mut allocator),
-            None,
-            ctx.dialog.memory,
-            ctx.dialog.heap_cursor,
-            ctx.dialog.heap_limit,
-            ctx.dialog.last_mem_error,
-            ctx.dialog.handles,
-            SelectDialogItemTextParameters::new(dialog, item, 0, i16::MAX),
-            ctx.dialog.tick_count,
-            PPC_QD_TEXT_MODE_SRC_OR,
-            PPC_QD_TEXT_SIZE_SYSTEM,
-            *ctx.dialog.quickdraw_fore_color,
-        );
+        ppc_sf_custom_select_text(ctx, dialog, item);
     }
     let current_dir_id = ppc_standard_file_initial_dir(
         ctx.dialog.memory,
@@ -580,6 +612,10 @@ fn ppc_sf_custom_start(
         modal_filter,
         with_data: arguments.your_data.is_some(),
         your_data: arguments.your_data.unwrap_or(0),
+        lists_fields: !active_items.is_empty(),
+        active_items,
+        active_item: None,
+        activate,
         file_filter,
         // CustomGetFile offers folders to the file filter when it lists
         // every type. Inside Macintosh: Files (1992), chapter 3, "Writing a
@@ -604,6 +640,30 @@ fn ppc_sf_custom_start(
         saved_port,
     };
     ppc_sf_custom_show_folder(ctx, &mut state, current_dir_id);
+    // With a NIL list CustomPutFile uses the default targets, the name field
+    // and the file list. Inside Macintosh: Files (1992), p. 3-46.
+    if mode == PpcStandardFileMode::PutModern
+        && arguments.active_list == 0
+        && ppc_sf_custom_geometry(ctx, &state).is_some_and(|(_, rects)| rects.list.is_some())
+    {
+        state.active_items = ppc_sf_custom_name_item(mode)
+            .into_iter()
+            .chain([ppc_sf_custom_list_item(mode)])
+            .map(|item| item as i16)
+            .collect();
+    }
+    // Typing starts in the name field of a put dialog and in the list of a
+    // get dialog, or in the first listed item if that one is not listed.
+    let default_target =
+        ppc_sf_custom_name_item(mode).unwrap_or_else(|| ppc_sf_custom_list_item(mode)) as i16;
+    let target = if state.active_items.contains(&default_target) {
+        Some(default_target)
+    } else {
+        ppc_sf_custom_next_active_item(ctx, &state)
+    };
+    if let Some(item) = target {
+        ppc_sf_custom_set_target(ctx, &mut state, item);
+    }
     state.steps.clear();
     // The hook's first call comes before the dialog is shown.
     state.steps.extend([
@@ -621,6 +681,126 @@ fn ppc_sf_custom_start(
         );
     }
     Some(Ok(state))
+}
+
+/// Open the text field `item` of `dialog` with its whole text selected.
+fn ppc_sf_custom_select_text(ctx: &mut PpcStandardFileCustomContext<'_>, dialog: u32, item: usize) {
+    let mut allocator = PpcProcessAllocatorView {
+        memory_manager: ctx.dialog.process_memory_manager,
+    };
+    ppc_select_dialog_item_text(
+        Some(&mut allocator),
+        None,
+        ctx.dialog.memory,
+        ctx.dialog.heap_cursor,
+        ctx.dialog.heap_limit,
+        ctx.dialog.last_mem_error,
+        ctx.dialog.handles,
+        SelectDialogItemTextParameters::new(dialog, item, 0, i16::MAX),
+        ctx.dialog.tick_count,
+        PPC_QD_TEXT_MODE_SRC_OR,
+        PPC_QD_TEXT_SIZE_SYSTEM,
+        *ctx.dialog.quickdraw_fore_color,
+    );
+}
+
+/// The item number of the dialog's open text field.
+fn ppc_sf_custom_edit_item(
+    ctx: &mut PpcStandardFileCustomContext<'_>,
+    state: &PpcStandardFileCustomState,
+) -> Option<i16> {
+    ctx.dialog
+        .memory
+        .read_u16_be(state.dialog + DIALOG_EDIT_FIELD_OFFSET)
+        .and_then(|field| (field as i16).checked_add(1))
+        .filter(|item| *item > 0)
+}
+
+/// The item Tab activates: the next one listed that the dialog has, going
+/// back to the first after the last.
+fn ppc_sf_custom_next_active_item(
+    ctx: &mut PpcStandardFileCustomContext<'_>,
+    state: &PpcStandardFileCustomState,
+) -> Option<i16> {
+    let count = ppc_dialog_items_for_dialog(ctx.dialog.memory, ctx.dialog.handles, state.dialog)
+        .map_or(0, |items| items.len());
+    let start = state
+        .active_items
+        .iter()
+        .position(|item| Some(*item) == state.active_item)
+        .map_or(0, |index| index + 1);
+    let (before, after) = state.active_items.split_at(start);
+    after
+        .iter()
+        .chain(before)
+        .copied()
+        .find(|item| *item as usize <= count)
+}
+
+/// Direct the keyboard to `item`: open it if it is a text field, or else
+/// leave the dialog without an open one.
+fn ppc_sf_custom_set_target(
+    ctx: &mut PpcStandardFileCustomContext<'_>,
+    state: &mut PpcStandardFileCustomState,
+    item: i16,
+) {
+    state.active_item = Some(item);
+    let mode = state.call.mode;
+    if ppc_sf_custom_is_put(mode) && item as usize != ppc_sf_custom_list_item(mode) {
+        // The default button saves under the typed name again rather than
+        // opening the folder selected in the list.
+        state.selected = None;
+    }
+    if ppc_sf_custom_edit_item(ctx, state) == Some(item) {
+        return;
+    }
+    ctx.dialog.toolbox_startup.modal_shift_selection = None;
+    let is_edit_text =
+        ppc_dialog_items_for_dialog(ctx.dialog.memory, ctx.dialog.handles, state.dialog)
+            .and_then(|items| items.get(item as usize - 1).map(|item| item.is_edit_text()))
+            .unwrap_or(false);
+    if is_edit_text {
+        ppc_sf_custom_select_text(ctx, state.dialog, item as usize);
+    } else {
+        let _ = ctx
+            .dialog
+            .memory
+            .write_u16_be(state.dialog + DIALOG_EDIT_FIELD_OFFSET, u16::MAX);
+    }
+}
+
+/// Make a listed item the keyboard target, and queue the two calls that tell
+/// the activation procedure which item lost the keyboard and which gained it.
+/// Inside Macintosh: Files (1992), pp. 3-30 to 3-31, "Writing an Activation
+/// Procedure".
+fn ppc_sf_custom_activate(
+    ctx: &mut PpcStandardFileCustomContext<'_>,
+    state: &mut PpcStandardFileCustomState,
+    item: i16,
+) {
+    let previous = state.active_item;
+    // A text field the application adds without listing it can still be
+    // clicked while the default targets apply.
+    let can_activate = state.active_items.contains(&item)
+        || (!state.lists_fields
+            && previous.is_some()
+            && ppc_sf_custom_edit_item(ctx, state) == Some(item));
+    if previous == Some(item) || !can_activate {
+        return;
+    }
+    ppc_sf_custom_set_target(ctx, state, item);
+    ppc_sf_custom_draw_dialog_items(ctx, state);
+    state.steps.push_back(PpcSfCustomStep::Draw);
+    if let Some(item) = previous {
+        state.steps.push_back(PpcSfCustomStep::Activate {
+            item,
+            activating: false,
+        });
+    }
+    state.steps.push_back(PpcSfCustomStep::Activate {
+        item,
+        activating: true,
+    });
 }
 
 /// List `dir_id`, then filter and redraw it.
@@ -854,6 +1034,31 @@ fn ppc_sf_custom_call_hook(
     Some(action)
 }
 
+/// Call activateProc(theDialog, item, activating, yourDataPtr).
+fn ppc_sf_custom_call_activate(
+    ctx: &mut PpcStandardFileCustomContext<'_>,
+    state: &mut PpcStandardFileCustomState,
+    item: i16,
+    activating: bool,
+) -> Option<PpcImportAction> {
+    let activate = state.activate?;
+    ppc_sf_custom_select_port(ctx, state);
+    let action = ppc_sf_custom_call(
+        ctx,
+        state,
+        activate,
+        &[
+            state.dialog,
+            item as i32 as u32,
+            u32::from(activating),
+            state.your_data,
+        ],
+        PpcNativeReturnGpr3::Preserve,
+    )?;
+    state.pending = PpcSfCustomPending::Activate;
+    Some(action)
+}
+
 /// Offer the next listed entry to the file filter, which returns TRUE for
 /// an entry the list must not show.
 fn ppc_sf_custom_call_file_filter(
@@ -999,6 +1204,25 @@ fn ppc_sf_custom_close_menu(
     }
 }
 
+/// Have the Dialog Manager draw the items it owns.
+fn ppc_sf_custom_draw_dialog_items(
+    ctx: &mut PpcStandardFileCustomContext<'_>,
+    state: &PpcStandardFileCustomState,
+) {
+    let _ = ppc_draw_dialog(
+        ctx.dialog.window_list,
+        ctx.dialog.param_text,
+        ctx.dialog.memory,
+        ctx.dialog.handles,
+        ctx.dialog.controls,
+        ctx.dialog.gworlds,
+        ctx.dialog.screen_clut,
+        ctx.dialog.vfs_resources,
+        ctx.dialog.current_resource_refnum,
+        state.dialog,
+    );
+}
+
 /// Show the dialog once the hook's first call has returned.
 fn ppc_sf_custom_show(
     ctx: &mut PpcStandardFileCustomContext<'_>,
@@ -1032,18 +1256,7 @@ fn ppc_sf_custom_show(
         previous_front,
     );
     ppc_sf_custom_select_port(ctx, state);
-    let _ = ppc_draw_dialog(
-        ctx.dialog.window_list,
-        ctx.dialog.param_text,
-        ctx.dialog.memory,
-        ctx.dialog.handles,
-        ctx.dialog.controls,
-        ctx.dialog.gworlds,
-        ctx.dialog.screen_clut,
-        ctx.dialog.vfs_resources,
-        ctx.dialog.current_resource_refnum,
-        dialog,
-    );
+    ppc_sf_custom_draw_dialog_items(ctx, state);
     ppc_sf_custom_draw(ctx, state);
 }
 
@@ -1088,9 +1301,9 @@ fn ppc_sf_custom_go_to_parent(
     }
 }
 
-/// A keystroke in a get dialog: the arrows move the selection, Command-up
-/// and Command-down move through folders, and other characters select by
-/// name. Inside Macintosh: Files (1992), chapter 3, "Keyboard Equivalents".
+/// A keystroke directed to the file list: the arrows move the selection,
+/// Command-up and Command-down move through folders, and other characters
+/// select by name. Inside Macintosh: Files (1992), chapter 3, "Keyboard Equivalents".
 fn ppc_sf_custom_key(
     ctx: &mut PpcStandardFileCustomContext<'_>,
     state: &mut PpcStandardFileCustomState,
@@ -1099,7 +1312,11 @@ fn ppc_sf_custom_key(
     let character = event.message as u8;
     let key_code = (event.message >> 8) as u8;
     let command = event.modifiers & 0x0100 != 0;
-    let last = state.entries.len().saturating_sub(1);
+    // A put dialog's list shows files, but only its folders can be selected.
+    let is_put = ppc_sf_custom_is_put(state.call.mode);
+    let selectable =
+        |entries: &[PpcStandardFileEntry], index: usize| !is_put || entries[index].is_directory;
+    let count = state.entries.len();
     let up = key_code == 0x7e || character == 0x1e;
     let down = key_code == 0x7d || character == 0x1f;
     state.last_list_click = None;
@@ -1110,13 +1327,18 @@ fn ppc_sf_custom_key(
             ppc_sf_custom_open(ctx, state);
         }
     } else if up {
-        state.selected = state.selected.map(|index| index.saturating_sub(1));
+        let above = 0..state.selected.unwrap_or(0).min(count);
+        state.selected = above
+            .rev()
+            .find(|index| selectable(&state.entries, *index))
+            .or(state.selected);
         state.steps.push_back(PpcSfCustomStep::Draw);
     } else if down {
-        if !state.entries.is_empty() {
-            state.selected = Some(state.selected.map_or(0, |index| (index + 1).min(last)));
-            state.steps.push_back(PpcSfCustomStep::Draw);
-        }
+        let mut below = state.selected.map_or(0, |index| index + 1)..count;
+        state.selected = below
+            .find(|index| selectable(&state.entries, *index))
+            .or(state.selected);
+        state.steps.push_back(PpcSfCustomStep::Draw);
     } else if character >= 0x20 && character != 0x7f && !command {
         let key_thresh = ctx
             .dialog
@@ -1130,7 +1352,13 @@ fn ppc_sf_custom_key(
             character,
             event.when,
             u32::from(key_thresh) * 2,
-        ) {
+        )
+        .and_then(|index| {
+            // Past the last name the last entry is selected.
+            (index..count)
+                .chain((0..index).rev())
+                .find(|index| selectable(&state.entries, *index))
+        }) {
             state.selected = Some(index);
             state.steps.push_back(PpcSfCustomStep::Draw);
         }
@@ -1157,7 +1385,6 @@ fn ppc_sf_custom_apply(
         return;
     }
     let mode = state.call.mode;
-    let is_put = ppc_sf_custom_is_put(mode);
     match result {
         PPC_SF_ITEM_OPEN => ppc_sf_custom_open(ctx, state),
         item if ppc_sf_custom_is_cancel_item(mode, item) => {
@@ -1190,7 +1417,7 @@ fn ppc_sf_custom_apply(
                 state.steps.push_back(PpcSfCustomStep::Draw);
             }
         }
-        item if item == sent && !is_put && item >= PPC_SF_HOOK_CHAR_OFFSET => {
+        item if item == sent && item >= PPC_SF_HOOK_CHAR_OFFSET => {
             if let Some(event) = key {
                 ppc_sf_custom_key(ctx, state, event);
             }
@@ -1199,10 +1426,30 @@ fn ppc_sf_custom_apply(
     }
 }
 
+/// Whether `local` is in a text field that the active list leaves out.
+fn ppc_sf_custom_unlisted_field_at(
+    ctx: &mut PpcStandardFileCustomContext<'_>,
+    state: &PpcStandardFileCustomState,
+    local: (i16, i16),
+) -> bool {
+    ppc_dialog_items_for_dialog(ctx.dialog.memory, ctx.dialog.handles, state.dialog)
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+        .any(|(index, item)| {
+            item.is_edit_text()
+                && ppc_standard_file_point_in_rect(local, item.rect)
+                && !i16::try_from(index + 1)
+                    .is_ok_and(|number| state.active_items.contains(&number))
+        })
+}
+
 /// Whether Standard File rather than the Dialog Manager handles `event`:
 /// presses in the items it draws, the default and cancel keys, and the keys
 /// that select in the file list. A text field with the keyboard focus gets
-/// every other key.
+/// every other key. With an active list, Standard File also has Tab, the
+/// keys typed while no text field is active, and presses in text fields the
+/// list leaves out.
 fn ppc_sf_custom_owns_event(
     ctx: &mut PpcStandardFileCustomContext<'_>,
     state: &PpcStandardFileCustomState,
@@ -1218,21 +1465,22 @@ fn ppc_sf_custom_owns_event(
                 .into_iter()
                 .flatten()
                 .any(|rect| ppc_standard_file_point_in_rect(local, rect))
+                || (state.lists_fields
+                    && state.active_item.is_some()
+                    && ppc_sf_custom_unlisted_field_at(ctx, state, local))
         }),
         3 | 5 => {
             let character = event.message as u8;
             let key_code = (event.message >> 8) as u8;
-            let editing = ctx
-                .dialog
-                .memory
-                .read_u16_be(state.dialog + DIALOG_EDIT_FIELD_OFFSET)
-                .is_some_and(|field| (field as i16) >= 0);
+            let editing = ppc_sf_custom_edit_item(ctx, state).is_some();
             let selects = if editing {
                 matches!(character, 0x1e | 0x1f)
             } else {
                 true
             };
             (selects && !ppc_sf_custom_is_put(state.call.mode))
+                || (state.active_item.is_some()
+                    && (!editing || is_dialog_tab_key(character, key_code)))
                 || is_dialog_default_key(character, key_code)
                 || is_dialog_cancel_key(character, key_code, event.modifiers)
         }
@@ -1258,6 +1506,17 @@ fn ppc_sf_custom_handle_event(
             state
                 .steps
                 .push_back(hook(ppc_sf_custom_cancel_item(mode), None));
+        } else if state.active_item.is_some() && is_dialog_tab_key(character, key_code) {
+            if let Some(item) = ppc_sf_custom_next_active_item(ctx, state) {
+                ppc_sf_custom_activate(ctx, state, item);
+            }
+        } else if state
+            .active_item
+            .is_some_and(|item| item as usize != ppc_sf_custom_list_item(mode))
+            && ppc_sf_custom_edit_item(ctx, state).is_none()
+        {
+            // The keyboard target is an item of the application's own, whose
+            // keystrokes its modal-dialog filter handles.
         } else if ppc_sf_custom_is_modern(mode) {
             // The System 7 calls report a keystroke to the hook as
             // sfHookCharOffset plus its character.
@@ -1302,6 +1561,7 @@ fn ppc_sf_custom_handle_event(
         }
     } else if inside(rects.list) {
         let list = rects.list.unwrap();
+        ppc_sf_custom_activate(ctx, state, ppc_sf_custom_list_item(mode) as i16);
         if state.entries.is_empty() {
             return;
         }
@@ -1414,6 +1674,15 @@ fn ppc_sf_custom_modal_pass(
         ppc_sf_custom_track_menu(ctx, state);
         return state.steps.is_empty().then(idle);
     }
+    if !resumed {
+        // The hook may have opened another text field.
+        if let Some(item) = ppc_sf_custom_edit_item(ctx, state) {
+            ppc_sf_custom_activate(ctx, state, item);
+            if !state.steps.is_empty() {
+                return None;
+            }
+        }
+    }
     let mut filter_result = ppc_finish_modal_filter(
         ctx.dialog.cpu,
         ctx.dialog.memory,
@@ -1508,6 +1777,12 @@ fn ppc_sf_custom_modal_pass(
         }
         PpcModalDialogPass::Done(action) => action,
     };
+    if matches!(action, PpcImportAction::Yield(_)) {
+        // The Dialog Manager opens the text field the user clicks.
+        if let Some(item) = ppc_sf_custom_edit_item(ctx, state) {
+            ppc_sf_custom_activate(ctx, state, item);
+        }
+    }
     if update {
         // The Dialog Manager has just redrawn its items for the update.
         ppc_sf_custom_draw(ctx, state);
@@ -1519,6 +1794,7 @@ fn ppc_sf_custom_modal_pass(
             if item <= 0 {
                 return state.steps.is_empty().then(idle);
             }
+            ppc_sf_custom_activate(ctx, state, item);
             state
                 .steps
                 .push_back(PpcSfCustomStep::Hook { item, key: None });
@@ -1662,6 +1938,12 @@ fn ppc_sf_custom_run(
                 return PpcImportAction::Yield(u64::MAX);
             }
         }
+        PpcSfCustomPending::Activate => {
+            if !resumed {
+                return ppc_sf_custom_finish(ctx, state, false);
+            }
+            ppc_sf_custom_finish_call(ctx, &state);
+        }
         PpcSfCustomPending::FileFilter { next } => {
             if !resumed {
                 return ppc_sf_custom_finish(ctx, state, false);
@@ -1702,6 +1984,9 @@ fn ppc_sf_custom_run(
                 action.or_else(|| {
                     (item == PPC_SF_HOOK_NULL_EVENT).then_some(PpcImportAction::Yield(u64::MAX))
                 })
+            }
+            Some(PpcSfCustomStep::Activate { item, activating }) => {
+                ppc_sf_custom_call_activate(ctx, &mut state, item, activating)
             }
             Some(PpcSfCustomStep::Show) => {
                 ppc_sf_custom_show(ctx, &state);

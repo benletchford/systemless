@@ -12,6 +12,10 @@ const SF_TEST_HOOK_RECORD: u32 = PPC_DATA_BASE + 0x1800;
 const SF_TEST_FILTER_RECORD: u32 = PPC_DATA_BASE + 0x1a00;
 const SF_TEST_REPLY: u32 = PPC_DATA_BASE + 0x1c00;
 const SF_TEST_STRINGS: u32 = PPC_DATA_BASE + 0x1e00;
+const SF_TEST_ACTIVATE: u32 = PPC_CODE_BASE + 0x1600;
+const SF_TEST_ACTIVATE_RECORD: u32 = PPC_DATA_BASE + 0x2200;
+const SF_TEST_ACTIVE_LIST: u32 = PPC_DATA_BASE + 0x2400;
+const SF_TEST_YOUR_DATA: u32 = 0xfeed_face;
 /// A hook mapping that matches no item.
 const SF_TEST_NO_ITEM: u32 = 0x7fff;
 
@@ -25,6 +29,8 @@ enum SfTestLayout {
     ModernGetWithField,
     /// The System 7 put dialog, with its name field and prompt.
     ModernPut,
+    /// `ModernPut` with a text field of the application's own, item 13.
+    ModernPutWithField,
 }
 
 /// A dialog template in an open resource file other than the current one,
@@ -69,7 +75,10 @@ fn push_sf_test_dialog(loaded: &mut PpcLoadedApp, layout: SfTestLayout) {
             item(98, 258, 99, 338, user | PPC_DIALOG_ITEM_DISABLED, b""),
         ]),
     }
-    if layout == SfTestLayout::ModernPut {
+    if matches!(
+        layout,
+        SfTestLayout::ModernPut | SfTestLayout::ModernPutWithField
+    ) {
         items.extend([
             item(196, 18, 212, 236, PPC_DIALOG_ITEM_EDIT_TEXT, b""),
             item(176, 18, 192, 236, text | PPC_DIALOG_ITEM_DISABLED, b"Name:"),
@@ -85,6 +94,9 @@ fn push_sf_test_dialog(loaded: &mut PpcLoadedApp, layout: SfTestLayout) {
     ));
     if layout == SfTestLayout::ModernGetWithField {
         items.push(item(196, 18, 212, 236, PPC_DIALOG_ITEM_EDIT_TEXT, b""));
+    }
+    if layout == SfTestLayout::ModernPutWithField {
+        items.push(item(196, 258, 212, 338, PPC_DIALOG_ITEM_EDIT_TEXT, b""));
     }
     let mut dlog = vec![0; 22];
     for (offset, value) in [(0, 40i16), (2, 40), (4, 260), (6, 400)] {
@@ -839,11 +851,211 @@ fn custom_get_file_leaves_typing_to_the_application_s_text_field() {
     assert_eq!(sf_test_reply_name(&mut loaded, 12), b"Beta");
 }
 
+/// Install an activation procedure that logs its four arguments.
+///
+/// Record: call count, three unused words, then 16 calls of four words.
+fn install_sf_test_activate(loaded: &mut PpcLoadedApp) {
+    let mut words = sf_test_load_address(11, SF_TEST_ACTIVATE_RECORD).to_vec();
+    words.extend([
+        d_form_u(32, 12, 11, 0), // lwz r12, 0(r11)
+        (21 << 26) | (12 << 21) | (10 << 16) | (4 << 11) | (27 << 1), // slwi r10, r12, 4
+        x_form(31, 10, 10, 11, 266, false), // add r10, r10, r11
+        d_form_u(36, 3, 10, 16), // stw r3, 16(r10)
+        d_form_u(36, 4, 10, 20), // stw r4, 20(r10)
+        d_form_u(36, 5, 10, 24), // stw r5, 24(r10)
+        d_form_u(36, 6, 10, 28), // stw r6, 28(r10)
+        d_form_u(14, 12, 12, 1), // addi r12, r12, 1
+        d_form_u(36, 12, 11, 0), // stw r12, 0(r11)
+        BLR,
+    ]);
+    sf_test_install_code(loaded, SF_TEST_ACTIVATE, &words);
+    loaded
+        .memory
+        .add_region(SF_TEST_ACTIVATE_RECORD, vec![0; 16 + 16 * 16]);
+}
+
+/// The (item, activating) pairs the activation procedure has been called
+/// with, each with the dialog and the caller's data pointer.
+fn sf_test_activations(loaded: &mut PpcLoadedApp, dialog: u32) -> Vec<(u32, u32)> {
+    let count = loaded.memory.read_u32_be(SF_TEST_ACTIVATE_RECORD).unwrap();
+    assert!(count <= 16, "the activation log holds 16 calls");
+    (0..count)
+        .map(|index| {
+            let call = SF_TEST_ACTIVATE_RECORD + 16 + index * 16;
+            let mut word = |offset| loaded.memory.read_u32_be(call + offset).unwrap();
+            assert_eq!((word(0), word(12)), (dialog, SF_TEST_YOUR_DATA));
+            (word(4), word(8))
+        })
+        .collect()
+}
+
+fn sf_test_write_active_list(loaded: &mut PpcLoadedApp, list: u32, count: i16, items: &[i16]) {
+    let bytes = std::iter::once(&count)
+        .chain(items)
+        .flat_map(|word| word.to_be_bytes())
+        .collect();
+    loaded.memory.add_region(list, bytes);
+}
+
+fn sf_test_set_stack_argument(loaded: &mut PpcLoadedApp, slot: usize, value: u32) {
+    let address =
+        ppc_parameter_area_slot_addr(loaded.cpu.gpr[1], PPC_NATIVE_PARAMETER_GPR_COUNT + slot)
+            .unwrap();
+    loaded.memory.write_u32_be(address, value).unwrap();
+}
+
+/// CustomGetFile with a text field of the application's own, item 11, the
+/// active list at `list` and an activation procedure.
+fn custom_get_file_app_with_active_list(list: u32) -> PpcLoadedApp {
+    let mut loaded =
+        custom_get_file_app_with_layout(SfTestLayout::ModernGetWithField, 0, 0, SF_TEST_YOUR_DATA);
+    install_sf_test_activate(&mut loaded);
+    sf_test_set_stack_argument(&mut loaded, 0, list);
+    sf_test_set_stack_argument(&mut loaded, 1, SF_TEST_ACTIVATE);
+    loaded
+}
+
+fn sf_test_send(loaded: &mut PpcLoadedApp, event: PpcQueuedEvent) {
+    loaded.set_event_queue([event]);
+    sf_test_run_open(loaded);
+}
+
+fn sf_test_selected(loaded: &PpcLoadedApp) -> Option<usize> {
+    loaded
+        .toolbox_startup
+        .standard_file_custom
+        .as_ref()
+        .unwrap()
+        .selected
+}
+
+fn sf_test_item_text(loaded: &mut PpcLoadedApp, dialog: u32, item: usize) -> Vec<u8> {
+    let items =
+        ppc_dialog_items_for_dialog(&mut loaded.memory, &test_handle_records!(loaded), dialog)
+            .unwrap();
+    ppc_handle_bytes(
+        &mut loaded.memory,
+        &test_handle_records!(loaded),
+        items[item - 1].handle,
+    )
+    .unwrap()
+}
+
+#[test]
+fn custom_get_file_tab_moves_the_keyboard_through_the_active_list() {
+    // Item 10 is a button, which takes no typing; the dialog has no item
+    // 99, -3 or 0.
+    let items = [7, 11, 99, 10, -3, 0, 7];
+    let mut loaded = custom_get_file_app_with_active_list(SF_TEST_ACTIVE_LIST);
+    sf_test_write_active_list(&mut loaded, SF_TEST_ACTIVE_LIST, 7, &items);
+    let caller_sp = loaded.cpu.gpr[1];
+    let dialog = sf_test_run_open(&mut loaded);
+    assert_eq!(sf_test_activations(&mut loaded, dialog), []);
+
+    // The file list has the keyboard first.
+    sf_test_send(&mut loaded, sf_test_key(b'b'));
+    assert_eq!(sf_test_selected(&loaded), Some(1));
+    assert_eq!(sf_test_item_text(&mut loaded, dialog, 11), b"");
+
+    sf_test_send(&mut loaded, sf_test_key(b'\t'));
+    let mut calls = vec![(7, 0), (11, 1)];
+    assert_eq!(sf_test_activations(&mut loaded, dialog), calls);
+    sf_test_send(&mut loaded, sf_test_key(b'S'));
+    assert_eq!(sf_test_item_text(&mut loaded, dialog, 11), b"S");
+    assert_eq!(sf_test_selected(&loaded), Some(1));
+
+    sf_test_send(&mut loaded, sf_test_key(b'\t'));
+    calls.extend([(11, 0), (10, 1)]);
+    assert_eq!(sf_test_activations(&mut loaded, dialog), calls);
+    for character in [b'S', 0x1f] {
+        sf_test_send(&mut loaded, sf_test_key(character));
+    }
+    assert_eq!(sf_test_item_text(&mut loaded, dialog, 11), b"S");
+    assert_eq!(sf_test_selected(&loaded), Some(1));
+
+    // Tab goes from the last item back to the first.
+    sf_test_send(&mut loaded, sf_test_key(b'\t'));
+    calls.extend([(10, 0), (7, 1)]);
+    assert_eq!(sf_test_activations(&mut loaded, dialog), calls);
+    sf_test_send(&mut loaded, sf_test_key(0x1e));
+    assert_eq!(sf_test_selected(&loaded), Some(0));
+    assert_eq!(sf_test_item_text(&mut loaded, dialog, 11), b"S");
+
+    loaded.set_event_queue([sf_test_key(0x0d)]);
+    sf_test_run_closed(&mut loaded, dialog);
+    assert_eq!(sf_test_activations(&mut loaded, dialog), calls);
+    assert_eq!(sf_test_reply_name(&mut loaded, 12), b"Alpha");
+    assert_eq!(loaded.cpu.gpr[1], caller_sp);
+}
+
+#[test]
+fn custom_get_file_clicks_activate_only_listed_items() {
+    let field = sf_test_mouse_down((204, 40));
+    let mut loaded = custom_get_file_app_with_active_list(SF_TEST_ACTIVE_LIST);
+    sf_test_write_active_list(&mut loaded, SF_TEST_ACTIVE_LIST, 2, &[11, 7]);
+    let dialog = sf_test_run_open(&mut loaded);
+    sf_test_send(&mut loaded, field);
+    let mut calls = vec![(7, 0), (11, 1)];
+    assert_eq!(sf_test_activations(&mut loaded, dialog), calls);
+    sf_test_send(&mut loaded, sf_test_key(b'S'));
+    assert_eq!(sf_test_item_text(&mut loaded, dialog, 11), b"S");
+    sf_test_send(&mut loaded, sf_test_mouse_down(sf_test_list_row(1)));
+    calls.extend([(11, 0), (7, 1)]);
+    assert_eq!(sf_test_activations(&mut loaded, dialog), calls);
+    assert_eq!(sf_test_selected(&loaded), Some(1));
+
+    // With the file list alone listed, neither a click nor Tab moves the
+    // keyboard to the text field.
+    let mut loaded = custom_get_file_app_with_active_list(SF_TEST_ACTIVE_LIST);
+    sf_test_write_active_list(&mut loaded, SF_TEST_ACTIVE_LIST, 1, &[7, 11]);
+    let dialog = sf_test_run_open(&mut loaded);
+    for event in [field, sf_test_key(b'\t'), sf_test_key(b's')] {
+        sf_test_send(&mut loaded, event);
+    }
+    assert_eq!(sf_test_activations(&mut loaded, dialog), []);
+    assert_eq!(sf_test_item_text(&mut loaded, dialog, 11), b"");
+    assert_eq!(sf_test_selected(&loaded), Some(3));
+}
+
+#[test]
+fn custom_get_file_without_a_usable_active_list_types_into_the_text_field() {
+    const LIST: u32 = 0x7000_0000;
+    // (list address, count, the item numbers in memory)
+    let cases: [(u32, i16, &[i16]); 6] = [
+        (0, 2, &[7, 11]),
+        (LIST, 0, &[7, 11]),
+        (LIST, -1, &[7, 11]),
+        (LIST, 3, &[7, 11]),
+        (LIST, i16::MAX, &[7, 11]),
+        (LIST, 2, &[0, 99]),
+    ];
+    for (list, count, items) in cases {
+        let mut loaded = custom_get_file_app_with_active_list(list);
+        sf_test_write_active_list(&mut loaded, LIST, count, items);
+        let dialog = sf_test_run_open(&mut loaded);
+        for character in [b'S', b'\t', b'S'] {
+            sf_test_send(&mut loaded, sf_test_key(character));
+        }
+        // Tab selects the field's text, which the second letter replaces.
+        assert_eq!(sf_test_item_text(&mut loaded, dialog, 11), b"S");
+        assert_eq!(sf_test_selected(&loaded), Some(0));
+        assert_eq!(sf_test_activations(&mut loaded, dialog), []);
+    }
+}
+
 /// CustomPutFile(prompt, defaultName, reply, dlgID, where, dlgHook,
 /// filterProc, activeList, activate, yourDataPtr) with a hook that logs the
 /// word at `probe`.
 fn custom_put_file_app(default_name: &[u8], probe: u32) -> PpcLoadedApp {
-    let mut loaded = sf_test_app(b"CustomPutFile", Some(SfTestLayout::ModernPut));
+    custom_put_file_app_with_layout(SfTestLayout::ModernPut, default_name, probe)
+}
+
+fn custom_put_file_app_with_layout(
+    layout: SfTestLayout,
+    default_name: &[u8],
+    probe: u32,
+) -> PpcLoadedApp {
+    let mut loaded = sf_test_app(b"CustomPutFile", Some(layout));
     install_sf_test_hook(&mut loaded, probe);
     for (address, text) in [
         (SF_TEST_STRINGS, b"Save as:".as_slice()),
@@ -1094,4 +1306,126 @@ fn custom_dialogs_need_a_whole_reply_record_in_writable_memory() {
         let mut loaded = run(RECORD, size);
         sf_test_run_open(&mut loaded);
     }
+}
+
+#[test]
+fn custom_put_file_moves_the_keyboard_between_the_name_and_the_file_list() {
+    // A NIL list means the same two targets.
+    for (list, activate) in [
+        (SF_TEST_ACTIVE_LIST, SF_TEST_ACTIVATE),
+        (SF_TEST_ACTIVE_LIST, 0),
+        (0, SF_TEST_ACTIVATE),
+        (0, 0),
+    ] {
+        let mut loaded = custom_put_file_app(b"Draft", SF_TEST_REPLY);
+        install_sf_test_activate(&mut loaded);
+        // The name field has the keyboard first, wherever it is listed.
+        sf_test_write_active_list(&mut loaded, SF_TEST_ACTIVE_LIST, 2, &[7, 10]);
+        loaded.cpu.gpr[10] = list;
+        sf_test_set_stack_argument(&mut loaded, 0, activate);
+        sf_test_set_stack_argument(&mut loaded, 1, SF_TEST_YOUR_DATA);
+        let dialog = sf_test_run_open(&mut loaded);
+
+        // In the list, the arrows and letters select folders alone.
+        sf_test_send(&mut loaded, sf_test_key(b'\t'));
+        assert_eq!(sf_test_selected(&loaded), None);
+        for (character, selected) in [(0x1f, 2), (0x1f, 3), (0x1e, 2), (0x1e, 2), (b's', 3)] {
+            sf_test_send(&mut loaded, sf_test_key(character));
+            assert_eq!(sf_test_selected(&loaded), Some(selected));
+        }
+        assert_eq!(sf_test_item_text(&mut loaded, dialog, 10), b"Draft");
+
+        // Back in the name field, typing replaces the whole name and Return
+        // saves under it instead of opening the folder.
+        sf_test_send(&mut loaded, sf_test_key(b'\t'));
+        assert_eq!(sf_test_selected(&loaded), None);
+        sf_test_send(&mut loaded, sf_test_key(b'N'));
+        assert_eq!(sf_test_item_text(&mut loaded, dialog, 10), b"N");
+        loaded.set_event_queue([sf_test_key(0x0d)]);
+        sf_test_run_closed(&mut loaded, dialog);
+        assert_eq!(loaded.memory.read_u8(SF_TEST_REPLY), Some(1));
+        assert_eq!(sf_test_reply_name(&mut loaded, 12), b"N");
+        let calls: &[(u32, u32)] = if activate == 0 {
+            &[]
+        } else {
+            &[(10, 0), (7, 1), (7, 0), (10, 1)]
+        };
+        assert_eq!(sf_test_activations(&mut loaded, dialog), calls);
+    }
+}
+
+#[test]
+fn custom_put_file_without_an_active_list_accepts_clicks_in_the_application_s_field() {
+    let field = sf_test_mouse_down((204, 280));
+    let mut loaded =
+        custom_put_file_app_with_layout(SfTestLayout::ModernPutWithField, b"Draft", SF_TEST_REPLY);
+    install_sf_test_activate(&mut loaded);
+    sf_test_set_stack_argument(&mut loaded, 0, SF_TEST_ACTIVATE);
+    sf_test_set_stack_argument(&mut loaded, 1, SF_TEST_YOUR_DATA);
+    let dialog = sf_test_run_open(&mut loaded);
+
+    sf_test_send(&mut loaded, field);
+    sf_test_send(&mut loaded, sf_test_key(b'S'));
+    let mut calls = vec![(10, 0), (13, 1)];
+    assert_eq!(sf_test_activations(&mut loaded, dialog), calls);
+    assert_eq!(sf_test_item_text(&mut loaded, dialog, 13), b"S");
+    assert_eq!(sf_test_item_text(&mut loaded, dialog, 10), b"Draft");
+
+    // A click in the file list takes the keyboard back from the field.
+    sf_test_send(&mut loaded, sf_test_mouse_down(sf_test_list_row(2)));
+    sf_test_send(&mut loaded, sf_test_key(b's'));
+    calls.extend([(13, 0), (7, 1)]);
+    assert_eq!(sf_test_activations(&mut loaded, dialog), calls);
+    assert_eq!(sf_test_selected(&loaded), Some(3));
+    assert_eq!(sf_test_item_text(&mut loaded, dialog, 13), b"S");
+
+    // From the field, Tab goes to the first default target.
+    sf_test_send(&mut loaded, field);
+    sf_test_send(&mut loaded, sf_test_key(b'\t'));
+    calls.extend([(7, 0), (13, 1), (13, 0), (10, 1)]);
+    assert_eq!(sf_test_activations(&mut loaded, dialog), calls);
+    sf_test_send(&mut loaded, sf_test_key(b'N'));
+    assert_eq!(sf_test_item_text(&mut loaded, dialog, 10), b"N");
+}
+
+#[test]
+fn custom_put_file_click_below_the_last_entry_activates_the_file_list() {
+    let mut loaded = custom_put_file_app(b"Draft", SF_TEST_REPLY);
+    install_sf_test_activate(&mut loaded);
+    sf_test_set_stack_argument(&mut loaded, 0, SF_TEST_ACTIVATE);
+    sf_test_set_stack_argument(&mut loaded, 1, SF_TEST_YOUR_DATA);
+    let dialog = sf_test_run_open(&mut loaded);
+    let entries = &loaded
+        .toolbox_startup
+        .standard_file_custom
+        .as_ref()
+        .unwrap()
+        .entries;
+    let blank_row = sf_test_list_row(entries.len() as i16);
+    assert!(blank_row.0 < SF_TEST_LIST.2);
+
+    sf_test_send(&mut loaded, sf_test_mouse_down(blank_row));
+    assert_eq!(sf_test_activations(&mut loaded, dialog), [(10, 0), (7, 1)]);
+    assert_eq!(sf_test_selected(&loaded), None);
+    sf_test_send(&mut loaded, sf_test_key(b's'));
+    assert_eq!(sf_test_selected(&loaded), Some(3));
+    assert_eq!(sf_test_item_text(&mut loaded, dialog, 10), b"Draft");
+}
+
+#[test]
+fn custom_put_file_typing_past_the_last_folder_selects_it() {
+    let mut loaded = custom_put_file_app(b"Draft", SF_TEST_REPLY);
+    loaded.push_test_vfs_file(PpcVfsFileRecord {
+        path: "Zeta".to_string(),
+        data: b"data".to_vec().into(),
+        creator: 0,
+        file_type: u32::from_be_bytes(*b"TEXT"),
+        finder_flags: 0,
+        dirty: false,
+    });
+    sf_test_run_open(&mut loaded);
+    sf_test_send(&mut loaded, sf_test_key(b'\t'));
+    // The files after the last folder cannot be selected.
+    sf_test_send(&mut loaded, sf_test_key(b'z'));
+    assert_eq!(sf_test_selected(&loaded), Some(3));
 }
