@@ -12582,3 +12582,15 @@ fn modal_chicago_comparison_signs_match_mac_os_edit_fields() {
         }
     }
 }
+
+#[test]
+fn modal_chicago_underscore_matches_mac_os_edit_fields() {
+    // Mac OS 8.1 NewDialog shows three five-pixel strokes in 18 pixels.
+    for size in [0, 12] {
+        assert_eq!(ppc_text_width_bytes(PPC_QD_TEXT_FONT_DEFAULT, size, 0, b"___"), 18);
+        let (glyph, data) = get_glyph(PPC_QD_TEXT_FONT_DEFAULT, size, '_').unwrap();
+        assert_eq!((glyph.origin_x, glyph.origin_y, glyph.advance), (1, 1, 6));
+        assert_eq!((glyph.width, glyph.height), (5, 1));
+        assert_eq!(&data[glyph.data_offset..][..5], &[255; 5]);
+    }
+}
