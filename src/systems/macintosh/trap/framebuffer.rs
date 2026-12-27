@@ -26,11 +26,26 @@ fn clipped_text_glyph(
     size: i16,
     ch: char,
 ) -> Option<(&'static Glyph, &'static [u8])> {
-    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '+' | '<' | '=' | '>' | '[' | ']' | '{' | '}')
+    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '+' | '<' | '=' | '>' | '[' | ']' | '^' | '{' | '}')
         && font == crate::quickdraw::fonts::FONT_CHICAGO
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
     {
+        // Chicago 12 uses a raised, six-pixel-wide circumflex in an eight-pixel cell.
+        if ch == '^' {
+            const CIRCUMFLEX: Glyph = Glyph {
+                width: 6, height: 5, origin_x: 1, origin_y: -9, advance: 8, data_offset: 0,
+            };
+            const INK: [[u8; 6]; 5] = [
+                [0, 0, 255, 255, 0, 0],
+                [0, 255, 255, 255, 255, 0],
+                [0, 255, 255, 255, 255, 0],
+                [255, 255, 0, 0, 255, 255],
+                [255, 255, 0, 0, 255, 255],
+            ];
+            return Some((&CIRCUMFLEX, INK.as_flattened()));
+        }
+
         // Mac OS 8.1 Chicago 12 comparison signs share a six-pixel cell.
         if matches!(ch, '<' | '>') {
             const SIGN: Glyph = Glyph {
@@ -9490,6 +9505,30 @@ mod redraw_chrome_tests {
                 let pixels = bus.read_bytes(base + (y as u32 - 9 + row as u32) * 800 + 100, 15);
                 let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
                 assert_eq!(&ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_circumflex_matches_modal_dialog_ink_and_advance() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText. Check both bearings and the gap below the mark.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "^^", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 16);
+            for row in 0..15 {
+                let expected = match row {
+                    2 => "...##...",
+                    3 | 4 => "..####..",
+                    5 | 6 => ".##..##.",
+                    _ => "........",
+                };
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 16);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected.repeat(2), "size {size}, row {row}");
             }
         }
     }
