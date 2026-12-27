@@ -2660,13 +2660,24 @@ pub(super) fn get_glyph(
 ) -> Option<(&'static crate::quickdraw::fonts::Glyph, &'static [u8])> {
     // Match the Chicago 12 punctuation in Mac OS 8.1 edit fields.
     // Chicago 12 on Mac OS 8.1 mirrors the two braces within five-pixel cells.
-    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '_' | '{' | '|' | '}')
+    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}')
         && font == PPC_QD_TEXT_FONT_DEFAULT
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
     {
         use crate::quickdraw::fonts::Glyph;
         use std::sync::LazyLock;
+
+        if ch == '^' {
+            const CIRCUMFLEX: Glyph = Glyph {
+                width: 6, height: 5, origin_x: 1, origin_y: -9, advance: 7, data_offset: 0,
+            };
+            const TIP: [u8; 6] = [0, 0, 255, 255, 0, 0];
+            const MIDDLE: [u8; 6] = [0, 255, 255, 255, 255, 0];
+            const BASE: [u8; 6] = [255, 255, 0, 0, 255, 255];
+            const INK: [[u8; 6]; 5] = [TIP, MIDDLE, MIDDLE, BASE, BASE];
+            return Some((&CIRCUMFLEX, INK.as_flattened()));
+        }
 
         if ch == '?' {
             const QUESTION: Glyph = Glyph {
