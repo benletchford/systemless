@@ -5069,7 +5069,7 @@ fn draw_picture_text(
     for i in 0..len {
         let ch = bus.read_byte(text_ptr + i) as char;
         let extra = text_extra.pixels(font_size, spaces, nonspaces);
-        if let Some((glyph, data)) = crate::quickdraw::text::get_glyph(font_id, font_size, ch) {
+        if let Some((glyph, data)) = super::framebuffer::get_glyph(font_id, font_size, ch) {
             let gx0 = run_h + glyph.origin_x as i32;
             let gy0 = glyph.origin_y as i32;
             let gw = glyph.width as usize;

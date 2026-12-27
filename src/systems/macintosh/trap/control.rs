@@ -2299,7 +2299,7 @@ impl super::TrapDispatcher {
             .iter()
             .map(|line| {
                 line.chars().fold(0i16, |width, ch| {
-                    let advance = crate::quickdraw::text::get_glyph(glyph_font, size, ch)
+                    let advance = super::framebuffer::get_glyph(glyph_font, size, ch)
                         .map_or(6, |(glyph, _)| {
                             style.glyph_advance(i32::from(glyph.advance)) as i16
                         });

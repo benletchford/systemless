@@ -11708,6 +11708,24 @@
     }
 
     #[test]
+    fn classic_modal_question_marks_keep_wrap_and_caret_positions_aligned() {
+        let (mut disp, _, mut bus) = setup();
+        let base = 0x300000;
+        disp.set_screen_mode_for_test(base, 64, 512, 342, 1);
+        // Two six-pixel marks and one eleven-pixel @ fit with one pixel left.
+        let text = "??@";
+        for (offset, expected) in [(1, 26), (2, 32), (3, 43)] {
+            disp.draw_edit_text_with_cursor(
+                &mut bus, 20, 20, 36, 44, text, None, None, Some(offset), true,
+            );
+            let ink: Vec<_> = (20..44)
+                .filter(|&x| screen_pixel_is_set(&bus, base, 64, x, 34))
+                .collect();
+            assert_eq!(ink, [expected], "caret offset {offset}");
+        }
+    }
+
+    #[test]
     fn classic_modal_caret_returns_to_the_field_origin_after_deletion() {
         let (mut disp, _, mut bus) = setup();
         let base = 0x300000;
