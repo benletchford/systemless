@@ -199,6 +199,44 @@ impl Extended80 {
     }
 }
 
+impl Extended80 {
+    /// Magnitude of an infinity as returned by `magnitude`.
+    pub const INFINITE_MAGNITUDE: u128 = 1 << 78;
+
+    /// The magnitude as an integer that steps by one between neighbouring
+    /// values; NaNs lie above `INFINITE_MAGNITUDE`.
+    /// Apple Numerics Manual, 2nd ed. (1988), Table 2-7 (p. 18).
+    pub fn magnitude(self) -> u128 {
+        if self.exponent == EXP_MAX {
+            // The integer bit of an infinity or NaN can have either value.
+            return Self::INFINITE_MAGNITUDE | u128::from(self.significand & !(1 << 63));
+        }
+        if self.significand == 0 {
+            return 0;
+        }
+        let shift = self.significand.leading_zeros().min(self.exponent.into());
+        ((u128::from(self.exponent) - u128::from(shift)) << 63)
+            + u128::from(self.significand << shift)
+    }
+
+    /// The value with the given sign and `magnitude`.
+    pub fn from_magnitude(sign: bool, magnitude: u128) -> Self {
+        if magnitude == Self::INFINITE_MAGNITUDE {
+            return if sign {
+                Self::NEG_INFINITY
+            } else {
+                Self::INFINITY
+            };
+        }
+        let exponent = (magnitude >> 63).saturating_sub(1);
+        Self {
+            sign,
+            exponent: exponent as u16,
+            significand: (magnitude - (exponent << 63)) as u64,
+        }
+    }
+}
+
 /// Round-to-nearest-even (banker's rounding).
 #[allow(dead_code)]
 fn rint(x: f64) -> f64 {

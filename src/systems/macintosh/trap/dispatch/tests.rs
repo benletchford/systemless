@@ -1491,6 +1491,7 @@
         );
         dispatcher.current_trap_caller = Some(0x0023_1000);
         dispatcher.sane_environment = 0x2000;
+        dispatcher.sane_halt_vector = 0x0023_2000;
 
         let fresh_second = dispatcher
             .create_trap_table_process_context(&mut bus, TrapTableProfile::PowerPc604)
@@ -1512,6 +1513,7 @@
         assert!(dispatcher.pending_native_trap_calls.is_empty());
         assert_eq!(dispatcher.current_trap_caller, None);
         assert_eq!(dispatcher.sane_environment, 0);
+        assert_eq!(dispatcher.sane_halt_vector, 0);
 
         dispatcher
             .install_trap_address(&mut bus, protected_word, second_protected_patch)
@@ -1553,6 +1555,7 @@
         assert!(!dispatcher.pending_native_trap_calls.contains_key(&0xA975));
         assert_eq!(dispatcher.current_trap_caller, Some(0x0023_1000));
         assert_eq!(dispatcher.sane_environment, 0x2000);
+        assert_eq!(dispatcher.sane_halt_vector, 0x0023_2000);
 
         let _first_context = dispatcher
             .switch_trap_table_process_context(&mut bus, second_context)
