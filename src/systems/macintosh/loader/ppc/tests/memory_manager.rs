@@ -5600,3 +5600,22 @@ fn new_empty_handle_allocates_a_nil_master_pointer_that_can_be_reallocated() {
     assert_ne!(loaded.memory.read_u32_be(handle).unwrap(), 0);
     assert_eq!(loaded.last_mem_error(), PPC_NO_ERR);
 }
+
+#[test]
+fn block_zero_uncached_clears_only_the_requested_bytes() {
+    let mut loaded =
+        load_pef_application(&synthetic_pef_with_import(b"BlockZeroUncached")).unwrap();
+    let base = PPC_DATA_BASE + 0x1000;
+    loaded.memory.add_region(base, vec![0x97; 9]);
+    loaded.cpu.gpr[3] = base + 1;
+    loaded.cpu.gpr[4] = 7;
+
+    let probe = loaded.run_with_hle_imports(64);
+
+    assert_eq!(probe.handled_import_count, 1);
+    assert_eq!(probe.unsupported_import_index, None);
+    for offset in 0..9 {
+        let expected = if offset == 0 || offset == 8 { 0x97 } else { 0 };
+        assert_eq!(loaded.memory.read_u8(base + offset), Some(expected));
+    }
+}

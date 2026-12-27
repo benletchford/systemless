@@ -3220,7 +3220,7 @@ pub(crate) fn dispatcher_target_for_import(
         | ("InterfaceLib", "BlockMoveData")
         | ("InterfaceLib", "BlockMoveUncached")
         | ("InterfaceLib", "BlockMoveDataUncached") => PpcImportDispatcherTarget::BlockMove,
-        ("InterfaceLib", "BlockZero") => PpcImportDispatcherTarget::BlockZero,
+        ("InterfaceLib", "BlockZero" | "BlockZeroUncached") => PpcImportDispatcherTarget::BlockZero,
         ("InterfaceLib", "PtrToHand") => PpcImportDispatcherTarget::PtrToHand,
         ("InterfaceLib", "PtrToXHand") => PpcImportDispatcherTarget::PtrToXHand,
         ("InterfaceLib", "HandToHand") => PpcImportDispatcherTarget::HandToHand,
