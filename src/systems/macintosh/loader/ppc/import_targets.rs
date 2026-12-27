@@ -4406,6 +4406,9 @@ pub(crate) fn dispatcher_target_for_import(
         ("InterfaceLib", "LMGetGZRootHnd") => {
             PpcImportDispatcherTarget::LowMemoryAccessor(PpcLowMemoryAccessor::GetGzRootHnd)
         }
+        ("InterfaceLib", "LMSetTheMenu") => {
+            PpcImportDispatcherTarget::LowMemoryAccessor(PpcLowMemoryAccessor::SetTheMenu)
+        }
         ("InterfaceLib", "LMGetTheMenu") => {
             PpcImportDispatcherTarget::LowMemoryAccessor(PpcLowMemoryAccessor::GetTheMenu)
         }
