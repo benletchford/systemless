@@ -2722,3 +2722,28 @@ fn ppc_te_word_bounds_include_symbols_after_nonbreaking_space() {
         assert_eq!(ppc_te_word_bounds(&[b'a', mark, b'b'], 1), (1, 2));
     }
 }
+
+#[test]
+fn classic_caret_inverts_both_ink_and_background_at_the_glyph_edge() {
+    let (mut loaded, handle, record) = caret_fixture(b"TEKey");
+    loaded.memory.write_u16_be(record + PPC_TE_TX_FONT_OFFSET, 0).unwrap();
+    for _ in 0..2 {
+        loaded.cpu.gpr[3] = u32::from(b'@');
+        loaded.cpu.gpr[4] = handle;
+        run_test_import(&mut loaded, PpcImportDispatcherTarget::TEKey);
+    }
+
+    // After a one-pixel inset, Chicago 12 advances 11 pixels per glyph.
+    // Mac OS 8.1 inverts the last column of the second @, including
+    // the rows where the loop touches it.
+    let pixels = view_pixels(&mut loaded);
+    let background = pixels[199];
+    let height = loaded.memory.read_u16_be(record + PPC_TE_LINE_HEIGHT_OFFSET).unwrap();
+    let mut touched_ink = false;
+    for row in pixels.chunks_exact(200).take(usize::from(height)) {
+        let ink = row[11] != background;
+        touched_ink |= ink;
+        assert_eq!(row[22] == background, ink);
+    }
+    assert!(touched_ink);
+}
