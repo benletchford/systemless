@@ -12561,3 +12561,24 @@ fn modal_chicago_percent_and_ampersand_match_mac_os_edit_fields() {
         }
     }
 }
+
+#[test]
+fn modal_chicago_comparison_signs_match_mac_os_edit_fields() {
+    // Mac OS 8.1 NewDialog, including both bearings in each six-pixel cell.
+    for size in [0, 12] {
+        for (ch, rows) in [
+            ('<', ["...##.", "..##..", ".##...", ".##...", "..##..", "...##."]),
+            ('>', [".##...", "..##..", "...##.", "...##.", "..##..", ".##..."]),
+        ] {
+            let (glyph, data) = get_glyph(PPC_QD_TEXT_FONT_DEFAULT, size, ch).unwrap();
+            assert_eq!((glyph.origin_x, glyph.origin_y, glyph.advance), (1, -6, 6));
+            assert_eq!((glyph.width, glyph.height), (4, 6));
+            for (y, row) in rows.iter().enumerate() {
+                for (x, pixel) in row.bytes().skip(1).take(4).enumerate() {
+                    let expected = if pixel == b'#' { 255 } else { 0 };
+                    assert_eq!(data[glyph.data_offset + y * 4 + x], expected, "{ch} ({x}, {y})");
+                }
+            }
+        }
+    }
+}

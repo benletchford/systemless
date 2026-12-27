@@ -2658,13 +2658,26 @@ pub(super) fn get_glyph(
 ) -> Option<(&'static crate::quickdraw::fonts::Glyph, &'static [u8])> {
     // Match the Chicago 12 punctuation in Mac OS 8.1 edit fields.
     // Chicago 12 on Mac OS 8.1 mirrors the two braces within five-pixel cells.
-    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '=' | '[' | ']' | '{' | '}')
+    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '<' | '=' | '>' | '[' | ']' | '{' | '}')
         && font == PPC_QD_TEXT_FONT_DEFAULT
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
     {
         use crate::quickdraw::fonts::Glyph;
         use std::sync::LazyLock;
+
+        if matches!(ch, '<' | '>') {
+            const SIGN: Glyph = Glyph {
+                width: 4, height: 6, origin_x: 1, origin_y: -6, advance: 6, data_offset: 0,
+            };
+            const LEFT: [u8; 4] = [255, 255, 0, 0];
+            const MID: [u8; 4] = [0, 255, 255, 0];
+            const RIGHT: [u8; 4] = [0, 0, 255, 255];
+            const LESS: [[u8; 4]; 6] = [RIGHT, MID, LEFT, LEFT, MID, RIGHT];
+            const GREATER: [[u8; 4]; 6] = [LEFT, MID, RIGHT, RIGHT, MID, LEFT];
+            let rows = if ch == '<' { &LESS } else { &GREATER };
+            return Some((&SIGN, rows.as_flattened()));
+        }
 
         if matches!(ch, '[' | ']') {
             const BRACKET: Glyph = Glyph {
