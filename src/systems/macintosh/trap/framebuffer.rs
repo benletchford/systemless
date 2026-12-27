@@ -26,11 +26,26 @@ fn clipped_text_glyph(
     size: i16,
     ch: char,
 ) -> Option<(&'static Glyph, &'static [u8])> {
-    if matches!(ch, '#' | '+' | '=' | '{' | '}')
+    if matches!(ch, '@' | '#' | '+' | '=' | '{' | '}')
         && font == crate::quickdraw::fonts::FONT_CHICAGO
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
     {
+        if ch == '@' {
+            const AT_SIGN: Glyph = Glyph {
+                width: 10, height: 11, origin_x: 1, origin_y: -9, advance: 11, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 110]> = LazyLock::new(|| {
+                let rows = [
+                    0b0001111000, 0b0110000110, 0b0100000010, 0b1001101001,
+                    0b1011011001, 0b1011011001, 0b1011011001, 0b1001101110,
+                    0b0100000000, 0b0110000000, 0b0001111000,
+                ];
+                std::array::from_fn(|i| if rows[i / 10] & (512 >> (i % 10)) != 0 { 255 } else { 0 })
+            });
+            return Some((&AT_SIGN, &INK[..]));
+        }
+
         // Chicago 12 has staggered double bars across the number sign.
         if ch == '#' {
             const NUMBER_SIGN: Glyph = Glyph {
@@ -9320,6 +9335,29 @@ mod redraw_chrome_tests {
 
     fn screen_bytes(bus: &crate::memory::MacMemoryBus, screen_base: u32) -> Vec<u8> {
         bus.read_bytes(screen_base, 800 * 600)
+    }
+
+    #[test]
+    fn chicago_at_sign_matches_modal_dialog_ink() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText, including the side bearings.
+        let rows = [
+            "....####...", "..##....##.", "..#......#.", ".#..##.#..#",
+            ".#.##.##..#", ".#.##.##..#", ".#.##.##..#", ".#..##.###.",
+            "..#........", "..##.......", "....####...",
+        ];
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "@", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 11);
+            for (row, expected) in rows.iter().enumerate() {
+                let pixels = bus.read_bytes(base + (y as u32 - 9 + row as u32) * 800 + 100, 11);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(&ink, expected, "size {size}, row {row}");
+            }
+        }
     }
 
     #[test]
