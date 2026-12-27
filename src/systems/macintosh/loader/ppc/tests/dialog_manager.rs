@@ -12606,3 +12606,29 @@ fn modal_chicago_vertical_bar_matches_mac_os_edit_fields() {
         assert_eq!(&data[glyph.data_offset..][..22], &[255; 22]);
     }
 }
+
+#[test]
+fn modal_chicago_slashes_match_mac_os_edit_fields() {
+    // Six-pixel cells from a Mac OS 8.1 NewDialog editText capture.
+    for size in [0, 12] {
+        let font = PPC_QD_TEXT_FONT_DEFAULT;
+        assert_eq!(ppc_text_width_bytes(font, size, 0, b"/\\/@"), 29);
+        for (ch, rows) in [
+            ('/', [1, 3, 2, 6, 4, 12, 8, 24, 16]),
+            ('\\', [32, 48, 16, 24, 8, 12, 4, 6, 2]),
+        ] {
+            let (glyph, data) = get_glyph(font, size, ch).unwrap();
+            assert_eq!((glyph.origin_y, glyph.height, glyph.advance), (-9, 9, 6));
+            let ink = &data[glyph.data_offset..][..glyph.width as usize * 9];
+            for (row, expected) in ink.chunks_exact(glyph.width as usize).zip(rows) {
+                let mut bits = 0;
+                for (x, &pixel) in row.iter().enumerate() {
+                    if pixel != 0 {
+                        bits |= 32 >> (glyph.origin_x as usize + x);
+                    }
+                }
+                assert_eq!(bits, expected, "{ch}");
+            }
+        }
+    }
+}
