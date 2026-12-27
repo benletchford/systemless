@@ -2030,7 +2030,7 @@ pub(crate) fn dispatch_supported_import(
         | PpcImportDispatcherTarget::SetQDGlobalsRandomSeed
         | PpcImportDispatcherTarget::GetQDGlobalsRandomSeed | PpcImportDispatcherTarget::BitAnd
         | PpcImportDispatcherTarget::BitOr | PpcImportDispatcherTarget::BitShift
-        | PpcImportDispatcherTarget::BitTst
+        | PpcImportDispatcherTarget::BitXor | PpcImportDispatcherTarget::BitTst
         | PpcImportDispatcherTarget::IUEqualPString => {
             dispatch_toolbox::dispatch_toolbox_import(dispatch_toolbox::PpcToolboxDispatchContext {
                 binding,

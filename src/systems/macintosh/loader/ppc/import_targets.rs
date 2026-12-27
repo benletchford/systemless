@@ -994,6 +994,7 @@ pub enum PpcImportDispatcherTarget {
     GetQDGlobalsRandomSeed,
     BitAnd,
     BitOr,
+    BitXor,
     BitShift,
     BitTst,
     StdMemset,
@@ -5488,6 +5489,7 @@ pub(crate) fn dispatcher_target_for_import(
         }
         ("InterfaceLib", "BitAnd") => PpcImportDispatcherTarget::BitAnd,
         ("InterfaceLib", "BitOr") => PpcImportDispatcherTarget::BitOr,
+        ("InterfaceLib", "BitXor") => PpcImportDispatcherTarget::BitXor,
         ("InterfaceLib", "BitShift") => PpcImportDispatcherTarget::BitShift,
         ("InterfaceLib", "BitTst") => PpcImportDispatcherTarget::BitTst,
         ("InterfaceLib" | "CarbonLib", "p2cstr" | "P2CStr") => PpcImportDispatcherTarget::P2CStr,

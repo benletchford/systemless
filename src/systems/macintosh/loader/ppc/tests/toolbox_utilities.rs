@@ -1936,3 +1936,16 @@ fn date_time_imports_follow_the_time_low_memory_global() {
     run_test_import(&mut loaded, PpcImportDispatcherTarget::LMGetTime);
     assert_eq!(loaded.cpu.gpr[3], 0xE4F0_1234);
 }
+
+#[test]
+fn hle_import_runner_bit_xor_preserves_all_32_bits() {
+    let pef = synthetic_pef_with_import(b"BitXor");
+    let mut loaded = load_pef_application(&pef).unwrap();
+    loaded.cpu.lr = PPC_HALT_PC;
+    loaded.cpu.gpr[3] = 0x8100_f0ac;
+    loaded.cpu.gpr[4] = 0x1100_30af;
+    let probe = loaded.run_with_hle_imports(64);
+    assert_eq!(probe.handled_import_count, 1);
+    assert_eq!(probe.unsupported_import_index, None);
+    assert_eq!(loaded.cpu.gpr[3], 0x9000_c003);
+}
