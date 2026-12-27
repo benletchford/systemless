@@ -1101,6 +1101,24 @@ pub(crate) fn ppc_draw_arc(
         right.min(front_buffer.width as i32),
         bottom.min(front_buffer.height as i32),
     );
+    let vis_storage = memory
+        .read_u32_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_VIS_RGN_OFFSET))
+        .and_then(|vis_rgn| ppc_region_storage(memory, vis_rgn));
+    let clip_storage = memory
+        .read_u32_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_CLIP_RGN_OFFSET))
+        .and_then(|clip_rgn| ppc_region_storage(memory, clip_rgn));
+    let port_row = |y: i32| {
+        (y + i32::from(surface.top)).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+    };
+    let (band_top, band_bottom) = (port_row(y0), port_row(y1));
+    let mut vis_rows =
+        regions::PpcRegionRowCache::for_band(vis_storage.as_deref(), band_top, band_bottom);
+    let mut clip_rows =
+        regions::PpcRegionRowCache::for_band(clip_storage.as_deref(), band_top, band_bottom);
+    let mut drawn = |x: i32, y: i32| {
+        covered(x, y)
+            && ppc_cached_point_in_port_regions(surface, (x, y), &mut vis_rows, &mut clip_rows)
+    };
     if pattern_pen.is_none()
         && memory.quickdraw_gpu_renderer().prefers_precomputed_raster()
         && i64::from((x1 - x0).max(0)) * i64::from((y1 - y0).max(0)) <= 4_194_304
@@ -1108,7 +1126,7 @@ pub(crate) fn ppc_draw_arc(
         let mut points = Vec::new();
         for y in y0..y1 {
             for x in x0..x1 {
-                if covered(x, y) {
+                if drawn(x, y) {
                     points.push((x, y));
                 }
             }
@@ -1133,7 +1151,7 @@ pub(crate) fn ppc_draw_arc(
     let mut wrote = false;
     for y in y0..y1 {
         for x in x0..x1 {
-            if covered(x, y) {
+            if drawn(x, y) {
                 wrote |= match pattern_pen {
                     Some(pen) => pen.draw(memory, front_buffer, (x, y)),
                     None => {
