@@ -3316,3 +3316,13 @@ Start and End Turn/Done reach turn 2 with credits 542 and food 96; an omitted-cl
 control remains on turn 1. The content-only screenshot comes from the unchanged
 archive's actual production-loader replay. Browser launch remains disabled;
 asset promotion, browser qualification and human release are separate gates.
+
+## Mantra II 1.02 redistribution hold
+
+[Issue #5683](https://github.com/benletchford/systemless/issues/5683) records
+the distribution-site restriction in the bundled Mantra II Read Me under
+“Semi-Legal Rubbish”. The 1,316,287-byte archive has SHA-256
+`d3b31205262846fab6359347b18a830eb42b6237220d5c71f243395d86ec660e`.
+The general statement about free software in About the Syzygy Cult does
+not document permission to host this package. Keep it out of managed
+distribution pending express permission for this version.

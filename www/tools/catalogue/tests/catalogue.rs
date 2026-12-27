@@ -2343,3 +2343,35 @@ fn catalogue_does_not_list_the_same_release_twice() {
     }
     assert!(repeated.is_empty(), "{}", repeated.join("\n"));
 }
+
+#[test]
+fn restricted_archives_stay_out_of_managed_distribution() {
+    // #5633 and #5683 document the original Read Me restrictions.
+    // Check both pre-promotion pins and promoted objects, even under new IDs.
+    let held = [
+        "4b170e7ad7799ce668b2758ac2a4c8ef4a8247923651a07207e8e4cd8ac59833",
+        "d3b31205262846fab6359347b18a830eb42b6237220d5c71f243395d86ec660e",
+    ];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = load(&root, Mode::Preview).unwrap();
+    let mut conflicts = Vec::new();
+    for document in &source.documents {
+        for artifact in &document.entry.artifacts {
+            let digest = match &artifact.source {
+                AssetSource::Url {
+                    expected_sha256: Some(hash),
+                    ..
+                }
+                | AssetSource::Sha256 { sha256: hash, .. } => hash,
+                _ => continue,
+            };
+            if held.iter().any(|hash| hash.eq_ignore_ascii_case(digest)) {
+                conflicts.push(&document.entry.id);
+            }
+        }
+    }
+    assert!(
+        conflicts.is_empty(),
+        "Redistribution on hold for {conflicts:?}"
+    );
+}
