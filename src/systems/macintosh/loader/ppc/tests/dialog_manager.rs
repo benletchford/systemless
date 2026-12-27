@@ -12514,3 +12514,22 @@ fn modal_chicago_square_brackets_frame_two_pixel_stems() {
         }
     }
 }
+
+#[test]
+fn modal_chicago_dollar_sign_matches_mac_os_edit_field() {
+    // Chicago 12 in a Mac OS 8.1 NewDialog field, including both ends of the stroke.
+    let rows = [
+        "...#..", ".#####", "##.#..", "##.#..", "####..", ".####.",
+        "..####", "..#.##", "..#.##", "#####.", "..#...",
+    ];
+    for size in [0, 12] {
+        let (glyph, data) = get_glyph(PPC_QD_TEXT_FONT_DEFAULT, size, '$').unwrap();
+        assert_eq!((glyph.width, glyph.height, glyph.origin_x, glyph.origin_y, glyph.advance), (6, 11, 1, -10, 7));
+        for (y, row) in rows.iter().enumerate() {
+            for (x, pixel) in row.bytes().enumerate() {
+                let expected = if pixel == b'#' { 255 } else { 0 };
+                assert_eq!(data[glyph.data_offset + y * 6 + x], expected, "pixel ({x}, {y})");
+            }
+        }
+    }
+}
