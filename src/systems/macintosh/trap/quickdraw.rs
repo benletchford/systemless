@@ -8,7 +8,7 @@ use crate::memory::{MacMemoryBus, MemoryBus};
 use crate::process_context::DEFAULT_QUICKDRAW_HILITE_COLOR;
 use crate::quickdraw::fonts::{font_id_for_name, font_name_for_id, get_font_face_scaled};
 use crate::quickdraw::raster::region_rows;
-use crate::quickdraw::text::get_glyph;
+use super::framebuffer::get_glyph;
 use crate::systems::macintosh::display::{self, CursorImage};
 use crate::trap::dispatch::{
     selector_operation_route, CachedCopyBitmapInfo, InverseTableCacheEntry, PortDrawState,

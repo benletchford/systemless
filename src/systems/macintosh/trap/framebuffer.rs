@@ -13,13 +13,44 @@ use crate::menu_manager::{
 };
 use crate::quickdraw::fonts::{style::get_italic_slant, Glyph};
 use crate::quickdraw::text::{
-    get_font_metrics, get_glyph, get_glyph_italic, get_underline_thickness, QuickDrawTextStyle,
+    get_font_metrics, get_glyph_italic, get_underline_thickness, QuickDrawTextStyle,
 };
 use crate::ui_theme::{
     render_scrollbar_bitmap, CaretState, ControlKind, ControlState, DialogFrameKind,
     DialogFrameState, MenuBarState, MenuDropdownState, MenuItemState, MenuTitleState, Rgb8,
     TextFieldState, TextSelectionState, ThemeBitmap, ThemeDrawCtx, ThemeRect, UiThemeId,
 };
+
+// Keep TextEdit advances, caret placement and drawing on the same 68k
+// strike. The bundled fallback gives '?' an eight-pixel advance.
+pub(super) fn get_glyph(
+    font: i16,
+    size: i16,
+    ch: char,
+) -> Option<(&'static Glyph, &'static [u8])> {
+    if ch == '?'
+        && font == crate::quickdraw::fonts::FONT_CHICAGO
+        && matches!(size, 0 | 12)
+        && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
+    {
+        const QUESTION: Glyph = Glyph {
+            width: 5, height: 9, origin_x: 1, origin_y: -9, advance: 6, data_offset: 0,
+        };
+        const INK: [[u8; 5]; 9] = [
+            [255, 255, 255, 255, 0],
+            [0, 0, 0, 255, 255],
+            [0, 0, 0, 255, 255],
+            [0, 0, 255, 255, 0],
+            [0, 255, 255, 0, 0],
+            [0, 255, 255, 0, 0],
+            [0; 5],
+            [0, 255, 255, 0, 0],
+            [0, 255, 255, 0, 0],
+        ];
+        return Some((&QUESTION, INK.as_flattened()));
+    }
+    crate::quickdraw::text::get_glyph(font, size, ch)
+}
 
 fn clipped_text_glyph(
     font: i16,
@@ -207,6 +238,9 @@ fn clipped_text_glyph(
         } else {
             Some((&RIGHT, &RIGHT_INK[..]))
         };
+    }
+    if ch.is_ascii() {
+        return get_glyph(font, size, ch);
     }
     crate::quickdraw::text::get_unicode_glyph(font, size, ch)
 }
@@ -9505,6 +9539,32 @@ mod redraw_chrome_tests {
                 let pixels = bus.read_bytes(base + (y as u32 - 9 + row as u32) * 800 + 100, 15);
                 let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
                 assert_eq!(&ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_question_mark_matches_modal_dialog_ink_and_advance() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText. Include the blank row above the dot.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "??", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 12);
+            assert_eq!(TrapDispatcher::fb_measure_string("??", 0, size), advance);
+            for row in 0..15 {
+                let expected = match row {
+                    2 => ".####.",
+                    3 | 4 => "....##",
+                    5 => "...##.",
+                    6 | 7 | 9 | 10 => "..##..",
+                    _ => "......",
+                };
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 12);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected.repeat(2), "size {size}, row {row}");
             }
         }
     }

@@ -9,7 +9,8 @@ use crate::quickdraw::fonts::style::{
     use_baseline_analysis, use_smart_underline_break,
 };
 use crate::quickdraw::fonts::{get_font_face_scaled, Glyph};
-use crate::quickdraw::text::{get_font_metrics, get_glyph, get_glyph_italic};
+use super::framebuffer::get_glyph;
+use crate::quickdraw::text::{get_font_metrics, get_glyph_italic};
 use std::collections::HashSet;
 use std::sync::OnceLock;
 

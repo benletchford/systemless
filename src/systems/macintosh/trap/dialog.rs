@@ -2914,7 +2914,7 @@ impl super::TrapDispatcher {
         let (_, scale) = get_font_face_scaled(style.font, size);
         let (glyph_font, face) =
             crate::quickdraw::fonts::styled_face(style.font, size, style.face as u8);
-        let advance = crate::quickdraw::text::get_glyph(glyph_font, size, byte as char)
+        let advance = super::framebuffer::get_glyph(glyph_font, size, byte as char)
             .map_or(6, |(glyph, _)| i16::from(glyph.advance));
         advance * scale
             + crate::quickdraw::text::QuickDrawTextStyle::from_bits(face).advance_extra() as i16
@@ -2926,7 +2926,7 @@ impl super::TrapDispatcher {
         let ch = byte as char;
         let (glyph_font, face) = crate::quickdraw::fonts::styled_face(font, size, face);
         let extra = crate::quickdraw::text::QuickDrawTextStyle::from_bits(face).advance_extra() as i16;
-        if let Some((glyph, _)) = crate::quickdraw::text::get_glyph(glyph_font, size, ch) {
+        if let Some((glyph, _)) = super::framebuffer::get_glyph(glyph_font, size, ch) {
             (i16::from(glyph.advance) + extra) * scale
         } else {
             (6 + extra) * scale
@@ -17226,7 +17226,7 @@ impl super::TrapDispatcher {
                             let preview_len = text_bytes.len().min(160);
                             let first_char =
                                 text_bytes.first().copied().map(char::from).unwrap_or('\0');
-                            let first_glyph = crate::quickdraw::text::get_glyph(
+                            let first_glyph = super::framebuffer::get_glyph(
                                 self.tx_font,
                                 self.tx_size,
                                 first_char,
@@ -17269,7 +17269,7 @@ impl super::TrapDispatcher {
                             for &b in &text_bytes[start..end] {
                                 let ch = b as char;
                                 if let Some((g, _)) =
-                                    crate::quickdraw::text::get_glyph(glyph_font, font_size, ch)
+                                    super::framebuffer::get_glyph(glyph_font, font_size, ch)
                                 {
                                     w += g.advance as i16 + advance_extra;
                                 } else {
@@ -17283,7 +17283,7 @@ impl super::TrapDispatcher {
                             &text_bytes,
                             box_width,
                             |_, byte| {
-                                crate::quickdraw::text::get_glyph(glyph_font, font_size, byte as char)
+                                super::framebuffer::get_glyph(glyph_font, font_size, byte as char)
                                     .map_or(missing_advance, |(glyph, _)| {
                                         glyph.advance as i16 + advance_extra
                                     })
