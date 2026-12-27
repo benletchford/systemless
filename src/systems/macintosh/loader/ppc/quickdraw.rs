@@ -1651,7 +1651,6 @@ fn ppc_fill_rows_with_pixpat(
     gworlds: &[PpcGWorldRecord],
     current_gworld: u32,
     top: i16,
-    bottom: i16,
     mut rows: Vec<Vec<i16>>,
     sampler: &PpcPixPatSampler,
     mode: u16,
@@ -1659,6 +1658,18 @@ fn ppc_fill_rows_with_pixpat(
     let Some(surface) = ppc_live_quickdraw_surface(memory, gworlds, current_gworld) else {
         return false;
     };
+    // Keep only the rows the pixel image has: a rectangle may cover the whole
+    // coordinate range.
+    let bounds = ppc_surface_port_bounds(surface);
+    let rows_bottom = i32::from(top) + rows.len() as i32;
+    let bottom = rows_bottom.min(i32::from(bounds.bottom)) as i16;
+    let first = top.max(bounds.top);
+    if bottom <= first {
+        return false;
+    }
+    rows.truncate((i32::from(bottom) - i32::from(top)) as usize);
+    rows.drain(..(i32::from(first) - i32::from(top)) as usize);
+    let top = first;
     let clip_storage = memory
         .read_u32_be(current_gworld.wrapping_add(PPC_CGRAF_PORT_CLIP_RGN_OFFSET))
         .and_then(|clip_rgn| ppc_region_storage(memory, clip_rgn));
@@ -1678,14 +1689,7 @@ fn ppc_fill_rows_with_pixpat(
         }
     }
 
-    let surf_top = surface.top;
-    let surf_left = surface.left;
-    let surf_bottom = surface
-        .top
-        .saturating_add(surface.front_buffer.height as i16);
-    let surf_right = surface
-        .left
-        .saturating_add(surface.front_buffer.width as i16);
+    let (surf_top, surf_left, surf_right) = (bounds.top, bounds.left, bounds.right);
     let front_buffer = surface.front_buffer;
 
     if mode & 7 == 0 {
@@ -1705,10 +1709,7 @@ fn ppc_fill_rows_with_pixpat(
     let mut wrote = false;
     let mut copy_row = Vec::new();
     for (row_idx, endpoints) in rows.iter().enumerate() {
-        let y = top.saturating_add(row_idx as i16);
-        if y < surf_top || y >= surf_bottom {
-            continue;
-        }
+        let y = (i32::from(top) + row_idx as i32) as i16;
         let buf_y = i32::from(y) - i32::from(surf_top);
         for interval in endpoints.chunks_exact(2) {
             let seg_left = interval[0].max(surf_left);
@@ -1824,7 +1825,6 @@ pub(crate) fn ppc_fill_color_region(
         gworlds,
         current_gworld,
         top,
-        bottom,
         rows,
         &sampler,
         8,
@@ -1896,7 +1896,7 @@ pub(crate) fn ppc_erase_rect(
         }
     };
     let rows = vec![vec![left, right]; (i32::from(bottom) - i32::from(top)) as usize];
-    ppc_fill_rows_with_pixpat(memory, gworlds, port, top, bottom, rows, &sampler, 8)
+    ppc_fill_rows_with_pixpat(memory, gworlds, port, top, rows, &sampler, 8)
 }
 
 pub(crate) fn ppc_fill_color_rect(
@@ -1939,7 +1939,6 @@ pub(crate) fn ppc_fill_color_rect(
         gworlds,
         current_gworld,
         top,
-        bottom,
         rows,
         &sampler,
         8,
@@ -1997,7 +1996,6 @@ pub(crate) fn ppc_fill_region_with_mono_pattern(
         gworlds,
         current_gworld,
         top,
-        bottom,
         rows,
         &sampler,
         8,
@@ -2267,12 +2265,6 @@ pub(crate) fn ppc_fill_color_rows(
     if ppc_port_pen_hidden(memory, current_gworld) {
         return false;
     }
-    let Some(bottom) = i16::try_from(rows.len())
-        .ok()
-        .and_then(|height| top.checked_add(height))
-    else {
-        return false;
-    };
     let Some(surface) = ppc_live_quickdraw_surface(memory, gworlds, current_gworld) else {
         return false;
     };
@@ -2286,7 +2278,6 @@ pub(crate) fn ppc_fill_color_rows(
         gworlds,
         current_gworld,
         top,
-        bottom,
         rows,
         &sampler,
         8,
@@ -2309,12 +2300,6 @@ pub(crate) fn ppc_fill_mono_rows(
     if ppc_port_pen_hidden(memory, current_gworld) {
         return false;
     }
-    let Some(bottom) = i16::try_from(rows.len())
-        .ok()
-        .and_then(|height| top.checked_add(height))
-    else {
-        return false;
-    };
     let Some(surface) = ppc_live_quickdraw_surface(memory, gworlds, current_gworld) else {
         return false;
     };
@@ -2334,7 +2319,6 @@ pub(crate) fn ppc_fill_mono_rows(
         gworlds,
         current_gworld,
         top,
-        bottom,
         rows,
         &sampler,
         8,
@@ -4445,7 +4429,6 @@ pub(crate) fn ppc_paint_rect(
             gworlds,
             current_gworld,
             top,
-            bottom,
             rows,
             &sampler,
             mode,
