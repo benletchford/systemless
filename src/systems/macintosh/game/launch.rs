@@ -6175,6 +6175,29 @@ mod tests {
     }
 
     #[test]
+    fn live_insertion_preserves_literal_slashes_until_unmount() {
+        use crate::systems::macintosh::file_manager::VFS_HFS_LITERAL_SLASH;
+
+        let mut builder = hfsplus::testutil::HfsPlusImageBuilder::new();
+        builder.add_file("Read/Me", b"manual", 0o100644);
+        let bytes = builder.build();
+        let mut runner = new_runner();
+        for owned in [false, true] {
+            let volume = if owned {
+                insert_owned_volume_image(&mut runner, bytes.clone())
+            } else {
+                insert_locked_volume_image(&mut runner, &bytes)
+            }
+            .unwrap();
+            let path = format!("{}/Read{VFS_HFS_LITERAL_SLASH}Me", volume.name);
+            assert_eq!(runner.vfs_file_snapshot(&path).unwrap().data_fork, b"manual");
+            assert!(runner.vfs_file_snapshot(&format!("{}/Read/Me", volume.name)).is_none());
+            runner.unmount_removable_volume(volume.ref_num).unwrap();
+            assert!(runner.vfs_file_snapshot(&path).is_none());
+        }
+    }
+
+    #[test]
     fn live_insertion_rejects_case_collisions_in_disk_images() {
         let mut builder = hfsplus::testutil::HfsPlusImageBuilder::new();
         builder.add_file("Intro", b"first", 0o100644);
