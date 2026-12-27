@@ -26,7 +26,7 @@ fn clipped_text_glyph(
     size: i16,
     ch: char,
 ) -> Option<(&'static Glyph, &'static [u8])> {
-    if matches!(ch, '@' | '#' | '$' | '+' | '=' | '[' | ']' | '{' | '}')
+    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '+' | '=' | '[' | ']' | '{' | '}')
         && font == crate::quickdraw::fonts::FONT_CHICAGO
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
@@ -49,6 +49,37 @@ fn clipped_text_glyph(
             const OPEN: [u8; 33] = bracket_ink(2);
             const CLOSE: [u8; 33] = bracket_ink(0);
             return Some((&BRACKET, if ch == '[' { &OPEN } else { &CLOSE }));
+        }
+
+        // Chicago 12 in Mac OS 8.1 edit fields. The ampersand has a one-pixel left bearing.
+        if ch == '%' {
+            const PERCENT: Glyph = Glyph {
+                width: 11, height: 9, origin_x: 0, origin_y: -9, advance: 11, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 99]> = LazyLock::new(|| {
+                let rows = [
+                    0b01110001000, 0b11011001000, 0b11011010000,
+                    0b01110100000, 0b00000100000, 0b00001001110,
+                    0b00001011011, 0b00010011011, 0b00010001110,
+                ];
+                std::array::from_fn(|i| if rows[i / 11] & (1024 >> (i % 11)) != 0 { 255 } else { 0 })
+            });
+            return Some((&PERCENT, &INK[..]));
+        }
+
+        if ch == '&' {
+            const AMPERSAND: Glyph = Glyph {
+                width: 8, height: 9, origin_x: 1, origin_y: -9, advance: 9, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 72]> = LazyLock::new(|| {
+                let rows = [
+                    0b00111000, 0b01101100, 0b01101100,
+                    0b00111000, 0b01110011, 0b11011011,
+                    0b11001110, 0b11001110, 0b01111011,
+                ];
+                std::array::from_fn(|i| if rows[i / 8] & (128 >> (i % 8)) != 0 { 255 } else { 0 })
+            });
+            return Some((&AMPERSAND, &INK[..]));
         }
 
         // Mac OS 8.1 Chicago 12 extends the bar one row above the bowl.
@@ -9445,6 +9476,41 @@ mod redraw_chrome_tests {
                 let pixels = bus.read_bytes(base + (y as u32 - 9 + row as u32) * 800 + 100, 15);
                 let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
                 assert_eq!(&ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_percent_and_ampersand_matches_modal_dialog_ink() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText, including blank rows above and below.
+        let rows = [
+            "....................",
+            "....................",
+            ".###...#......###...",
+            "##.##..#.....##.##..",
+            "##.##.#......##.##..",
+            ".###.#........###...",
+            ".....#.......###..##",
+            "....#..###..##.##.##",
+            "....#.##.##.##..###.",
+            "...#..##.##.##..###.",
+            "...#...###...####.##",
+            "....................",
+            "....................",
+            "....................",
+            "....................",
+        ];
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "%&", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 20);
+            for (row, expected) in rows.iter().enumerate() {
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row as u32) * 800 + 100, 20);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, *expected, "size {size}, row {row}");
             }
         }
     }
