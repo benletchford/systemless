@@ -2658,13 +2658,20 @@ pub(super) fn get_glyph(
 ) -> Option<(&'static crate::quickdraw::fonts::Glyph, &'static [u8])> {
     // Match the Chicago 12 punctuation in Mac OS 8.1 edit fields.
     // Chicago 12 on Mac OS 8.1 mirrors the two braces within five-pixel cells.
-    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '<' | '=' | '>' | '[' | ']' | '_' | '{' | '}')
+    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '<' | '=' | '>' | '[' | ']' | '_' | '{' | '|' | '}')
         && font == PPC_QD_TEXT_FONT_DEFAULT
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
     {
         use crate::quickdraw::fonts::Glyph;
         use std::sync::LazyLock;
+
+        if ch == '|' {
+            const BAR: Glyph = Glyph {
+                width: 2, height: 11, origin_x: 2, origin_y: -9, advance: 5, data_offset: 0,
+            };
+            return Some((&BAR, &[255; 22]));
+        }
 
         if ch == '_' {
             const UNDERSCORE: Glyph = Glyph {

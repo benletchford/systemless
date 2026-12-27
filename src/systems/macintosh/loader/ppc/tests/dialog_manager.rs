@@ -12594,3 +12594,15 @@ fn modal_chicago_underscore_matches_mac_os_edit_fields() {
         assert_eq!(&data[glyph.data_offset..][..5], &[255; 5]);
     }
 }
+
+#[test]
+fn modal_chicago_vertical_bar_matches_mac_os_edit_fields() {
+    // Mac OS 8.1 NewDialog draws two columns in each five-pixel cell.
+    for size in [0, 12] {
+        assert_eq!(ppc_text_width_bytes(PPC_QD_TEXT_FONT_DEFAULT, size, 0, b"|||"), 15);
+        let (glyph, data) = get_glyph(PPC_QD_TEXT_FONT_DEFAULT, size, '|').unwrap();
+        assert_eq!((glyph.origin_x, glyph.origin_y, glyph.advance), (2, -9, 5));
+        assert_eq!((glyph.width, glyph.height), (2, 11));
+        assert_eq!(&data[glyph.data_offset..][..22], &[255; 22]);
+    }
+}
