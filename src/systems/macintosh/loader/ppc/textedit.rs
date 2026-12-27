@@ -2864,20 +2864,21 @@ pub(super) fn ppc_te_draw(
                 ) else {
                     break 'caret;
                 };
-                let _ = ppc_paint_rect_bounds(
-                    memory,
-                    gworlds,
-                    port,
-                    caret,
-                    if ppc_ui_theme(gworlds) != UiThemeId::ClassicSystem7 {
-                        ppc_theme_rgb(ppc_ui_theme(gworlds).provider().palette().selection)
-                    } else if styled {
-                        ppc_te_style_at_offset(&style_runs, caret_offset).color
-                    } else {
-                        fallback_color
-                    },
-                    explicit_index,
-                );
+                let theme = ppc_ui_theme(gworlds);
+                if theme == UiThemeId::ClassicSystem7 {
+                    // The insertion point overlaps the previous glyph's last
+                    // column. Invert its ink as well as the background.
+                    ppc_invert_rect_bounds(memory, gworlds, port, caret);
+                } else {
+                    let _ = ppc_paint_rect_bounds(
+                        memory,
+                        gworlds,
+                        port,
+                        caret,
+                        ppc_theme_rgb(theme.provider().palette().selection),
+                        explicit_index,
+                    );
+                }
                 break 'caret;
             }
         }
