@@ -12533,3 +12533,31 @@ fn modal_chicago_dollar_sign_matches_mac_os_edit_field() {
         }
     }
 }
+
+#[test]
+fn modal_chicago_percent_and_ampersand_match_mac_os_edit_fields() {
+    // Mac OS 8.1 NewDialog, including the left bearing and space to the next glyph.
+    let percent = [
+        ".###...#...", "##.##..#...", "##.##.#....",
+        ".###.#.....", ".....#.....", "....#..###.",
+        "....#.##.##", "...#..##.##", "...#...###.",
+    ];
+    let ampersand = [
+        "..###...", ".##.##..", ".##.##..",
+        "..###...", ".###..##", "##.##.##",
+        "##..###.", "##..###.", ".####.##",
+    ];
+    for size in [0, 12] {
+        for (ch, left, advance, rows) in [('%', 0, 11, percent), ('&', 1, 9, ampersand)] {
+            let (glyph, data) = get_glyph(PPC_QD_TEXT_FONT_DEFAULT, size, ch).unwrap();
+            assert_eq!((glyph.origin_x, glyph.origin_y, glyph.advance), (left, -9, advance));
+            assert_eq!((glyph.width as usize, glyph.height), (rows[0].len(), 9));
+            for (y, row) in rows.iter().enumerate() {
+                for (x, pixel) in row.bytes().enumerate() {
+                    let expected = if pixel == b'#' { 255 } else { 0 };
+                    assert_eq!(data[glyph.data_offset + y * row.len() + x], expected, "{ch} ({x}, {y})");
+                }
+            }
+        }
+    }
+}

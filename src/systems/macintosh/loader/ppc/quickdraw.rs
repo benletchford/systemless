@@ -2658,7 +2658,7 @@ pub(super) fn get_glyph(
 ) -> Option<(&'static crate::quickdraw::fonts::Glyph, &'static [u8])> {
     // Match the Chicago 12 punctuation in Mac OS 8.1 edit fields.
     // Chicago 12 on Mac OS 8.1 mirrors the two braces within five-pixel cells.
-    if matches!(ch, '@' | '#' | '$' | '*' | '+' | '=' | '[' | ']' | '{' | '}')
+    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '=' | '[' | ']' | '{' | '}')
         && font == PPC_QD_TEXT_FONT_DEFAULT
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
@@ -2712,6 +2712,36 @@ pub(super) fn get_glyph(
                 std::array::from_fn(|i| if rows[i / 9] & (256 >> (i % 9)) != 0 { 255 } else { 0 })
             });
             return Some((&NUMBER_SIGN, &INK[..]));
+        }
+
+        if ch == '%' {
+            const PERCENT: Glyph = Glyph {
+                width: 11, height: 9, origin_x: 0, origin_y: -9, advance: 11, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 99]> = LazyLock::new(|| {
+                let rows = [
+                    0b01110001000, 0b11011001000, 0b11011010000,
+                    0b01110100000, 0b00000100000, 0b00001001110,
+                    0b00001011011, 0b00010011011, 0b00010001110,
+                ];
+                std::array::from_fn(|i| if rows[i / 11] & (1024 >> (i % 11)) != 0 { 255 } else { 0 })
+            });
+            return Some((&PERCENT, &INK[..]));
+        }
+
+        if ch == '&' {
+            const AMPERSAND: Glyph = Glyph {
+                width: 8, height: 9, origin_x: 1, origin_y: -9, advance: 9, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 72]> = LazyLock::new(|| {
+                let rows = [
+                    0b00111000, 0b01101100, 0b01101100,
+                    0b00111000, 0b01110011, 0b11011011,
+                    0b11001110, 0b11001110, 0b01111011,
+                ];
+                std::array::from_fn(|i| if rows[i / 8] & (128 >> (i % 8)) != 0 { 255 } else { 0 })
+            });
+            return Some((&AMPERSAND, &INK[..]));
         }
 
         if ch == '$' {
