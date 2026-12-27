@@ -22,17 +22,39 @@ use crate::ui_theme::{
 };
 
 // Keep TextEdit advances, caret placement and drawing on the same 68k
-// strike. The bundled fallback gives '?' an eight-pixel advance.
+// strike. Mac OS 8.1 uses six-pixel cells for these punctuation marks.
 pub(super) fn get_glyph(
     font: i16,
     size: i16,
     ch: char,
 ) -> Option<(&'static Glyph, &'static [u8])> {
-    if ch == '?'
+    if matches!(ch, '?' | '/' | '\\')
         && font == crate::quickdraw::fonts::FONT_CHICAGO
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
     {
+        if ch != '?' {
+            // Mirror the stroke and its one blank outside column together.
+            const SLASH: Glyph = Glyph {
+                width: 5, height: 9, origin_x: 1, origin_y: -9, advance: 6, data_offset: 0,
+            };
+            const BACKSLASH: Glyph = Glyph { origin_x: 0, ..SLASH };
+            const fn diagonal(reverse: bool) -> [u8; 45] {
+                let mut ink = [0; 45];
+                let mut y = 0usize;
+                while y < 9 {
+                    let row = if reverse { 8 - y } else { y };
+                    ink[y * 5 + row / 2] = 255;
+                    ink[y * 5 + row.div_ceil(2)] = 255;
+                    y += 1;
+                }
+                ink
+            }
+            const FORWARD: [u8; 45] = diagonal(true);
+            const BACKWARD: [u8; 45] = diagonal(false);
+            return Some(if ch == '/' { (&SLASH, &FORWARD) } else { (&BACKSLASH, &BACKWARD) });
+        }
+
         const QUESTION: Glyph = Glyph {
             width: 5, height: 9, origin_x: 1, origin_y: -9, advance: 6, data_offset: 0,
         };
@@ -9539,6 +9561,37 @@ mod redraw_chrome_tests {
                 let pixels = bus.read_bytes(base + (y as u32 - 9 + row as u32) * 800 + 100, 15);
                 let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
                 assert_eq!(&ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_slashes_match_modal_dialog_ink_and_advance() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText. Check both outside bearings.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "/\\", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 12);
+            assert_eq!(TrapDispatcher::fb_measure_string("/\\", 0, size), advance);
+            for row in 0..15 {
+                let expected = match row {
+                    2 => ".....##.....",
+                    3 => "....####....",
+                    4 => "....#..#....",
+                    5 => "...##..##...",
+                    6 => "...#....#...",
+                    7 => "..##....##..",
+                    8 => "..#......#..",
+                    9 => ".##......##.",
+                    10 => ".#........#.",
+                    _ => "............",
+                };
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 12);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected, "size {size}, row {row}");
             }
         }
     }
