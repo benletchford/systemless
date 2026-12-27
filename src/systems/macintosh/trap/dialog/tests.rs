@@ -11636,6 +11636,30 @@
     }
 
     #[test]
+    fn classic_modal_caret_inverts_overlapping_glyph_ink() {
+        let (mut disp, _, mut bus) = setup();
+        let base = 0x300000;
+        disp.set_screen_mode_for_test(base, 64, 512, 342, 1);
+        // Chicago @ reaches the insertion column in a Mac OS 8.1 editText field.
+        let column = |bus: &MacMemoryBus, x| {
+            (20..36).map(|y| screen_pixel_is_set(bus, base, 64, x, y)).collect::<Vec<_>>()
+        };
+        for text in ["@", "@z"] {
+            disp.draw_edit_text_with_cursor(
+                &mut bus, 20, 20, 36, 114, text, None, None, None, true,
+            );
+            let ink = column(&bus, 31);
+            assert_eq!(ink.iter().filter(|&&set| set).count(), 4);
+            let adjacent = column(&bus, 30);
+            disp.draw_edit_text_with_cursor(
+                &mut bus, 20, 20, 36, 114, text, None, None, Some(1), true,
+            );
+            assert_eq!(column(&bus, 31), ink.iter().map(|set| !set).collect::<Vec<_>>());
+            assert_eq!(column(&bus, 30), adjacent);
+        }
+    }
+
+    #[test]
     fn classic_modal_caret_follows_the_last_character_at_any_field_width() {
         let (mut disp, _, mut bus) = setup();
         let base = 0x300000;

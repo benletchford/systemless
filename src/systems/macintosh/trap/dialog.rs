@@ -10511,21 +10511,9 @@ impl super::TrapDispatcher {
             if cursor_x >= left && cursor_x < right
                 && !self.draw_theme_caret(bus, top + 2, cursor_x, bottom - 1, cursor_x + 1)
             {
-                // Classic TextEdit uses the same clipped line height for
-                // the insertion bar and the selection it replaces.
-                for y in top..line_bottom {
-                    Self::fb_set_pixel(
-                        bus,
-                        screen_base,
-                        row_bytes,
-                        pixel_size,
-                        screen_width,
-                        screen_height,
-                        cursor_x,
-                        y,
-                        true,
-                    );
-                }
+                // Like a selection, the classic caret reverses any glyph
+                // strokes that reach the insertion column.
+                self.invert_rect_exact(bus, top, cursor_x, line_bottom, cursor_x + 1);
             }
         }
     }
