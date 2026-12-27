@@ -1154,6 +1154,59 @@ fn gpu_native_arc_paints_match_software_angles_depths_and_fallback() {
 }
 
 #[test]
+fn arcs_draw_only_inside_the_ports_visible_and_clip_regions() {
+    let run = |depth, (vis, clip), target: PpcImportDispatcherTarget, arguments, gpu| {
+        let pixels = line_initial_pixels(depth);
+        let fixture = fixture(&pixels, vis, clip);
+        let mut loaded = load_pef_application(&synthetic_pef_with_import(b"PaintArc")).unwrap();
+        install_port(&mut loaded, &fixture, depth);
+        ppc_write_rect(&mut loaded.memory, RECT, -2, -3, 8, 15).unwrap();
+        if gpu {
+            loaded.memory.shared_view().set_quickdraw_gpu_renderer(
+                crate::quickdraw::gpu::QuickDrawGpuSlot::new(Box::new(
+                    crate::quickdraw::gpu::ReferenceRenderer {
+                        calls: Default::default(),
+                        failure: 0,
+                    },
+                )),
+            );
+        }
+        patterned_frame_pixels(&mut loaded, &pixels, &(target, arguments), 1)
+    };
+    let frame_arc = PpcImportDispatcherTarget::QuickDrawShape(PpcQuickDrawShapeOperation::FrameArc);
+    for depth in [1, 8, 16] {
+        let before = line_initial_pixels(depth);
+        for clips in CLIPS {
+            // PaintRect in the same pen shows which bits of the rectangle the
+            // regions leave visible.
+            let rect = |clips| {
+                run(depth, clips, PpcImportDispatcherTarget::PaintRect, [RECT, 0, 0], false)
+            };
+            let (whole, clipped) = (rect(CLIPS[0]), rect(clips));
+            for target in [PpcImportDispatcherTarget::PaintArc, frame_arc.clone()] {
+                for angles in [[RECT, 0, 360], [RECT, 20, 200], [RECT, 300, 90]] {
+                    let arc = run(depth, CLIPS[0], target.clone(), angles, false);
+                    assert_ne!(arc, before);
+                    let expected: Vec<u8> = (0..before.len())
+                        .map(|i| {
+                            let hidden = whole[i] ^ clipped[i];
+                            (before[i] & hidden) | (arc[i] & !hidden)
+                        })
+                        .collect();
+                    for gpu in [false, true] {
+                        assert_eq!(
+                            run(depth, clips, target.clone(), angles, gpu),
+                            expected,
+                            "{target:?},depth={depth},{angles:?},gpu={gpu}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn gpu_native_scaled_text_matches_repeated_transfers_and_fallback() {
     // A dense 4x4 strike guarantees four source writes per destination pixel
     // when halved. Register a private family so nearby strikes cannot mask scaling.
@@ -2920,14 +2973,6 @@ fn patterned_pen_frames_match_paint_rect_inside_the_solid_frame() {
                 patterned_pen_pixels(depth, clips, Some(pattern), 8, (1, 1), None, Some(BOUNDS))
             });
             for call in frame_calls() {
-                let arc = matches!(
-                    call.0,
-                    PpcImportDispatcherTarget::QuickDrawShape(PpcQuickDrawShapeOperation::FrameArc)
-                );
-                // FrameArc does not clip to the port's regions.
-                if arc && clip_index != 0 {
-                    continue;
-                }
                 for pen in [(1, 1), (3, 2)] {
                     set_patterned_pen(loaded, [0xff; 8], 8, pen);
                     let over_before = patterned_frame_pixels(loaded, &before, &call, 1);
