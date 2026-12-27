@@ -1,5 +1,7 @@
 ---
 id: sideminder
+aliases:
+- /side-minder
 launch_enabled: true
 kind: game
 title: SideMinder! 1.1
@@ -60,6 +62,20 @@ compatibility:
       unverified. Public replay awaits a human release.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/5770
+  - date: "2026-12-22"
+    tester: Catalogue maintainer
+    systemless_version: 7a4ee2d61
+    architecture: 68k
+    environment: >-
+      Native headless ci-test replay of the unchanged SideMinder! 1.1 BinHex
+      archive (SideMinder! Folder/SideMinder! 1.1) on 68K. Launches directly
+      to the SideMinder! board, places the Player's 3D colored tile on the
+      center grid square (decrementing remaining tiles from 35 to 34), and
+      the Computer responds by placing an adjacent matching 3D tile and
+      scoring 15 points (decrementing Computer's remaining tiles from 35 to
+      34) across 380 frontend ticks with zero budget-exhausted frames.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/8710
 runtime:
   executable_path: SideMinder! Folder/SideMinder! 1.1
   screen_depth: 8
@@ -115,9 +131,50 @@ artifacts:
       Exact 504x259 native content crop at (148,191), excluding the Classic menu bar,
       window title and frame; no resampling. Shows the player placement and computer
       reply, both remaining-piece counters and scores. Not a hardware reference.
+- id: alternate-package
+  role: supplement
+  format: hqx
+  source:
+    type: url
+    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/side-minder-11.hqx
+    expected_sha256: 4e520093e4788745cf8429baab2480e1c00fcb176aaa28aae801e338d6cc2568
+    expected_size: 117809
+  provenance:
+    redistribution: permitted
+    original: true
+    sources:
+    - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/side-minder-11.hqx
+    - https://github.com/benletchford/systemless/issues/8710
+    license: Shareware
+    rights_holder: John V. Holder
+    permission: Freely redistributable classic Macintosh shareware game submitted by the author
+      John V. Holder to the Info-Mac archives; the in-game About dialog states "This game is shareware.
+      If you don't use it, pass it along to a friend."
+    notes: Original BinHex archive containing SideMinder! Folder/SideMinder! 1.1 (117,809 bytes,
+      SHA-256 4e520093e4788745cf8429baab2480e1c00fcb176aaa28aae801e338d6cc2568).
+- id: capture-side-minder
+  role: screenshot
+  format: png
+  source:
+    type: incoming
+    path: catalogue/incoming/sideminder/side-minder.png
+  provenance:
+    redistribution: permitted
+    original: true
+    content_only: true
+    sources:
+    - https://github.com/benletchford/systemless/issues/8710
+    rights_holder: John V. Holder
+    permission: Fresh Systemless capture from the freely redistributable shareware SideMinder!
+      1.1 classic Macintosh application.
+    notes: Content-only 504x260 gameplay capture of SideMinder! 1.1 on 68K showing the Player
+      and Computer 3D colored tiles placed on the board with Computer scoring 15 points, with
+      no Classic Mac menu bar or host UI.
 references:
 - https://www.gryphel.com/c/sw/games/sidemind/
 - https://github.com/benletchford/systemless/issues/5770
+- https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/side-minder-11.hqx
+- https://github.com/benletchford/systemless/issues/8710
 ---
 
 ![SideMinder player tile and computer reply](https://assets.systemless.org/catalogue/media/sha256/0f/0fbbf0da5557abc8abb53c7838817a336c96afe14947d2f0b23580dbb93a0770.png)

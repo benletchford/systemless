@@ -11,6 +11,9 @@ architectures:
 - 68k
 default_architecture: 68k
 category: Arcade
+aliases:
+- /missions-of-reliant-22
+- /missions-of-the-reliant-22
 launch_enabled: true
 compatibility:
   status: playable
@@ -49,6 +52,35 @@ compatibility:
       sprite colour speckling remain.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/5412
+  - date: "2026-12-23"
+    tester: Catalogue maintainer
+    systemless_version: 8b34ca758
+    architecture: 68k
+    environment: >-
+      Native headless ci-test replay of the unchanged Missions of the Reliant
+      2.2 BinHex archive (Missions 2.2/Missions of the Reliant! 2.2) on 68K.
+      Boots cleanly to the 256-color title screen, opens the mission selection
+      dialog via New Mission, launches Mission 1 with the tactical viewport and
+      four bridge crew portraits, selects Triple Torpedo Firing Tubes on the
+      Alliance Vessel Enhancement screen, raises shields to 100% via Weapons
+      order 2, and activates Target Scan via order 4 across 790 frontend ticks
+      (1,390 guest ticks) with zero budget-exhausted frames.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/8784
+  - date: "2026-12-21"
+    tester: Catalogue maintainer
+    systemless_version: beb95cc45
+    architecture: 68k
+    environment: >-
+      Native headless ci-test replay of the unchanged
+      missions-of-reliant-22.hqx archive on 68K. Verifies clean startup to the
+      3D-rendered title screen, pressing N to open Mission Selection, clicking
+      Begin into Mission 1 (Assault on the Alliance) with the starship Reliant,
+      starbase, bridge crew portraits, radar minimap, and live HUD, selecting
+      an Alliance Vessel Enhancement, raising shields to 100% with key 2, and
+      smooth ship rotation with Right Arrow and zero budget-exhausted frames.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/8610
 runtime:
   executable_path: Missions 2.2/Missions of the Reliant! 2.2
 artifacts:
@@ -63,19 +95,18 @@ artifacts:
     redistribution: permitted
     original: true
     sources:
-    - >-
-      https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/missions-of-reliant-22.hqx
+    - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/missions-of-reliant-22.hqx
+    - https://github.com/benletchford/systemless/issues/8784
+    - https://github.com/benletchford/systemless/issues/8610
     license: Original noncommercial complete-package distribution notice
     rights_holder: Michael Rubin
-    permission: >-
-      The original "How To Register" file permits distributing the game anywhere, as
-      long as all original files are included and no charge is made. Selling the game
-      or including it in a for-profit collection requires the author's permission.
-      Preserve the complete unchanged original archive.
-    notes: >-
-      The unregistered shareware copy plays the first mission, "Assault on the
-      Alliance". The archive has eight files, including the manual application, registration
-      notice and data files. The application is 68K only.
+    permission: The original "How To Register" file permits distributing the game anywhere, as
+      long as all original files are included and no charge is made. Selling the game or including
+      it in a for-profit collection requires the author's permission. Preserve the complete unchanged
+      original archive.
+    notes: The unregistered shareware copy plays the first mission, "Assault on the Alliance".
+      The archive has eight files, including the manual application, registration notice and data
+      files. The application is 68K only.
 - id: gameplay-screenshot
   role: screenshot
   format: png
@@ -95,10 +126,43 @@ artifacts:
       Full-screen native 68K tactical view after the player turns the ship near the
       HQ station. The game draws over the whole screen; no desktop, menu bar or emulator
       interface is visible.
+- id: capture-missions-of-reliant-22
+  role: screenshot
+  format: png
+  source:
+    type: incoming
+    path: catalogue/incoming/missions-of-the-reliant/missions-of-reliant-22.png
+  provenance:
+    redistribution: permitted
+    original: true
+    content_only: true
+    sources:
+    - https://github.com/benletchford/systemless/issues/8784
+    rights_holder: Michael Rubin (DoD Productions)
+    permission: Fresh Systemless capture from the freely redistributable shareware Missions of
+      the Reliant 2.2 classic Macintosh application.
+    notes: Content-only 640x480 gameplay capture of Missions of the Reliant 2.2 on 68K showing
+      the Starship Reliant near a space station, four bridge crew portraits, 100% shields, and
+      active Target Scan, with no Classic Mac menu bar or letterbox border.
+- id: capture-missions-of-the-reliant-22
+  role: screenshot
+  format: png
+  source:
+    type: incoming
+    path: catalogue/incoming/missions-of-the-reliant/missions-of-the-reliant-22.png
+  provenance:
+    redistribution: permitted
+    original: true
+    content_only: true
+    sources:
+    - https://github.com/benletchford/systemless/issues/8610
+    license: Shareware (Info-Mac distribution)
+    rights_holder: Michael Rubin
+    permission: Captured from the unchanged missions-of-reliant-22.hqx archive running in Systemless.
 references:
 - https://github.com/benletchford/systemless/issues/5412
-- >-
-  https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/missions-of-reliant-22.hqx
+- https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/missions-of-reliant-22.hqx
+- https://github.com/benletchford/systemless/issues/8784
 ---
 
 ## Take the helm

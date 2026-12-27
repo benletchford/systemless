@@ -13,6 +13,8 @@ architectures:
 - 68k
 default_architecture: 68k
 category: Arcade
+aliases:
+- /bob-vs-the-aliens-121
 launch_enabled: true
 compatibility:
   status: playable
@@ -30,6 +32,20 @@ compatibility:
       1,010 frontend ticks (1,590 guest ticks) with zero budget-exhausted frames.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7558
+  - date: "2026-12-24"
+    tester: Catalogue maintainer
+    systemless_version: 0db6e3c5a
+    architecture: 68k
+    environment: >-
+      Native headless ci-test replay of the unchanged bob-121.hqx archive on
+      68K (Bob 1.2.1/Bob vs The Aliens). Boots cleanly to the Foxchange
+      Productions title dialog, advances past the shareware reminder (Not Yet)
+      to the main menu, enters side-scrolling gameplay on clicking Play, and
+      responds to keyboard movement (Right arrow) and energy gun firing (Space)
+      with level scrolling, enemies, UFOs, and lives HUD across 1,125 frontend
+      ticks with zero budget-exhausted frames.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/8970
 runtime:
   executable_path: Bob 1.2.1/Bob vs The Aliens
   screen_size:
@@ -49,14 +65,14 @@ artifacts:
     sources:
     - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/bob-121.hqx
     - https://github.com/benletchford/systemless/issues/7558
+    - https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/arc/bob-121.hqx
+    - https://github.com/benletchford/systemless/issues/8970
     license: Shareware
     rights_holder: Laurie Murphy (Foxchange Productions)
-    permission: >-
-      Freely redistributable shareware release of Bob vs The Aliens 1.2.1 submitted
+    permission: Freely redistributable shareware release of Bob vs The Aliens 1.2.1 submitted
       directly by author Laurie Murphy to the Info-Mac archives.
-    notes: >-
-      Original BinHex 68K archive containing Bob 1.2.1/Bob vs The Aliens (714,052
-      bytes, SHA-256 fcc2fc0bb83ee06c11234e16910cc0c4cc7f28df9ab4348f9ff9d741961456de).
+    notes: Original BinHex 68K archive containing Bob 1.2.1/Bob vs The Aliens (714,052 bytes,
+      SHA-256 fcc2fc0bb83ee06c11234e16910cc0c4cc7f28df9ab4348f9ff9d741961456de).
 - id: gameplay-screenshot
   role: screenshot
   format: png
@@ -79,6 +95,21 @@ artifacts:
       Classic 68K showing Bob, two energy shots mid-flight, an alien enemy on the right
       platform, red portals, and the orb counter with no menu bar, window frame, or
       host UI.
+- id: capture-bob-vs-the-aliens-121
+  role: screenshot
+  format: png
+  source:
+    type: incoming
+    path: catalogue/incoming/bob-vs-the-aliens/bob-vs-the-aliens-121.png
+  provenance:
+    redistribution: permitted
+    original: true
+    content_only: true
+    sources:
+    - https://github.com/benletchford/systemless/issues/8970
+    license: Shareware (Author-submitted to Info-Mac)
+    rights_holder: Laurie Murphy (Foxchange Productions)
+    permission: Captured from the unchanged bob-121.hqx archive running in Systemless.
 references:
 - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/bob-121.hqx
 - https://github.com/benletchford/systemless/issues/7558

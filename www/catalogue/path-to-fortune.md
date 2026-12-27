@@ -9,8 +9,11 @@ developer: Jeff Cassidy and C.E. Forman
 year: 1996
 architectures:
 - ppc
+- 68k
 default_architecture: ppc
 category: Role-Playing
+aliases:
+- /path-to-fortune-r3
 launch_enabled: true
 compatibility:
   status: playable
@@ -42,6 +45,18 @@ compatibility:
       browser launch; saves, longer play and the blank status bar remain unverified.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/5437
+  - date: "2026-10-02"
+    tester: Catalogue maintainer
+    systemless_version: 0.74.0 + deterministic play runner and release browser build
+    architecture: 68k
+    environment: >-
+      The unchanged Info-Mac package opened its bundled 68K MaxZip interpreter.
+      Answering N to the resume prompt and advancing the introduction reached Central
+      Windhall. Typing LOOK and Return printed the town description again at a new prompt.
+      The release browser fetched the original archive once and reproduced the command
+      response.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/3908
 runtime:
   executable_path: The Path to Fortune
   show_menu_bar: true
@@ -59,16 +74,18 @@ artifacts:
     sources:
     - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/adv/path-to-fortune.hqx
     - https://github.com/benletchford/systemless/issues/5437
+    - https://info-mac.org/viewtopic.php?t=13925
+    - https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/adv/path-to-fortune.hqx
     license: Original free distribution notice
     rights_holder: Jeff Cassidy and C.E. Forman
-    permission: >-
-      Copyright 1995-1996 by Jeff Cassidy and C.E. Forman. The Info-Mac submission
-      says the game can be freely distributed, provided no profit is involved; the
-      separate maps and hint booklet are not freely distributable and are not included.
-      Preserve the complete unchanged archive.
-    notes: >-
-      Stand-alone Macintosh application built with Andrew Plotkin's MaxZip Z-machine
-      interpreter; the archive contains only the application.
+    permission: Copyright 1995-1996 by Jeff Cassidy and C.E. Forman. The Info-Mac submission says
+      the game can be freely distributed, provided no profit is involved; the separate maps and
+      hint booklet are not freely distributable and are not included. Preserve the complete unchanged
+      archive.
+    notes: Stand-alone Macintosh application built with Andrew Plotkin's MaxZip Z-machine interpreter;
+      the archive contains only the application. The author-submitted Info-Mac description permits
+      free distribution of the game without profit. The separately offered maps and hint book
+      are excluded.
 - id: gameplay-screenshot
   role: screenshot
   format: png
@@ -88,8 +105,27 @@ artifacts:
     notes: >-
       Native PowerPC MaxZip story window after the first command, cropped to the
       window.
+- id: capture-path-to-fortune-r3
+  role: screenshot
+  format: png
+  source:
+    type: sha256
+    sha256: 37afb6af12c80198e42bbba0ff86590ed59c66833a145416671fdb74b270815d
+    size_bytes: 22393
+  provenance:
+    redistribution: permitted
+    original: true
+    content_only: true
+    sources:
+    - https://github.com/benletchford/systemless/issues/3908
+    permission: Fresh Systemless gameplay capture from the unchanged original package. Underlying
+      story text remains its authors' property.
+    notes: 484-by-448 MaxZip story-window crop at (31,121) from an 800-by-600 deterministic framebuffer
+      after the LOOK command.
 references:
 - https://github.com/benletchford/systemless/issues/5437
+- https://info-mac.org/viewtopic.php?t=13925
+- https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/adv/path-to-fortune.hqx
 ---
 
 ## Read, then type

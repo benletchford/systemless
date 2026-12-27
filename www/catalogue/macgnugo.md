@@ -13,6 +13,10 @@ architectures:
 - 68k
 default_architecture: 68k
 category: Strategy
+aliases:
+- /gnugo-mac-pack
+- /gnugo-mac-pack-05
+- /macgnugo-05
 launch_enabled: true
 compatibility:
   status: playable
@@ -67,6 +71,43 @@ compatibility:
       unverified.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/5829
+  - date: "2026-12-19"
+    tester: Catalogue maintainer
+    systemless_version: 19cced34b
+    architecture: 68k
+    environment: >-
+      Native headless ci-test replay of the unchanged gnu-go-05.hqx archive on 68K
+      (--prefer-classic-68k) at 800x600. Opens File -> New Game, selects Computer (GnuGo
+      AI) for White and Human for Black, opens the 19x19 Go board, places two Black
+      stones, and receives two immediate White AI responses across 605 frontend ticks
+      (1,162 guest ticks) with zero budget-exhausted frames.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/8348
+  - date: "2026-12-20"
+    tester: Catalogue maintainer
+    systemless_version: 19dedebd2
+    architecture: 68k
+    environment: >-
+      Native headless ci-test replay of the unchanged gnu-go-05.hqx archive on
+      classic 68K (GnuGo MacPack/MacGnuGo). Verifies launching, opening File ->
+      New, dismissing the New Game dialog (19x19 board), and playing stones on
+      the board with alternating Black/White moves and last-move indicator
+      across 935 frontend ticks (1502 guest ticks) with zero budget-exhausted
+      frames.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/8520
+  - date: "2026-12-15"
+    tester: Catalogue maintainer
+    systemless_version: 96de775bf
+    architecture: 68k
+    environment: >-
+      Native headless ci-test replay of the unchanged GnuGo Mac Pack 0.5 BinHex
+      archive (GnuGo MacPack/MacGnuGo) on 68K. Opens File -> New, selects GnuGo as White in
+      the New Game dialog, opens a 19x19 Go board, and plays three turns with Black
+      stone placement and GnuGo 2.6 AI White responses across 970 frontend ticks (1,537
+      guest ticks) with zero budget-exhausted frames.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/7698
 runtime:
   executable_path: GnuGo MacPack/MacGnuGo
   screen_depth: 8
@@ -85,23 +126,24 @@ artifacts:
     sources:
     - https://ftp.funet.fi/pub/mac/info-mac/game/brd/gnu-go-05.hqx
     - https://github.com/benletchford/systemless/issues/5829
+    - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/gnu-go-05.hqx
+    - https://github.com/benletchford/systemless/issues/8348
+    - https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/brd/gnu-go-05.hqx
+    - https://github.com/benletchford/systemless/issues/8520
+    - https://github.com/benletchford/systemless/issues/7698
     license: GNU GPL version 2 and original Mac source-retention notice
     rights_holder: Jeremy Harris; GNU Go authors; retained third-party notices
-    permission: >-
-      The complete README_code explicitly permits distribution anywhere provided the
-      code and message accompany the application. The original full COPYING supplies
-      GPLv2. Preserve both original frontends, all MacCode sources, patches, resources
-      and notices. The matching upstream GNU Go 2.6 source required by README_code is
-      supplied as a managed supplement alongside it.
-    notes: >-
-      Original vers 128 identifies version 0.5, GNU Go engine 2.6, June 2001. Full
-      7392-byte README, 5318-byte README_code and 17977-byte COPYING reviewed. Source and
-      resource notices are retained. Independent extraction matches all 37 paths, 74
-      forks and 37 Finder records, including resource-only apps and source resources.
-      Strict KPK end 3413339, SHA-256
-      ec80ad1378b63564fcc5dbdf3c909e59de3d322c635e91102e2cbfec9462c4f8. Both original Go frontends remain in the archive; only the
-      MacGnuGo GUI is verified, and this package is one game intake rather than two game
-      counts.
+    permission: The complete README_code explicitly permits distribution anywhere provided the
+      code and message accompany the application. The original full COPYING supplies GPLv2. Preserve
+      both original frontends, all MacCode sources, patches, resources and notices. The matching
+      upstream GNU Go 2.6 source required by README_code is supplied as a managed supplement alongside
+      it.
+    notes: Original vers 128 identifies version 0.5, GNU Go engine 2.6, June 2001. Full 7392-byte
+      README, 5318-byte README_code and 17977-byte COPYING reviewed. Source and resource notices
+      are retained. Independent extraction matches all 37 paths, 74 forks and 37 Finder records,
+      including resource-only apps and source resources. Strict KPK end 3413339, SHA-256 ec80ad1378b63564fcc5dbdf3c909e59de3d322c635e91102e2cbfec9462c4f8.
+      Both original Go frontends remain in the archive; only the MacGnuGo GUI is verified, and
+      this package is one game intake rather than two game counts.
 - id: engine-source
   role: supplement
   format: gz
@@ -147,10 +189,65 @@ artifacts:
       Original black D4 move and white Q15 reply. Native 800x600 capture cropped to
       (21,63)-(382,424), 361x361, without resampling; excludes menu bar, native window
       framing and host interface.
+- id: capture-gnugo-mac-pack
+  role: screenshot
+  format: png
+  source:
+    type: sha256
+    sha256: 9029edb8f9cffd9e90627aa6a1b1d6c2ddc4d2f36588813a82bb5bc764c395f7
+    size_bytes: 1023
+  provenance:
+    redistribution: permitted
+    original: true
+    content_only: true
+    sources:
+    - https://github.com/benletchford/systemless/issues/8348
+    license: GPL-2.0-or-later
+    rights_holder: Free Software Foundation and MacGnuGo author (IceFlowr@concentric.net)
+    permission: Fresh Systemless capture from the freely redistributable GnuGo Mac Pack 0.5 Info-Mac
+      free software distribution.
+    notes: 68K 403x421 content-only gameplay capture of MacGnuGo 0.5 after two turns against the
+      GNU Go 2.6 AI engine.
+- id: capture-gnugo-mac-pack-05
+  role: screenshot
+  format: png
+  source:
+    type: incoming
+    path: catalogue/incoming/macgnugo/gnugo-mac-pack-05.png
+  provenance:
+    redistribution: permitted
+    original: true
+    content_only: true
+    sources:
+    - https://github.com/benletchford/systemless/issues/8520
+    license: GNU GPL / Freeware
+    rights_holder: Free Software Foundation & IceFlowr
+    permission: Captured from the unchanged gnu-go-05.hqx archive running in Systemless.
+- id: capture-macgnugo-05
+  role: screenshot
+  format: png
+  source:
+    type: sha256
+    sha256: 8cb1cc6368c0db4579811a1dfc5d4e1fc3bb8a2c0b27f25cf8fe9c1b5c5eee94
+    size_bytes: 924
+  provenance:
+    redistribution: permitted
+    original: true
+    content_only: true
+    sources:
+    - https://github.com/benletchford/systemless/issues/7698
+    rights_holder: IceFlowr / Free Software Foundation
+    permission: Fresh Systemless capture from the freely redistributable GNU GPL / freeware GnuGo
+      Mac Pack 0.5 Macintosh distribution.
+    notes: 400-by-400 content-only 68K gameplay capture showing MacGnuGo 0.5 mid-game on a 19x19
+      board after three Black and White moves, excluding the Classic Mac menu bar, window title
+      bar, and host UI.
 references:
 - https://ftp.funet.fi/pub/mac/info-mac/game/brd/gnu-go-05.hqx
 - https://ftp.gnu.org/gnu/gnugo/gnugo-2.6.tar.gz
 - https://github.com/benletchford/systemless/issues/5829
+- https://mirrors.nic.funet.fi/pub/mac/info-mac/game/brd/gnu-go-05.hqx
+- https://github.com/benletchford/systemless/issues/7698
 ---
 
 ## Surround territory

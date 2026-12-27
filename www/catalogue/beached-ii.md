@@ -1,7 +1,7 @@
 ---
 id: beached-ii
 kind: game
-title: Beached II
+title: Beached II 1.0.1
 summary: >-
   Survive a tropical island shipwreck, gather food and water, and build a raft
   before a tornado strikes in Marc Boxall's turn-based Macintosh survival strategy

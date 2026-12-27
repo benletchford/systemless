@@ -357,7 +357,23 @@ archive artifact. Each archive retains its own provenance, rights, digest and as
 promotion. An empty mapping preserves the existing single-archive behavior, including
 FAT applications. The launch and download selection follow the chosen architecture;
 static pages and prefetch use the default architecture. Distinct original archives
-cannot share a single web pack. The compiled catalogue schema is version 3.
+cannot share a single web pack. The compiled catalogue schema is version 4.
+
+When a port needs different settings, use `architecture_runtime` with its
+architecture key. Each value is a complete runtime configuration. Omitted
+settings use the emulator defaults. For example, `ppc: {}` keeps a PowerPC
+port from inheriting a 68K executable path or CPU speed. Ports without an
+override continue to use the entry's `runtime`.
+
+### Consolidating listings
+
+Search both `expected_sha256` and `sha256` before adding an archive. Check
+the version and executable as well. Keep distinct releases labelled by
+version and use separate selectors for different games on a shared disk.
+When merging duplicate listings, add the old paths to `aliases`, retain the
+verification records and attribution, and register retired save IDs in
+`src/save_store.rs` after confirming the save formats are compatible.
+URL aliases alone do not grant access to another game's saved files.
 
 ## Homepage popularity
 

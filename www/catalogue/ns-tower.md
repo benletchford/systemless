@@ -1,7 +1,7 @@
 ---
 id: ns-tower
 kind: game
-title: NS-TOWER
+title: NS-TOWER 2.5
 summary: Charge and release jumps to climb a tower of moving platforms.
 developer: NAGI-P SOFT
 year: 1997
@@ -9,6 +9,8 @@ architectures:
 - 68k
 default_architecture: 68k
 category: Arcade
+aliases:
+- /ns-tower-25
 launch_enabled: true
 compatibility:
   status: playable
@@ -74,6 +76,19 @@ compatibility:
       advancement, long runs, score persistence and audio remain unverified.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/4480
+  - date: "2026-12-23"
+    tester: Catalogue maintainer
+    systemless_version: 4ecd64711
+    architecture: 68k
+    environment: >-
+      Native headless ci-test replay of the unchanged NS-TOWER 2.5 BinHex
+      archive (NS-TOWER 2.5/NS-TOWER) on 68K. Dismisses the shareware notice
+      dialog, clicks New Game, and verifies active tower-climbing gameplay with
+      character movement (Right arrow), jump power charging and jumping
+      (Space), springboard landing, and POWER/floor/difficulty HUD across 355
+      frontend ticks with zero budget-exhausted frames.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/8729
 runtime:
   executable_path: NS-TOWER 2.5/NS-TOWER
   screen_depth: 8
@@ -124,8 +139,47 @@ artifacts:
       Content-only browser capture of the original gameplay on the repaired runtime,
       including the HUD and tower without host UI, window title or Classic menu bar.
       Captured with the unchanged original archive; no guest patch.
+- id: alternate-package
+  role: supplement
+  format: hqx
+  source:
+    type: url
+    url: https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/ns-tower-25.hqx
+    expected_sha256: ac92f79a4d472b886a0a3333df5483bf2135c3e73c0b657f84a7e358c75d1566
+    expected_size: 817562
+  provenance:
+    redistribution: permitted
+    original: true
+    sources:
+    - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/ns-tower-25.hqx
+    - https://github.com/benletchford/systemless/issues/8729
+    license: Shareware
+    rights_holder: Akihiko Kusanagi (NAGI-P SOFT)
+    permission: Freely redistributable classic Macintosh shareware game by Akihiko Kusanagi (NAGI-P
+      SOFT), submitted to the Info-Mac archives (/info-mac/game/arc/).
+    notes: Original BinHex archive containing NS-TOWER 2.5/NS-TOWER (817,562 bytes, SHA-256 ac92f79a4d472b886a0a3333df5483bf2135c3e73c0b657f84a7e358c75d1566).
+- id: capture-ns-tower-25
+  role: screenshot
+  format: png
+  source:
+    type: incoming
+    path: catalogue/incoming/ns-tower/ns-tower-25.png
+  provenance:
+    redistribution: permitted
+    original: true
+    content_only: true
+    sources:
+    - https://github.com/benletchford/systemless/issues/8729
+    rights_holder: Akihiko Kusanagi (NAGI-P SOFT)
+    permission: Fresh Systemless capture from the freely redistributable shareware NS-TOWER 2.5
+      classic Macintosh application.
+    notes: Content-only gameplay capture of NS-TOWER 2.5 on 68K showing active mid-jump tower-climbing
+      gameplay with charged POWER gauge, floor counter (0001F), moving platforms, springboards,
+      and difficulty/record HUD, with no Classic Mac menu bar or host UI.
 references:
 - https://www.nagi-p.com/v1/eng/nstower.html
+- https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/ns-tower-25.hqx
+- https://github.com/benletchford/systemless/issues/8729
 ---
 
 ![NS-TOWER gameplay and sidebar](https://assets.systemless.org/catalogue/media/sha256/99/99c877db2efdf9885cd9530fafa351ad33b31af3f2fda02ecb6eb1c56f6ce058.png)

@@ -506,6 +506,9 @@ pub struct CompiledEntry {
     pub default_architecture: Architecture,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub architecture_archives: BTreeMap<Architecture, String>,
+    /// Complete launch settings for a non-default port with its own archive.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub architecture_runtime: BTreeMap<Architecture, Runtime>,
     pub category: String,
     pub path: String,
     pub aliases: Vec<String>,
@@ -563,6 +566,7 @@ pub fn build(c: &Catalogue) -> Result<CompiledCatalogue> {
                 architectures: e.architectures.clone(),
                 default_architecture: e.default_architecture,
                 architecture_archives: e.architecture_archives.clone(),
+                architecture_runtime: e.architecture_runtime.clone(),
                 category: e.category.clone(),
                 path: community::canonical_path(e),
                 aliases: e.aliases.clone(),

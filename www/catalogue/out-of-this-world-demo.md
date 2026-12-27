@@ -11,6 +11,8 @@ year: 1992
 architectures:
 - 68k
 default_architecture: 68k
+aliases:
+- /out-of-this-world
 launch_enabled: true
 category: Arcade
 compatibility:
@@ -56,6 +58,20 @@ compatibility:
       Later segment play, audio fidelity, human release and public replay remain
       unverified. Private runtime source 6b206045 matches the merged runtime tree.
     evidence: https://github.com/benletchford/systemless/issues/6127
+  - date: "2026-09-24"
+    tester: Catalogue maintainer
+    systemless_version: "0.56.0"
+    architecture: 68k
+    environment: >-
+      Deterministic play of the unchanged 68k MacPlay demo at 800 by 600. The welcome
+      card and 640-by-400 window-size selector render. After the opening cinematic
+      returns to the welcome card, Return starts the underwater level. Holding keypad 8
+      swims the player to the surface and reaches the outdoor area in a deterministic
+      run. A local browser preview of the same archive rendered the startup dialogs and
+      underwater level, accepted Return and Shift, and displayed the game's
+      death/continue flow.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/2605
 runtime:
   executable_path: Out of this World™ Demo 1.0.1/Out of this World™ Demo 1.0.1
 artifacts:
@@ -74,25 +90,22 @@ artifacts:
     - https://coverdiscs.com/disc/inside-mac-games-vol-1
     - https://img.classicmacdemos.com/inside-mac-games-vol-1.iso
     - https://github.com/benletchford/systemless/issues/6125
+    - https://static.classicmacdemos.com/demos/out-of-this-world-another-world/README.txt
     license: Maintainer-accepted promotional demo
     rights_holder: Delphine Software, MacPlay and original contributors
-    permission: >-
-      Accepted under the existing project policy for complete, unchanged,
-      period-distributed promotional demos, without claiming an affirmative publisher licence
-      grant. No applicable explicit redistribution restriction was identified in the
-      reviewed notices. Preserve the full original archive, files, descriptions, credits and
-      first-segment demo restrictions.
-    notes: >-
-      Inside Mac Games Volume 1, February 1994, preserves this demo under More
-      Goodies/More Demos/OOTW Demo. All 30 game-file data forks and 477 resource payloads,
-      names, IDs and attributes match the independently extracted source. The archive's
-      401-byte Description and the disc's 432-byte dated Read Me are packaging variants;
-      wrapper and description byte identity are not claimed. Both full texts and 40
-      readable selected standard UI/text/version records were reviewed, with zero
-      compressed unread records. Original welcome, controls and window-size screens were
-      inspected. Production packing matches all 31 files, 62 forks and 31 Finder records
-      against independent unar. Opaque game data, scripts and guest instructions were not
-      decoded.
+    permission: Accepted under the existing project policy for complete, unchanged, period-distributed
+      promotional demos, without claiming an affirmative publisher licence grant. No applicable
+      explicit redistribution restriction was identified in the reviewed notices. Preserve the
+      full original archive, files, descriptions, credits and first-segment demo restrictions.
+    notes: Inside Mac Games Volume 1, February 1994, preserves this demo under More Goodies/More
+      Demos/OOTW Demo. All 30 game-file data forks and 477 resource payloads, names, IDs and attributes
+      match the independently extracted source. The archive's 401-byte Description and the disc's
+      432-byte dated Read Me are packaging variants; wrapper and description byte identity are
+      not claimed. Both full texts and 40 readable selected standard UI/text/version records were
+      reviewed, with zero compressed unread records. Original welcome, controls and window-size
+      screens were inspected. Production packing matches all 31 files, 62 forks and 31 Finder
+      records against independent unar. Opaque game data, scripts and guest instructions were
+      not decoded.
 - id: gameplay-screenshot
   role: screenshot
   format: png
@@ -112,10 +125,28 @@ artifacts:
       and the game's original default window-size option. Shows the character standing
       outside after escaping the pool. Excludes desktop, Classic Mac menu bar and outer
       framing; original artwork is unmodified.
+- id: capture-out-of-this-world
+  role: screenshot
+  format: png
+  source:
+    type: sha256
+    sha256: 7d136db59265aa8342d9576d1c493670bef171ffe2ae194a25f1c16edcd9d564
+    size_bytes: 20075
+  provenance:
+    redistribution: permitted
+    content_only: true
+    sources:
+    - https://github.com/benletchford/systemless/issues/2605
+    permission: Fresh gameplay capture made for this catalogue from the unchanged demo. Underlying
+      game artwork remains the property of its rights holders.
+    notes: Deterministic capture after the player surfaces with keypad 8, cropped from the 800-by-600
+      framebuffer to the 640-by-400 game content surface without altering game pixels. PNG SHA-256
+      7d136db59265aa8342d9576d1c493670bef171ffe2ae194a25f1c16edcd9d564, 20,075 bytes.
 references:
 - https://classicmacdemos.com/out-of-this-world-another-world
 - https://coverdiscs.com/disc/inside-mac-games-vol-1
 - https://github.com/benletchford/systemless/issues/6125
+- https://github.com/benletchford/systemless/issues/2605
 ---
 
 ## Out of the pool, into another world

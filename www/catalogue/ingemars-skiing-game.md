@@ -1,7 +1,7 @@
 ---
 id: ingemars-skiing-game
 kind: game
-title: Ingemar's Skiing Game
+title: Ingemar’s Skiing Game 1.0.3
 summary: Steer through slalom gates in the original complete freeware skiing game.
 developer: Ingemar Ragnemalm
 year: 2000

@@ -1,16 +1,18 @@
 ---
 id: galactica
 kind: game
-title: Galactica
-summary: >-
-  Explore star systems, build fleets and conquer the galaxy in Ed Zavada's
-  classic turn-based Macintosh space strategy game.
+title: Galactica 1.1.2
+summary: Explore star systems, build fleets and conquer the galaxy in this turn-based strategy
+  game.
 developer: Ed Zavada
 publisher: Ed Zavada
 year: 1996
 architectures:
 - ppc
+- 68k
 default_architecture: ppc
+aliases:
+- /galactica-112
 launch_enabled: true
 category: Strategy
 compatibility:
@@ -32,6 +34,20 @@ compatibility:
       campaign completion, multiplayer and audio fidelity remain unverified.
     status: playable
     evidence: https://github.com/benletchford/systemless/issues/7293
+  - date: "2026-12-24"
+    tester: Catalogue maintainer
+    systemless_version: 6d9a536dd
+    architecture: 68k
+    environment: >-
+      Native headless ci-test replay of the unchanged galactica-112.hqx archive
+      on Classic 68K. Boots cleanly to the Shareware Registration dialog,
+      dismisses it via Not Yet, dismisses the Welcome and credits windows,
+      creates and saves a new single-player galaxy, logs in as player A,
+      renders the Sector View and Procyon star system panel, and advances from
+      Turn 1 to Turn 2 completing construction of starship Traveler at Procyon
+      across 1,270 frontend ticks with zero budget-exhausted frames.
+    status: playable
+    evidence: https://github.com/benletchford/systemless/issues/8891
 runtime:
   executable_path: Galactica 1.1.2/Galactica
   screen_depth: 8
@@ -80,9 +96,50 @@ artifacts:
       Cropped the 800-by-600 deterministic native PPC 8-bit guest framebuffer to the
       800-by-580 Sector View and System Information content surface on Turn 1,
       excluding the Classic Mac menu bar without altering game pixels.
+- id: archive-68k
+  role: archive
+  format: hqx
+  source:
+    type: url
+    url: https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/galactica-112.hqx
+    expected_sha256: de5260fced2d9d8ff500ec712b7e88cb37385d6f6487aba7641d59054a37ede3
+    expected_size: 1618509
+  provenance:
+    redistribution: permitted
+    original: true
+    sources:
+    - https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/galactica-112.hqx
+    - https://github.com/benletchford/systemless/issues/8891
+    license: Shareware (freely redistributable unmodified)
+    rights_holder: Edmund Zavada
+    permission: 'Submitted by Edmund Zavada (ezavada@io.com) to the Info-Mac archive. The in-app
+      registration dialog expressly states: "Galactica is shareware. This means that you may freely
+      distribute the unmodified package, but if you decide to keep it, please pay $10 for it."'
+    notes: Original BinHex archive galactica-112.hqx (1,618,509 bytes, SHA-256 de5260fced2d9d8ff500ec712b7e88cb37385d6f6487aba7641d59054a37ede3),
+      containing the Galactica 1.1.2 application.
+- id: capture-galactica-112
+  role: screenshot
+  format: png
+  source:
+    type: incoming
+    path: catalogue/incoming/galactica/galactica-112.png
+  provenance:
+    redistribution: permitted
+    original: true
+    content_only: true
+    sources:
+    - https://github.com/benletchford/systemless/issues/8891
+    license: Shareware (freely redistributable unmodified)
+    rights_holder: Edmund Zavada
+    permission: Captured from the unchanged galactica-112.hqx archive running in Systemless.
 references:
 - https://www.vintageapplemac.com/software/games/g/
 - https://github.com/benletchford/systemless/issues/7293
+architecture_archives:
+  ppc: archive
+  68k: archive-68k
+architecture_runtime:
+  68k: {}
 ---
 
 ![Galactica gameplay](https://assets.systemless.org/catalogue/media/sha256/b3/b3fa00eae26f896e912a53499344e870984ca69a657c2eb7bfc1291c58142baf.png)
@@ -98,5 +155,7 @@ to create a new galaxy and start **Turn 1** from your home system.
 This entry uses the complete, unregistered **Galactica 1.1.2** shareware
 package, including all language modules, documentation, music and the original
 Register application. Bounded native PowerPC testing covers startup, galaxy
-creation, login, Turn 1 display and Turn 2 starship construction. Browser launch
-remains disabled pending browser qualification.
+creation, login, Turn 1 display and Turn 2 starship construction. Browser gameplay
+has not been verified.
+
+Choose 68K or PowerPC before launching to use the original archive for that processor.
