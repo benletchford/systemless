@@ -12775,3 +12775,30 @@ fn modal_chicago_not_equal_matches_mac_os_edit_fields() {
         assert_eq!(&data[glyph.data_offset..][..35], expected);
     }
 }
+
+#[test]
+fn modal_chicago_capital_ae_matches_mac_os_edit_fields() {
+    let font = PPC_QD_TEXT_FONT_DEFAULT;
+    let rows = [
+        "....######",
+        "...####...",
+        "...####...",
+        "..##.##...",
+        "..##.####.",
+        ".##..##...",
+        ".######...",
+        "##...##...",
+        "##...#####",
+    ];
+    for size in [0, 12] {
+        assert_eq!(ppc_text_width_bytes(font, size, 0, b"\xAE\xAE\xAE@"), 41);
+        let (glyph, data) = get_glyph(font, size, char::from(0xAE)).unwrap();
+        assert_eq!((glyph.origin_x, glyph.origin_y, glyph.advance), (0, -9, 10));
+        assert_eq!((glyph.width, glyph.height), (10, 9));
+        for (y, row) in rows.iter().enumerate() {
+            let start = glyph.data_offset + y * 10;
+            let expected: Vec<_> = row.bytes().map(|b| if b == b'#' { 255 } else { 0 }).collect();
+            assert_eq!(&data[start..start + 10], expected);
+        }
+    }
+}
