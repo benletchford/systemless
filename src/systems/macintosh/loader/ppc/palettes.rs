@@ -1300,10 +1300,9 @@ pub(crate) fn ppc_color_to_index(
         .filter(|handle| *handle != 0)
         .and_then(|handle| ppc_read_ctable_clut(memory, handle, &fallback))
         .unwrap_or(fallback);
-    u32::from(crate::quickdraw::color::nearest_color_index(
-        &clut,
+    u32::from(crate::quickdraw::color::inverse_table_index(
+        &clut[..entry_count],
         [color.red, color.green, color.blue],
-        entry_count,
     ))
 }
 
@@ -1437,35 +1436,6 @@ pub(crate) fn ppc_read_itable_ctable(
     Some((seed, colors))
 }
 
-pub(crate) fn ppc_inverse_table_bytes(colors: &[(u8, [u16; 3])], resolution: u16) -> Vec<u8> {
-    let no_reserved_standard_indices = colors
-        .iter()
-        .enumerate()
-        .all(|(slot, (index, _))| usize::from(*index) == slot);
-    if resolution == 4 && no_reserved_standard_indices && colors.len() == 256 {
-        let standard = TrapDispatcher::standard_mac_8bpp_clut();
-        if colors
-            .iter()
-            .zip(standard.iter())
-            .all(|((_, actual), expected)| actual == expected)
-        {
-            return TrapDispatcher::standard_mac_8bpp_itable().to_vec();
-        }
-    }
-    if resolution == 4 && no_reserved_standard_indices && colors.len() == 16 {
-        let standard = TrapDispatcher::standard_mac_4bpp_gworld_clut();
-        if colors
-            .iter()
-            .zip(standard.iter())
-            .all(|((_, actual), expected)| actual == expected)
-        {
-            return TrapDispatcher::standard_mac_4bpp_gworld_itable().to_vec();
-        }
-    }
-
-    crate::quickdraw::color::build_exact_inverse_table_bytes(colors, resolution)
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn ppc_make_itable(
     cpu: &PpcCpu,
@@ -1511,7 +1481,7 @@ pub(crate) fn ppc_make_itable(
         toolbox_startup.last_quickdraw_error.set(PPC_PARAM_ERR);
         return;
     };
-    let table = ppc_inverse_table_bytes(&colors, resolution);
+    let table = crate::quickdraw::color::build_inverse_table_bytes(&colors, resolution);
     let Some(record_size) = u32::try_from(table.len())
         .ok()
         .and_then(|size| size.checked_add(6))

@@ -1532,6 +1532,7 @@ pub(crate) const INVERSE_TABLE_CACHE_LIMIT: usize = 8;
 #[derive(Clone)]
 pub(crate) struct InverseTableCacheEntry {
     pub res: u16,
+    pub entry_count: usize,
     pub clut: [[u16; 3]; 256],
     pub bytes: Vec<u8>,
 }
@@ -5138,9 +5139,7 @@ impl TrapDispatcher {
     }
 
     /// 4-bit-per-channel inverse table (16x16x16 = 4096 cells) for the
-    /// standard 8-bit ColorTable. Each cell holds the CLUT index whose entry
-    /// is closest (by Euclidean distance in 16-bit RGB) to the centre of that
-    /// cube cell.
+    /// standard 8-bit ColorTable.
     ///
     /// QuickDraw associates an inverse table with a GDevice ColorTable. The
     /// table remains stable across hardware-only palette animation, but a
@@ -5149,30 +5148,12 @@ impl TrapDispatcher {
     /// that still have the canonical System ColorTable.
     /// Imaging With QuickDraw 1994, p. 4-82 (MakeITable, default 4 bits)
     pub(crate) fn standard_mac_8bpp_itable() -> [u8; 4096] {
-        let clut = Self::standard_mac_8bpp_clut();
+        use crate::quickdraw::color::{build_inverse_table_bytes, indexed_colors};
         let mut table = [0u8; 4096];
-        for cell in 0u32..4096 {
-            let qr = (cell >> 8) & 0xF;
-            let qg = (cell >> 4) & 0xF;
-            let qb = cell & 0xF;
-            // Cube cell centre (top 4 bits + 0x0800 mid-cell offset).
-            let cr = ((qr << 12) | 0x0800) as i64;
-            let cg = ((qg << 12) | 0x0800) as i64;
-            let cb = ((qb << 12) | 0x0800) as i64;
-            let mut best_idx = 0u8;
-            let mut best_dist = i64::MAX;
-            for (idx, entry) in clut.iter().enumerate() {
-                let dr = cr - i64::from(entry[0]);
-                let dg = cg - i64::from(entry[1]);
-                let db = cb - i64::from(entry[2]);
-                let d = dr * dr + dg * dg + db * db;
-                if d < best_dist {
-                    best_dist = d;
-                    best_idx = idx as u8;
-                }
-            }
-            table[cell as usize] = best_idx;
-        }
+        table.copy_from_slice(&build_inverse_table_bytes(
+            &indexed_colors(&Self::standard_mac_8bpp_clut()),
+            4,
+        ));
         table
     }
 
@@ -5205,50 +5186,7 @@ impl TrapDispatcher {
     /// mirrors the `ctSeed`/`iTabSeed` relationship described by Inside
     /// Macintosh: Advanced Color Imaging, "Inverse Tables".
     pub(crate) fn screen_itable_index(clut: &[[u16; 3]; 256], rgb: [u16; 3]) -> u8 {
-        // Preserve the conventional endpoint pixels even when the ColorTable
-        // contains duplicate white or black entries.
-        if rgb == [0xFFFF; 3] && clut[0] == rgb {
-            return 0;
-        }
-        if rgb == [0; 3] && clut[255] == rgb {
-            return 255;
-        }
-
-        // Keep the exact System 7.5.3 oracle, including its propagation and
-        // tie-breaking, while the logical GDevice table is canonical.
-        static STANDARD_CLUT: OnceLock<[[u16; 3]; 256]> = OnceLock::new();
-        let standard_clut = STANDARD_CLUT.get_or_init(Self::standard_mac_8bpp_clut);
-        if clut == standard_clut {
-            return Self::standard_itable_lookup(rgb[0], rgb[1], rgb[2]);
-        }
-
-        // Color2Index returns an exact ColorTable entry before consulting
-        // the quantized inverse-table cell.
-        if let Some(index) = clut.iter().position(|entry| *entry == rgb) {
-            return index as u8;
-        }
-
-        // A custom table uses the same four-bit cell-centre rule as
-        // `build_inverse_table_bytes`, but computing the one requested cell
-        // avoids constructing a 4096-byte table for infrequent RGBForeColor
-        // and RGBBackColor calls.
-        let centre = |component: u16| i64::from((component & 0xF000) | 0x0800);
-        let cr = centre(rgb[0]);
-        let cg = centre(rgb[1]);
-        let cb = centre(rgb[2]);
-        let mut best_index = 0u8;
-        let mut best_distance = i64::MAX;
-        for (index, entry) in clut.iter().enumerate() {
-            let dr = cr - i64::from(entry[0]);
-            let dg = cg - i64::from(entry[1]);
-            let db = cb - i64::from(entry[2]);
-            let distance = dr * dr + dg * dg + db * db;
-            if distance < best_distance {
-                best_index = index as u8;
-                best_distance = distance;
-            }
-        }
-        best_index
+        crate::quickdraw::color::inverse_table_index(clut, rgb)
     }
 
     /// Register loaded segments for LoadSeg trap.

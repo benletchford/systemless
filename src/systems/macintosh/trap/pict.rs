@@ -5494,75 +5494,30 @@ fn clear_src_to_dst_table_cache_for_tests() {
     }
 }
 
-/// Build a 4-bit-per-channel inverse table (16 × 16 × 16 = 4096 cells)
-/// against the given `device_clut`. QuickDraw seeds the quantized cube in
-/// ascending ColorTable order, then performs a multi-source flood fill over
-/// the six axis-adjacent cells. A nonblack shade displaces a black seed in the
-/// darkest cell; exact black is resolved separately before ITable lookup.
+/// Build the 4-bit inverse table (16 x 16 x 16 cells) `MakeITable` makes for
+/// `device_clut`, except that a nonblack shade displaces black in the darkest
+/// cell: exact black is resolved separately before the table is consulted.
 /// The cell index is `qr<<8 | qg<<4 | qb`.
 ///
-/// Cost is linear in the 4096 cells. Called once per
-/// `build_src_to_dst_table` invocation (once per PICT parse), not per pixel.
-/// Matches the Mac ROM MakeITable semantics for the device's active GDevice
-/// at the moment of DrawPicture.
+/// Called once per `build_src_to_dst_table` invocation (once per PICT parse),
+/// not per pixel.
 ///
 /// Imaging With QuickDraw 1994, p. 4-82 (MakeITable, default 4 bits)
-fn build_device_itable(device_clut: &[[u16; 3]; 256]) -> [u8; 4096] {
-    let mut table = [0u8; 4096];
-    let mut filled = [false; 4096];
-    let mut queue = std::collections::VecDeque::with_capacity(4096);
-
-    for (index, color) in device_clut.iter().copied().enumerate() {
-        let cell = (usize::from(color[0] >> 12) << 8)
-            | (usize::from(color[1] >> 12) << 4)
-            | usize::from(color[2] >> 12);
-        if !filled[cell] {
-            filled[cell] = true;
-            table[cell] = index as u8;
-            queue.push_back(cell);
-        } else if cell == 0 && device_clut[table[cell] as usize] == [0; 3] && color != [0; 3] {
-            table[cell] = index as u8;
+fn build_device_itable(device_clut: &[[u16; 3]; 256]) -> Vec<u8> {
+    use crate::quickdraw::color::{
+        build_inverse_table_bytes, indexed_colors, inverse_table_cell,
+    };
+    let mut colors = indexed_colors(device_clut);
+    let dark_shade = colors
+        .iter()
+        .copied()
+        .find(|&(_, rgb)| rgb != [0; 3] && inverse_table_cell(rgb, 4) == 0);
+    if let Some(dark_shade) = dark_shade {
+        for color in colors.iter_mut().filter(|(_, rgb)| *rgb == [0; 3]) {
+            *color = dark_shade;
         }
     }
-
-    const DIRECTIONS: [[i8; 3]; 6] = [
-        [0, 0, 1],
-        [0, 0, -1],
-        [0, 1, 0],
-        [0, -1, 0],
-        [1, 0, 0],
-        [-1, 0, 0],
-    ];
-
-    while let Some(cell) = queue.pop_front() {
-        let components = [
-            ((cell >> 8) & 0x0F) as i8,
-            ((cell >> 4) & 0x0F) as i8,
-            (cell & 0x0F) as i8,
-        ];
-        for direction in DIRECTIONS {
-            let next_components = [
-                components[0] + direction[0],
-                components[1] + direction[1],
-                components[2] + direction[2],
-            ];
-            if next_components
-                .iter()
-                .any(|&component| !(0..16).contains(&component))
-            {
-                continue;
-            }
-            let next = ((next_components[0] as usize) << 8)
-                | ((next_components[1] as usize) << 4)
-                | next_components[2] as usize;
-            if !filled[next] {
-                filled[next] = true;
-                table[next] = table[cell];
-                queue.push_back(next);
-            }
-        }
-    }
-    table
+    build_inverse_table_bytes(&colors, 4)
 }
 
 fn closest_grayscale_luminance_index(luma: u16, clut: &[[u16; 3]; 256]) -> u8 {

@@ -12718,6 +12718,47 @@
     }
 
     #[test]
+    fn makeitable_wraps_a_color_table_at_the_top_of_the_address_space() {
+        // Each table is an application table (ctFlags bit 15 clear) whose
+        // fields continue at address 0: the entries, then also ctSize, then
+        // also ctFlags.
+        let tables: [(u32, &[(u32, u16)], usize); 3] = [
+            (0xFFFF_FFF8, &[(0, 5)], 6),
+            (0xFFFF_FFFA, &[(0, 1), (2, 0), (10, 7)], 8),
+            (0xFFFF_FFFC, &[(0, 0), (2, 1), (4, 0), (12, 9)], 10),
+        ];
+        for (ctab_ptr, low_words, covered) in tables {
+            let (mut d, mut cpu, mut bus) = setup();
+            for &(address, value) in low_words {
+                bus.write_word(address, value);
+            }
+            let ctab_handle = bus.alloc(4);
+            bus.write_long(ctab_handle, ctab_ptr);
+            let itab_ptr = bus.alloc(0);
+            let itab_handle = bus.alloc(4);
+            bus.write_long(itab_handle, itab_ptr);
+
+            assert_eq!(
+                TrapDispatcher::ctab_covered_entry_count(&bus, ctab_handle),
+                covered,
+                "table at {ctab_ptr:#x}"
+            );
+
+            bus.write_word(TEST_SP, 4);
+            bus.write_long(TEST_SP + 2, itab_handle);
+            bus.write_long(TEST_SP + 6, ctab_handle);
+            let result = d.dispatch_quickdraw(true, 0x239, &mut cpu, &mut bus);
+            assert!(result.unwrap().is_ok());
+            let itab_ptr = bus.read_long(itab_handle);
+            assert_eq!(bus.read_word(itab_ptr + 4), 4);
+            assert!(bus
+                .read_bytes(itab_ptr + 6, 4096)
+                .iter()
+                .all(|&index| usize::from(index) < covered));
+        }
+    }
+
+    #[test]
     fn index2color_realcolor_pascal_call_preserves_stack_across_five_calls() {
         // IM:V 1986 p. V-141 (Color Manager — Color Manager Routines —
         // Color Conversion):
