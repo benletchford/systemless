@@ -7150,6 +7150,8 @@ pub(crate) fn dispatcher_target_for_import(
                 PpcSystemCompatibilityOperation::IuDatePString,
             )
         }
+        ("InterfaceLib", "iudatestring") => PpcImportDispatcherTarget::SystemCompatibility(PpcSystemCompatibilityOperation::IuDateStringC),
+        ("InterfaceLib", "iudatepstring") => PpcImportDispatcherTarget::SystemCompatibility(PpcSystemCompatibilityOperation::IuDatePStringC),
         ("InterfaceLib" | "CarbonLib", "IUDateString") => {
             PpcImportDispatcherTarget::SystemCompatibility(
                 PpcSystemCompatibilityOperation::IuDateString,
@@ -7160,6 +7162,8 @@ pub(crate) fn dispatcher_target_for_import(
                 PpcSystemCompatibilityOperation::IuTimePString,
             )
         }
+        ("InterfaceLib", "iutimestring") => PpcImportDispatcherTarget::SystemCompatibility(PpcSystemCompatibilityOperation::IuTimeStringC),
+        ("InterfaceLib", "iutimepstring") => PpcImportDispatcherTarget::SystemCompatibility(PpcSystemCompatibilityOperation::IuTimePStringC),
         ("InterfaceLib" | "CarbonLib", "IUTimeString") => {
             PpcImportDispatcherTarget::SystemCompatibility(
                 PpcSystemCompatibilityOperation::IuTimeString,
