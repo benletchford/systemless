@@ -878,16 +878,25 @@ impl super::TrapDispatcher {
         memory_manager.new_classic_ptr(bus, size)
     }
 
-    fn new_process_classic_ptr_below(
+    /// NewPtr in the current heap: a fixed block goes low in the heap, moving
+    /// an unlocked relocatable block up when no free block fits. Blocks the
+    /// Toolbox is working with stay put; the Resource and Control Managers'
+    /// records and the application zone follow any block that moved.
+    fn new_process_classic_ptr_low(
         &mut self,
         bus: &mut MacMemoryBus,
         size: u32,
         upper_bound: u32,
     ) -> u32 {
-        let memory_manager = self.process_memory_manager();
-        let mut memory_manager = memory_manager.borrow_mut();
-        memory_manager.attach_classic_memory_bus(bus);
-        memory_manager.new_classic_ptr_below(bus, size, upper_bound)
+        let pinned = self.unmovable_blocks(bus);
+        let (ptr, moves) = {
+            let memory_manager = self.process_memory_manager();
+            let mut memory_manager = memory_manager.borrow_mut();
+            memory_manager.attach_classic_memory_bus(bus);
+            memory_manager.new_classic_ptr_low_below(bus, size, upper_bound, &pinned)
+        };
+        self.note_classic_blocks_moved(bus, moves);
+        ptr
     }
 
     pub(super) fn dispose_process_ptr(&mut self, bus: &mut MacMemoryBus, ptr: u32) {
@@ -1222,7 +1231,7 @@ impl super::TrapDispatcher {
                     // let the documented undefined contents overwrite active
                     // frames. Inside Macintosh: Memory (1992), pp. 1-7,
                     // 2-36--2-37.
-                    self.new_process_classic_ptr_below(bus, size, cpu.read_reg(Register::A7))
+                    self.new_process_classic_ptr_low(bus, size, cpu.read_reg(Register::A7))
                 } else {
                     self.new_process_classic_ptr(bus, size)
                 };

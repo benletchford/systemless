@@ -10471,6 +10471,12 @@ fn new_handle_via_trap(
     cpu.read_reg(Register::A0)
 }
 
+/// Give the mock CPU a live stack well above the heap, as an application's
+/// A7 sits at the top of its partition.
+fn put_stack_above_heap(cpu: &mut MockCpu, bus: &crate::memory::MacMemoryBus) {
+    cpu.write_reg(Register::A7, bus.heap_bump_ptr() + 0x10_0000);
+}
+
 /// An application has handles, and so a master pointer block, long before
 /// it grows a pointer; start each growth test the same way.
 fn setup_with_master_pointer_block() -> (
@@ -10962,4 +10968,151 @@ fn set_ptr_size_does_not_move_a_control_under_tracking() {
         "memFullErr"
     );
     assert_eq!(bus.read_long(control), record);
+}
+
+#[test]
+fn new_ptr_takes_the_place_of_a_low_unlocked_handle() {
+    let (mut dispatcher, mut cpu, mut bus) = setup_with_master_pointer_block();
+    put_stack_above_heap(&mut cpu, &bus);
+    let handle = new_handle_via_trap(&mut dispatcher, &mut cpu, &mut bus, 16);
+    let old_data = bus.read_long(handle);
+    bus.write_bytes(old_data, &[7; 16]);
+
+    let ptr = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 8);
+
+    assert_eq!(
+        ptr, old_data,
+        "the fixed block goes low, where the handle was"
+    );
+    let new_data = bus.read_long(handle);
+    assert!(new_data > ptr);
+    assert_eq!(bus.read_bytes(new_data, 16), vec![7; 16]);
+    assert_eq!(bus.get_alloc_size(ptr), Some(8));
+    assert_eq!(dispatcher.handle_for_ptr(new_data), Some(handle));
+    assert_eq!(
+        new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 8),
+        ptr + 8,
+        "the rest of the handle's old space is free"
+    );
+}
+
+#[test]
+fn new_ptr_uses_a_free_block_before_moving_a_handle() {
+    let (mut dispatcher, mut cpu, mut bus) = setup_with_master_pointer_block();
+    put_stack_above_heap(&mut cpu, &bus);
+    let freed = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 8);
+    new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 8);
+    let handle = new_handle_via_trap(&mut dispatcher, &mut cpu, &mut bus, 16);
+    let data = bus.read_long(handle);
+    cpu.write_reg(Register::A0, freed);
+    dispatcher
+        .dispatch_memory(false, 0x1F, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 8),
+        freed
+    );
+    assert_eq!(bus.read_long(handle), data, "no handle moved");
+}
+
+#[test]
+fn new_ptr_does_not_displace_a_locked_handle() {
+    let (mut dispatcher, mut cpu, mut bus) = setup();
+    put_stack_above_heap(&mut cpu, &bus);
+    let handle = new_handle_via_trap(&mut dispatcher, &mut cpu, &mut bus, 16);
+    let data = bus.read_long(handle);
+    cpu.write_reg(Register::A0, handle);
+    dispatcher
+        .dispatch_memory(false, 0x29, &mut cpu, &mut bus)
+        .unwrap()
+        .unwrap();
+
+    let ptr = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 8);
+
+    assert_ne!(ptr, data);
+    assert_eq!(bus.read_long(handle), data);
+}
+
+#[test]
+fn new_ptr_does_not_displace_a_block_two_master_pointers_name() {
+    let (mut dispatcher, mut cpu, mut bus) = setup_with_master_pointer_block();
+    put_stack_above_heap(&mut cpu, &bus);
+    let data = bus.alloc(16);
+    let first = bus.alloc_master_pointer();
+    let second = bus.alloc_master_pointer();
+    bus.write_long(first, data);
+    bus.write_long(second, data);
+
+    assert_ne!(
+        new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 8),
+        data
+    );
+    assert_eq!(bus.read_long(first), data);
+    assert_eq!(bus.read_long(second), data);
+}
+
+#[test]
+fn new_ptr_keeps_control_manager_records_with_a_displaced_control() {
+    let (mut dispatcher, mut cpu, mut bus) = setup_with_master_pointer_block();
+    put_stack_above_heap(&mut cpu, &bus);
+    let record = bus.alloc(32);
+    let control = bus.alloc_master_pointer();
+    bus.write_long(control, record);
+    dispatcher.control_manager.register(control, record, 16, 0);
+
+    let ptr = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 24);
+
+    assert_eq!(ptr, record);
+    let moved = bus.read_long(control);
+    assert_ne!(moved, record);
+    assert_eq!(dispatcher.control_manager.proc_id(moved), 16);
+    assert!(!dispatcher.control_manager.contains_pointer(record));
+}
+
+#[test]
+fn small_fixed_blocks_made_after_a_large_one_leave_it_room_to_grow() {
+    let (mut dispatcher, mut cpu, mut bus) = setup_with_master_pointer_block();
+    put_stack_above_heap(&mut cpu, &bus);
+    let low_handle = new_handle_via_trap(&mut dispatcher, &mut cpu, &mut bus, 8);
+    let large = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 256);
+    let high_handle = new_handle_via_trap(&mut dispatcher, &mut cpu, &mut bus, 8);
+    assert!(bus.read_long(high_handle) > large);
+
+    let small = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 4);
+    assert!(
+        small < large,
+        "the small fixed block goes below the large one"
+    );
+
+    assert_eq!(
+        set_ptr_size_via_trap(&mut dispatcher, &mut cpu, &mut bus, large, 512),
+        0
+    );
+    assert_eq!(bus.get_alloc_size(large), Some(512));
+    assert!(bus.read_long(low_handle) >= large + 512 || bus.read_long(low_handle) < large);
+}
+
+#[test]
+fn new_ptr_extends_the_application_zone_over_a_displaced_handle() {
+    let (mut dispatcher, mut cpu, mut bus) = setup_with_master_pointer_block();
+    put_stack_above_heap(&mut cpu, &bus);
+    let zone = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 64);
+    bus.write_long(addr::APP_L_ZONE, zone);
+    bus.write_long(addr::HEAP_END, zone + 64);
+    bus.write_long(addr::APPL_LIMIT, zone + 64);
+    let handle = new_handle_via_trap(&mut dispatcher, &mut cpu, &mut bus, 16);
+    let data = bus.read_long(handle);
+    bus.write_long(zone, data + 16); // bkLim
+
+    let ptr = new_ptr_via_trap(&mut dispatcher, &mut cpu, &mut bus, 8);
+
+    assert_eq!(ptr, data);
+    let moved = bus.read_long(handle);
+    assert!(
+        bus.read_long(zone) >= moved + 16,
+        "the zone covers the moved handle"
+    );
+    assert!(bus.read_long(addr::HEAP_END) >= moved + 16);
 }
