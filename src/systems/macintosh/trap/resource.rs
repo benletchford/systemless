@@ -2875,7 +2875,8 @@ impl super::TrapDispatcher {
             // to stream data in/out of disk. Systemless's HLE has no
             // separate disk fork — every loaded resource is a real
             // guest-bus allocation — so all three traps act on the
-            // in-memory copy directly. ReadPartialResource is
+            // in-memory copy directly, and the two that write also
+            // change the stored copy that outlives it. ReadPartialResource is
             // therefore byte-for-byte equivalent to a BlockMove from
             // (*handle + offset). WritePartialResource is a BlockMove
             // in the opposite direction; if the write would extend
@@ -8482,6 +8483,9 @@ impl super::TrapDispatcher {
         if handle == 0 {
             return Self::RES_NOT_FOUND;
         }
+        if let Some(error) = self.partial_resource_write_error(handle) {
+            return error;
+        }
         let handle_ptr = bus.read_long(handle);
         let handle_was_empty = handle_ptr == 0;
         let ptr = if handle_was_empty {
@@ -8523,6 +8527,13 @@ impl super::TrapDispatcher {
         if count > 0 {
             let bytes = bus.read_bytes(buffer, count as usize);
             bus.write_bytes(live_ptr + offset as u32, &bytes);
+            self.update_stored_resource_data(handle, |stored| {
+                let start = offset as usize;
+                if stored.len() < start + bytes.len() {
+                    stored.resize(start + bytes.len(), 0);
+                }
+                stored[start..start + bytes.len()].copy_from_slice(&bytes);
+            });
         }
         if handle_was_empty {
             bus.write_long(handle, 0);
@@ -8542,6 +8553,9 @@ impl super::TrapDispatcher {
         if handle == 0 {
             return Self::RES_NOT_FOUND;
         }
+        if let Some(error) = self.partial_resource_write_error(handle) {
+            return error;
+        }
         if new_size < 0 {
             // Out-of-band size; treat as input error. MMTB doesn't
             // document negative sizes, but the partial-resource
@@ -8549,7 +8563,7 @@ impl super::TrapDispatcher {
             // numeric arguments per IM:VI 1-69.
             return -190;
         }
-        let ptr = bus.read_long(handle);
+        let mut ptr = bus.read_long(handle);
         if ptr == 0 {
             // Empty handle (e.g. SetResLoad(FALSE) + GetResource).
             // Resize the backing allocation that the Resource Manager
@@ -8557,23 +8571,75 @@ impl super::TrapDispatcher {
             // new block here, the resource map continues to point at the
             // stale pointer and a later GetResource can synthesize a
             // duplicate handle for the same (type, id) pair.
-            if new_size == 0 {
-                return 0;
-            }
-            let Some((old_ptr, _, _)) = self.loaded_handles.get(&handle).copied() else {
+            let Some((backing_ptr, _, _)) = self.loaded_handles.get(&handle).copied() else {
                 return -192;
             };
-            let new_ptr = self.resize_resource_allocation(bus, handle, old_ptr, new_size as u32);
-            if new_ptr == 0 {
-                return -108; // memFullErr
-            }
-            return 0;
+            ptr = backing_ptr;
         }
         let new_ptr = self.resize_resource_allocation(bus, handle, ptr, new_size as u32);
         if new_ptr == 0 && new_size != 0 {
             return -108; // memFullErr
         }
+        self.update_stored_resource_data(handle, |stored| stored.resize(new_size as usize, 0));
         0
+    }
+
+    /// Why the partial resource routines may not change this resource's data:
+    /// it is protected, or its file or resource map is read-only.
+    fn partial_resource_write_error(&self, handle: u32) -> Option<i16> {
+        const WR_PERM_ERR: i16 = -61;
+        let (refnum, _, _) = self.resource_record_for_handle(handle)?;
+        if self.resource_attributes_for_handle(handle).unwrap_or(0) & 0x0008 != 0 {
+            return Some(Self::RES_ATTR_ERR);
+        }
+        let map_writable = self
+            .resources
+            .as_ref()
+            .and_then(|resources| resources.files.get(&refnum))
+            .is_none_or(|file| file.map_attrs & Self::RES_MAP_READ_ONLY_ATTR == 0);
+        // The application's own file (0) has no access path of its own here.
+        let writable = map_writable && (refnum == 0 || self.write_refnums.contains(&refnum));
+        (!writable).then_some(WR_PERM_ERR)
+    }
+
+    /// Change the copy of a resource's data that stands for its bytes on
+    /// disk, and have the file written at its next update. The partial
+    /// resource routines write to disk at once, without `ChangedResource`,
+    /// so the data must outlive the handle: ReleaseResource keeps only this
+    /// copy. More Macintosh Toolbox (1993), pp. 1-113 to 1-115.
+    fn update_stored_resource_data(&mut self, handle: u32, change: impl FnOnce(&mut Vec<u8>)) {
+        let Some((refnum, res_type, res_id)) = self.resource_record_for_handle(handle) else {
+            return;
+        };
+        let key = (refnum, res_type, res_id);
+        if !self.resource_backing_data.contains_key(&key) {
+            let on_disk = self
+                .resource_file_name(refnum)
+                .and_then(|name| self.vfs_rsrc.get(name))
+                .and_then(|bytes| ResourceFork::parse(bytes))
+                .and_then(|fork| {
+                    fork.resources()
+                        .get(&(res_type, res_id))
+                        .map(|resource| resource.data.clone())
+                });
+            if let Some(data) = on_disk {
+                self.remember_resource_backing_data(refnum, res_type, res_id, data);
+            }
+        }
+        let stored = self.with_resource_manager_mut(|resource_manager| {
+            let file = resource_manager
+                .resources
+                .as_mut()?
+                .files
+                .get_mut(&refnum)?;
+            let mut stored = resource_manager.resource_backing_data.remove(&key)?;
+            file.map_attrs |= Self::RES_MAP_CHANGED_ATTR;
+            change(&mut stored);
+            Some(stored)
+        });
+        if let Some(stored) = stored {
+            self.remember_resource_backing_data(refnum, res_type, res_id, stored);
+        }
     }
 
     /// Resize the master-pointer allocation backing a resource handle
