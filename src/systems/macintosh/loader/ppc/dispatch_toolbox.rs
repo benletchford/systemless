@@ -199,6 +199,7 @@ pub(super) fn dispatch_toolbox_import(
         }
         PpcImportDispatcherTarget::BitAnd => Some(PpcImportAction::Return(cpu.gpr[3] & cpu.gpr[4])),
         PpcImportDispatcherTarget::BitOr => Some(PpcImportAction::Return(cpu.gpr[3] | cpu.gpr[4])),
+        PpcImportDispatcherTarget::BitXor => Some(PpcImportAction::Return(cpu.gpr[3] ^ cpu.gpr[4])),
         PpcImportDispatcherTarget::BitShift => {
             // Inside Macintosh Volume I, I-472 / Operating System Utilities 3-13:
             // BitShift(long value, short count) logically shifts value left for
