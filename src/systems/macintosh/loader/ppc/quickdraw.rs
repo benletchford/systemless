@@ -2667,6 +2667,8 @@ pub(super) fn get_glyph(
     const DIAERESIS: char = 0xACu8 as char;
     const TRADEMARK: char = 0xAAu8 as char;
     const PILCROW: char = 0xA6u8 as char;
+    const MICRO_SIGN: char = 0xB5u8 as char;
+    const PARTIAL_DIFFERENTIAL: char = 0xB6u8 as char;
     const SUMMATION: char = 0xB7u8 as char;
     const PRODUCT: char = 0xB8u8 as char;
     const LESS_EQUAL: char = 0xB2u8 as char;
@@ -2675,13 +2677,37 @@ pub(super) fn get_glyph(
     const SECTION_SIGN: char = 0xA4u8 as char;
     // Match the Chicago 12 glyphs in Mac OS 8.1 edit fields.
     // Chicago 12 on Mac OS 8.1 mirrors the two braces within five-pixel cells.
-    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | CAPITAL_SLASHED_O | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL | SUMMATION | PRODUCT)
+    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | CAPITAL_SLASHED_O | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL | MICRO_SIGN | PARTIAL_DIFFERENTIAL | SUMMATION | PRODUCT)
         && font == PPC_QD_TEXT_FONT_DEFAULT
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
     {
         use crate::quickdraw::fonts::Glyph;
         use std::sync::LazyLock;
+
+        if matches!(ch, MICRO_SIGN | PARTIAL_DIFFERENTIAL) {
+            const PARTIAL: Glyph = Glyph {
+                width: 6, height: 9, origin_x: 1, origin_y: -9, advance: 8, data_offset: 0,
+            };
+            // The micro sign descends two pixels below the baseline.
+            const MICRO: Glyph = Glyph { origin_y: -7, ..PARTIAL };
+            fn ink(rows: [u8; 9]) -> [u8; 54] {
+                std::array::from_fn(|i| if rows[i / 6] & (32 >> (i % 6)) != 0 { 255 } else { 0 })
+            }
+            static MICRO_INK: LazyLock<[u8; 54]> = LazyLock::new(|| ink([
+                0b110011, 0b110011, 0b110011, 0b110011, 0b110011,
+                0b110111, 0b111011, 0b110000, 0b110000,
+            ]));
+            static PARTIAL_INK: LazyLock<[u8; 54]> = LazyLock::new(|| ink([
+                0b011100, 0b000110, 0b000011, 0b011111, 0b110011,
+                0b110011, 0b110011, 0b110011, 0b011110,
+            ]));
+            return if ch == MICRO_SIGN {
+                Some((&MICRO, &*MICRO_INK))
+            } else {
+                Some((&PARTIAL, &*PARTIAL_INK))
+            };
+        }
 
         if matches!(ch, SUMMATION | PRODUCT) {
             // Chicago 12 leaves a leading column on the sum, but adjacent products touch.
