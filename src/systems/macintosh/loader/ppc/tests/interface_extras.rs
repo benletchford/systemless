@@ -1030,3 +1030,28 @@ fn uprtext_uses_mac_roman_uppercase_conversion() {
         Some(b"CAF\x83!".to_vec())
     );
 }
+
+#[test]
+fn dispose_desc_restores_a_null_descriptor() {
+    let mut app = loaded_with(b"AEDisposeDesc");
+    let data = SCRATCH + 32;
+    app.memory.write_bytes(data, b"oak").unwrap();
+    app.cpu.gpr[3..7].copy_from_slice(&[u32::from_be_bytes(*b"TEXT"), data, 3, SCRATCH]);
+    run_test_import(
+        &mut app,
+        dispatcher_target_for_import("InterfaceLib", "AECreateDesc"),
+    );
+    assert_eq!(app.cpu.gpr[3], 0);
+    assert_ne!(app.memory.read_u32_be(SCRATCH + 4).unwrap(), 0);
+    app.cpu.gpr[3] = SCRATCH;
+    run_test_import(
+        &mut app,
+        dispatcher_target_for_import("InterfaceLib", "AEDisposeDesc"),
+    );
+    assert_eq!(app.cpu.gpr[3], 0);
+    assert_eq!(app.memory.read_u32_be(SCRATCH + 4).unwrap(), 0);
+    assert_eq!(
+        app.memory.read_u32_be(SCRATCH).unwrap(),
+        u32::from_be_bytes(*b"null")
+    );
+}
