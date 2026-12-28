@@ -2667,19 +2667,48 @@ pub(super) fn get_glyph(
     const DIAERESIS: char = 0xACu8 as char;
     const TRADEMARK: char = 0xAAu8 as char;
     const PILCROW: char = 0xA6u8 as char;
+    const SUMMATION: char = 0xB7u8 as char;
+    const PRODUCT: char = 0xB8u8 as char;
     const LESS_EQUAL: char = 0xB2u8 as char;
     const GREATER_EQUAL: char = 0xB3u8 as char;
     const PLUS_MINUS: char = 0xB1u8 as char;
     const SECTION_SIGN: char = 0xA4u8 as char;
     // Match the Chicago 12 glyphs in Mac OS 8.1 edit fields.
     // Chicago 12 on Mac OS 8.1 mirrors the two braces within five-pixel cells.
-    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | CAPITAL_SLASHED_O | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL)
+    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | CAPITAL_SLASHED_O | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL | SUMMATION | PRODUCT)
         && font == PPC_QD_TEXT_FONT_DEFAULT
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
     {
         use crate::quickdraw::fonts::Glyph;
         use std::sync::LazyLock;
+
+        if matches!(ch, SUMMATION | PRODUCT) {
+            // Chicago 12 leaves a leading column on the sum, but adjacent products touch.
+            const SUM: Glyph = Glyph {
+                width: 6, height: 9, origin_x: 1, origin_y: -9, advance: 7, data_offset: 0,
+            };
+            const PROD: Glyph = Glyph {
+                width: 8, height: 9, origin_x: 0, origin_y: -9, advance: 8, data_offset: 0,
+            };
+            static SUM_INK: LazyLock<[u8; 54]> = LazyLock::new(|| {
+                const ROWS: [u8; 9] = [
+                    0b111111, 0b111000, 0b011100, 0b001110, 0b000110,
+                    0b001100, 0b011000, 0b111111, 0b111111,
+                ];
+                std::array::from_fn(|i| if ROWS[i / 6] & (32 >> (i % 6)) != 0 { 255 } else { 0 })
+            });
+            static PROD_INK: LazyLock<[u8; 72]> = LazyLock::new(|| {
+                std::array::from_fn(|i| {
+                    if i < 8 || matches!(i % 8, 1 | 2 | 5 | 6) { 255 } else { 0 }
+                })
+            });
+            return if ch == SUMMATION {
+                Some((&SUM, &*SUM_INK))
+            } else {
+                Some((&PROD, &*PROD_INK))
+            };
+        }
 
         if matches!(ch, LESS_EQUAL | GREATER_EQUAL) {
             const SYMBOL: Glyph = Glyph {
