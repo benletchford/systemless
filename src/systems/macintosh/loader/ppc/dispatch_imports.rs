@@ -631,6 +631,7 @@ pub(crate) fn dispatch_supported_import(
         | PpcImportDispatcherTarget::EmptyHandle | PpcImportDispatcherTarget::ReallocateHandle
         | PpcImportDispatcherTarget::GetHandleSize | PpcImportDispatcherTarget::SetHandleSize
         | PpcImportDispatcherTarget::HLock | PpcImportDispatcherTarget::HLockHi
+        | PpcImportDispatcherTarget::HSetRBit | PpcImportDispatcherTarget::HClrRBit
         | PpcImportDispatcherTarget::HGetState | PpcImportDispatcherTarget::HSetState
         | PpcImportDispatcherTarget::HUnlock | PpcImportDispatcherTarget::MoveHHi
         | PpcImportDispatcherTarget::HNoPurge | PpcImportDispatcherTarget::HPurge

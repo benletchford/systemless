@@ -626,13 +626,14 @@ pub(super) fn dispatch_memory_import(
             let handle = cpu.gpr[3];
             let valid = ppc_is_valid_handle(memory, handles, handle);
             let value = if valid {
-                let mut value = process_memory_manager
-                    .state_for_handle(handle)
-                    .unwrap_or(0x40);
-                if vfs_resources.iter().any(|record| record.handle == handle) {
-                    value |= 0x20;
-                }
-                value
+                // HClrRBit can clear the flag while the resource remains attached.
+                process_memory_manager.state_for_handle(handle).unwrap_or_else(|| {
+                    if vfs_resources.iter().any(|record| record.handle == handle) {
+                        0x60
+                    } else {
+                        0x40
+                    }
+                })
             } else {
                 0
             };
@@ -650,6 +651,25 @@ pub(super) fn dispatch_memory_import(
             }
             u32::from(value)
         })),
+        PpcImportDispatcherTarget::HSetRBit | PpcImportDispatcherTarget::HClrRBit => {
+            // Inside Macintosh: Memory, pp. 2-49--2-51. Only the resource
+            // flag changes. Both procedures report errors through MemError.
+            let handle = cpu.gpr[3];
+            *last_mem_error = if handle == 0 || memory.read_u32_be(handle) == Some(0) {
+                PPC_NIL_HANDLE_ERR
+            } else if !ppc_is_valid_handle(memory, handles, handle) {
+                PPC_MEM_WZ_ERR
+            } else {
+                let resource = matches!(
+                    binding.dispatcher_target,
+                    PpcImportDispatcherTarget::HSetRBit
+                );
+                process_memory_manager.set_process_handle_resource(handle, resource);
+                PPC_NO_ERR
+            };
+            process_memory_manager.set_native_mem_error(*last_mem_error);
+            Some(PpcImportAction::ReturnPreserve)
+        }
         PpcImportDispatcherTarget::HSetState => {
             let handle = cpu.gpr[3];
             let ok = ppc_is_valid_handle(memory, handles, handle);
