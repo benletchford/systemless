@@ -3564,3 +3564,32 @@ fn communications_toolbox_init_routines_return_no_err() {
         assert_eq!(loaded.cpu.gpr[3], 0, "{operation:?}");
     }
 }
+
+#[test]
+fn international_c_strings_terminate_inside_destination() {
+    for (name, expected) in [
+        ("iudatestring", &b"1/2/04\0"[..]),
+        ("iudatepstring", &b"1/2/04\0"[..]),
+        ("iutimestring", &b"3:17:12 AM\0"[..]),
+        ("iutimepstring", &b"3:17:12 AM\0"[..]),
+    ] {
+        let pef = synthetic_pef_with_import(name.as_bytes());
+        let mut app = load_pef_application(&pef).unwrap();
+        let target = dispatcher_target_for_import("InterfaceLib", name);
+        assert_ne!(target, PpcImportDispatcherTarget::Unsupported, "{name}");
+        let base = PPC_DATA_BASE + 0x3900;
+        app.memory.add_region(base, vec![0xcc; 258]);
+        app.cpu.gpr[3] = 86_400 + 3 * 3600 + 17 * 60 + 12;
+        app.cpu.gpr[4] = u32::from(name.starts_with("iutime"));
+        app.cpu.gpr[5] = base + 1;
+        app.cpu.gpr[6] = 0;
+        run_test_import(&mut app, target);
+        for i in 0u32..258 {
+            let byte = expected
+                .get(i.wrapping_sub(1) as usize)
+                .copied()
+                .unwrap_or(0xcc);
+            assert_eq!(app.memory.read_u8(base + i), Some(byte), "{name} byte {i}");
+        }
+    }
+}

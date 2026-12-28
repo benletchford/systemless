@@ -17,6 +17,7 @@ pub(crate) fn ppc_write_date_string(
     form: i16,
     result: u32,
     intl_handle: u32,
+    c_string: bool,
 ) {
     let resource = if intl_handle == 0 {
         TrapDispatcher::system_intl_default_body(if form == 0 { 0 } else { 1 })
@@ -29,9 +30,7 @@ pub(crate) fn ppc_write_date_string(
     let Some(bytes) = resource.and_then(|resource| format_date(seconds, form, &resource)) else {
         return;
     };
-    if result != 0 && ppc_optional_pstring_output_can_write(memory, result, &bytes) {
-        let _ = ppc_write_pstring_bytes(memory, result, &bytes);
-    }
+    write_formatted(memory, result, &bytes, c_string);
 }
 
 // TimeString is the renamed IUTimePString.
@@ -41,6 +40,7 @@ pub(crate) fn ppc_write_time_string(
     want_seconds: bool,
     result: u32,
     intl_handle: u32,
+    c_string: bool,
 ) {
     let resource = if intl_handle == 0 {
         TrapDispatcher::system_intl_default_body(0)
@@ -57,9 +57,7 @@ pub(crate) fn ppc_write_time_string(
     else {
         return;
     };
-    if result != 0 && ppc_optional_pstring_output_can_write(memory, result, &bytes) {
-        let _ = ppc_write_pstring_bytes(memory, result, &bytes);
-    }
+    write_formatted(memory, result, &bytes, c_string);
 }
 
 // Inside Macintosh: Text (1993), pp. 5-87--5-88, B-23--B-26.
@@ -76,7 +74,7 @@ pub(crate) fn ppc_write_long_date_string(
     } else {
         0
     };
-    ppc_write_date_string(memory, seconds, form, result, intl_handle);
+    ppc_write_date_string(memory, seconds, form, result, intl_handle, false);
 }
 
 // LongTimeString formats a 64-bit LongDateTime record.
@@ -92,7 +90,7 @@ pub(crate) fn ppc_write_long_time_string(
     } else {
         0
     };
-    ppc_write_time_string(memory, seconds, want_seconds, result, intl_handle);
+    ppc_write_time_string(memory, seconds, want_seconds, result, intl_handle, false);
 }
 
 fn decimal(value: u16, width: usize) -> Vec<u8> {
@@ -450,5 +448,18 @@ mod tests {
         let time_bytes =
             crate::loader::ppc::ppc_read_pstring_bytes(&mut memory, result_time_ptr).unwrap();
         assert_eq!(time_bytes, b"12:00:00 PM");
+    }
+}
+
+fn write_formatted(memory: &mut PpcSectionMem, result: u32, bytes: &[u8], c_string: bool) {
+    if result == 0 || !ppc_optional_pstring_output_can_write(memory, result, bytes) {
+        return;
+    }
+    if c_string {
+        let bytes = &bytes[..bytes.len().min(255)];
+        let _ = memory.write_bytes(result, bytes);
+        let _ = memory.write_u8(result + bytes.len() as u32, 0);
+    } else {
+        let _ = ppc_write_pstring_bytes(memory, result, bytes);
     }
 }
