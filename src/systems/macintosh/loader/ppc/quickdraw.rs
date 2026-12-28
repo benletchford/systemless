@@ -2659,17 +2659,33 @@ pub(super) fn get_glyph(
     ch: char,
 ) -> Option<(&'static crate::quickdraw::fonts::Glyph, &'static [u8])> {
     // PPC text passes MacRoman bytes widened to char without Unicode decoding.
+    const PILCROW: char = 0xA6u8 as char;
     const PLUS_MINUS: char = 0xB1u8 as char;
     const SECTION_SIGN: char = 0xA4u8 as char;
     // Match the Chicago 12 punctuation in Mac OS 8.1 edit fields.
     // Chicago 12 on Mac OS 8.1 mirrors the two braces within five-pixel cells.
-    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PLUS_MINUS)
+    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | PLUS_MINUS)
         && font == PPC_QD_TEXT_FONT_DEFAULT
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
     {
         use crate::quickdraw::fonts::Glyph;
         use std::sync::LazyLock;
+
+        if ch == PILCROW {
+            const PARAGRAPH: Glyph = Glyph {
+                width: 6, height: 9, origin_x: 0, origin_y: -9, advance: 7, data_offset: 0,
+            };
+            const BOWL: [u8; 6] = [255, 255, 0, 255, 0, 255];
+            const STEMS: [u8; 6] = [0, 0, 0, 255, 0, 255];
+            const INK: [[u8; 6]; 9] = [
+                [0, 255, 255, 255, 255, 255],
+                BOWL, BOWL, BOWL,
+                [0, 255, 255, 255, 0, 255],
+                STEMS, STEMS, STEMS, STEMS,
+            ];
+            return Some((&PARAGRAPH, INK.as_flattened()));
+        }
 
         if ch == SECTION_SIGN {
             const SECTION: Glyph = Glyph {
