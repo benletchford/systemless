@@ -12777,6 +12777,28 @@ fn modal_chicago_not_equal_matches_mac_os_edit_fields() {
 }
 
 #[test]
+fn modal_chicago_inequalities_match_mac_os_edit_fields() {
+    let font = PPC_QD_TEXT_FONT_DEFAULT;
+    // Chicago 12 in a Mac OS 8.1 NewDialog edit field.
+    for (byte, rows) in [
+        (0xB2, ["..##.", ".##..", "##...", "##...", ".##..", "..##.", ".....", "#####", "#####"]),
+        (0xB3, [".##..", "..##.", "...##", "...##", "..##.", ".##..", ".....", "#####", "#####"]),
+    ] {
+        for size in [0, 12] {
+            let (glyph, data) = get_glyph(font, size, char::from(byte)).unwrap();
+            assert_eq!((glyph.origin_x, glyph.origin_y, glyph.advance), (1, -8, 6));
+            assert_eq!((glyph.width, glyph.height), (5, 9));
+            assert_eq!(ppc_text_width_bytes(font, size, 0, &[byte, byte, byte, b'@']), 29);
+            for (y, row) in rows.iter().enumerate() {
+                let start = glyph.data_offset + y * 5;
+                let expected: Vec<_> = row.bytes().map(|b| if b == b'#' { 255 } else { 0 }).collect();
+                assert_eq!(&data[start..start + 5], expected);
+            }
+        }
+    }
+}
+
+#[test]
 fn modal_chicago_infinity_matches_mac_os_edit_fields() {
     let font = PPC_QD_TEXT_FONT_DEFAULT;
     let rows = [".##.##.", "#.##..#", "#..##.#", ".##.##."];

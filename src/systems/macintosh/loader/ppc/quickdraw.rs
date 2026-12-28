@@ -2667,17 +2667,36 @@ pub(super) fn get_glyph(
     const DIAERESIS: char = 0xACu8 as char;
     const TRADEMARK: char = 0xAAu8 as char;
     const PILCROW: char = 0xA6u8 as char;
+    const LESS_EQUAL: char = 0xB2u8 as char;
+    const GREATER_EQUAL: char = 0xB3u8 as char;
     const PLUS_MINUS: char = 0xB1u8 as char;
     const SECTION_SIGN: char = 0xA4u8 as char;
     // Match the Chicago 12 glyphs in Mac OS 8.1 edit fields.
     // Chicago 12 on Mac OS 8.1 mirrors the two braces within five-pixel cells.
-    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | CAPITAL_SLASHED_O | INFINITY | PLUS_MINUS)
+    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | CAPITAL_SLASHED_O | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL)
         && font == PPC_QD_TEXT_FONT_DEFAULT
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
     {
         use crate::quickdraw::fonts::Glyph;
         use std::sync::LazyLock;
+
+        if matches!(ch, LESS_EQUAL | GREATER_EQUAL) {
+            const SYMBOL: Glyph = Glyph {
+                width: 5, height: 9, origin_x: 1, origin_y: -8, advance: 6, data_offset: 0,
+            };
+            // Chicago 12 mirrors the chevron above a two-row bar.
+            const ROWS: [u8; 9] = [
+                0b00110, 0b01100, 0b11000, 0b11000, 0b01100, 0b00110, 0, 0b11111, 0b11111,
+            ];
+            static LESS: LazyLock<[u8; 45]> = LazyLock::new(|| {
+                std::array::from_fn(|i| if ROWS[i / 5] & (16 >> (i % 5)) != 0 { 255 } else { 0 })
+            });
+            static GREATER: LazyLock<[u8; 45]> = LazyLock::new(|| {
+                std::array::from_fn(|i| if ROWS[i / 5] & (1 << (i % 5)) != 0 { 255 } else { 0 })
+            });
+            return Some((&SYMBOL, if ch == LESS_EQUAL { &*LESS } else { &*GREATER }));
+        }
 
         if ch == INFINITY {
             const SYMBOL: Glyph = Glyph {
