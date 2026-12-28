@@ -1608,6 +1608,7 @@ pub(crate) struct TrapTableProcessContext {
     native_trap_return_counts: HashMap<u32, usize>,
     current_trap_caller: Option<u32>,
     sane_environment: u16,
+    sane_halt_vector: u32,
 }
 
 /// Trap dispatcher with resource fork access and emulator state.
@@ -2342,6 +2343,9 @@ pub struct TrapDispatcher {
     /// The active application's SANE Environment word; zero is the default.
     /// Apple Numerics Manual, 2nd ed. (1988), pp. 162-163.
     pub(crate) sane_environment: u16,
+    /// The active application's SANE halt vector; zero until it is set.
+    /// Apple Numerics Manual, 2nd ed. (1988), p. 169.
+    pub(crate) sane_halt_vector: u32,
     /// Elapsed null-event sleep requested by WaitNextEvent and waiting to be
     /// applied by the runner before guest execution resumes.
     /// Macintosh Toolbox Essentials 1992, p. 2-22
@@ -4645,6 +4649,7 @@ impl TrapDispatcher {
             current_selector_operation: None,
             current_trap_caller: None,
             sane_environment: 0,
+            sane_halt_vector: 0,
             pending_wait_sleep_ticks: 0,
             pending_sound_disposal: None,
             pending_wait_next_event_return: None,
@@ -8503,6 +8508,7 @@ impl TrapDispatcher {
             native_trap_return_counts: HashMap::default(),
             current_trap_caller: None,
             sane_environment: 0,
+            sane_halt_vector: 0,
         })
     }
 
@@ -8534,6 +8540,7 @@ impl TrapDispatcher {
                 native_trap_return_counts: std::mem::take(&mut self.native_trap_return_counts),
                 current_trap_caller: self.current_trap_caller.take(),
                 sane_environment: self.sane_environment,
+                sane_halt_vector: self.sane_halt_vector,
             }
         });
 
@@ -8560,6 +8567,7 @@ impl TrapDispatcher {
         self.native_trap_return_counts = incoming.native_trap_return_counts;
         self.current_trap_caller = incoming.current_trap_caller;
         self.sane_environment = incoming.sane_environment;
+        self.sane_halt_vector = incoming.sane_halt_vector;
         self.trap_table_profile = Some(incoming.profile);
         self.trap_exception_vector_defaults = Some(incoming.default_exception_vectors);
         outgoing
@@ -8571,6 +8579,7 @@ impl TrapDispatcher {
         self.native_trap_return_counts.clear();
         self.current_trap_caller = None;
         self.sane_environment = 0;
+        self.sane_halt_vector = 0;
         self.trap_table_profile = None;
         self.trap_exception_vector_defaults = None;
     }
