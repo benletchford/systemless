@@ -2659,6 +2659,7 @@ pub(super) fn get_glyph(
     ch: char,
 ) -> Option<(&'static crate::quickdraw::fonts::Glyph, &'static [u8])> {
     // PPC text passes MacRoman bytes widened to char without Unicode decoding.
+    const CAPITAL_AE: char = 0xAEu8 as char;
     const NOT_EQUAL: char = 0xADu8 as char;
     const ACUTE: char = 0xABu8 as char;
     const DIAERESIS: char = 0xACu8 as char;
@@ -2668,13 +2669,28 @@ pub(super) fn get_glyph(
     const SECTION_SIGN: char = 0xA4u8 as char;
     // Match the Chicago 12 punctuation in Mac OS 8.1 edit fields.
     // Chicago 12 on Mac OS 8.1 mirrors the two braces within five-pixel cells.
-    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | PLUS_MINUS)
+    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | PLUS_MINUS)
         && font == PPC_QD_TEXT_FONT_DEFAULT
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
     {
         use crate::quickdraw::fonts::Glyph;
         use std::sync::LazyLock;
+
+        if ch == CAPITAL_AE {
+            const LETTER: Glyph = Glyph {
+                width: 10, height: 9, origin_x: 0, origin_y: -9, advance: 10, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 90]> = LazyLock::new(|| {
+                let rows = [
+                    0b0000111111, 0b0001111000, 0b0001111000,
+                    0b0011011000, 0b0011011110, 0b0110011000,
+                    0b0111111000, 0b1100011000, 0b1100011111,
+                ];
+                std::array::from_fn(|i| if rows[i / 10] & (512 >> (i % 10)) != 0 { 255 } else { 0 })
+            });
+            return Some((&LETTER, &*INK));
+        }
 
         if ch == NOT_EQUAL {
             const SIGN: Glyph = Glyph {
