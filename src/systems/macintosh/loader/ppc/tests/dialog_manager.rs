@@ -12738,3 +12738,24 @@ fn modal_chicago_trademark_matches_mac_os_edit_fields() {
         assert_eq!(&data[glyph.data_offset..][..32], expected);
     }
 }
+
+#[test]
+fn modal_chicago_spacing_accents_match_mac_os_edit_fields() {
+    let font = PPC_QD_TEXT_FONT_DEFAULT;
+    for size in [0, 12] {
+        for (byte, x, y, rows) in [
+            (0xABu8, 2, -10, [".##", "##."]),
+            (0xACu8, 1, -11, ["#..#", "#..#"]),
+        ] {
+            let text = [byte, byte, byte, b'@'];
+            assert_eq!(ppc_text_width_bytes(font, size, 0, &text), 29);
+            let (glyph, data) = get_glyph(font, size, char::from(byte)).unwrap();
+            assert_eq!((glyph.origin_x, glyph.origin_y, glyph.advance), (x, y, 6));
+            assert_eq!((glyph.width as usize, glyph.height), (rows[0].len(), 2));
+            let expected: Vec<u8> = rows.concat().bytes()
+                .map(|b| if b == b'#' { 255 } else { 0 })
+                .collect();
+            assert_eq!(&data[glyph.data_offset..][..expected.len()], expected);
+        }
+    }
+}
