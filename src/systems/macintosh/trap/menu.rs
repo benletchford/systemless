@@ -6450,7 +6450,7 @@ impl super::TrapDispatcher {
     pub(crate) fn fb_measure_string(s: &str, font_id: i16, font_size: i16) -> i16 {
         let mut width: i16 = 0;
         for ch in s.chars() {
-            let ch = super::framebuffer::chicago_section_code(font_id, font_size, ch).unwrap_or(ch);
+            let ch = super::framebuffer::chicago_dialog_code(font_id, font_size, ch).unwrap_or(ch);
             if let Some((glyph, _)) = super::framebuffer::get_glyph(font_id, font_size, ch) {
                 width += glyph.advance as i16;
             } else {

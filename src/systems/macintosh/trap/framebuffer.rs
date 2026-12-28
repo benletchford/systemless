@@ -22,6 +22,7 @@ use crate::ui_theme::{
 };
 
 // QuickDraw and TextEdit pass widened MacRoman bytes to get_glyph.
+const MAC_ROMAN_PILCROW: char = 0xA6u8 as char;
 const MAC_ROMAN_SECTION: char = 0xA4u8 as char;
 
 // Keep TextEdit advances, caret placement and drawing on the same 68k
@@ -31,7 +32,7 @@ pub(super) fn get_glyph(
     size: i16,
     ch: char,
 ) -> Option<(&'static Glyph, &'static [u8])> {
-    if matches!(ch, MAC_ROMAN_SECTION | '±' | '|' | '_' | '?' | '/' | '\\')
+    if matches!(ch, MAC_ROMAN_SECTION | MAC_ROMAN_PILCROW | '±' | '|' | '_' | '?' | '/' | '\\')
         && font == crate::quickdraw::fonts::FONT_CHICAGO
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
@@ -46,6 +47,20 @@ pub(super) fn get_glyph(
             const BAR: [u8; 6] = [255; 6];
             const INK: [[u8; 6]; 9] = [STEM, STEM, BAR, BAR, STEM, STEM, [0; 6], BAR, BAR];
             return Some((&PLUS_MINUS, INK.as_flattened()));
+        }
+        if ch == MAC_ROMAN_PILCROW {
+            const PARAGRAPH: Glyph = Glyph {
+                width: 6, height: 9, origin_x: 0, origin_y: -9, advance: 7, data_offset: 0,
+            };
+            const BOWL: [u8; 6] = [255, 255, 0, 255, 0, 255];
+            const STEMS: [u8; 6] = [0, 0, 0, 255, 0, 255];
+            const INK: [[u8; 6]; 9] = [
+                [0, 255, 255, 255, 255, 255],
+                BOWL, BOWL, BOWL,
+                [0, 255, 255, 255, 0, 255],
+                STEMS, STEMS, STEMS, STEMS,
+            ];
+            return Some((&PARAGRAPH, INK.as_flattened()));
         }
         if ch == MAC_ROMAN_SECTION {
             const SECTION: Glyph = Glyph {
@@ -118,14 +133,18 @@ pub(super) fn get_glyph(
     crate::quickdraw::text::get_glyph(font, size, ch)
 }
 
-// Dialog strings have already been decoded. Widened MacRoman 0xA7 denotes
-// sharp s, so translate the Unicode section sign only at decoded call sites.
-pub(super) fn chicago_section_code(font: i16, size: i16, ch: char) -> Option<char> {
-    (ch == '§'
-        && font == crate::quickdraw::fonts::FONT_CHICAGO
+// Translate only decoded dialog strings. Raw MacRoman 0xA7 and 0xB6
+// represent sharp s and partial differential, respectively.
+pub(super) fn chicago_dialog_code(font: i16, size: i16, ch: char) -> Option<char> {
+    let code = match ch {
+        '§' => MAC_ROMAN_SECTION,
+        '¶' => MAC_ROMAN_PILCROW,
+        _ => return None,
+    };
+    (font == crate::quickdraw::fonts::FONT_CHICAGO
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12))
-        .then_some(MAC_ROMAN_SECTION)
+        .then_some(code)
 }
 
 fn clipped_text_glyph(
@@ -133,7 +152,7 @@ fn clipped_text_glyph(
     size: i16,
     ch: char,
 ) -> Option<(&'static Glyph, &'static [u8])> {
-    if let Some(code) = chicago_section_code(font, size, ch) {
+    if let Some(code) = chicago_dialog_code(font, size, ch) {
         return get_glyph(font, size, code);
     }
     if matches!(ch, '±' | '@' | '#' | '$' | '%' | '&' | '+' | '<' | '=' | '>' | '[' | ']' | '^' | '{' | '}')
@@ -9621,6 +9640,31 @@ mod redraw_chrome_tests {
                 let pixels = bus.read_bytes(base + (y as u32 - 9 + row as u32) * 800 + 100, 15);
                 let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
                 assert_eq!(&ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_paragraph_signs_match_modal_dialog_ink_and_advance() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText. Check decoded dialog text and raw TextEdit bytes.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "¶¶", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 14);
+            assert_eq!(TrapDispatcher::fb_measure_string("¶¶", 0, size), advance);
+            assert_eq!(super::get_glyph(0, size, char::from(0xA6)).unwrap().0.advance, 7);
+            for row in 0..15 {
+                let expected = [
+                    ".......", ".......", ".#####.", "##.#.#.", "##.#.#.",
+                    "##.#.#.", ".###.#.", "...#.#.", "...#.#.", "...#.#.",
+                    "...#.#.", ".......", ".......", ".......", ".......",
+                ][row as usize].repeat(2);
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 14);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected, "size {size}, row {row}");
             }
         }
     }
