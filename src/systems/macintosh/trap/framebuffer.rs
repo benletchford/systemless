@@ -28,11 +28,17 @@ pub(super) fn get_glyph(
     size: i16,
     ch: char,
 ) -> Option<(&'static Glyph, &'static [u8])> {
-    if matches!(ch, '_' | '?' | '/' | '\\')
+    if matches!(ch, '|' | '_' | '?' | '/' | '\\')
         && font == crate::quickdraw::fonts::FONT_CHICAGO
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
     {
+        if ch == '|' {
+            const VERTICAL_BAR: Glyph = Glyph {
+                width: 2, height: 11, origin_x: 2, origin_y: -9, advance: 5, data_offset: 0,
+            };
+            return Some((&VERTICAL_BAR, &[255; 22]));
+        }
         if ch == '_' {
             // Chicago leaves the first column blank and draws below the baseline.
             const UNDERSCORE: Glyph = Glyph {
@@ -9568,6 +9574,26 @@ mod redraw_chrome_tests {
                 let pixels = bus.read_bytes(base + (y as u32 - 9 + row as u32) * 800 + 100, 15);
                 let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
                 assert_eq!(&ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_vertical_bars_match_modal_dialog_ink_and_advance() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText. Check the leading gap and baseline.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "||", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 10);
+            assert_eq!(TrapDispatcher::fb_measure_string("||", 0, size), advance);
+            for row in 0..15 {
+                let expected = if (2..=12).contains(&row) { "..##...##." } else { ".........." };
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 10);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected, "size {size}, row {row}");
             }
         }
     }
