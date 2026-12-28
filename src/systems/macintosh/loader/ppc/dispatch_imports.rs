@@ -1279,6 +1279,7 @@ pub(crate) fn dispatch_supported_import(
         | PpcImportDispatcherTarget::OpColor | PpcImportDispatcherTarget::HiliteColor
         | PpcImportDispatcherTarget::PmForeColor | PpcImportDispatcherTarget::PmBackColor
         | PpcImportDispatcherTarget::Color2Index | PpcImportDispatcherTarget::Index2Color
+        | PpcImportDispatcherTarget::CMY2RGB | PpcImportDispatcherTarget::RGB2CMY
         | PpcImportDispatcherTarget::HSL2RGB | PpcImportDispatcherTarget::RGB2HSL
         | PpcImportDispatcherTarget::RGB2HSV | PpcImportDispatcherTarget::HSV2RGB
         | PpcImportDispatcherTarget::SetRect | PpcImportDispatcherTarget::Pt2Rect

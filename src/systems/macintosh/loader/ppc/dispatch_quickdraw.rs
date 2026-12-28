@@ -563,6 +563,27 @@ pub(super) fn dispatch_quickdraw_import(
             }
             Some(PpcImportAction::ReturnPreserve)
         }
+        PpcImportDispatcherTarget::CMY2RGB | PpcImportDispatcherTarget::RGB2CMY => {
+            // Color Picker (Inside Macintosh V-175). Both records contain three
+            // unsigned 16-bit fractions. Read all channels before writing.
+            let (src, dst) = (cpu.gpr[3], cpu.gpr[4]);
+            if src != 0
+                && src.checked_add(5).is_some()
+                && dst != 0
+                && ppc_memory_can_write_bytes(memory, dst, 6)
+            {
+                let Some(color) = ppc_read_rgb_color(memory, src) else {
+                    return Some(PpcImportAction::ReturnPreserve);
+                };
+                let complement = PpcRgbColor {
+                    red: !color.red,
+                    green: !color.green,
+                    blue: !color.blue,
+                };
+                let _ = ppc_write_rgb_color(memory, dst, complement);
+            }
+            Some(PpcImportAction::ReturnPreserve)
+        }
         PpcImportDispatcherTarget::HSL2RGB => {
             ppc_hsl2rgb(memory, cpu.gpr[3], cpu.gpr[4]);
             Some(PpcImportAction::ReturnPreserve)
