@@ -2659,6 +2659,7 @@ pub(super) fn get_glyph(
     ch: char,
 ) -> Option<(&'static crate::quickdraw::fonts::Glyph, &'static [u8])> {
     // PPC text passes MacRoman bytes widened to char without Unicode decoding.
+    const INFINITY: char = 0xB0u8 as char;
     const CAPITAL_SLASHED_O: char = 0xAFu8 as char;
     const CAPITAL_AE: char = 0xAEu8 as char;
     const NOT_EQUAL: char = 0xADu8 as char;
@@ -2670,13 +2671,24 @@ pub(super) fn get_glyph(
     const SECTION_SIGN: char = 0xA4u8 as char;
     // Match the Chicago 12 glyphs in Mac OS 8.1 edit fields.
     // Chicago 12 on Mac OS 8.1 mirrors the two braces within five-pixel cells.
-    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | CAPITAL_SLASHED_O | PLUS_MINUS)
+    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | CAPITAL_SLASHED_O | INFINITY | PLUS_MINUS)
         && font == PPC_QD_TEXT_FONT_DEFAULT
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
     {
         use crate::quickdraw::fonts::Glyph;
         use std::sync::LazyLock;
+
+        if ch == INFINITY {
+            const SYMBOL: Glyph = Glyph {
+                width: 7, height: 4, origin_x: 1, origin_y: -6, advance: 9, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 28]> = LazyLock::new(|| {
+                let rows = [0b0110110, 0b1011001, 0b1001101, 0b0110110];
+                std::array::from_fn(|i| if rows[i / 7] & (64 >> (i % 7)) != 0 { 255 } else { 0 })
+            });
+            return Some((&SYMBOL, &*INK));
+        }
 
         if ch == CAPITAL_SLASHED_O {
             // The upper tip of the slash extends into the next cell.
