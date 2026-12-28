@@ -1072,3 +1072,64 @@ fn dispose_desc_restores_a_null_descriptor() {
         u32::from_be_bytes(*b"null")
     );
 }
+
+#[test]
+fn resource_flag_imports_preserve_lock_and_purge_flags() {
+    let mut app = loaded_with(b"NewHandle");
+    app.cpu.gpr[3] = 19;
+    run_test_import(&mut app, PpcImportDispatcherTarget::NewHandle { clear: false });
+    let handle = app.cpu.gpr[3];
+    assert_ne!(handle, 0);
+    app.cpu.gpr[4] = 0xc0;
+    run_test_import(&mut app, PpcImportDispatcherTarget::HSetState);
+
+    for (name, expected) in [("HSetRBit", 0xe0), ("HClrRBit", 0xc0)] {
+        let target = dispatcher_target_for_import("InterfaceLib", name);
+        assert_ne!(target, PpcImportDispatcherTarget::Unsupported, "{name}");
+        app.cpu.gpr[3] = handle;
+        run_test_import(&mut app, target);
+        run_test_import(&mut app, PpcImportDispatcherTarget::MemError);
+        assert_eq!(app.cpu.gpr[3], 0);
+        app.cpu.gpr[3] = handle;
+        run_test_import(&mut app, PpcImportDispatcherTarget::HGetState);
+        assert_eq!(app.cpu.gpr[3], expected);
+    }
+}
+
+#[test]
+fn clear_resource_flag_on_attached_handle() {
+    let mut app = loaded_with(b"NewHandle");
+    app.cpu.gpr[3] = 23;
+    run_test_import(&mut app, PpcImportDispatcherTarget::NewHandle { clear: false });
+    let handle = app.cpu.gpr[3];
+    app.cpu.gpr[4] = u32::from_be_bytes(*b"RBIT");
+    app.cpu.gpr[5] = 172;
+    app.cpu.gpr[6] = 0;
+    run_test_import(&mut app, PpcImportDispatcherTarget::AddResource);
+    assert_eq!(app.test_resource_error(), PPC_NO_ERR);
+    for expected in [0x20, 0] {
+        app.cpu.gpr[3] = handle;
+        run_test_import(&mut app, PpcImportDispatcherTarget::HGetState);
+        assert_eq!(app.cpu.gpr[3] & 0x20, expected);
+        if expected != 0 {
+            app.cpu.gpr[3] = handle;
+            run_test_import(&mut app, dispatcher_target_for_import("InterfaceLib", "HClrRBit"));
+        }
+    }
+}
+
+#[test]
+fn resource_flag_errors_for_nil_master_pointers() {
+    let mut app = loaded_with(b"NewEmptyHandle");
+    run_test_import(&mut app, PpcImportDispatcherTarget::NewEmptyHandle);
+    let empty = app.cpu.gpr[3];
+    assert_ne!(empty, 0);
+    for name in ["HSetRBit", "HClrRBit"] {
+        for handle in [0, empty] {
+            app.cpu.gpr[3] = handle;
+            run_test_import(&mut app, dispatcher_target_for_import("InterfaceLib", name));
+            run_test_import(&mut app, PpcImportDispatcherTarget::MemError);
+            assert_eq!(app.cpu.gpr[3] as i16, -109);
+        }
+    }
+}
