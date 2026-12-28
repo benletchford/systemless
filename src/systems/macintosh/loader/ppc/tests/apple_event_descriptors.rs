@@ -286,7 +286,7 @@ fn native_ppc_apple_event_lists_are_countable_and_disposable() {
             ),
             PpcImportAction::Return(0),
         );
-        assert_eq!(memory.read_u32_be(0x1100), Some(0));
+        assert_eq!(memory.read_u32_be(0x1100), Some(PPC_TYPE_NULL));
         assert_eq!(memory.read_u32_be(0x1104), Some(0));
         assert!(handles.is_empty());
 
@@ -381,7 +381,7 @@ fn native_ppc_apple_event_descriptors_own_and_dispose_guest_data() {
         ),
         PpcImportAction::Return(0)
     );
-    assert_eq!(memory.read_u32_be(0x1100), Some(0));
+    assert_eq!(memory.read_u32_be(0x1100), Some(PPC_TYPE_NULL));
     assert_eq!(memory.read_u32_be(0x1104), Some(0));
     assert!(handles.is_empty());
 }
@@ -443,7 +443,7 @@ fn apple_event_descriptor_handles_are_immediately_process_owned_and_cross_isa_vi
     );
 
     assert_eq!(native.cpu.gpr[3] as u16 as i16, PPC_NO_ERR);
-    assert_eq!(native.memory.read_u32_be(descriptor), Some(0));
+    assert_eq!(native.memory.read_u32_be(descriptor), Some(PPC_TYPE_NULL));
     assert_eq!(native.memory.read_u32_be(descriptor + 4), Some(0));
     assert_eq!(native.memory.read_u32_be(handle), Some(0));
     let manager = context.memory_manager_mut();
@@ -1503,7 +1503,7 @@ fn native_ppc_dispose_token_falls_back_after_unhandled_callback() {
     );
 
     assert_eq!(native.cpu.gpr[3], ppc_i16_result(PPC_NO_ERR));
-    assert_eq!(native.memory.read_u32_be(token), Some(0));
+    assert_eq!(native.memory.read_u32_be(token), Some(PPC_TYPE_NULL));
     assert_eq!(native.memory.read_u32_be(token + 4), Some(0));
     assert_eq!(context.memory_manager_mut().native_allocation(handle), None);
     assert!(native.apple_events.pending_token_disposals.is_empty());

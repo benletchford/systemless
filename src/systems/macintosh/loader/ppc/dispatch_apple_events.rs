@@ -1562,8 +1562,12 @@ pub(super) fn ppc_dispatch_apple_event_compatibility(
                     // copied by value. The guest handle is single-owner and
                     // has already been disposed above.
                 });
-                let _ = memory.write_u32_be(desc, 0);
-                let _ = memory.write_u32_be(desc + 4, 0);
+                let kind = if operation == PpcAppleEventCompatibilityOperation::DisposeDesc {
+                    PPC_TYPE_NULL
+                } else {
+                    0
+                };
+                let _ = ppc_write_ae_desc(memory, desc, kind, 0);
                 PPC_NO_ERR
             }
         }
