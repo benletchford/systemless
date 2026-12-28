@@ -22,6 +22,8 @@ use crate::ui_theme::{
 };
 
 // QuickDraw and TextEdit pass widened MacRoman bytes to get_glyph.
+const MAC_ROMAN_ACUTE: char = 0xABu8 as char;
+const MAC_ROMAN_DIAERESIS: char = 0xACu8 as char;
 const MAC_ROMAN_TRADEMARK: char = 0xAAu8 as char;
 const MAC_ROMAN_PILCROW: char = 0xA6u8 as char;
 const MAC_ROMAN_SECTION: char = 0xA4u8 as char;
@@ -33,7 +35,8 @@ pub(super) fn get_glyph(
     size: i16,
     ch: char,
 ) -> Option<(&'static Glyph, &'static [u8])> {
-    if matches!(ch, MAC_ROMAN_SECTION | MAC_ROMAN_PILCROW | MAC_ROMAN_TRADEMARK | '±' | '|' | '_' | '?' | '/' | '\\')
+    if matches!(ch, MAC_ROMAN_SECTION | MAC_ROMAN_PILCROW | MAC_ROMAN_TRADEMARK
+        | MAC_ROMAN_ACUTE | MAC_ROMAN_DIAERESIS | '±' | '|' | '_' | '?' | '/' | '\\')
         && font == crate::quickdraw::fonts::FONT_CHICAGO
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
@@ -48,6 +51,18 @@ pub(super) fn get_glyph(
             const BAR: [u8; 6] = [255; 6];
             const INK: [[u8; 6]; 9] = [STEM, STEM, BAR, BAR, STEM, STEM, [0; 6], BAR, BAR];
             return Some((&PLUS_MINUS, INK.as_flattened()));
+        }
+        if ch == MAC_ROMAN_ACUTE {
+            const ACUTE: Glyph = Glyph {
+                width: 3, height: 2, origin_x: 2, origin_y: -10, advance: 6, data_offset: 0,
+            };
+            return Some((&ACUTE, &[0, 255, 255, 255, 255, 0]));
+        }
+        if ch == MAC_ROMAN_DIAERESIS {
+            const DIAERESIS: Glyph = Glyph {
+                width: 4, height: 2, origin_x: 1, origin_y: -11, advance: 6, data_offset: 0,
+            };
+            return Some((&DIAERESIS, &[255, 0, 0, 255, 255, 0, 0, 255]));
         }
         if ch == MAC_ROMAN_TRADEMARK {
             const MARK: Glyph = Glyph {
@@ -152,6 +167,8 @@ pub(super) fn chicago_dialog_code(font: i16, size: i16, ch: char) -> Option<char
     let code = match ch {
         '§' => MAC_ROMAN_SECTION,
         '¶' => MAC_ROMAN_PILCROW,
+        '´' => MAC_ROMAN_ACUTE,
+        '¨' => MAC_ROMAN_DIAERESIS,
         '™' => MAC_ROMAN_TRADEMARK,
         _ => return None,
     };
@@ -9654,6 +9671,34 @@ mod redraw_chrome_tests {
                 let pixels = bus.read_bytes(base + (y as u32 - 9 + row as u32) * 800 + 100, 15);
                 let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
                 assert_eq!(&ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_spacing_accents_match_mac_os_dialog_rows() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText, relative to the baseline.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "´¨", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 12);
+            assert_eq!(TrapDispatcher::fb_measure_string("´¨", 0, size), advance);
+            for byte in [0xAB, 0xAC] {
+                assert_eq!(super::get_glyph(0, size, char::from(byte)).unwrap().0.advance, 6);
+            }
+            for row in 0..15 {
+                let expected = match row {
+                    0 => ".......#..#.",
+                    1 => "...##..#..#.",
+                    2 => "..##........",
+                    _ => "............",
+                };
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 12);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected, "size {size}, row {row}");
             }
         }
     }
