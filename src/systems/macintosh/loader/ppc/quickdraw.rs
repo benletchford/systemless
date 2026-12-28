@@ -2658,15 +2658,35 @@ pub(super) fn get_glyph(
     size: i16,
     ch: char,
 ) -> Option<(&'static crate::quickdraw::fonts::Glyph, &'static [u8])> {
+    // PPC text passes MacRoman bytes widened to char without Unicode decoding.
+    const SECTION_SIGN: char = 0xA4u8 as char;
     // Match the Chicago 12 punctuation in Mac OS 8.1 edit fields.
     // Chicago 12 on Mac OS 8.1 mirrors the two braces within five-pixel cells.
-    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}')
+    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN)
         && font == PPC_QD_TEXT_FONT_DEFAULT
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
     {
         use crate::quickdraw::fonts::Glyph;
         use std::sync::LazyLock;
+
+        if ch == SECTION_SIGN {
+            const SECTION: Glyph = Glyph {
+                width: 4, height: 9, origin_x: 1, origin_y: -9, advance: 5, data_offset: 0,
+            };
+            const INK: [[u8; 4]; 9] = [
+                [0, 255, 255, 255],
+                [255, 0, 0, 0],
+                [255, 255, 0, 0],
+                [255, 255, 255, 0],
+                [255, 0, 0, 255],
+                [0, 255, 255, 255],
+                [0, 0, 255, 255],
+                [0, 0, 0, 255],
+                [255, 255, 255, 0],
+            ];
+            return Some((&SECTION, INK.as_flattened()));
+        }
 
         if ch == '^' {
             const CIRCUMFLEX: Glyph = Glyph {
