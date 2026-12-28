@@ -12722,3 +12722,19 @@ fn modal_chicago_pilcrow_matches_mac_os_edit_fields() {
         assert_eq!(&data[glyph.data_offset..][..54], expected);
     }
 }
+
+#[test]
+fn modal_chicago_trademark_matches_mac_os_edit_fields() {
+    let font = PPC_QD_TEXT_FONT_DEFAULT;
+    for size in [0, 12] {
+        assert_eq!(ppc_text_width_bytes(font, size, 0, b"\xAA\xAA\xAA@"), 35);
+        let (glyph, data) = get_glyph(font, size, char::from(0xAAu8)).unwrap();
+        assert_eq!((glyph.origin_x, glyph.origin_y, glyph.advance), (0, -9, 8));
+        assert_eq!((glyph.width, glyph.height), (8, 4));
+        let rows = ["####...#", ".#.##.##", ".#.#.#.#", ".#.#.#.#"];
+        let expected: Vec<u8> = rows.concat().bytes()
+            .map(|b| if b == b'#' { 255 } else { 0 })
+            .collect();
+        assert_eq!(&data[glyph.data_offset..][..32], expected);
+    }
+}
