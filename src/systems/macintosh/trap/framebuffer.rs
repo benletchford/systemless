@@ -21,18 +21,38 @@ use crate::ui_theme::{
     TextFieldState, TextSelectionState, ThemeBitmap, ThemeDrawCtx, ThemeRect, UiThemeId,
 };
 
+// QuickDraw and TextEdit pass widened MacRoman bytes to get_glyph.
+const MAC_ROMAN_SECTION: char = 0xA4u8 as char;
+
 // Keep TextEdit advances, caret placement and drawing on the same 68k
-// strike. Mac OS 8.1 uses six-pixel cells for these punctuation marks.
+// strike using Mac OS 8.1 Chicago 12 metrics.
 pub(super) fn get_glyph(
     font: i16,
     size: i16,
     ch: char,
 ) -> Option<(&'static Glyph, &'static [u8])> {
-    if matches!(ch, '|' | '_' | '?' | '/' | '\\')
+    if matches!(ch, MAC_ROMAN_SECTION | '|' | '_' | '?' | '/' | '\\')
         && font == crate::quickdraw::fonts::FONT_CHICAGO
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
     {
+        if ch == MAC_ROMAN_SECTION {
+            const SECTION: Glyph = Glyph {
+                width: 4, height: 9, origin_x: 1, origin_y: -9, advance: 5, data_offset: 0,
+            };
+            const INK: [[u8; 4]; 9] = [
+                [0, 255, 255, 255],
+                [255, 0, 0, 0],
+                [255, 255, 0, 0],
+                [255, 255, 255, 0],
+                [255, 0, 0, 255],
+                [0, 255, 255, 255],
+                [0, 0, 255, 255],
+                [0, 0, 0, 255],
+                [255, 255, 255, 0],
+            ];
+            return Some((&SECTION, INK.as_flattened()));
+        }
         if ch == '|' {
             const VERTICAL_BAR: Glyph = Glyph {
                 width: 2, height: 11, origin_x: 2, origin_y: -9, advance: 5, data_offset: 0,
@@ -87,11 +107,24 @@ pub(super) fn get_glyph(
     crate::quickdraw::text::get_glyph(font, size, ch)
 }
 
+// Dialog strings have already been decoded. Widened MacRoman 0xA7 denotes
+// sharp s, so translate the Unicode section sign only at decoded call sites.
+pub(super) fn chicago_section_code(font: i16, size: i16, ch: char) -> Option<char> {
+    (ch == '§'
+        && font == crate::quickdraw::fonts::FONT_CHICAGO
+        && matches!(size, 0 | 12)
+        && crate::quickdraw::fonts::bundled_face_in_use(font, 12))
+        .then_some(MAC_ROMAN_SECTION)
+}
+
 fn clipped_text_glyph(
     font: i16,
     size: i16,
     ch: char,
 ) -> Option<(&'static Glyph, &'static [u8])> {
+    if let Some(code) = chicago_section_code(font, size, ch) {
+        return get_glyph(font, size, code);
+    }
     if matches!(ch, '@' | '#' | '$' | '%' | '&' | '+' | '<' | '=' | '>' | '[' | ']' | '^' | '{' | '}')
         && font == crate::quickdraw::fonts::FONT_CHICAGO
         && matches!(size, 0 | 12)
@@ -9574,6 +9607,35 @@ mod redraw_chrome_tests {
                 let pixels = bus.read_bytes(base + (y as u32 - 9 + row as u32) * 800 + 100, 15);
                 let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
                 assert_eq!(&ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_section_signs_match_modal_dialog_ink_and_advance() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText. Check the leading gap and baseline.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "§§", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 10);
+            assert_eq!(TrapDispatcher::fb_measure_string("§§", 0, size), advance);
+            assert_eq!(super::get_glyph(0, size, char::from(0xA4)).unwrap().0.advance, 5);
+            let sharp_s = char::from(0xA7);
+            assert_eq!(
+                super::get_glyph(0, size, sharp_s).unwrap().0.advance,
+                crate::quickdraw::text::get_glyph(0, size, sharp_s).unwrap().0.advance,
+            );
+            for row in 0..15 {
+                let expected = [
+                    ".....", ".....", "..###", ".#...", ".##..", ".###.", ".#..#", "..###",
+                    "...##", "....#", ".###.", ".....", ".....", ".....", ".....",
+                ][row as usize].repeat(2);
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 10);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected, "size {size}, row {row}");
             }
         }
     }
