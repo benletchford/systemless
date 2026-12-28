@@ -9,6 +9,23 @@ fn loaded_with(symbol: &[u8]) -> PpcLoadedApp {
 }
 
 #[test]
+fn cmy_and_rgb_imports_complement_each_channel() {
+    for symbol in ["CMY2RGB", "RGB2CMY"] {
+        let mut app = loaded_with(symbol.as_bytes());
+        let source = [0x00, 0x00, 0x39, 0xb2, 0xff, 0xff];
+        let expected = [0xff, 0xff, 0xc6, 0x4d, 0x00, 0x00];
+        app.memory.write_bytes(SCRATCH, &source).unwrap();
+        app.cpu.gpr[3] = SCRATCH;
+        app.cpu.gpr[4] = SCRATCH + 8;
+        run_test_import(&mut app, dispatcher_target_for_import("InterfaceLib", symbol));
+        for (i, byte) in expected.into_iter().enumerate() {
+            assert_eq!(app.memory.read_u8(SCRATCH + 8 + i as u32), Some(byte));
+            assert_eq!(app.memory.read_u8(SCRATCH + i as u32), Some(source[i]));
+        }
+    }
+}
+
+#[test]
 fn interface_imports_resolve_to_native_targets() {
     for (symbol, target) in [
         ("HMShowBalloon", PpcImportDispatcherTarget::HMShowBalloon),
