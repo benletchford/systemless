@@ -31,11 +31,22 @@ pub(super) fn get_glyph(
     size: i16,
     ch: char,
 ) -> Option<(&'static Glyph, &'static [u8])> {
-    if matches!(ch, MAC_ROMAN_SECTION | '|' | '_' | '?' | '/' | '\\')
+    if matches!(ch, MAC_ROMAN_SECTION | '±' | '|' | '_' | '?' | '/' | '\\')
         && font == crate::quickdraw::fonts::FONT_CHICAGO
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
     {
+        // MacRoman 0xB1 and Unicode share the same value. Chicago's minus
+        // occupies rows -1 and 0 relative to the baseline.
+        if ch == '±' {
+            const PLUS_MINUS: Glyph = Glyph {
+                width: 6, height: 9, origin_x: 1, origin_y: -8, advance: 7, data_offset: 0,
+            };
+            const STEM: [u8; 6] = [0, 0, 255, 255, 0, 0];
+            const BAR: [u8; 6] = [255; 6];
+            const INK: [[u8; 6]; 9] = [STEM, STEM, BAR, BAR, STEM, STEM, [0; 6], BAR, BAR];
+            return Some((&PLUS_MINUS, INK.as_flattened()));
+        }
         if ch == MAC_ROMAN_SECTION {
             const SECTION: Glyph = Glyph {
                 width: 4, height: 9, origin_x: 1, origin_y: -9, advance: 5, data_offset: 0,
@@ -125,11 +136,14 @@ fn clipped_text_glyph(
     if let Some(code) = chicago_section_code(font, size, ch) {
         return get_glyph(font, size, code);
     }
-    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '+' | '<' | '=' | '>' | '[' | ']' | '^' | '{' | '}')
+    if matches!(ch, '±' | '@' | '#' | '$' | '%' | '&' | '+' | '<' | '=' | '>' | '[' | ']' | '^' | '{' | '}')
         && font == crate::quickdraw::fonts::FONT_CHICAGO
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
     {
+        if ch == '±' {
+            return get_glyph(font, size, ch);
+        }
         // Chicago 12 uses a raised, six-pixel-wide circumflex in an eight-pixel cell.
         if ch == '^' {
             const CIRCUMFLEX: Glyph = Glyph {
@@ -9607,6 +9621,30 @@ mod redraw_chrome_tests {
                 let pixels = bus.read_bytes(base + (y as u32 - 9 + row as u32) * 800 + 100, 15);
                 let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
                 assert_eq!(&ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_plus_minus_signs_match_modal_dialog_ink_and_advance() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText. Check the leading gap and baseline.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "±±", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 14);
+            assert_eq!(TrapDispatcher::fb_measure_string("±±", 0, size), advance);
+            for row in 0..15 {
+                let expected = [
+                    ".......", ".......", ".......", "...##..", "...##..",
+                    ".######", ".######", "...##..", "...##..", ".......",
+                    ".######", ".######", ".......", ".......", ".......",
+                ][row as usize].repeat(2);
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 14);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected, "size {size}, row {row}");
             }
         }
     }
