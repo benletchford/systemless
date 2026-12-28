@@ -12671,3 +12671,18 @@ fn modal_chicago_circumflex_matches_mac_os_edit_fields() {
         }
     }
 }
+
+#[test]
+fn modal_chicago_section_sign_matches_mac_os_edit_fields() {
+    // MacRoman 0xA4 in a Mac OS 8.1 NewDialog field.
+    let font = PPC_QD_TEXT_FONT_DEFAULT;
+    for size in [0, 12] {
+        assert_eq!(ppc_text_width_bytes(font, size, 0, b"\xA4\xA4\xA4@"), 26);
+        let (glyph, data) = get_glyph(font, size, char::from(0xA4u8)).unwrap();
+        assert_eq!((glyph.origin_x, glyph.origin_y, glyph.advance), (1, -9, 5));
+        assert_eq!((glyph.width, glyph.height), (4, 9));
+        let rows = [".###", "#...", "##..", "###.", "#..#", ".###", "..##", "...#", "###."];
+        let expected: Vec<u8> = rows.concat().bytes().map(|b| if b == b'#' { 255 } else { 0 }).collect();
+        assert_eq!(&data[glyph.data_offset..][..36], expected);
+    }
+}
