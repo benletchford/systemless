@@ -22,6 +22,7 @@ use crate::ui_theme::{
 };
 
 // QuickDraw and TextEdit pass widened MacRoman bytes to get_glyph.
+const MAC_ROMAN_CAPITAL_AE: char = 0xAEu8 as char;
 const MAC_ROMAN_NOT_EQUAL: char = 0xADu8 as char;
 const MAC_ROMAN_ACUTE: char = 0xABu8 as char;
 const MAC_ROMAN_DIAERESIS: char = 0xACu8 as char;
@@ -37,7 +38,7 @@ pub(super) fn get_glyph(
     ch: char,
 ) -> Option<(&'static Glyph, &'static [u8])> {
     if matches!(ch, MAC_ROMAN_SECTION | MAC_ROMAN_PILCROW | MAC_ROMAN_TRADEMARK
-        | MAC_ROMAN_NOT_EQUAL | MAC_ROMAN_ACUTE | MAC_ROMAN_DIAERESIS | '±' | '|' | '_' | '?' | '/' | '\\')
+        | MAC_ROMAN_CAPITAL_AE | MAC_ROMAN_NOT_EQUAL | MAC_ROMAN_ACUTE | MAC_ROMAN_DIAERESIS | '±' | '|' | '_' | '?' | '/' | '\\')
         && font == crate::quickdraw::fonts::FONT_CHICAGO
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
@@ -53,6 +54,21 @@ pub(super) fn get_glyph(
             const INK: [[u8; 6]; 9] = [STEM, STEM, BAR, BAR, STEM, STEM, [0; 6], BAR, BAR];
             return Some((&PLUS_MINUS, INK.as_flattened()));
         }
+        if ch == MAC_ROMAN_CAPITAL_AE {
+            const LETTER: Glyph = Glyph {
+                width: 10, height: 9, origin_x: 0, origin_y: -9, advance: 10, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 90]> = LazyLock::new(|| {
+                let rows = [
+                    0b0000111111, 0b0001111000, 0b0001111000,
+                    0b0011011000, 0b0011011110, 0b0110011000,
+                    0b0111111000, 0b1100011000, 0b1100011111,
+                ];
+                std::array::from_fn(|i| if rows[i / 10] & (512 >> (i % 10)) != 0 { 255 } else { 0 })
+            });
+            return Some((&LETTER, &*INK));
+        }
+
         if ch == MAC_ROMAN_NOT_EQUAL {
             const SIGN: Glyph = Glyph {
                 width: 5, height: 7, origin_x: 1, origin_y: -7, advance: 7, data_offset: 0,
@@ -182,6 +198,7 @@ pub(super) fn chicago_dialog_code(font: i16, size: i16, ch: char) -> Option<char
     let code = match ch {
         '§' => MAC_ROMAN_SECTION,
         '¶' => MAC_ROMAN_PILCROW,
+        'Æ' => MAC_ROMAN_CAPITAL_AE,
         '≠' => MAC_ROMAN_NOT_EQUAL,
         '´' => MAC_ROMAN_ACUTE,
         '¨' => MAC_ROMAN_DIAERESIS,
@@ -9687,6 +9704,38 @@ mod redraw_chrome_tests {
                 let pixels = bus.read_bytes(base + (y as u32 - 9 + row as u32) * 800 + 100, 15);
                 let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
                 assert_eq!(&ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_capital_ae_matches_mac_os_dialog_rows() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText, relative to the baseline.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "ÆÆ", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 20);
+            assert_eq!(TrapDispatcher::fb_measure_string("ÆÆ", 0, size), advance);
+            let byte = 0xAE;
+            assert_eq!(super::get_glyph(0, size, char::from(byte)).unwrap().0.advance, 10);
+            for row in 0..15 {
+                let cell = match row {
+                    2 => "....######",
+                    3 | 4 => "...####...",
+                    5 => "..##.##...",
+                    6 => "..##.####.",
+                    7 => ".##..##...",
+                    8 => ".######...",
+                    9 => "##...##...",
+                    10 => "##...#####",
+                    _ => "..........",
+                };
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 20);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, cell.repeat(2), "size {size}, row {row}");
             }
         }
     }
