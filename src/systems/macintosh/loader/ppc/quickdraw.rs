@@ -2659,10 +2659,11 @@ pub(super) fn get_glyph(
     ch: char,
 ) -> Option<(&'static crate::quickdraw::fonts::Glyph, &'static [u8])> {
     // PPC text passes MacRoman bytes widened to char without Unicode decoding.
+    const PLUS_MINUS: char = 0xB1u8 as char;
     const SECTION_SIGN: char = 0xA4u8 as char;
     // Match the Chicago 12 punctuation in Mac OS 8.1 edit fields.
     // Chicago 12 on Mac OS 8.1 mirrors the two braces within five-pixel cells.
-    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN)
+    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PLUS_MINUS)
         && font == PPC_QD_TEXT_FONT_DEFAULT
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
@@ -2874,19 +2875,29 @@ pub(super) fn get_glyph(
             return Some((&EQUALS, &INK));
         }
 
-        if ch == '+' {
+        if matches!(ch, '+' | PLUS_MINUS) {
             const PLUS: Glyph = Glyph {
                 width: 6, height: 6, origin_x: 0, origin_y: -7, advance: 7, data_offset: 0,
             };
-            const INK: [u8; 36] = [
+            const INK: [u8; 54] = [
                 0, 0, 255, 255, 0, 0,
                 0, 0, 255, 255, 0, 0,
                 255, 255, 255, 255, 255, 255,
                 255, 255, 255, 255, 255, 255,
                 0, 0, 255, 255, 0, 0,
                 0, 0, 255, 255, 0, 0,
+                // The plus-minus adds a blank row and a two-row minus.
+                0, 0, 0, 0, 0, 0,
+                255, 255, 255, 255, 255, 255,
+                255, 255, 255, 255, 255, 255,
             ];
-            return Some((&PLUS, &INK));
+            if ch == PLUS_MINUS {
+                const PM: Glyph = Glyph {
+                    height: 9, origin_x: 1, origin_y: -8, ..PLUS
+                };
+                return Some((&PM, &INK));
+            }
+            return Some((&PLUS, &INK[..36]));
         }
 
         if ch == '*' {

@@ -12686,3 +12686,21 @@ fn modal_chicago_section_sign_matches_mac_os_edit_fields() {
         assert_eq!(&data[glyph.data_offset..][..36], expected);
     }
 }
+
+#[test]
+fn modal_chicago_plus_minus_matches_mac_os_edit_fields() {
+    let font = PPC_QD_TEXT_FONT_DEFAULT;
+    for size in [0, 12] {
+        assert_eq!(ppc_text_width_bytes(font, size, 0, b"\xB1\xB1\xB1@"), 32);
+        let (glyph, data) = get_glyph(font, size, char::from(0xB1u8)).unwrap();
+        assert_eq!((glyph.origin_x, glyph.origin_y, glyph.advance), (1, -8, 7));
+        assert_eq!((glyph.width, glyph.height), (6, 9));
+        let rows = [
+            "..##..", "..##..", "######", "######", "..##..", "..##..", "......", "######", "######",
+        ];
+        let expected: Vec<u8> = rows.concat().bytes()
+            .map(|b| if b == b'#' { 255 } else { 0 })
+            .collect();
+        assert_eq!(&data[glyph.data_offset..][..54], expected);
+    }
+}
