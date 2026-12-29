@@ -65,6 +65,7 @@ pub enum PpcSystemCompatibilityOperation {
     IuDateString,
     IuDatePString,
     IuLDateString,
+    IuLDateStringC,
     IuTimeStringC,
     IuTimePStringC,
     IuTimeString,
@@ -843,7 +844,8 @@ pub(crate) fn ppc_dispatch_system_compatibility(
             );
             PpcImportAction::ReturnPreserve
         }
-        PpcSystemCompatibilityOperation::IuLDateString => {
+        PpcSystemCompatibilityOperation::IuLDateString
+        | PpcSystemCompatibilityOperation::IuLDateStringC => {
             let intl_handle = cpu.gpr[6];
             crate::date_format::ppc_write_long_date_string(
                 memory,
@@ -851,6 +853,7 @@ pub(crate) fn ppc_dispatch_system_compatibility(
                 cpu.gpr[4] as i16,
                 cpu.gpr[5],
                 intl_handle,
+                matches!(operation, PpcSystemCompatibilityOperation::IuLDateStringC),
             );
             PpcImportAction::ReturnPreserve
         }

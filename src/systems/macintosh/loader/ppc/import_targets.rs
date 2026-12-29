@@ -7130,6 +7130,9 @@ pub(crate) fn dispatcher_target_for_import(
                 PpcSystemCompatibilityOperation::IuClearCache,
             )
         }
+        ("InterfaceLib", "iuldatestring") => PpcImportDispatcherTarget::SystemCompatibility(
+            PpcSystemCompatibilityOperation::IuLDateStringC,
+        ),
         ("InterfaceLib" | "CarbonLib", "LongDateString" | "IULDateString") => {
             PpcImportDispatcherTarget::SystemCompatibility(
                 PpcSystemCompatibilityOperation::IuLDateString,

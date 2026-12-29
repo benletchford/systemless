@@ -87,6 +87,7 @@ pub(crate) fn ppc_write_long_date_string(
     form: i16,
     result: u32,
     intl_handle: u32,
+    c_string: bool,
 ) {
     let seconds = if date_time_ptr != 0 {
         memory.read_u64_be(date_time_ptr).unwrap_or(0) as i64
@@ -94,7 +95,7 @@ pub(crate) fn ppc_write_long_date_string(
         0
     };
     if let Some(date) = crate::time_manager::long_date(seconds) {
-        write_date(memory, date, form, result, intl_handle, false);
+        write_date(memory, date, form, result, intl_handle, c_string);
     }
 }
 
@@ -480,7 +481,7 @@ mod tests {
         for (seconds, expected) in [(-1_i64, "12/31/03"), (146_097 * 86_400, "1/1/04")] {
             memory.write_u32_be(0x1100, (seconds >> 32) as u32).unwrap();
             memory.write_u32_be(0x1104, seconds as u32).unwrap();
-            ppc_write_long_date_string(&mut memory, 0x1100, 0, 0x2200, 0);
+            ppc_write_long_date_string(&mut memory, 0x1100, 0, 0x2200, 0, false);
             let text = crate::loader::ppc::ppc_read_pstring_bytes(&mut memory, 0x2200).unwrap();
             assert_eq!(String::from_utf8(text).unwrap(), expected);
         }
@@ -509,7 +510,7 @@ mod tests {
         let _ = memory.write_u32_be(long_date_time_ptr, 0); // high 32 bits
         let _ = memory.write_u32_be(long_date_time_ptr + 4, timestamp); // low 32 bits
 
-        ppc_write_long_date_string(&mut memory, long_date_time_ptr, 0, result_date_ptr, 0);
+        ppc_write_long_date_string(&mut memory, long_date_time_ptr, 0, result_date_ptr, 0, false);
         let date_bytes =
             crate::loader::ppc::ppc_read_pstring_bytes(&mut memory, result_date_ptr).unwrap();
         assert_eq!(date_bytes, b"4/18/71");
