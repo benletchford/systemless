@@ -111,10 +111,19 @@ pub struct DateTimeRecord {
 
 /// Convert seconds since Jan 1, 1904 00:00:00 into a canonical `DateTimeRecord`.
 pub fn evaluate_seconds_to_date(seconds: u32) -> DateTimeRecord {
-    let day_of_week = ((seconds / SECONDS_PER_DAY + 5) % 7 + 1) as u16;
-    let seconds_today = seconds % SECONDS_PER_DAY;
-    let mut days = seconds / SECONDS_PER_DAY;
+    long_date(i64::from(seconds)).expect("32-bit Mac timestamps fit DateTimeRecord")
+}
 
+/// Decode signed Mac seconds when the calendar year fits DateTimeRecord.
+pub(crate) fn long_date(seconds: i64) -> Option<DateTimeRecord> {
+    let day = i64::from(SECONDS_PER_DAY);
+    let total_days = seconds.div_euclid(day);
+    let day_of_week = ((total_days + 5).rem_euclid(7) + 1) as u16;
+    let seconds_today = seconds.rem_euclid(day) as u32;
+    // Gregorian leap years repeat every 400 years. Keep the loop bounded
+    // even for timestamps near the limits of a signed 64-bit integer.
+    let cycles = total_days.div_euclid(146_097);
+    let mut days = total_days.rem_euclid(146_097) as u32;
     let mut year = MAC_EPOCH_YEAR;
     loop {
         let days_in_year = if is_leap_year(year) { 366 } else { 365 };
@@ -135,15 +144,15 @@ pub fn evaluate_seconds_to_date(seconds: u32) -> DateTimeRecord {
         month += 1;
     }
 
-    DateTimeRecord {
-        year,
+    Some(DateTimeRecord {
+        year: u16::try_from(i64::from(year) + cycles * 400).ok()?,
         month,
         day: (days + 1) as u16,
         hour: (seconds_today / SECONDS_PER_HOUR) as u16,
         minute: ((seconds_today % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE) as u16,
         second: (seconds_today % SECONDS_PER_MINUTE) as u16,
         day_of_week,
-    }
+    })
 }
 
 /// Convert a `DateTimeRecord` into seconds since Jan 1, 1904 00:00:00.

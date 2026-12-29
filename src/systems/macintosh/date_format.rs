@@ -19,6 +19,24 @@ pub(crate) fn ppc_write_date_string(
     intl_handle: u32,
     c_string: bool,
 ) {
+    write_date(
+        memory,
+        crate::time_manager::evaluate_seconds_to_date(seconds),
+        form,
+        result,
+        intl_handle,
+        c_string,
+    );
+}
+
+fn write_date(
+    memory: &mut PpcSectionMem,
+    date: crate::time_manager::DateTimeRecord,
+    form: i16,
+    result: u32,
+    intl_handle: u32,
+    c_string: bool,
+) {
     let resource = if intl_handle == 0 {
         TrapDispatcher::system_intl_default_body(if form == 0 { 0 } else { 1 })
     } else {
@@ -27,7 +45,8 @@ pub(crate) fn ppc_write_date_string(
             .filter(|ptr| *ptr != 0)
             .and_then(|ptr| ppc_memory_read_bytes(memory, ptr, if form == 0 { 10 } else { 332 }))
     };
-    let Some(bytes) = resource.and_then(|resource| format_date(seconds, form, &resource)) else {
+    let Some(bytes) = resource.and_then(|resource| format_calendar_date(date, form, &resource))
+    else {
         return;
     };
     write_formatted(memory, result, &bytes, c_string);
@@ -70,11 +89,13 @@ pub(crate) fn ppc_write_long_date_string(
     intl_handle: u32,
 ) {
     let seconds = if date_time_ptr != 0 {
-        memory.read_u32_be(date_time_ptr + 4).unwrap_or(0)
+        memory.read_u64_be(date_time_ptr).unwrap_or(0) as i64
     } else {
         0
     };
-    ppc_write_date_string(memory, seconds, form, result, intl_handle, false);
+    if let Some(date) = crate::time_manager::long_date(seconds) {
+        write_date(memory, date, form, result, intl_handle, false);
+    }
 }
 
 // LongTimeString formats a 64-bit LongDateTime record.
@@ -131,7 +152,18 @@ fn suffix_string(bytes: &[u8]) -> &[u8] {
 }
 
 pub(crate) fn format_date(seconds: u32, form: i16, resource: &[u8]) -> Option<Vec<u8>> {
-    let date = crate::time_manager::evaluate_seconds_to_date(seconds);
+    format_calendar_date(
+        crate::time_manager::evaluate_seconds_to_date(seconds),
+        form,
+        resource,
+    )
+}
+
+fn format_calendar_date(
+    date: crate::time_manager::DateTimeRecord,
+    form: i16,
+    resource: &[u8],
+) -> Option<Vec<u8>> {
     if form == 0 {
         let flags = *resource.get(8)?;
         let month = decimal(date.month, if flags & 0x40 != 0 { 2 } else { 1 });
@@ -437,6 +469,20 @@ mod tests {
             ppc_write_long_time_string(&mut memory, 0x4000, true, 0x5000, 0);
             let output = crate::loader::ppc::ppc_read_pstring_bytes(&mut memory, 0x5000).unwrap();
             assert_eq!(output, expected.as_bytes(), "seconds = {seconds}");
+        }
+    }
+
+    #[test]
+    fn long_dates_span_the_mac_epoch_and_unsigned_rollover() {
+        let mut memory = PpcSectionMem::default();
+        memory.add_region(0x1100, vec![0; 8]);
+        memory.add_region(0x2200, vec![0; 256]);
+        for (seconds, expected) in [(-1_i64, "12/31/03"), (146_097 * 86_400, "1/1/04")] {
+            memory.write_u32_be(0x1100, (seconds >> 32) as u32).unwrap();
+            memory.write_u32_be(0x1104, seconds as u32).unwrap();
+            ppc_write_long_date_string(&mut memory, 0x1100, 0, 0x2200, 0);
+            let text = crate::loader::ppc::ppc_read_pstring_bytes(&mut memory, 0x2200).unwrap();
+            assert_eq!(String::from_utf8(text).unwrap(), expected);
         }
     }
 
