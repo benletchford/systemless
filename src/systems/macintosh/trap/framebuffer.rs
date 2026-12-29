@@ -33,6 +33,8 @@ const MAC_ROMAN_INVERTED_QUESTION: char = 0xC0u8 as char;
 const MAC_ROMAN_INVERTED_EXCLAMATION: char = 0xC1u8 as char;
 const MAC_ROMAN_LOGICAL_NOT: char = 0xC2u8 as char;
 const MAC_ROMAN_SQUARE_ROOT: char = 0xC3u8 as char;
+const MAC_ROMAN_APPROX: char = 0xC5u8 as char;
+const MAC_ROMAN_INCREMENT: char = 0xC6u8 as char;
 const MAC_ROMAN_LOWER_AE: char = 0xBEu8 as char;
 const MAC_ROMAN_LOWER_SLASHED_O: char = 0xBFu8 as char;
 const MAC_ROMAN_LESS_EQUAL: char = 0xB2u8 as char;
@@ -59,6 +61,7 @@ pub(super) fn get_glyph(
         | MAC_ROMAN_PI | MAC_ROMAN_INTEGRAL
         | MAC_ROMAN_FEMININE_ORDINAL | MAC_ROMAN_MASCULINE_ORDINAL
         | MAC_ROMAN_LOGICAL_NOT | MAC_ROMAN_SQUARE_ROOT
+        | MAC_ROMAN_APPROX | MAC_ROMAN_INCREMENT
         | MAC_ROMAN_LOWER_AE | MAC_ROMAN_LOWER_SLASHED_O
         | MAC_ROMAN_INVERTED_QUESTION | MAC_ROMAN_INVERTED_EXCLAMATION
         | MAC_ROMAN_LESS_EQUAL | MAC_ROMAN_GREATER_EQUAL
@@ -190,6 +193,36 @@ pub(super) fn get_glyph(
                 [255, 255, 255, 0, 255, 0, 0],
                 [0, 255, 255, 255, 255, 0, 0],
                 [0, 0, 255, 255, 0, 0, 0],
+            ];
+            return Some((&SYMBOL, INK.as_flattened()));
+        }
+        if ch == MAC_ROMAN_APPROX {
+            const SYMBOL: Glyph = Glyph {
+                width: 5, height: 5, origin_x: 1, origin_y: -6, advance: 7, data_offset: 0,
+            };
+            const INK: [[u8; 5]; 5] = [
+                [0, 255, 255, 0, 255],
+                [255, 0, 255, 255, 0],
+                [0, 0, 0, 0, 0],
+                [0, 255, 255, 0, 255],
+                [255, 0, 255, 255, 0],
+            ];
+            return Some((&SYMBOL, INK.as_flattened()));
+        }
+        if ch == MAC_ROMAN_INCREMENT {
+            const SYMBOL: Glyph = Glyph {
+                width: 8, height: 9, origin_x: 0, origin_y: -9, advance: 8, data_offset: 0,
+            };
+            const INK: [[u8; 8]; 9] = [
+                [0, 0, 0, 255, 255, 0, 0, 0],
+                [0, 0, 0, 255, 255, 0, 0, 0],
+                [0, 0, 255, 255, 255, 0, 0, 0],
+                [0, 0, 255, 0, 255, 255, 0, 0],
+                [0, 0, 255, 0, 255, 255, 0, 0],
+                [0, 255, 255, 0, 255, 255, 255, 0],
+                [0, 255, 0, 0, 0, 255, 255, 0],
+                [255, 255, 0, 0, 0, 255, 255, 0],
+                [255, 255, 255, 255, 255, 255, 255, 255],
             ];
             return Some((&SYMBOL, INK.as_flattened()));
         }
@@ -451,6 +484,8 @@ pub(super) fn chicago_dialog_code(font: i16, size: i16, ch: char) -> Option<char
         '¡' => MAC_ROMAN_INVERTED_EXCLAMATION,
         '¬' => MAC_ROMAN_LOGICAL_NOT,
         '√' => MAC_ROMAN_SQUARE_ROOT,
+        '≈' => MAC_ROMAN_APPROX,
+        '∆' => MAC_ROMAN_INCREMENT,
         'æ' => MAC_ROMAN_LOWER_AE,
         'ø' => MAC_ROMAN_LOWER_SLASHED_O,
         '≤' => MAC_ROMAN_LESS_EQUAL,
@@ -9993,6 +10028,39 @@ mod redraw_chrome_tests {
                     _ => "..............",
                 };
                 let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 14);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_approx_and_increment_match_mac_os_edit_text() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText cells, including the gap between waves.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "≈∆", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 15);
+            assert_eq!(TrapDispatcher::fb_measure_string("≈∆", 0, size), advance);
+            for (byte, width) in [(0xC5, 7), (0xC6, 8)] {
+                assert_eq!(super::get_glyph(0, size, char::from(byte)).unwrap().0.advance, width);
+            }
+            for row in 0..15 {
+                let expected = match row {
+                    2 | 3 => "..........##...",
+                    4 => ".........###...",
+                    5 => "..##.#...#.##..",
+                    6 => ".#.##....#.##..",
+                    7 => "........##.###.",
+                    8 => "..##.#..#...##.",
+                    9 => ".#.##..##...##.",
+                    10 => ".......########",
+                    _ => "...............",
+                };
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 15);
                 let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
                 assert_eq!(ink, expected, "size {size}, row {row}");
             }
