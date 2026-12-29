@@ -3140,3 +3140,18 @@ fn get_next_device_returns_the_linked_handle() {
     assert_eq!(probe.unsupported_import_index, None);
     assert_eq!(loaded.cpu.gpr[3], PPC_MAIN_GDEVICE);
 }
+
+#[test]
+fn set_gdevice_publishes_selected_handle_in_low_memory() {
+    let pef = synthetic_pef_with_import(b"SetGDevice");
+    let mut app = load_pef_application(&pef).unwrap();
+    const THE_GDEVICE: u32 = 0x0cc8;
+    app.memory.write_u32_be(THE_GDEVICE, 0).unwrap();
+    app.cpu.gpr[3] = PPC_MAIN_GDEVICE;
+
+    let probe = app.run_with_hle_imports(64);
+
+    assert_eq!(probe.handled_import_count, 1);
+    assert_eq!(probe.unsupported_import_index, None);
+    assert_eq!(app.memory.read_u32_be(THE_GDEVICE), Some(PPC_MAIN_GDEVICE));
+}
