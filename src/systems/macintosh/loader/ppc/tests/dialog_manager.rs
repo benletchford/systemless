@@ -13066,6 +13066,35 @@ fn modal_chicago_ordinal_indicators_match_mac_os_edit_fields() {
 }
 
 #[test]
+fn modal_chicago_oe_ligatures_match_mac_os_edit_fields() {
+    // Mac OS 8.1 NewDialog, MacRoman ŒŒŒ@ and œœœ@.
+    let font = PPC_QD_TEXT_FONT_DEFAULT;
+    let cases: [(u8, u8, &[&str]); 2] = [
+        (0xCE, 11, &[
+            "..#########", ".##..##....", "##...##....", "##...##....", "##...#####.",
+            "##...##....", "##...##....", ".##..##....", "..#########",
+        ]),
+        (0xCF, 12, &[
+            "..####.###..", ".##..##..##.", ".##..##..##.", ".##..######.",
+            ".##..##.....", ".##..##.....", "..####.####.",
+        ]),
+    ];
+    for size in [0, 12] {
+        for (byte, width, rows) in cases {
+            let (glyph, data) = get_glyph(font, size, char::from(byte)).unwrap();
+            assert_eq!((glyph.width, glyph.height, glyph.advance), (width, rows.len() as u8, width));
+            assert_eq!((glyph.origin_x, glyph.origin_y), (0, -(rows.len() as i8)));
+            let expected: Vec<_> = rows.iter().flat_map(|row| row.bytes())
+                .map(|b| if b == b'#' { 255 } else { 0 }).collect();
+            let start = glyph.data_offset;
+            assert_eq!(&data[start..start + expected.len()], expected, "byte {byte:#x}");
+            let text = [byte, byte, byte, b'@'];
+            assert_eq!(ppc_text_width_bytes(font, size, 0, &text), 3 * i16::from(width) + 11);
+        }
+    }
+}
+
+#[test]
 fn modal_chicago_tildes_match_mac_os_edit_field() {
     // Mac OS 8.1 NewDialog, MacRoman ÃÃÃ@ and ÕÕÕ@.
     let font = PPC_QD_TEXT_FONT_DEFAULT;
