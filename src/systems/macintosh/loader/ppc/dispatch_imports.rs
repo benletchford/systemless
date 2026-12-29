@@ -1933,6 +1933,7 @@ pub(crate) fn dispatch_supported_import(
         | PpcImportDispatcherTarget::AERemoveEventHandler
         | PpcImportDispatcherTarget::AEGetEventHandler
         | PpcImportDispatcherTarget::AEInstallSpecialHandler
+        | PpcImportDispatcherTarget::AERemoveSpecialHandler
         | PpcImportDispatcherTarget::AEProcessAppleEvent
         | PpcImportDispatcherTarget::AESetInteractionAllowed
         | PpcImportDispatcherTarget::AEGetInteractionAllowed
