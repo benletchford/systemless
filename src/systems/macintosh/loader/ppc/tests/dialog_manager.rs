@@ -12927,3 +12927,31 @@ fn modal_chicago_capital_ae_matches_mac_os_edit_fields() {
         }
     }
 }
+
+#[test]
+fn modal_chicago_pi_and_integral_match_mac_os_edit_fields() {
+    let font = PPC_QD_TEXT_FONT_DEFAULT;
+    // Chicago 12 in a Mac OS 8.1 NewDialog field, including the integral's descender.
+    for (byte, top, width, rows) in [
+        (0xB9, -7, 8, &[
+            "########", ".##..##.", ".##..##.", ".##..##.", ".##..##.", ".##..##.", ".##..##.",
+        ][..]),
+        (0xBA, -9, 6, &[
+            "...###", "..##..", "..##..", "..##..", "..##..", "..##..",
+            "..##..", "..##..", "..##..", "..##..", "###...",
+        ][..]),
+    ] {
+        for size in [0, 12] {
+            assert_eq!(ppc_text_width_bytes(font, size, 0, &[byte, byte, byte, b'@']), 3 * width + 11);
+            let (glyph, data) = get_glyph(font, size, char::from(byte)).unwrap();
+            assert_eq!((glyph.origin_x, glyph.origin_y), (0, top));
+            assert_eq!(i16::from(glyph.advance), width);
+            assert_eq!((glyph.width as usize, glyph.height as usize), (width as usize, rows.len()));
+            for (y, row) in rows.iter().enumerate() {
+                let start = glyph.data_offset + y * row.len();
+                let expected: Vec<_> = row.bytes().map(|b| if b == b'#' { 255 } else { 0 }).collect();
+                assert_eq!(&data[start..start + row.len()], expected);
+            }
+        }
+    }
+}
