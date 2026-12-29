@@ -2,6 +2,18 @@
 
 use super::*;
 
+pub(super) fn screen_device(
+    memory: &mut PpcSectionMem,
+    target: PpcImportDispatcherTarget,
+) -> PpcImportAction {
+    let address = match target {
+        PpcImportDispatcherTarget::GetMainDevice => PPC_MAIN_DEVICE_ADDR,
+        PpcImportDispatcherTarget::GetDeviceList => PPC_DEVICE_LIST_ADDR,
+        _ => unreachable!(),
+    };
+    PpcImportAction::Return(memory.read_u32_be(address).unwrap_or(PPC_MAIN_GDEVICE))
+}
+
 pub(super) struct PpcGraphicsDeviceDispatchContext<'a> {
     pub(super) binding: &'a PpcImportBinding,
     pub(super) cpu: &'a mut PpcCpu,
@@ -83,7 +95,7 @@ pub(super) fn dispatch_graphics_device_import(
             Some(PpcImportAction::ReturnPreserve)
         }
         PpcImportDispatcherTarget::GetDeviceList | PpcImportDispatcherTarget::GetMainDevice => {
-            Some(PpcImportAction::Return(PPC_MAIN_GDEVICE))
+            Some(screen_device(memory, binding.dispatcher_target))
         }
         PpcImportDispatcherTarget::GetMaxDevice => {
             let device = ppc_read_rect(memory, cpu.gpr[3])

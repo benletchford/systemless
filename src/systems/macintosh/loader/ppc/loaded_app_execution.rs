@@ -1453,7 +1453,7 @@ impl PpcLoadedApp {
                         }
                         PpcImportDispatcherTarget::GetMainDevice
                         | PpcImportDispatcherTarget::GetDeviceList => {
-                            PpcImportAction::Return(PPC_MAIN_GDEVICE)
+                            dispatch_graphics_devices::screen_device(memory, *dispatcher_target)
                         }
                         PpcImportDispatcherTarget::DialogCompatibility(
                             PpcDialogCompatibilityOperation::IsDialogEvent,
