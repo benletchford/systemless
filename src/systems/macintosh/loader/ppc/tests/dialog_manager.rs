@@ -12955,3 +12955,25 @@ fn modal_chicago_pi_and_integral_match_mac_os_edit_fields() {
         }
     }
 }
+
+#[test]
+fn modal_chicago_ordinal_indicators_match_mac_os_edit_fields() {
+    let font = PPC_QD_TEXT_FONT_DEFAULT;
+    // Mac OS 8.1 NewDialog, Chicago 12. Both indicators have a raised underline.
+    for (byte, rows) in [
+        (0xBB, [".###.", "...##", ".####", "##.##", ".####", ".....", "#####"]),
+        (0xBC, [".###.", "##.##", "##.##", "##.##", ".###.", ".....", "#####"]),
+    ] {
+        for size in [0, 12] {
+            assert_eq!(ppc_text_width_bytes(font, size, 0, &[byte, byte, byte, b'@']), 29);
+            let (glyph, data) = get_glyph(font, size, char::from(byte)).unwrap();
+            assert_eq!((glyph.origin_x, glyph.origin_y, glyph.advance), (1, -9, 6));
+            assert_eq!((glyph.width, glyph.height), (5, 7));
+            for (y, row) in rows.iter().enumerate() {
+                let start = glyph.data_offset + y * row.len();
+                let expected: Vec<_> = row.bytes().map(|b| if b == b'#' { 255 } else { 0 }).collect();
+                assert_eq!(&data[start..start + row.len()], expected);
+            }
+        }
+    }
+}

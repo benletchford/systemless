@@ -2673,19 +2673,38 @@ pub(super) fn get_glyph(
     const PRODUCT: char = 0xB8u8 as char;
     const PI: char = 0xB9u8 as char;
     const INTEGRAL: char = 0xBAu8 as char;
+    const FEMININE_ORDINAL: char = 0xBBu8 as char;
+    const MASCULINE_ORDINAL: char = 0xBCu8 as char;
     const LESS_EQUAL: char = 0xB2u8 as char;
     const GREATER_EQUAL: char = 0xB3u8 as char;
     const PLUS_MINUS: char = 0xB1u8 as char;
     const SECTION_SIGN: char = 0xA4u8 as char;
     // Match the Chicago 12 glyphs in Mac OS 8.1 edit fields.
     // Chicago 12 on Mac OS 8.1 mirrors the two braces within five-pixel cells.
-    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | CAPITAL_SLASHED_O | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL | MICRO_SIGN | PARTIAL_DIFFERENTIAL | SUMMATION | PRODUCT | PI | INTEGRAL)
+    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | CAPITAL_SLASHED_O | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL | MICRO_SIGN | PARTIAL_DIFFERENTIAL | SUMMATION | PRODUCT | PI | INTEGRAL | FEMININE_ORDINAL | MASCULINE_ORDINAL)
         && font == PPC_QD_TEXT_FONT_DEFAULT
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
     {
         use crate::quickdraw::fonts::Glyph;
         use std::sync::LazyLock;
+
+        if matches!(ch, FEMININE_ORDINAL | MASCULINE_ORDINAL) {
+            const ORDINAL: Glyph = Glyph {
+                width: 5, height: 7, origin_x: 1, origin_y: -9, advance: 6, data_offset: 0,
+            };
+            fn ink(rows: [u8; 7]) -> [u8; 35] {
+                std::array::from_fn(|i| if rows[i / 5] & (16 >> (i % 5)) != 0 { 255 } else { 0 })
+            }
+            static FEMININE: LazyLock<[u8; 35]> = LazyLock::new(|| ink([
+                0b01110, 0b00011, 0b01111, 0b11011, 0b01111, 0, 0b11111,
+            ]));
+            static MASCULINE: LazyLock<[u8; 35]> = LazyLock::new(|| ink([
+                0b01110, 0b11011, 0b11011, 0b11011, 0b01110, 0, 0b11111,
+            ]));
+            let data = if ch == FEMININE_ORDINAL { &*FEMININE } else { &*MASCULINE };
+            return Some((&ORDINAL, data));
+        }
 
         if matches!(ch, MICRO_SIGN | PARTIAL_DIFFERENTIAL) {
             const PARTIAL: Glyph = Glyph {
