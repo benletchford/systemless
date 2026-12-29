@@ -84,6 +84,7 @@ pub(crate) fn ppc_write_long_time_string(
     want_seconds: bool,
     result: u32,
     intl_handle: u32,
+    c_string: bool,
 ) {
     // LongDateTime counts signed seconds from midnight on January 1, 1904.
     // Only the time of day is needed, including for dates before the epoch.
@@ -98,7 +99,7 @@ pub(crate) fn ppc_write_long_time_string(
     } else {
         0
     };
-    ppc_write_time_string(memory, seconds, want_seconds, result, intl_handle, false);
+    ppc_write_time_string(memory, seconds, want_seconds, result, intl_handle, c_string);
 }
 
 fn decimal(value: u16, width: usize) -> Vec<u8> {
@@ -434,7 +435,7 @@ mod tests {
             (60_000 * 86_400 + 42, "12:00:42 AM"),
         ] {
             memory.write_bytes(0x4000, &seconds.to_be_bytes()).unwrap();
-            ppc_write_long_time_string(&mut memory, 0x4000, true, 0x5000, 0);
+            ppc_write_long_time_string(&mut memory, 0x4000, true, 0x5000, 0, false);
             let output = crate::loader::ppc::ppc_read_pstring_bytes(&mut memory, 0x5000).unwrap();
             assert_eq!(output, expected.as_bytes(), "seconds = {seconds}");
         }
@@ -468,7 +469,7 @@ mod tests {
             crate::loader::ppc::ppc_read_pstring_bytes(&mut memory, result_date_ptr).unwrap();
         assert_eq!(date_bytes, b"4/18/71");
 
-        ppc_write_long_time_string(&mut memory, long_date_time_ptr, true, result_time_ptr, 0);
+        ppc_write_long_time_string(&mut memory, long_date_time_ptr, true, result_time_ptr, 0, false);
         let time_bytes =
             crate::loader::ppc::ppc_read_pstring_bytes(&mut memory, result_time_ptr).unwrap();
         assert_eq!(time_bytes, b"12:00:00 PM");
