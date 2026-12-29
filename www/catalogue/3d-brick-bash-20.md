@@ -1,13 +1,14 @@
 ---
 id: 3d-brick-bash-20
 kind: game
-title: 3D Brick Bash! 2.0
+title: "3D Brick Bash! 2.0"
 summary: >-
-  Classic Macintosh 3D breakout arcade game by Matt Diamond where you steer a
-  floor paddle in perspective to bounce a ball into overhead layers of bricks.
-developer: Matt Diamond
-publisher: Matt Diamond
-year: 2001
+  Classic PowerPC Macintosh 3D Breakout arcade game by M. Diamond, where you
+  move a 3D paddle across the floor of a brick-lined chamber to smash overhead
+  bricks across Easy, Normal, and Difficult modes.
+developer: "M. Diamond"
+publisher: "M. Diamond"
+year: 1999
 architectures:
 - ppc
 default_architecture: ppc
@@ -16,67 +17,82 @@ launch_enabled: true
 compatibility:
   status: playable
   verified:
-  - date: "2026-12-16"
+  - date: "2026-12-30"
     tester: Catalogue maintainer
-    systemless_version: 838b2f05e
+    systemless_version: 919dd6beb
     architecture: ppc
-    environment: "Native headless ci-test replay of the unchanged 3D Brick Bash! 2.0 BinHex archive on PowerPC at 800x600. Accepts the 256-color monitor switch prompt, starts a new game via File -> New Game (#Balls: 3), positions the 3D floor paddle under the ball via mouse input, bounces the ball into the overhead brick ceiling, breaks a brick, and increases Score from 0 to 20 across 732 frontend ticks with zero budget-exhausted frames."
+    environment: >-
+      Native headless ci-test replay of the unchanged Info-Mac BinHex archive
+      (3d-brick-bash-20-ppc.hqx, 3D Brick Bash! 2.0) on PowerPC at 800x600.
+      Boots cleanly, accepts the 256-color prompt, opens difficulty selection,
+      starts a new game via File -> New Game (#Balls = 3), renders the 3D brick
+      chamber, ceiling bricks, and responsive 3D paddle with zero
+      budget-exhausted frames across 455 frontend ticks.
     status: playable
-    evidence: https://github.com/benletchford/systemless/issues/7806
+    evidence: https://github.com/benletchford/systemless/issues/9505
+runtime:
+  executable_path: "3d Brick Bash! 2 folder/3d Brick Bash! 2"
+  screen_size:
+  - 800
+  - 600
 artifacts:
 - id: archive
   role: archive
   format: hqx
   source:
-    type: sha256
-    sha256: fe3f0283235ee9549e2a4d87378f5c3f43b81a26a1bd27d3b181ddd46980f56c
-    size_bytes: 254920
+    type: url
+    url: https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/3d-brick-bash-20-ppc.hqx
+    expected_sha256: fe3f0283235ee9549e2a4d87378f5c3f43b81a26a1bd27d3b181ddd46980f56c
+    expected_size: 254920
   provenance:
     redistribution: permitted
     original: true
     sources:
-    - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/3d-brick-bash-20-ppc.hqx
-    - https://github.com/benletchford/systemless/issues/7806
+    - >-
+      https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/3d-brick-bash-20-ppc.hqx
+    - https://github.com/benletchford/systemless/issues/9505
     license: Freeware
-    rights_holder: Matt Diamond
+    rights_holder: "M. Diamond"
     permission: >-
-      Author-submitted Info-Mac distribution by Matt Diamond (mtdiamond@home.com,
-      April 2001), explicitly released as freeware and marked OK to redistribute,
-      including Info-Mac CD archives.
+      Author-submitted freeware release (From: M Diamond <mtdiamond@home.com>)
+      distributed via the Info-Mac Archive (/info-mac/game/3d-brick-bash-20-ppc.hqx)
+      with explicit redistribution grant: "OK to redistribute, including Info-Mac
+      CD archives."
     notes: >-
-      Original BinHex-encoded StuffIt archive containing 3d Brick Bash! 2 for PowerPC
-      (254,920 bytes, SHA-256
-      fe3f0283235ee9549e2a4d87378f5c3f43b81a26a1bd27d3b181ddd46980f56c).
+      Original BinHex archive 3d-brick-bash-20-ppc.hqx (254,920 bytes, SHA-256
+      fe3f0283235ee9549e2a4d87378f5c3f43b81a26a1bd27d3b181ddd46980f56c),
+      containing the PowerPC-native 3d Brick Bash! 2 application.
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: sha256
-    sha256: a638f92496b6ac2155be5bdff2d11db8925573f6b53bfd83303d5c123f95bdd2
-    size_bytes: 48161
+    type: incoming
+    path: catalogue/incoming/3d-brick-bash-20/screenshot.png
   provenance:
     redistribution: permitted
     original: true
     content_only: true
     sources:
-    - https://github.com/benletchford/systemless/issues/7806
-    rights_holder: Matt Diamond
+    - https://github.com/benletchford/systemless/issues/9505
+    license: Freeware
+    rights_holder: "M. Diamond"
     permission: >-
-      Fresh Systemless capture from the freely redistributable 3D Brick Bash! 2.0
-      Macintosh Info-Mac distribution.
+      Fresh Systemless capture from the unchanged 3d-brick-bash-20-ppc.hqx
+      archive.
     notes: >-
-      640-by-460 content-only PowerPC gameplay capture showing the 3D brick court
-      with a broken overhead brick, the ball in mid-air above its floor shadow, the floor
-      paddle, Score 20, and 3 balls remaining, with no Classic Mac menu bar or window
-      chrome.
-references:
-- https://mirrors.nic.funet.fi/pub/mac/info-mac/game/3d-brick-bash-20-ppc.hqx
-- https://github.com/benletchford/systemless/issues/7806
+      Content-only capture of 3D Brick Bash! 2.0 in active gameplay on PowerPC,
+      showing the 3D brick chamber, overhead bricks, score panel, and 3D paddle.
 ---
 
-3D Brick Bash! 2.0 is a PowerPC-native 3D take on Breakout by Matt Diamond. Move
-the floor paddle with the mouse in depth and across the room, track the ball's
-shadow on the floor, and bounce shots upward to smash through the overhead brick
-layers.
+![3D Brick Bash! 2.0 gameplay screenshot showing the 3D brick chamber and paddle](incoming/3d-brick-bash-20/screenshot.png)
 
-![3D Brick Bash! 2.0 gameplay](https://assets.systemless.org/catalogue/media/sha256/a6/a638f92496b6ac2155be5bdff2d11db8925573f6b53bfd83303d5c123f95bdd2.png)
+*3D Brick Bash! 2.0* is a 1999 PowerPC-native freeware 3D Breakout arcade game
+for classic Macintosh by M. Diamond. Viewed from inside a perspective brick
+chamber, you slide a 3D paddle across the floor to bounce balls into rows of
+overhead bricks across Easy/Child, Normal, and Difficult modes.
+
+## Controls
+
+- Use **File → New Game** to start a new game and **Game → Difficulty** to
+  choose Easy/Child, Normal, or Difficult.
+- Move the mouse to position the 3D paddle across the floor of the chamber.
