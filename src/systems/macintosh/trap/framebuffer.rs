@@ -22,6 +22,7 @@ use crate::ui_theme::{
 };
 
 // QuickDraw and TextEdit pass widened MacRoman bytes to get_glyph.
+const MAC_ROMAN_PARTIAL: char = 0xB6u8 as char;
 const MAC_ROMAN_SUMMATION: char = 0xB7u8 as char;
 const MAC_ROMAN_PRODUCT: char = 0xB8u8 as char;
 const MAC_ROMAN_LESS_EQUAL: char = 0xB2u8 as char;
@@ -44,7 +45,7 @@ pub(super) fn get_glyph(
     ch: char,
 ) -> Option<(&'static Glyph, &'static [u8])> {
     if matches!(ch, MAC_ROMAN_SECTION | MAC_ROMAN_PILCROW | MAC_ROMAN_TRADEMARK
-        | MAC_ROMAN_SUMMATION | MAC_ROMAN_PRODUCT
+        | 'µ' | MAC_ROMAN_PARTIAL | MAC_ROMAN_SUMMATION | MAC_ROMAN_PRODUCT
         | MAC_ROMAN_LESS_EQUAL | MAC_ROMAN_GREATER_EQUAL
         | MAC_ROMAN_INFINITY | MAC_ROMAN_CAPITAL_SLASHED_O | MAC_ROMAN_CAPITAL_AE
         | MAC_ROMAN_NOT_EQUAL | MAC_ROMAN_ACUTE | MAC_ROMAN_DIAERESIS | '±' | '|' | '_' | '?' | '/' | '\\')
@@ -62,6 +63,35 @@ pub(super) fn get_glyph(
             const BAR: [u8; 6] = [255; 6];
             const INK: [[u8; 6]; 9] = [STEM, STEM, BAR, BAR, STEM, STEM, [0; 6], BAR, BAR];
             return Some((&PLUS_MINUS, INK.as_flattened()));
+        }
+        // µ has the same code in Unicode and MacRoman. Raw B6 is ∂,
+        // while decoded ¶ is mapped to the pilcrow by chicago_dialog_code.
+        if matches!(ch, 'µ' | MAC_ROMAN_PARTIAL) {
+            const PARTIAL: Glyph = Glyph {
+                width: 6, height: 9, origin_x: 1, origin_y: -9, advance: 8, data_offset: 0,
+            };
+            const MICRO: Glyph = Glyph { origin_y: -7, ..PARTIAL };
+            const STEMS: [u8; 6] = [255, 255, 0, 0, 255, 255];
+            const MICRO_INK: [[u8; 6]; 9] = [
+                STEMS, STEMS, STEMS, STEMS, STEMS,
+                [255, 255, 0, 255, 255, 255],
+                [255, 255, 255, 0, 255, 255],
+                [255, 255, 0, 0, 0, 0],
+                [255, 255, 0, 0, 0, 0],
+            ];
+            const PARTIAL_INK: [[u8; 6]; 9] = [
+                [0, 255, 255, 255, 0, 0],
+                [0, 0, 0, 255, 255, 0],
+                [0, 0, 0, 0, 255, 255],
+                [0, 255, 255, 255, 255, 255],
+                STEMS, STEMS, STEMS, STEMS,
+                [0, 255, 255, 255, 255, 0],
+            ];
+            return if ch == 'µ' {
+                Some((&MICRO, MICRO_INK.as_flattened()))
+            } else {
+                Some((&PARTIAL, PARTIAL_INK.as_flattened()))
+            };
         }
         if ch == MAC_ROMAN_SUMMATION {
             const SUM: Glyph = Glyph {
@@ -277,6 +307,8 @@ pub(super) fn chicago_dialog_code(font: i16, size: i16, ch: char) -> Option<char
     let code = match ch {
         '§' => MAC_ROMAN_SECTION,
         '¶' => MAC_ROMAN_PILCROW,
+        'µ' => 'µ',
+        '∂' => MAC_ROMAN_PARTIAL,
         '∑' => MAC_ROMAN_SUMMATION,
         '∏' => MAC_ROMAN_PRODUCT,
         '≤' => MAC_ROMAN_LESS_EQUAL,
@@ -9789,6 +9821,39 @@ mod redraw_chrome_tests {
                 let pixels = bus.read_bytes(base + (y as u32 - 9 + row as u32) * 800 + 100, 15);
                 let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
                 assert_eq!(&ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_micro_and_partial_match_mac_os_edit_text() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText cells, including the descender on µ.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "µ∂", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 16);
+            assert_eq!(TrapDispatcher::fb_measure_string("µ∂", 0, size), advance);
+            for (byte, width) in [(0xB5, 8), (0xB6, 8)] {
+                assert_eq!(super::get_glyph(0, size, char::from(byte)).unwrap().0.advance, width);
+            }
+            for row in 0..15 {
+                let expected = match row {
+                    2 => "..........###...",
+                    3 => "............##..",
+                    4 => ".##..##......##.",
+                    5 => ".##..##...#####.",
+                    6..=8 => ".##..##..##..##.",
+                    9 => ".##.###..##..##.",
+                    10 => ".###.##...####..",
+                    11 | 12 => ".##.............",
+                    _ => "................",
+                };
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 16);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected, "size {size}, row {row}");
             }
         }
     }
