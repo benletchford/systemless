@@ -7135,6 +7135,9 @@ pub(crate) fn dispatcher_target_for_import(
                 PpcSystemCompatibilityOperation::IuLDateString,
             )
         }
+        ("InterfaceLib", "iultimestring") => PpcImportDispatcherTarget::SystemCompatibility(
+            PpcSystemCompatibilityOperation::IuLTimeStringC,
+        ),
         ("InterfaceLib" | "CarbonLib", "LongTimeString" | "IULTimeString") => {
             PpcImportDispatcherTarget::SystemCompatibility(
                 PpcSystemCompatibilityOperation::IuLTimeString,

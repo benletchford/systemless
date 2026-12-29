@@ -3593,3 +3593,23 @@ fn international_c_strings_terminate_inside_destination() {
         }
     }
 }
+
+#[test]
+fn iul_c_time_uses_signed_seconds_and_a_nul_terminator() {
+    let name = "iultimestring";
+    let pef = synthetic_pef_with_import(name.as_bytes());
+    let mut app = load_pef_application(&pef).unwrap();
+    let target = dispatcher_target_for_import("InterfaceLib", name);
+    assert_ne!(target, PpcImportDispatcherTarget::Unsupported);
+    let base = PPC_DATA_BASE + 0x3800;
+    app.memory.add_region(base, (-3602i64).to_be_bytes().to_vec());
+    app.memory.add_region(base + 16, vec![0xee; 14]);
+    app.cpu.gpr[3] = base;
+    app.cpu.gpr[4] = 1;
+    app.cpu.gpr[5] = base + 17;
+    app.cpu.gpr[6] = 0;
+    run_test_import(&mut app, target);
+    for (i, &byte) in b"\xee10:59:58 PM\0\xee".iter().enumerate() {
+        assert_eq!(app.memory.read_u8(base + 16 + i as u32), Some(byte));
+    }
+}
