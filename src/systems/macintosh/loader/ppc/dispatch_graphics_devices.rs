@@ -99,7 +99,18 @@ pub(super) fn dispatch_graphics_device_import(
                 .map_or(0, |_| PPC_MAIN_GDEVICE);
             Some(PpcImportAction::Return(device))
         }
-        PpcImportDispatcherTarget::GetNextDevice => Some(PpcImportAction::Return(0)),
+        PpcImportDispatcherTarget::GetNextDevice => {
+            // Inside Macintosh: Imaging With QuickDraw, pp. 5-16 and 5-28.
+            // gdNextGD is a handle, including NIL at the end of the list.
+            let next = Some(cpu.gpr[3])
+                .filter(|&handle| handle != 0)
+                .and_then(|handle| memory.read_u32_be(handle))
+                .filter(|&device| device != 0)
+                .and_then(|device| device.checked_add(30))
+                .and_then(|link| memory.read_u32_be(link))
+                .unwrap_or(0);
+            Some(PpcImportAction::Return(next))
+        }
         PpcImportDispatcherTarget::DeviceLoop => {
             // DeviceLoop (InterfaceLib)
             // Visits each distinct video device intersecting the drawing region.
