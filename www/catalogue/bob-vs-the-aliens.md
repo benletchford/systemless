@@ -1,130 +1,94 @@
 ---
 id: bob-vs-the-aliens
 kind: game
-title: Bob vs The Aliens
+title: "Bob vs The Aliens! 1.21"
 summary: >-
-  Classic 1997 68K Macintosh side-scrolling action platformer by Laurie Murphy
-  (Foxchange Productions) where secret agent Bob battles surviving aliens in an
-  underground base with his energy gun.
-developer: Laurie Murphy (Foxchange Productions)
-publisher: Foxchange Productions
+  1997 classic Macintosh 68K shareware side-scrolling action platformer by Laurie
+  Murphy (Foxchange Productions) where secret agent Bob infiltrates an
+  underground alien base armed with an energy gun.
+developer: "Laurie Murphy"
+publisher: "Foxchange Productions"
 year: 1997
 architectures:
 - 68k
 default_architecture: 68k
 category: Arcade
-aliases:
-- /bob-vs-the-aliens-121
 launch_enabled: true
 compatibility:
   status: playable
   verified:
-  - date: "2026-12-14"
+  - date: "2026-12-29"
     tester: Catalogue maintainer
-    systemless_version: 6a410827f
+    systemless_version: 326bbf52b
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged Bob vs The Aliens 1.2.1 BinHex
-      archive (Bob 1.2.1/Bob vs The Aliens) on Classic 68K at 800x600 in 8-bit color.
-      Boots cleanly to the title screen, dismisses the shareware dialog via Not Yet,
-      starts Level 1 from the main menu, scrolls smoothly on Right Arrow input while
-      collecting an orb (= 5 to = 6), and fires energy shots with sound on Space across
-      1,010 frontend ticks (1,590 guest ticks) with zero budget-exhausted frames.
+      Native headless ci-test replay of the unchanged Bob 1.2.1 BinHex archive
+      (Bob 1.2.1/Bob vs The Aliens) on Classic 68K at 800x600. Boots cleanly to
+      the Foxchange Productions splash dialog, advances past Continue and the
+      timed shareware registration prompt (Not Yet) to the Bob Vs The Aliens
+      launcher window, starts gameplay via Play into the 640x480 side-scrolling
+      level, plays the Transport sound, and scrolls the level right in response
+      to Right Arrow input across 882 frontend ticks with zero budget-exhausted
+      frames.
     status: playable
-    evidence: https://github.com/benletchford/systemless/issues/7558
-  - date: "2026-12-24"
-    tester: Catalogue maintainer
-    systemless_version: 0db6e3c5a
-    architecture: 68k
-    environment: >-
-      Native headless ci-test replay of the unchanged bob-121.hqx archive on
-      68K (Bob 1.2.1/Bob vs The Aliens). Boots cleanly to the Foxchange
-      Productions title dialog, advances past the shareware reminder (Not Yet)
-      to the main menu, enters side-scrolling gameplay on clicking Play, and
-      responds to keyboard movement (Right arrow) and energy gun firing (Space)
-      with level scrolling, enemies, UFOs, and lives HUD across 1,125 frontend
-      ticks with zero budget-exhausted frames.
-    status: playable
-    evidence: https://github.com/benletchford/systemless/issues/8970
+    evidence: https://github.com/benletchford/systemless/issues/9437
 runtime:
-  executable_path: Bob 1.2.1/Bob vs The Aliens
+  executable_path: "Bob 1.2.1/Bob vs The Aliens"
   screen_size:
-  - 640
-  - 480
+  - 800
+  - 600
 artifacts:
 - id: archive
   role: archive
   format: hqx
   source:
-    type: sha256
-    sha256: fcc2fc0bb83ee06c11234e16910cc0c4cc7f28df9ab4348f9ff9d741961456de
-    size_bytes: 714052
+    type: url
+    url: https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/bob-121.hqx
+    expected_sha256: 67975707baedf0e3026b5c3689969c3f2a62f59bc54ca56507d55eb70b6d0d4e
+    expected_size: 714050
   provenance:
     redistribution: permitted
     original: true
     sources:
-    - https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/bob-121.hqx
-    - https://github.com/benletchford/systemless/issues/7558
-    - https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/arc/bob-121.hqx
-    - https://github.com/benletchford/systemless/issues/8970
+    - https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/bob-121.hqx
+    - https://github.com/benletchford/systemless/issues/9437
     license: Shareware
-    rights_holder: Laurie Murphy (Foxchange Productions)
-    permission: Freely redistributable shareware release of Bob vs The Aliens 1.2.1 submitted
-      directly by author Laurie Murphy to the Info-Mac archives.
-    notes: Original BinHex 68K archive containing Bob 1.2.1/Bob vs The Aliens (714,052 bytes,
-      SHA-256 fcc2fc0bb83ee06c11234e16910cc0c4cc7f28df9ab4348f9ff9d741961456de).
+    rights_holder: "Laurie Murphy"
+    permission: >-
+      Author-submitted classic Macintosh shareware uploaded directly by Laurie
+      Murphy (rmurphy@ruralnet.net.au) to the Info-Mac Archive (/info-mac/game/)
+      for public redistribution.
+    notes: >-
+      Original BinHex-encoded StuffIt archive bob-121.hqx (714,050 bytes,
+      SHA-256 67975707baedf0e3026b5c3689969c3f2a62f59bc54ca56507d55eb70b6d0d4e)
+      containing Bob vs The Aliens! 1.21 for 68K Macintosh.
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: sha256
-    sha256: 01603fc1429440f7c1845e88ee971fb947d08e7293cd71706b28d004215b5334
-    size_bytes: 2783
-  provenance:
-    redistribution: permitted
-    original: true
-    content_only: true
-    sources:
-    - https://github.com/benletchford/systemless/issues/7558
-    rights_holder: Laurie Murphy (Foxchange Productions)
-    permission: >-
-      Fresh Systemless capture from the freely redistributable Bob vs The Aliens
-      1.2.1 Macintosh application.
-    notes: >-
-      641-by-482 content-only gameplay capture of Bob vs The Aliens 1.2.1 Level 1 on
-      Classic 68K showing Bob, two energy shots mid-flight, an alien enemy on the right
-      platform, red portals, and the orb counter with no menu bar, window frame, or
-      host UI.
-- id: capture-bob-vs-the-aliens-121
-  role: screenshot
-  format: png
-  source:
     type: incoming
-    path: catalogue/incoming/bob-vs-the-aliens/bob-vs-the-aliens-121.png
+    path: catalogue/incoming/bob-vs-the-aliens/screenshot.png
   provenance:
     redistribution: permitted
     original: true
     content_only: true
     sources:
-    - https://github.com/benletchford/systemless/issues/8970
-    license: Shareware (Author-submitted to Info-Mac)
-    rights_holder: Laurie Murphy (Foxchange Productions)
-    permission: Captured from the unchanged bob-121.hqx archive running in Systemless.
-references:
-- https://mirrors.nic.funet.fi/pub/mac/info-mac/game/arc/bob-121.hqx
-- https://github.com/benletchford/systemless/issues/7558
+    - https://github.com/benletchford/systemless/issues/9437
+    license: Shareware
+    rights_holder: "Laurie Murphy"
+    permission: >-
+      Fresh Systemless capture from the unchanged Bob vs The Aliens! 1.21
+      Info-Mac shareware distribution.
+    notes: >-
+      640x480 content-only Classic 68K gameplay capture showing secret agent Bob
+      advancing across the first underground alien base level.
 ---
 
-![Bob vs The Aliens gameplay](https://assets.systemless.org/catalogue/media/sha256/01/01603fc1429440f7c1845e88ee971fb947d08e7293cd71706b28d004215b5334.png)
+![Bob vs The Aliens! 1.21 gameplay](incoming/bob-vs-the-aliens/screenshot.png)
 
-Play **Bob vs The Aliens** (1997), the classic 68K Macintosh side-scrolling action
-platformer by **Laurie Murphy** (**Foxchange Productions**). Take control of secret
-agent Bob as he infiltrates an underground alien base armed with an energy gun and
-battles surviving alien forces.
+**Bob vs The Aliens! 1.21** is a 1997 Classic Macintosh 68K side-scrolling
+action platformer by Laurie Murphy (Foxchange Productions).
 
-## Getting Started
-
-- Click **Continue** on the title screen, wait a few seconds for **Not Yet** to
-  enable on the shareware dialog, and click **Play** on the main menu.
-- Use the **Arrow keys** to move and jump across the red platforms.
-- Press **Space** to fire Bob's energy gun at alien enemies.
+Take control of secret agent Bob, infiltrate the underground alien base with
+your energy gun and suit, and battle aliens and monsters across scrolling
+levels.
