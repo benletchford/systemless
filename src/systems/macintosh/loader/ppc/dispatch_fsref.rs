@@ -509,6 +509,7 @@ fn ppc_fill_fs_catalog_info(
     let parent_dir_id = process_hfs_dir_id(ctx.vfs_volumes, object.vref, object.parent_dir_id);
     let valence = object.dir_id.map_or(0, |dir_id| {
         ppc_vfs_directory_valence(
+            ctx.vfs_volumes,
             ctx.vfs_directories,
             ctx.vfs_files,
             ctx.vfs_resource_files,
@@ -910,6 +911,7 @@ fn ppc_fs_delete_object(ctx: &mut PpcFsRefContext) -> Result<i16, i16> {
     let object = ppc_fsref_resolve_ptr(ctx, ref_ptr)?;
     if let Some(dir_id) = object.dir_id {
         let valence = ppc_vfs_directory_valence(
+            ctx.vfs_volumes,
             ctx.vfs_directories,
             ctx.vfs_files,
             ctx.vfs_resource_files,

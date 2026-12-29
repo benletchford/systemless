@@ -5383,6 +5383,7 @@ fn pb_h_rename_sync_moves_both_forks_and_preserves_open_paths() {
     fn pb_get_cat_info_absolute_boot_path_ignores_current_directory() {
         let directories = initial_ppc_vfs_directories();
         let entry = ppc_catalog_entry_for_lookup(
+            &[],
             &directories,
             &[],
             &[],
@@ -13232,6 +13233,7 @@ fn pb_get_cat_info_preserves_literal_slash_and_macroman_basename() {
             b"Caf\x8e/Level"
         );
         let entry = ppc_catalog_entry_for_lookup(
+            &[],
             &loaded.vfs_directories,
             &loaded.vfs_files,
             &loaded.vfs_resource_files,
@@ -15401,4 +15403,32 @@ fn file_opens_build_fcbs_whose_offsets_are_their_reference_numbers() {
     assert_eq!(loaded.memory.read_u32_be(fcb_buffer + 2), Some(1));
 
     assert_eq!(open(&mut loaded, b"Third"), (PPC_NO_ERR, 96));
+}
+
+#[test]
+fn indexed_catalog_keeps_volume_roots_separate() {
+    let mut app = load_with_spare_volume(b"PBGetCatInfoSync");
+    let boot = [SPARE_GAME_DIR_ID + 1, PPC_SYSTEM_FOLDER_DIR_ID];
+    for (vref, children) in [
+        (PPC_BOOT_VOLUME_REF_NUM, boot.as_slice()),
+        (SPARE_VREF, &[SPARE_GAME_DIR_ID][..]),
+    ] {
+        assert_eq!(
+            spare_pb_get_cat_info(&mut app, vref, 2, -1, b"").0,
+            PPC_NO_ERR
+        );
+        assert_eq!(
+            app.memory.read_u16_be(PPC_DATA_BASE + 0x1000 + 52),
+            Some(children.len() as u16)
+        );
+        for (i, &child) in children.iter().enumerate() {
+            let (err, _, volume, id, parent) =
+                spare_pb_get_cat_info(&mut app, vref, 2, i as i16 + 1, b"");
+            assert_eq!((err, volume, id, parent), (PPC_NO_ERR, vref, child, 2));
+        }
+        assert_eq!(
+            spare_pb_get_cat_info(&mut app, vref, 2, children.len() as i16 + 1, b"").0,
+            PPC_FNF_ERR
+        );
+    }
 }

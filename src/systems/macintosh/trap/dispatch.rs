@@ -6420,7 +6420,11 @@ impl TrapDispatcher {
         let mut directories: Vec<&VfsDirectory> = self.vfs_directories.iter().collect();
         directories.sort_unstable_by(|left, right| left.path.cmp(&right.path));
         for directory in directories {
-            if directory.path.is_empty() || directory.parent_dir_id != effective_dir_id {
+            if directory.path.is_empty()
+                || !crate::process_context::process_catalog_child_directory(
+                    &self.vfs_volumes, effective_dir_id, directory,
+                )
+            {
                 continue;
             }
             entries.push(VfsCatalogEntry {
