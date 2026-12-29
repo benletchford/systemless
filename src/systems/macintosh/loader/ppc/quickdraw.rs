@@ -2662,6 +2662,7 @@ pub(super) fn get_glyph(
     const INFINITY: char = 0xB0u8 as char;
     const CAPITAL_SLASHED_O: char = 0xAFu8 as char;
     const LOGICAL_NOT: char = 0xC2u8 as char;
+    const CAPITAL_A_GRAVE: char = 0xCBu8 as char;
     const FLORIN: char = 0xC4u8 as char;
     const APPROX_EQUAL: char = 0xC5u8 as char;
     const INCREMENT: char = 0xC6u8 as char;
@@ -2690,7 +2691,7 @@ pub(super) fn get_glyph(
     const SECTION_SIGN: char = 0xA4u8 as char;
     // Match the Chicago 12 glyphs in Mac OS 8.1 edit fields.
     // Chicago 12 on Mac OS 8.1 mirrors the two braces within five-pixel cells.
-    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | CAPITAL_SLASHED_O | SMALL_AE | SMALL_SLASHED_O | INVERTED_QUESTION | INVERTED_EXCLAMATION | LOGICAL_NOT | SQUARE_ROOT | FLORIN | APPROX_EQUAL | INCREMENT | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL | MICRO_SIGN | PARTIAL_DIFFERENTIAL | SUMMATION | PRODUCT | PI | INTEGRAL | FEMININE_ORDINAL | MASCULINE_ORDINAL)
+    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | CAPITAL_SLASHED_O | SMALL_AE | SMALL_SLASHED_O | INVERTED_QUESTION | INVERTED_EXCLAMATION | LOGICAL_NOT | SQUARE_ROOT | CAPITAL_A_GRAVE | FLORIN | APPROX_EQUAL | INCREMENT | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL | MICRO_SIGN | PARTIAL_DIFFERENTIAL | SUMMATION | PRODUCT | PI | INTEGRAL | FEMININE_ORDINAL | MASCULINE_ORDINAL)
         && font == PPC_QD_TEXT_FONT_DEFAULT
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
@@ -2813,6 +2814,19 @@ pub(super) fn get_glyph(
                 std::array::from_fn(|i| if rows[i / 7] & (64 >> (i % 7)) != 0 { 255 } else { 0 })
             });
             return Some((&SYMBOL, &*INK));
+        }
+
+        if ch == CAPITAL_A_GRAVE {
+            const LETTER: Glyph = Glyph {
+                width: 8, height: 12, origin_x: 0, origin_y: -12, advance: 8, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 96]> = LazyLock::new(|| {
+                let rows = [
+                    0x30, 0x18, 0x00, 0x18, 0x18, 0x3C, 0x3C, 0x26, 0x66, 0x7E, 0xC3, 0xC3,
+                ];
+                std::array::from_fn(|i| if rows[i / 8] & (128 >> (i % 8)) != 0 { 255 } else { 0 })
+            });
+            return Some((&LETTER, &*INK));
         }
 
         if ch == FLORIN {
