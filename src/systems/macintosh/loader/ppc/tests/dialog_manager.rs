@@ -12960,15 +12960,20 @@ fn modal_chicago_pi_and_integral_match_mac_os_edit_fields() {
 fn modal_chicago_math_signs_match_mac_os_edit_fields() {
     // Mac OS 8.1 NewDialog. The radical extends one pixel beyond its advance.
     let font = PPC_QD_TEXT_FONT_DEFAULT;
-    for (byte, left, top, rows) in [
-        (0xC2, 1, -5, &["#####", "#####", "....#"][..]),
-        (0xC3, 0, -9, &[
+    for (byte, advance, left, top, rows) in [
+        (0xC5, 7, 1, -6, &[".##.#", "#.##.", ".....", ".##.#", "#.##."][..]),
+        (0xC6, 8, 0, -9, &[
+            "...##...", "...##...", "..###...", "..#.##..", "..#.##..",
+            ".##.###.", ".#...##.", "##...##.", "########",
+        ][..]),
+        (0xC2, 7, 1, -5, &["#####", "#####", "....#"][..]),
+        (0xC3, 7, 0, -9, &[
             ".......#", "......##", "......#.", ".....##.", ".....#..",
             "##..##..", "###.#...", ".####...", "..##....",
         ][..]),
     ] {
         for size in [0, 12] {
-            assert_eq!(ppc_text_width_bytes(font, size, 0, &[byte, byte, byte, b'@']), 32);
+            assert_eq!(ppc_text_width_bytes(font, size, 0, &[byte, byte, byte, b'@']), 3 * advance + 11);
             let (glyph, data) = get_glyph(font, size, char::from(byte)).unwrap();
             assert_eq!((glyph.origin_x, glyph.origin_y), (left, top));
             assert_eq!(glyph.width as usize, rows[0].len());
