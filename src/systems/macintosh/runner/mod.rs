@@ -5676,9 +5676,17 @@ impl FixtureRunner {
         );
 
         let gdh = self.dispatcher.ensure_main_gdevice(&mut self.bus);
-        self.bus.write_long(0x8A4, gdh);
+        // Attaching shared low memory replaces the PEF loader's globals.
+        // Publish the native screen used by PPC QuickDraw, keeping the host
+        // mirror private when the application has a native device record.
+        use crate::loader::ppc::{PPC_DEVICE_LIST_ADDR, PPC_MAIN_DEVICE_ADDR, PPC_MAIN_GDEVICE};
+        let screen = match ppc_app.memory.read_u32_be(PPC_MAIN_GDEVICE) {
+            Some(record) if record != 0 => PPC_MAIN_GDEVICE,
+            _ => gdh,
+        };
+        self.bus.write_long(PPC_MAIN_DEVICE_ADDR, screen);
         self.bus.write_long(0xCC8, *self.dispatcher.current_gdevice);
-        self.bus.write_long(0x8A8, gdh);
+        self.bus.write_long(PPC_DEVICE_LIST_ADDR, screen);
         if let Some(front_buffer) = ppc_app.presented_front_buffer() {
             // Share the main screen from the start, so the presentation is
             // prepared on the screen the application draws: retained drawing
@@ -12152,9 +12160,8 @@ impl FixtureRunner {
             .sync_basic_window_manager_port_with_screen(&mut self.bus);
 
         let gdevice_handle = self.dispatcher.ensure_main_gdevice(&mut self.bus);
-        self.bus.write_long(0x08A4, gdevice_handle);
+        // A host mode refresh must not replace MainDevice or DeviceList.
         self.bus.write_long(0x0CC8, gdevice_handle);
-        self.bus.write_long(0x08A8, gdevice_handle);
         let gdevice = self.bus.read_long(gdevice_handle);
         if gdevice == 0 {
             return;
