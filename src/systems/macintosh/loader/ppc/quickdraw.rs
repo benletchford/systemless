@@ -2662,6 +2662,8 @@ pub(super) fn get_glyph(
     const INFINITY: char = 0xB0u8 as char;
     const CAPITAL_SLASHED_O: char = 0xAFu8 as char;
     const LOGICAL_NOT: char = 0xC2u8 as char;
+    const DIVISION: char = 0xD6u8 as char;
+    const LOZENGE: char = 0xD7u8 as char;
     const CAPITAL_OE: char = 0xCEu8 as char;
     const SMALL_OE: char = 0xCFu8 as char;
     const CAPITAL_A_TILDE: char = 0xCCu8 as char;
@@ -2695,13 +2697,35 @@ pub(super) fn get_glyph(
     const SECTION_SIGN: char = 0xA4u8 as char;
     // Match the Chicago 12 glyphs in Mac OS 8.1 edit fields.
     // Chicago 12 on Mac OS 8.1 mirrors the two braces within five-pixel cells.
-    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | CAPITAL_SLASHED_O | SMALL_AE | SMALL_SLASHED_O | INVERTED_QUESTION | INVERTED_EXCLAMATION | LOGICAL_NOT | SQUARE_ROOT | CAPITAL_A_GRAVE | CAPITAL_A_TILDE | CAPITAL_O_TILDE | CAPITAL_OE | SMALL_OE | FLORIN | APPROX_EQUAL | INCREMENT | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL | MICRO_SIGN | PARTIAL_DIFFERENTIAL | SUMMATION | PRODUCT | PI | INTEGRAL | FEMININE_ORDINAL | MASCULINE_ORDINAL)
+    if matches!(ch, '@' | '#' | '$' | '%' | '&' | '*' | '+' | '/' | '<' | '=' | '>' | '?' | '[' | '\\' | ']' | '^' | '_' | '{' | '|' | '}' | SECTION_SIGN | PILCROW | TRADEMARK | ACUTE | DIAERESIS | NOT_EQUAL | CAPITAL_AE | CAPITAL_SLASHED_O | SMALL_AE | SMALL_SLASHED_O | INVERTED_QUESTION | INVERTED_EXCLAMATION | LOGICAL_NOT | SQUARE_ROOT | CAPITAL_A_GRAVE | CAPITAL_A_TILDE | CAPITAL_O_TILDE | CAPITAL_OE | SMALL_OE | DIVISION | LOZENGE | FLORIN | APPROX_EQUAL | INCREMENT | INFINITY | PLUS_MINUS | LESS_EQUAL | GREATER_EQUAL | MICRO_SIGN | PARTIAL_DIFFERENTIAL | SUMMATION | PRODUCT | PI | INTEGRAL | FEMININE_ORDINAL | MASCULINE_ORDINAL)
         && font == PPC_QD_TEXT_FONT_DEFAULT
         && matches!(size, 0 | 12)
         && crate::quickdraw::fonts::bundled_face_in_use(font, 12)
     {
         use crate::quickdraw::fonts::Glyph;
         use std::sync::LazyLock;
+
+        // Mac OS 8.1 Chicago 12 uses a two-row division bar and an eight-pixel lozenge cell.
+        if ch == DIVISION {
+            const SIGN: Glyph = Glyph {
+                width: 6, height: 8, origin_x: 1, origin_y: -8, advance: 7, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 48]> = LazyLock::new(|| {
+                let rows = [0x0C, 0x0C, 0, 0x3F, 0x3F, 0, 0x0C, 0x0C];
+                std::array::from_fn(|i| if rows[i / 6] & (0x20 >> (i % 6)) != 0 { 255 } else { 0 })
+            });
+            return Some((&SIGN, &*INK));
+        }
+        if ch == LOZENGE {
+            const SIGN: Glyph = Glyph {
+                width: 7, height: 7, origin_x: 1, origin_y: -7, advance: 8, data_offset: 0,
+            };
+            static INK: LazyLock<[u8; 49]> = LazyLock::new(|| {
+                let rows = [0x08, 0x14, 0x22, 0x41, 0x22, 0x14, 0x08];
+                std::array::from_fn(|i| if rows[i / 7] & (0x40 >> (i % 7)) != 0 { 255 } else { 0 })
+            });
+            return Some((&SIGN, &*INK));
+        }
 
         if matches!(ch, CAPITAL_OE | SMALL_OE) {
             // Chicago 12 gives lowercase œ a wider cell than uppercase Œ.
