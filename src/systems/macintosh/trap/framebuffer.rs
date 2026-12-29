@@ -29,6 +29,8 @@ const MAC_ROMAN_PI: char = 0xB9u8 as char;
 const MAC_ROMAN_INTEGRAL: char = 0xBAu8 as char;
 const MAC_ROMAN_FEMININE_ORDINAL: char = 0xBBu8 as char;
 const MAC_ROMAN_MASCULINE_ORDINAL: char = 0xBCu8 as char;
+const MAC_ROMAN_LOWER_AE: char = 0xBEu8 as char;
+const MAC_ROMAN_LOWER_SLASHED_O: char = 0xBFu8 as char;
 const MAC_ROMAN_LESS_EQUAL: char = 0xB2u8 as char;
 const MAC_ROMAN_GREATER_EQUAL: char = 0xB3u8 as char;
 const MAC_ROMAN_INFINITY: char = 0xB0u8 as char;
@@ -52,6 +54,7 @@ pub(super) fn get_glyph(
         | 'µ' | MAC_ROMAN_PARTIAL | MAC_ROMAN_SUMMATION | MAC_ROMAN_PRODUCT
         | MAC_ROMAN_PI | MAC_ROMAN_INTEGRAL
         | MAC_ROMAN_FEMININE_ORDINAL | MAC_ROMAN_MASCULINE_ORDINAL
+        | MAC_ROMAN_LOWER_AE | MAC_ROMAN_LOWER_SLASHED_O
         | MAC_ROMAN_LESS_EQUAL | MAC_ROMAN_GREATER_EQUAL
         | MAC_ROMAN_INFINITY | MAC_ROMAN_CAPITAL_SLASHED_O | MAC_ROMAN_CAPITAL_AE
         | MAC_ROMAN_NOT_EQUAL | MAC_ROMAN_ACUTE | MAC_ROMAN_DIAERESIS | '±' | '|' | '_' | '?' | '/' | '\\')
@@ -129,6 +132,38 @@ pub(super) fn get_glyph(
             const MASCULINE: [[u8; 5]; 7] = [CAP, SIDES, SIDES, SIDES, CAP, [0; 5], [255; 5]];
             let ink = if ch == MAC_ROMAN_FEMININE_ORDINAL { &FEMININE } else { &MASCULINE };
             return Some((&ORDINAL, ink.as_flattened()));
+        }
+        if ch == MAC_ROMAN_LOWER_AE {
+            const LETTER: Glyph = Glyph {
+                width: 10, height: 7, origin_x: 1, origin_y: -7, advance: 12, data_offset: 0,
+            };
+            const INK: [[u8; 10]; 7] = [
+                [0, 255, 255, 255, 255, 0, 255, 255, 255, 0],
+                [0, 0, 0, 0, 255, 255, 0, 0, 255, 255],
+                [0, 255, 255, 255, 255, 255, 0, 0, 255, 255],
+                [255, 255, 0, 0, 255, 255, 255, 255, 255, 255],
+                [255, 255, 0, 0, 255, 255, 0, 0, 0, 0],
+                [255, 255, 0, 255, 255, 255, 0, 0, 0, 0],
+                [0, 255, 255, 0, 0, 0, 255, 255, 255, 255],
+            ];
+            return Some((&LETTER, INK.as_flattened()));
+        }
+        if ch == MAC_ROMAN_LOWER_SLASHED_O {
+            const LETTER: Glyph = Glyph {
+                width: 6, height: 9, origin_x: 1, origin_y: -8, advance: 8, data_offset: 0,
+            };
+            const INK: [[u8; 6]; 9] = [
+                [0, 0, 0, 0, 0, 255],
+                [0, 255, 255, 255, 255, 0],
+                [255, 255, 0, 0, 255, 255],
+                [255, 255, 0, 255, 255, 255],
+                [255, 255, 255, 0, 255, 255],
+                [255, 255, 255, 0, 255, 255],
+                [255, 255, 0, 0, 255, 255],
+                [0, 255, 255, 255, 255, 0],
+                [255, 0, 0, 0, 0, 0],
+            ];
+            return Some((&LETTER, INK.as_flattened()));
         }
         if ch == MAC_ROMAN_INTEGRAL {
             const INTEGRAL: Glyph = Glyph {
@@ -352,6 +387,8 @@ pub(super) fn chicago_dialog_code(font: i16, size: i16, ch: char) -> Option<char
         '∫' => MAC_ROMAN_INTEGRAL,
         'ª' => MAC_ROMAN_FEMININE_ORDINAL,
         'º' => MAC_ROMAN_MASCULINE_ORDINAL,
+        'æ' => MAC_ROMAN_LOWER_AE,
+        'ø' => MAC_ROMAN_LOWER_SLASHED_O,
         '≤' => MAC_ROMAN_LESS_EQUAL,
         '≥' => MAC_ROMAN_GREATER_EQUAL,
         '∞' => MAC_ROMAN_INFINITY,
@@ -9862,6 +9899,40 @@ mod redraw_chrome_tests {
                 let pixels = bus.read_bytes(base + (y as u32 - 9 + row as u32) * 800 + 100, 15);
                 let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
                 assert_eq!(&ink, expected, "size {size}, row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn chicago_lowercase_ae_and_slashed_o_match_mac_os_edit_text() {
+        let (_, mut bus, base) = text_fixture();
+        let black = TrapDispatcher::logical_black_pixel_index(&bus);
+        // Mac OS 8.1 NewDialog editText cells, including both ends of the slash.
+        for (size, y) in [(0, 100), (12, 120)] {
+            let advance = TrapDispatcher::fb_draw_string_clipped(
+                &mut bus, base, 800, 8, 800, 600, 100, y, "æø", 0, size, (0, 0, 600, 800),
+            );
+            assert_eq!(advance, 20);
+            assert_eq!(TrapDispatcher::fb_measure_string("æø", 0, size), advance);
+            for (byte, width) in [(0xBE, 12), (0xBF, 8)] {
+                assert_eq!(super::get_glyph(0, size, char::from(byte)).unwrap().0.advance, width);
+            }
+            for row in 0..15 {
+                let expected = match row {
+                    3 => "..................#.",
+                    4 => "..####.###....####..",
+                    5 => ".....##..##..##..##.",
+                    6 => "..#####..##..##.###.",
+                    7 => ".##..######..###.##.",
+                    8 => ".##..##......###.##.",
+                    9 => ".##.###......##..##.",
+                    10 => "..##...####...####..",
+                    11 => ".............#......",
+                    _ => "....................",
+                };
+                let pixels = bus.read_bytes(base + (y as u32 - 11 + row) * 800 + 100, 20);
+                let ink: String = pixels.iter().map(|&p| if p == black { '#' } else { '.' }).collect();
+                assert_eq!(ink, expected, "size {size}, row {row}");
             }
         }
     }
