@@ -12961,6 +12961,10 @@ fn modal_chicago_math_signs_match_mac_os_edit_fields() {
     // Mac OS 8.1 NewDialog. The radical extends one pixel beyond its advance.
     let font = PPC_QD_TEXT_FONT_DEFAULT;
     for (byte, advance, left, top, rows) in [
+        (0xC4, 6, 0, -9, &[
+            "...###", "..##..", "..##..", "..##..", ".####.", "..##..",
+            "..##..", "..##..", "..##..", "..##..", "###...",
+        ][..]),
         (0xC5, 7, 1, -6, &[".##.#", "#.##.", ".....", ".##.#", "#.##."][..]),
         (0xC6, 8, 0, -9, &[
             "...##...", "...##...", "..###...", "..#.##..", "..#.##..",
