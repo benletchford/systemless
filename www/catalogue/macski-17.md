@@ -1,12 +1,13 @@
 ---
 id: macski-17
 kind: game
-title: MacSki 1.7
+title: "MacSki 1.7"
 summary: >-
-  Classic Macintosh downhill skiing arcade game by Storm Impact where you race
-  down color-coded slopes, weave past trees and boulders, and collect time bonuses.
-developer: David A. Cook and Thomas J. Zehner
-publisher: Storm Impact, Inc.
+  Macworld Game Hall of Fame classic Macintosh shareware skiing game by David A.
+  Cook and Thomas J. Zehner (Storm Impact, Inc.), featuring over three dozen
+  courses across seven skiing events, weather conditions, and a course editor.
+developer: "David A. Cook and Thomas J. Zehner"
+publisher: "Storm Impact, Inc."
 year: 1996
 architectures:
 - 68k
@@ -16,71 +17,86 @@ launch_enabled: true
 compatibility:
   status: playable
   verified:
-  - date: "2026-12-20"
+  - date: "2026-12-29"
     tester: Catalogue maintainer
-    systemless_version: feb0a9d20
+    systemless_version: 91fb4679f
     architecture: 68k
     environment: >-
-      Native headless ci-test replay of the unchanged mac-ski-17.hqx archive on
-      Classic 68K at 800x600. Boots cleanly to the MacSki splash screen, dismisses the
-      welcome/distribution dialog to Brew's Ski Lodge (Algorithmia), enters the slope on
-      Space, and responds to Down arrow and mouse steering across 505 frontend ticks
-      (1,105 guest ticks) with zero budget-exhausted frames, advancing the run timer from
-      0:00.00 to 0:02.46.
+      Native headless ci-test replay of the unchanged MacSki 1.7 BinHex archive
+      (MacSki v1.7/MacSki v1.7) on classic 68K. Renders the MacSki splash
+      screen, displays the shareware distribution dialog, opens Brew's Ski
+      Lodge, enters the Algorithmia course, and responds to mouse input with
+      downhill skiing and an advancing race timer (0:02.14) across 605 frontend
+      ticks (1,205 guest ticks) with zero budget-exhausted frames.
     status: playable
-    evidence: https://github.com/benletchford/systemless/issues/8423
+    evidence: https://github.com/benletchford/systemless/issues/9417
 runtime:
-  executable_path: MacSki v1.7/MacSki v1.7
-  screen_size:
-  - 800
-  - 600
+  executable_path: "MacSki v1.7/MacSki v1.7"
 artifacts:
 - id: archive
   role: archive
   format: hqx
   source:
-    type: sha256
-    sha256: 2989fe23013139c7c7839b9fe4e9711eb78937068df4d5630c962ea0146739d2
-    size_bytes: 1250235
+    type: url
+    url: https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/arc/mac-ski-17.hqx
+    expected_sha256: 2989fe23013139c7c7839b9fe4e9711eb78937068df4d5630c962ea0146739d2
+    expected_size: 1250235
   provenance:
     redistribution: permitted
     original: true
     sources:
-    - >-
-      https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/arc/mac-ski-17.hqx
-    - https://github.com/benletchford/systemless/issues/8423
+    - https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/arc/mac-ski-17.hqx
+    - https://github.com/benletchford/systemless/issues/9417
     license: Shareware
-    rights_holder: Storm Impact, Inc.
+    rights_holder: "Storm Impact, Inc."
     permission: >-
-      Classic Macintosh shareware skiing game (MacSki v1.7 by David A. Cook and
-      Thomas J. Zehner, Storm Impact, Inc.). The in-app Distribution notice explicitly
-      grants permission to copy and redistribute the unaltered, complete package free of
-      charge including courses, sound, and color files.
+      Freely redistributable shareware with an explicit in-app distribution
+      grant ("Copy this game! Give copies to friends, family, and associates.
+      Upload to bulletin boards... Include in local user group collections.
+      Copies must be unaltered and complete. Don't charge for copies or
+      distribution."), submitted to the Info-Mac archives (/info-mac/game/arc/).
     notes: >-
-      Original BinHex-encoded StuffIt archive mac-ski-17.hqx (1,250,235 bytes,
-      SHA-256 2989fe23013139c7c7839b9fe4e9711eb78937068df4d5630c962ea0146739d2) containing
-      MacSki v1.7/MacSki v1.7 along with its bundled courses, color art, and sound files.
+      Original BinHex archive containing MacSki v1.7 (1,250,235 bytes,
+      SHA-256 2989fe23013139c7c7839b9fe4e9711eb78937068df4d5630c962ea0146739d2).
 - id: gameplay-screenshot
   role: screenshot
   format: png
   source:
-    type: sha256
-    sha256: c85ac5378e67f6bd79bedabe9c6778de833bc5c31d5278e73f06eca38fbea0f0
-    size_bytes: 1662
+    type: incoming
+    path: catalogue/incoming/macski-17/screenshot.png
   provenance:
     redistribution: permitted
     original: true
     content_only: true
     sources:
-    - https://github.com/benletchford/systemless/issues/8423
-    license: Shareware
-    rights_holder: Storm Impact, Inc.
-    permission: Captured from the unchanged mac-ski-17.hqx archive running in Systemless.
+    - https://github.com/benletchford/systemless/issues/9417
+    rights_holder: "Storm Impact, Inc."
+    permission: >-
+      Fresh Systemless capture from the freely redistributable shareware
+      MacSki 1.7 classic Macintosh application.
+    notes: >-
+      Content-only 512x303 gameplay capture of MacSki 1.7 on classic 68K
+      showing the skier carving down the Algorithmia course with the race timer
+      running, with no Classic Mac menu bar, window title bar, or host UI.
+references:
+- https://ftp.zx.net.nz/pub/archive/ftp.funet.fi/pub/mac/info-mac/game/arc/mac-ski-17.hqx
+- https://github.com/benletchford/systemless/issues/9417
 ---
 
-![MacSki 1.7 gameplay](https://assets.systemless.org/catalogue/media/sha256/c8/c85ac5378e67f6bd79bedabe9c6778de833bc5c31d5278e73f06eca38fbea0f0.png)
+![MacSki 1.7 gameplay](incoming/macski-17/screenshot.png)
 
-**MacSki 1.7** is a Classic Macintosh downhill skiing arcade game by David A. Cook
-and Thomas J. Zehner (Storm Impact, Inc.). Choose a course from Brew's Ski Lodge,
-carve down the mountain with the mouse or keyboard, dodge trees and rocks, and
-collect stopwatches and bonuses on your way to the finish line.
+Hit the slopes in **MacSki 1.7** (1996), the **Macworld Game Hall of Fame**
+classic Macintosh shareware skiing game by **David A. Cook** and **Thomas J.
+Zehner** (**Storm Impact, Inc.**). Choose from over three dozen courses across
+seven event types — including Timer, Slalom, Giant Slalom, Downhill, Penguin
+Squashing, Snowmen Bashing, and Stonehenge — and dodge trees, rocks, moguls,
+and snowballs on your way to the finish.
+
+## Controls & Features
+
+- Click to dismiss the splash screen and distribution notice, then click the
+  snow at **Brew's Ski Lodge** (or press a key) to head to the slopes.
+- Move the mouse and click to start and steer your skier downhill while racing
+  against the clock.
+- Includes nine types of skis, adjustable weather conditions, six pages of
+  illustrated help, and a built-in course editor.
