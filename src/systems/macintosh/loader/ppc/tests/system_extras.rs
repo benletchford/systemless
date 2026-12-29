@@ -935,3 +935,25 @@ fn low_memory_set_the_menu_updates_only_the_signed_menu_word() {
         assert_eq!(loaded.cpu.gpr[3], id as u32);
     }
 }
+
+#[test]
+fn screen_queries_read_distinct_main_device_and_list_globals() {
+    let main = 0x0021_4000;
+    let first = 0x0021_5000;
+    for (symbol, expected) in [
+        ("LMGetMainDevice", main),
+        ("GetMainDevice", main),
+        ("GetDeviceList", first),
+    ] {
+        let mut app = loaded_with(symbol.as_bytes());
+        let initial_main = app.memory.read_u32_be(0x08a4);
+        let initial_list = app.memory.read_u32_be(0x08a8);
+        app.memory.write_u32_be(0x08a4, main).unwrap();
+        app.memory.write_u32_be(0x08a8, first).unwrap();
+        let result = app.run_with_hle_imports(64);
+        assert_eq!(result.handled_import_count, 1, "{symbol}");
+        assert_eq!(app.cpu.gpr[3], expected, "{symbol}");
+        assert_eq!(initial_main, Some(PPC_MAIN_GDEVICE));
+        assert_eq!(initial_list, Some(PPC_MAIN_GDEVICE));
+    }
+}

@@ -643,6 +643,10 @@ fn load_pef_application_with_optional_disk_fragment(
             .ok_or(PpcLoadError::AddressOverflow)?;
     }
     memory.add_region(PPC_HALT_PC, vec![0u8; PPC_LOW_MEMORY_SIZE]);
+    // The initial screen is both the main device and the first list entry.
+    for address in [PPC_MAIN_DEVICE_ADDR, PPC_DEVICE_LIST_ADDR] {
+        let _ = memory.write_u32_be(address, PPC_MAIN_GDEVICE);
+    }
     let _ = memory.write_u16_be(
         crate::memory::globals::addr::SYS_VERSION,
         POWERPC_SYSTEM_VERSION_BCD,

@@ -38,6 +38,8 @@ pub(crate) const PPC_IMPORT_SYS_PARAM: u32 = PPC_IMPORT_DATA_BASE + 0x940;
 // stream state lives in host-side metadata keyed by the guest FILE pointer.
 pub const PPC_CFM_MAIN_STUB_BASE: u32 = 0x01d8_0000;
 pub const PPC_MAIN_GWORLD: u32 = 0x02f0_0000;
+pub(crate) const PPC_MAIN_DEVICE_ADDR: u32 = 0x08a4;
+pub(crate) const PPC_DEVICE_LIST_ADDR: u32 = 0x08a8;
 pub const PPC_MAIN_GDEVICE: u32 = 0x02f0_0100;
 pub const PPC_DSP_BACK_GWORLD: u32 = 0x4001_0000;
 pub const PPC_DATA_BASE: u32 = 0x0200_0000;
