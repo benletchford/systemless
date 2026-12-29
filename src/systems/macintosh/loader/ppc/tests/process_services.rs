@@ -3566,6 +3566,27 @@ fn communications_toolbox_init_routines_return_no_err() {
 }
 
 #[test]
+fn interface_lib_iuldatestring_writes_a_terminated_pre_epoch_date() {
+    let pef = synthetic_pef_with_import(b"iuldatestring");
+    let mut app = load_pef_application(&pef).unwrap();
+    let target = dispatcher_target_for_import("InterfaceLib", "iuldatestring");
+    assert_ne!(target, PpcImportDispatcherTarget::Unsupported);
+    let input = PPC_DATA_BASE + 0x4100;
+    let output = input + 16;
+    app.memory
+        .add_region(input, (-1_i64).to_be_bytes().to_vec());
+    app.memory.add_region(output, vec![0xaa; 11]);
+    app.cpu.gpr[3] = input;
+    app.cpu.gpr[4] = 0;
+    app.cpu.gpr[5] = output + 1;
+    app.cpu.gpr[6] = 0;
+    run_test_import(&mut app, target);
+    for (offset, byte) in b"\xaa12/31/03\0\xaa".iter().enumerate() {
+        assert_eq!(app.memory.read_u8(output + offset as u32), Some(*byte));
+    }
+}
+
+#[test]
 fn international_c_strings_terminate_inside_destination() {
     for (name, expected) in [
         ("iudatestring", &b"1/2/04\0"[..]),
